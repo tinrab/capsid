@@ -77,6 +77,11 @@ pub struct PlannedReplica {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Blocked>,
+
+    // The instances of a lower priority that the launch would stop to make
+    // room on `worker`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preempts: Vec<InstanceId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

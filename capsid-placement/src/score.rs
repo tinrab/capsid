@@ -234,6 +234,7 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
                     },
                 ));
             }
+
             break;
         }
     }
@@ -265,30 +266,17 @@ fn evaluate(
         return Err(missing);
     }
 
-    if !capabilities.labels.contains(&request.rules.labels) {
-        return Err(Rejection::Labels);
-    }
-
-    if !request.tolerate.contains(&capabilities.taints) {
-        return Err(Rejection::Taint);
-    }
-
     let siblings = siblings(inputs, node.candidate.node, request, excluded);
-    if request
-        .rules
-        .max_per_worker
-        .is_some_and(|max| siblings >= usize::from(max.get()))
-    {
-        return Err(Rejection::MaxPerWorker);
-    }
-
-    if inputs.residents.iter().any(|resident| {
-        resident.worker == node.candidate.node
-            && resident.standing != Standing::Held
-            && resident.workload.is_some_and(|w| request.avoid.contains(&w))
-            && !resident.id.is_some_and(|id| excluded.contains(&id))
-    }) {
-        return Err(Rejection::Avoided);
+    // The rules choose where an instance goes, so one that restarts where it
+    // is stays even after its worker gains a taint or loses a label.
+    let staying = request.restarting.is_some_and(|id| {
+        inputs
+            .residents
+            .iter()
+            .any(|resident| resident.id == Some(id) && resident.worker == node.candidate.node)
+    });
+    if !staying {
+        rules(inputs, node, capabilities, request, excluded, siblings)?;
     }
 
     let cpu = load(inputs, node, capabilities, peer_memory, request, excluded)?;
@@ -299,6 +287,46 @@ fn evaluate(
         cpu,
         node.candidate.node,
     ))
+}
+
+// The hard rules: the worker's labels and taints, the replicas it already
+// holds, and the workloads the request avoids.
+fn rules(
+    inputs: &Inputs<'_>,
+    node: &Node<'_>,
+    capabilities: &Scheduling,
+    request: &Request<'_>,
+    excluded: &[InstanceId],
+    siblings: usize,
+) -> Result<(), Rejection> {
+    if !capabilities.labels.contains(&request.rules.labels) {
+        return Err(Rejection::Labels);
+    }
+
+    if !request.tolerate.contains(&capabilities.taints) {
+        return Err(Rejection::Taint);
+    }
+
+    if request
+        .rules
+        .max_per_worker
+        .is_some_and(|max| siblings >= usize::from(max.get()))
+    {
+        return Err(Rejection::MaxPerWorker);
+    }
+
+    let avoided = inputs.residents.iter().any(|resident| {
+        resident.worker == node.candidate.node
+            && resident.standing != Standing::Held
+            && resident
+                .workload
+                .is_some_and(|workload| request.avoid.contains(&workload))
+            && !resident.id.is_some_and(|id| excluded.contains(&id))
+    });
+    if avoided {
+        return Err(Rejection::Avoided);
+    }
+    Ok(())
 }
 
 // The request's workload's replicas on `worker`, not counting the instance
@@ -322,9 +350,9 @@ fn siblings(
         .filter(|resident| {
             resident.worker == worker
                 && resident.workload == Some(workload)
-                && resident.id.is_none_or(|id| {
-                    Some(id) != request.restarting && !excluded.contains(&id)
-                })
+                && resident
+                    .id
+                    .is_none_or(|id| Some(id) != request.restarting && !excluded.contains(&id))
         })
         .count()
 }

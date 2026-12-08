@@ -72,6 +72,11 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
             write!(out, "\tworker={worker}")?;
         }
 
+        if !replica.preempts.is_empty() {
+            let victims: Vec<String> = replica.preempts.iter().map(ToString::to_string).collect();
+            write!(out, "\tpreempts={}", victims.join(","))?;
+        }
+
         writeln!(out)?;
         if let Some(blocked) = &replica.blocked {
             describe_blocked(out, replica.ordinal, blocked)?;

@@ -193,6 +193,18 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
     }
 }
 
+fn labelled(node: capsid_model::NodeId, labels: &str, taints: &str) -> Result<Candidate> {
+    let mut candidate = worker(node);
+    let scheduling = candidate
+        .report
+        .scheduling
+        .as_mut()
+        .ok_or("no scheduling")?;
+    scheduling.labels = labels.parse()?;
+    scheduling.taints = taints.parse()?;
+    Ok(candidate)
+}
+
 #[test]
 fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_termination() -> Result {
     use std::num::NonZeroU64;
@@ -244,7 +256,8 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
             completion: None,
         },
     )?;
-    // Only its own worker, and only while that worker is available.
+    // Only its own worker, and only while that worker is available; a taint
+    // the worker gained since does not move it.
     assert!(
         store
             .start_restart(first.id, &plan, &plan.not_before, &[])
@@ -255,7 +268,8 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
             .start_restart(first.id, &plan, &plan.not_before, &[worker(NodeId::new())])
             .is_err()
     );
-    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[worker(node)])?);
+    let tainted = labelled(node, "", "pool=x")?;
+    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[tainted])?);
     assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[worker(node)])?);
     let next = store.find_instance("remote")?;
     assert_ne!(next.attempt, first.attempt);
@@ -272,7 +286,8 @@ fn test_a_restart_moves_an_instance_off_a_lost_worker() -> Result {
     let (lost, other) = (NodeId::new(), NodeId::new());
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"remote", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{},
-        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}, "restart":Policy::OnFailure
+        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}, "restart":Policy::OnFailure,
+        "placement":{"labels":{"zone":"b"}}
     }))?;
     let first = store
         .create_instance(NewInstance::new(RequestId::new(), spec).on(lost))?
@@ -287,7 +302,15 @@ fn test_a_restart_moves_an_instance_off_a_lost_worker() -> Result {
             .start_restart(first.id, &plan, &plan.not_before, &[worker(lost)])
             .is_err()
     );
-    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[worker(other)])?);
+    // The rules it was placed with still choose its next worker.
+    let elsewhere = labelled(NodeId::new(), "zone=a", "")?;
+    assert!(
+        store
+            .start_restart(first.id, &plan, &plan.not_before, &[elsewhere])
+            .is_err()
+    );
+    let placed = labelled(other, "zone=b", "")?;
+    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[placed])?);
     let next = store.find_instance("remote")?;
     assert_eq!(next.worker, Some(other));
     assert_ne!(next.attempt, first.attempt);

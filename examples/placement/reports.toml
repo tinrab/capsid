@@ -1,0 +1,26 @@
+# A reporting service that runs only on the workers tainted pool=reports.
+# Its low priority lets more urgent services of its project preempt it, and
+# `preemptible` extends that to every other project's.
+#
+# A project that may use the pool gets the pool's label as a placement it
+# must keep, and the taint as one it tolerates; its instances then tolerate
+# it without naming it:
+#
+# capsid profile set reporting --placement pool=reports --tolerations pool=reports
+# capsid project set analytics --profile reporting
+# capsid --project analytics deploy reports.toml
+name = "reports"
+kind = "service"
+image = "docker.io/library/python:3.13-slim"
+replicas = 2
+egress = "none"
+priority = 20
+preemptible = true
+argv = ["python3", "-m", "http.server", "8080"]
+
+[resources]
+vcpus = 2
+memory_mib = 1024
+
+[placement]
+mode = "cluster"

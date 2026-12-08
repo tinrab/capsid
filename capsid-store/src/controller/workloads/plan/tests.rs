@@ -11,7 +11,10 @@ use capsid_placement::node::{Capability, Scheduling};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::testing::{self, Result};
+use crate::{
+    NewInstance,
+    testing::{self, Result},
+};
 
 fn worker(memory_mib: u64) -> Candidate {
     let mut report = testing::reporting(&[Capability::Execution]);
@@ -96,6 +99,49 @@ fn test_a_plan_says_why_each_worker_refuses_a_replica() -> Result {
             resource: Resource::Memory,
         }));
     assert_eq!(plan.replicas[0].worker, None);
+    Ok(())
+}
+
+#[test]
+fn test_a_plan_names_the_replicas_a_higher_priority_launch_would_preempt() -> Result {
+    let mut store = testing::store()?;
+    let workers = [worker(2048)];
+    let batch = store.deploy_workload(
+        RequestId::new(),
+        service(json!({"name": "batch", "priority": 10}))?,
+        UnixMillis::now(),
+    )?;
+    let mut spec = testing::small_spec("batch-0");
+    spec.resources.memory_mib = 1280;
+    spec.priority = 10.try_into()?;
+    let victim = store
+        .create_instance(NewInstance::new(batch.replicas[0].run_request, spec).scheduled(&workers))?
+        .instance;
+    store.observe_replica(
+        batch.id,
+        batch.replicas[0].id,
+        &State::Pending,
+        State::Bound {
+            instance: victim.id,
+        },
+        UnixMillis::now(),
+    )?;
+    let plan = store.plan_workload(
+        service(json!({"priority": 90, "resources": {"memory_mib": 1024}}))?,
+        Some(&workers),
+        UnixMillis::now(),
+    )?;
+    let replica = &plan.replicas[0];
+    assert!(replica.blocked.is_some());
+    assert_eq!(replica.worker, Some(workers[0].node));
+    assert_eq!(replica.preempts, vec![victim.id]);
+    let equal = store.plan_workload(
+        service(json!({"priority": 10, "resources": {"memory_mib": 1024}}))?,
+        Some(&workers),
+        UnixMillis::now(),
+    )?;
+    assert!(equal.replicas[0].preempts.is_empty());
+    assert_eq!(equal.replicas[0].worker, None);
     Ok(())
 }
 

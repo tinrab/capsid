@@ -71,6 +71,13 @@ pub(crate) enum Placed<T = NodeId> {
     },
 }
 
+// Where a plan puts one replica, or why it cannot, with the instances it
+// would preempt to make room.
+pub(crate) struct Planned {
+    pub(crate) choice: std::result::Result<NodeId, Refusal>,
+    pub(crate) preemption: Option<Preemption>,
+}
+
 // What one placement is for, besides the spec.
 struct Subject<'a> {
     project: ProjectId,
@@ -88,7 +95,8 @@ impl ControllerStore {
             return Ok(false);
         };
         let rules = &instance.spec.placement;
-        let tolerate = policy::tolerations(&self.connection, instance.project)?.under(&rules.tolerate);
+        let tolerate =
+            policy::tolerations(&self.connection, instance.project)?.under(&rules.tolerate);
         Ok(scheduling.labels.contains(&rules.labels) && tolerate.contains(&scheduling.taints))
     }
 }
@@ -136,20 +144,27 @@ pub(crate) fn select<'a>(
         None
     } else {
         let mut inputs = inputs;
-        for resident in &mut inputs.residents {
-            if resident.standing == Standing::Displaceable
-                && !resident.demand.preemptible
-                && !within(connection, resident.project, project)?
-            {
-                resident.standing = Standing::Fixed;
-            }
-        }
+        spare(connection, project, &mut inputs)?;
         placement::preempt(&inputs, &placing)
     };
     Ok(Placed::Refused {
         refusal,
         preemption,
     })
+}
+
+// Keeps from preemption the residents that are neither in `project`'s
+// subtree nor preemptible.
+fn spare(connection: &Connection, project: ProjectId, inputs: &mut Inputs<'_>) -> Result<()> {
+    for resident in &mut inputs.residents {
+        if resident.standing == Standing::Displaceable
+            && !resident.demand.preemptible
+            && !within(connection, resident.project, project)?
+        {
+            resident.standing = Standing::Fixed;
+        }
+    }
+    Ok(())
 }
 
 // Holds the worker for `request` and stops the victims: a service replica
@@ -189,9 +204,11 @@ pub(crate) fn preempt(
         let mut instance = find_instance(connection, victim)?;
         match workloads::owner(connection, victim)? {
             Some(mut workload) => {
-                let Some(index) = workload.replicas.iter().position(|replica| {
-                    replica.state == State::Bound { instance: victim }
-                }) else {
+                let Some(index) = workload
+                    .replicas
+                    .iter()
+                    .position(|replica| replica.state == State::Bound { instance: victim })
+                else {
                     continue;
                 };
                 scaling::retire(
@@ -216,6 +233,7 @@ pub(crate) fn preempt(
                 )?;
             }
         }
+
         events::preempted(connection, &instance, reason.clone(), now)?;
     }
     Ok(())
@@ -255,6 +273,7 @@ pub(crate) fn select_replica<'a>(
             *siblings.entry(worker).or_insert(0) += 1;
         }
     }
+
     inputs.siblings = Some(siblings);
     let mut demand = Demand::from(spec);
     demand.volumes_mib = template.volumes.values().map(|claim| claim.size_mib).sum();
@@ -313,9 +332,10 @@ pub(crate) fn admit_restart(
 }
 
 // Where each new replica of a workload would go, in the order the scheduler
-// launches them, each counting the ones placed before it. A replica that
-// replaces `Some(instance)` frees it before its launch when `stop_first`, as
-// a stop-before-start update does, and after it otherwise.
+// launches them, each counting the ones placed before it, with the instances
+// a refused one would preempt. A replica that replaces `Some(instance)` frees
+// it before its launch when `stop_first`, as a stop-before-start update does,
+// and after it otherwise.
 #[expect(clippy::too_many_arguments, reason = "one plan input each")]
 pub(crate) fn preview(
     connection: &Connection,
@@ -327,7 +347,7 @@ pub(crate) fn preview(
     candidates: &[&Candidate],
     replacing: &[Option<InstanceId>],
     stop_first: bool,
-) -> Result<Vec<Result<NodeId, Refusal>>> {
+) -> Result<Vec<Planned>> {
     let subject = Subject {
         project,
         request: None,
@@ -337,6 +357,7 @@ pub(crate) fn preview(
     };
     let (mut inputs, tolerate, avoid) =
         prepare(connection, &subject, mounts, candidates.iter().copied())?;
+    spare(connection, project, &mut inputs)?;
     let request = Request {
         demand,
         workload: Some(workload),
@@ -352,7 +373,22 @@ pub(crate) fn preview(
         }
 
         let choice = placement::score(&inputs, &request);
-        if let Ok(worker) = choice {
+        let preemption = match &choice {
+            Ok(_) => None,
+            Err(_) => placement::preempt(&inputs, &request),
+        };
+        if let Some(preemption) = &preemption {
+            for &victim in &preemption.victims {
+                retire(&mut inputs, Some(victim));
+            }
+        }
+
+        let worker = choice
+            .as_ref()
+            .ok()
+            .copied()
+            .or(preemption.as_ref().map(|preemption| preemption.node));
+        if let Some(worker) = worker {
             inputs.residents.push(Resident {
                 id: None,
                 worker,
@@ -367,7 +403,7 @@ pub(crate) fn preview(
             retire(&mut inputs, old);
         }
 
-        placed.push(choice);
+        placed.push(Planned { choice, preemption });
     }
     Ok(placed)
 }
@@ -393,9 +429,11 @@ fn prepare<'a>(
     let mut avoid = Vec::with_capacity(subject.rules.avoid.len());
     for name in &subject.rules.avoid {
         let id: Option<WorkloadId> = connection
-            .query_row(WORKLOAD_ID, params![subject.project, name.as_str()], |row| {
-                row.get(0)
-            })
+            .query_row(
+                WORKLOAD_ID,
+                params![subject.project, name.as_str()],
+                |row| row.get(0),
+            )
             .optional()?;
         avoid.extend(id);
     }

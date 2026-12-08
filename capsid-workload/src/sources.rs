@@ -240,12 +240,11 @@ fn create_volumes(
             };
             spec.placement = rules.clone();
             let candidates = placement_candidates(context.store, context.root)?;
-            Some(context.store.place_replica(
-                workload.id,
-                &revision.spec,
-                &spec,
-                &candidates,
-            )?)
+            Some(
+                context
+                    .store
+                    .place_replica(workload.id, &revision.spec, &spec, &candidates)?,
+            )
         }
     };
     context

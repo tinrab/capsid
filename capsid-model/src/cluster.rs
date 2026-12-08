@@ -161,7 +161,7 @@ impl Labels {
         )
     }
 
-        pub fn contains(&self, required: &Labels) -> bool {
+    pub fn contains(&self, required: &Labels) -> bool {
         required
             .iter()
             .all(|(key, value)| self.get(key) == Some(value))

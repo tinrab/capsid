@@ -1,3 +1,5 @@
+mod rules;
+
 use std::fmt::{Display, Formatter, Result};
 
 use capsid_protocol::reason;
@@ -5,9 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::NodeId;
 
-mod rules;
-
-pub use self::rules::{MAX_AVOIDED, MAX_PREFERENCES, MAX_WEIGHT, Preference, Priority, Rules, Tolerations};
+pub use self::rules::{
+    MAX_AVOIDED, MAX_PREFERENCES, MAX_WEIGHT, Preference, Priority, Rules, Tolerations,
+};
 
 // How many refusing workers a stored record keeps; the reason covers the rest.
 pub const MAX_LISTED_WORKERS: usize = 16;

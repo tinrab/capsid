@@ -79,7 +79,11 @@ pub(crate) fn check_names(
 }
 
 // The volumes a workload's replicas own, whether it still exists or not.
-pub(crate) fn owned(connection: &Connection, project: ProjectId, workload: &str) -> Result<Vec<Volume>> {
+pub(crate) fn owned(
+    connection: &Connection,
+    project: ProjectId,
+    workload: &str,
+) -> Result<Vec<Volume>> {
     records::list(connection, OWNED, params![project, workload])
 }
 

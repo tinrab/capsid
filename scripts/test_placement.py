@@ -85,7 +85,9 @@ def main():
     observers = [NodeObserver(session), *[NodeObserver(worker) for worker in workers]]
     available = sorted(os.sched_getaffinity(0))
     needed = CPUS_PER_WORKER * len(WORKERS)
-    assert len(available) >= needed, f"the suite gives each worker {CPUS_PER_WORKER} CPUs"
+    assert len(available) >= needed, (
+        f"the suite gives each worker {CPUS_PER_WORKER} CPUs"
+    )
     agents, nodes = [], []
     report = Report(output, capsid=capsid, state_root=str(root))
     checked = report.checked
@@ -174,11 +176,19 @@ def main():
         reasons = wait(lambda: blocked("plain"))
         assert any("does not tolerate" in reason for reason in reasons), reasons
         remove("plain")
-        deploy("dedicated", 1, '[placement.labels]\npool = "x"\n[placement.tolerate]\npool = "x"')
+        deploy(
+            "dedicated",
+            1,
+            '[placement.labels]\npool = "x"\n[placement.tolerate]\npool = "x"',
+        )
         assert wait(lambda: running("dedicated", 1), timeout=300) == [nodes[2]]
         checked("only_tolerating_work_lands_on_the_tainted_worker")
 
-        deploy("preferred", 1, '[[placement.prefer]]\nweight = 50\n[placement.prefer.labels]\nzone = "b"')
+        deploy(
+            "preferred",
+            1,
+            '[[placement.prefer]]\nweight = 50\n[placement.prefer.labels]\nzone = "b"',
+        )
         assert wait(lambda: running("preferred", 1), timeout=300) == [nodes[1]]
         checked("a_preferred_label_wins_while_it_has_room")
 

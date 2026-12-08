@@ -57,7 +57,10 @@ impl Request for Create {
         }
 
         if let Some(node) = request.worker {
-            let candidate = capsid_cluster_registry::placement::placement_candidates(context.store, context.root)?
+            let candidate = capsid_cluster_registry::placement::placement_candidates(
+                context.store,
+                context.root,
+            )?
             .into_iter()
             .find(|candidate| {
                 candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
@@ -186,7 +189,10 @@ impl Request for Move {
         let volume = context.store.find_volume(&self.target)?;
         let node = match self.request.node {
             Some(node) => {
-                let candidate = capsid_cluster_registry::placement::placement_candidates(context.store, context.root)?
+                let candidate = capsid_cluster_registry::placement::placement_candidates(
+                    context.store,
+                    context.root,
+                )?
                 .into_iter()
                 .find(|candidate| {
                     candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
@@ -344,10 +350,13 @@ impl Request for Restore {
 }
 
 fn admit_on(context: &Context<'_>, node: NodeId, size_mib: u64) -> Result<NodeId> {
-    let candidate = capsid_cluster_registry::placement::placement_candidates(context.store, context.root)?
-    .into_iter()
-    .find(|candidate| candidate.node == node && candidate.report.has(Capability::RemoteVolumes))
-    .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
+    let candidate =
+        capsid_cluster_registry::placement::placement_candidates(context.store, context.root)?
+            .into_iter()
+            .find(|candidate| {
+                candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
+            })
+            .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
     context
         .store
         .admit_remote_volume(node, &candidate.report, size_mib)?;

@@ -4,7 +4,7 @@ use capsid_model::{
     placement::Blocked,
     time::UnixMillis,
     workload::{
-        AcquisitionState, Action, Change, DeployPlan, PlannedReplica, Placement, Spec, State,
+        AcquisitionState, Action, Change, DeployPlan, Placement, PlannedReplica, Spec, State,
         UpdateStrategy,
     },
 };
@@ -12,7 +12,8 @@ use capsid_placement::{Candidate, Demand};
 use serde_json::Value;
 
 use crate::controller::{
-    ControllerStore, placement,
+    ControllerStore,
+    placement::{self, Planned},
     projects::policy,
     workload_sources,
     workloads::{
@@ -85,6 +86,7 @@ impl ControllerStore {
                 instance,
                 worker: None,
                 blocked: None,
+                preempts: Vec::new(),
             });
         }
 
@@ -94,8 +96,7 @@ impl ControllerStore {
             AcquisitionState::Ready { resolved, .. } => Some(resolved),
             _ => None,
         };
-        if let (Some(candidates), Placement::Cluster(rules)) =
-            (candidates, &current.spec.placement)
+        if let (Some(candidates), Placement::Cluster(rules)) = (candidates, &current.spec.placement)
         {
             let demand = match &resolved {
                 Some(resolved) => Demand::from(&**resolved),
@@ -125,10 +126,15 @@ impl ControllerStore {
                 &replacing,
                 after.update.strategy == UpdateStrategy::StopBeforeStart,
             )?;
-            for (replica, choice) in launching.into_iter().zip(placed) {
+            for (replica, Planned { choice, preemption }) in launching.into_iter().zip(placed) {
                 match choice {
                     Ok(worker) => replica.worker = Some(worker),
                     Err(refusal) => replica.blocked = Some(Blocked::from(&refusal)),
+                }
+
+                if let Some(preemption) = preemption {
+                    replica.worker = Some(preemption.node);
+                    replica.preempts = preemption.victims;
                 }
             }
         }

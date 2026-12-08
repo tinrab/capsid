@@ -135,11 +135,11 @@ impl Request for Plan {
         let candidates = match &spec.template.placement {
             Placement::Local => None,
             Placement::Cluster(_) => match placement_candidates(context.store, context.root) {
-                    Ok(candidates) => Some(candidates),
-                    Err(error) if error.is_infrastructure() => return Err(error),
-                    // Without an inventory there is no worker to place on,
-                    // which the plan reports for each replica.
-                    Err(_) => Some(Vec::new()),
+                Ok(candidates) => Some(candidates),
+                Err(error) if error.is_infrastructure() => return Err(error),
+                // Without an inventory there is no worker to place on,
+                // which the plan reports for each replica.
+                Err(_) => Some(Vec::new()),
             },
         };
         // The local worker admits a replica only when it launches; the plan

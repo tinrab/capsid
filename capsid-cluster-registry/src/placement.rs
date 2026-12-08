@@ -2,11 +2,7 @@ use std::path::Path;
 
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_error::{Error, Result};
-use capsid_model::{
-    NodeId,
-    checkpoint::Manifest,
-    cluster::Role,
-};
+use capsid_model::{NodeId, checkpoint::Manifest, cluster::Role};
 use capsid_placement::{
     Candidate,
     node::{Capability, Report},

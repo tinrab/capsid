@@ -1026,7 +1026,10 @@ fn test_rules_require_labels_and_taints_the_instance_tolerates() -> Result {
     let place = |store: &mut ControllerStore, name: &str, rules: &Rules| {
         place_with(store, RequestId::new(), name, rules, &workers)
     };
-    assert_eq!(place(&mut store, "any", &Rules::default())?, Ok(workers[0].node));
+    assert_eq!(
+        place(&mut store, "any", &Rules::default())?,
+        Ok(workers[0].node)
+    );
     let pool = rules(serde_json::json!({"labels": {"zone": "b"}}))?;
     let refused = place(&mut store, "pool", &pool)?.err().ok_or("placed")?;
     assert_eq!(
@@ -1044,7 +1047,10 @@ fn test_rules_require_labels_and_taints_the_instance_tolerates() -> Result {
     );
     assert!(refused.to_string().contains("does not tolerate"));
     let tolerant = rules(serde_json::json!({"labels": {"zone": "b"}, "tolerate": {"pool": "x"}}))?;
-    assert_eq!(place(&mut store, "tolerant", &tolerant)?, Ok(workers[1].node));
+    assert_eq!(
+        place(&mut store, "tolerant", &tolerant)?,
+        Ok(workers[1].node)
+    );
     Ok(())
 }
 
@@ -1126,22 +1132,32 @@ fn test_max_per_worker_and_avoid_refuse_workers_by_name() -> Result {
                   name: &str,
                   placement: serde_json::Value|
      -> Result<(capsid_model::workload::Workload, Rules)> {
-        let declaration: capsid_model::workload::Spec = serde_json::from_value(serde_json::json!({
-            "name": name, "kind": "service", "image": "test", "replicas": 3, "egress": "none",
-            "placement": placement
-        }))?;
+        let declaration: capsid_model::workload::Spec =
+            serde_json::from_value(serde_json::json!({
+                "name": name, "kind": "service", "image": "test", "replicas": 3, "egress": "none",
+                "placement": placement
+            }))?;
         let rules = match &declaration.template.placement {
             Placement::Cluster(rules) => rules.clone(),
             Placement::Local => Rules::default(),
         };
-        let workload =
-            store.deploy_workload(RequestId::new(), Valid::create(declaration)?, UnixMillis::now())?;
+        let workload = store.deploy_workload(
+            RequestId::new(),
+            Valid::create(declaration)?,
+            UnixMillis::now(),
+        )?;
         Ok((workload, rules))
     };
     let (cache, rules) = deploy(&mut store, "cache", serde_json::json!({"mode": "cluster"}))?;
     let first = [pinned(&workers[0])];
     assert_eq!(
-        place_with(&mut store, cache.replicas[0].run_request, "cache-0", &rules, &first)?,
+        place_with(
+            &mut store,
+            cache.replicas[0].run_request,
+            "cache-0",
+            &rules,
+            &first
+        )?,
         Ok(workers[0].node)
     );
     let (web, rules) = deploy(
@@ -1150,15 +1166,34 @@ fn test_max_per_worker_and_avoid_refuse_workers_by_name() -> Result {
         serde_json::json!({"mode": "cluster", "avoid": ["cache"], "max_per_worker": 1}),
     )?;
     assert_eq!(
-        place_with(&mut store, web.replicas[0].run_request, "web-0", &rules, &workers)?,
+        place_with(
+            &mut store,
+            web.replicas[0].run_request,
+            "web-0",
+            &rules,
+            &workers
+        )?,
         Ok(workers[1].node)
     );
-    let refused = place_with(&mut store, web.replicas[1].run_request, "web-1", &rules, &workers)?
-        .err()
-        .ok_or("placed")?;
-    let mut rejections: Vec<_> = refused.workers.iter().map(|worker| worker.rejection).collect();
+    let refused = place_with(
+        &mut store,
+        web.replicas[1].run_request,
+        "web-1",
+        &rules,
+        &workers,
+    )?
+    .err()
+    .ok_or("placed")?;
+    let mut rejections: Vec<_> = refused
+        .workers
+        .iter()
+        .map(|worker| worker.rejection)
+        .collect();
     rejections.sort();
-    assert_eq!(rejections, vec![Rejection::MaxPerWorker, Rejection::Avoided]);
+    assert_eq!(
+        rejections,
+        vec![Rejection::MaxPerWorker, Rejection::Avoided]
+    );
     Ok(())
 }
 
@@ -1203,7 +1238,11 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
     // workload retires and replaces.
     let (run, spec) = urgent("equal", 10)?;
     assert!(matches!(
-        store.create_instance(NewInstance::new(RequestId::new(), spec).run(run).scheduled(&workers)),
+        store.create_instance(
+            NewInstance::new(RequestId::new(), spec)
+                .run(run)
+                .scheduled(&workers)
+        ),
         Err(StoreError::Unplaced(_))
     ));
     assert_eq!(store.find_workload("batch")?.replicas.len(), 1);
@@ -1267,7 +1306,10 @@ fn test_preemption_stops_a_bare_instance_only_when_it_is_preemptible() -> Result
         ),
         Err(StoreError::Unplaced(_))
     ));
-    assert_eq!(store.find_instance("steady")?.desired, DesiredState::Running);
+    assert_eq!(
+        store.find_instance("steady")?.desired,
+        DesiredState::Running
+    );
     assert_eq!(store.find_instance("spare")?.desired, DesiredState::Stopped);
     Ok(())
 }

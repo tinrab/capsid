@@ -3,9 +3,7 @@ use std::path::Path;
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::Context;
 use capsid_error::Result;
-use capsid_model::{
-    Category, NodeId, RequestId, relocation::MoveRequest, volume::Volume,
-};
+use capsid_model::{Category, NodeId, RequestId, relocation::MoveRequest, volume::Volume};
 use capsid_placement::node::Capability;
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;

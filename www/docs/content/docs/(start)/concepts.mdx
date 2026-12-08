@@ -95,6 +95,64 @@ A drain moves each replica with its volumes, and the replica keeps its ordinal o
 When a worker is lost, its replicas start on another worker from their volumes' latest backups, so set `backups` on a claim to bound what they lose; without a backup, a replica on a lost worker cannot be restored.
 Stateful workloads cannot autoscale.
 
+## Placement
+
+A workload with `mode = "cluster"` in its `[placement]` table runs on enrolled workers, and the rest of the table decides which.
+A worker carries the labels and taints it was started with, as in `capsid worker --label zone=a --taint pool=gpu`, and `capsid cluster nodes` lists them.
+
+```toml
+[placement]
+mode = "cluster"
+spread = "zone"
+max_per_worker = 1
+avoid = ["cache"]
+
+[placement.labels]
+tier = "web"
+
+[[placement.prefer]]
+weight = 20
+[placement.prefer.labels]
+disk = "ssd"
+```
+
+Some rules refuse a worker outright:
+
+- `labels`: the worker must carry each of them.
+- Taints: the worker's taints must all be ones the replica tolerates, through `[placement.tolerate]` or its project's policy.
+- `max_per_worker`: the worker holds fewer of the workload's replicas than this.
+- `avoid`: the worker runs no replica of these workloads, which are in the same project.
+
+The scheduler then ranks the workers that remain, comparing each step only when the ones before it tie:
+
+1. The sum of the weights of the `prefer` entries whose labels the worker carries, highest first.
+2. The workload's replicas on every worker that shares this one's value of the `spread` label, fewest first; workers without the label count as one value.
+3. The workload's replicas on the worker, fewest first.
+4. The CPUs already committed on the worker, fewest first.
+
+A stateful replica's first placement counts the volumes it is about to create against the worker's disk, and its siblings are counted where their volumes are.
+An instance keeps the rules it was placed with, so a restart after a lost worker, a move, a drain, and a job retry apply them too; a drain that finds no worker the rules allow waits.
+A replica that no worker takes says which rule refused each worker, as `capsid workload inspect` and `capsid deploy --plan` show.
+
+Taints keep workers for the work that asks for them.
+They only refuse new instances, and an instance already on a worker stays when the worker restarts with a new taint.
+A toleration is a permission: a profile's `--tolerations` lists the taints its projects may tolerate, or `any`.
+The instances of such a project tolerate every listed taint without naming it, and a deploy or `capsid run --tolerate` that names one outside the list is refused.
+A dedicated pool is a taint and a label on its workers, with a profile that requires the label and tolerates the taint:
+
+```sh
+capsid worker --state-dir /var/lib/capsid-worker --label pool=x --taint pool=x
+capsid profile set pool-x --placement pool=x --tolerations pool=x
+capsid project set x --profile pool-x
+```
+
+Each instance has a priority from 0 to 100, 50 unless a manifest's `priority` or `capsid run --priority` sets it.
+The `instance_priority` ceiling bounds it; the shipped `default` profile sets that ceiling to 50, so only the projects a provider gives another profile can outrank the rest.
+When a scheduled replica fits on no worker only for lack of room, the controller looks for a worker where stopping instances of a lower priority would make room.
+Those instances are service replicas in the same project or below it, or instances marked `preemptible`, from any project; an instance with volumes, a job, and an instance under a management operation are never stopped.
+The controller picks the worker that needs the fewest stopped, retires those replicas, which their workloads place again elsewhere or leave waiting, stops a preemptible sandbox, and records `preempted for` with the preempting instance's name in each one's events.
+It then holds that worker's room for the preempting replica for up to five minutes, so nothing else takes it while the others stop.
+
 ## Scripts
 
 A script is a set of JavaScript modules whose main module exports `fetch` and `scheduled` handlers, in the style of service workers.
