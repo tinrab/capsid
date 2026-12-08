@@ -237,14 +237,21 @@ pub struct Profile {
 }
 
 impl Profile {
-    // `default` as Capsid ships it, before a provider changes it.
+    // `default` as Capsid ships it, before a provider changes it. Its
+    // projects cannot outrank the default priority, so only the projects a
+    // provider chooses may preempt others.
     pub fn built_in_default() -> Self {
+        let mut ceilings = Ceilings::default();
+        ceilings.set(
+            Ceiling::InstancePriority,
+            Some(u64::from(Priority::default().get())),
+        );
         Self {
             name: DEFAULT.to_owned(),
             owner: None,
             quota: Quota::default(),
             policy: Policy::default(),
-            ceilings: Ceilings::default(),
+            ceilings,
             defaults: Ceilings::default(),
             built_in: true,
         }
@@ -254,6 +261,7 @@ impl Profile {
         Self {
             name: UNRESTRICTED.to_owned(),
             policy: Policy::unrestricted(),
+            ceilings: Ceilings::default(),
             ..Self::built_in_default()
         }
     }

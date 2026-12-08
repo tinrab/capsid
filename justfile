@@ -187,6 +187,11 @@ test-stateful *args:
 test-stateful-cluster *args:
     {{ python }} scripts/test_stateful_cluster.py "$@"
 
+# Placement on three workers: spread, taints, preferences, avoid, preemption, and a drain under the rules.
+[positional-arguments]
+test-placement *args:
+    {{ python }} scripts/test_placement.py "$@"
+
 # Lose the leader of three controllers during dispatch, rollout, and cleanup; needs a fault-injection build.
 [positional-arguments]
 test-ha *args:

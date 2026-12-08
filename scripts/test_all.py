@@ -66,6 +66,7 @@ HOST = [
     ("node-drain", "cluster", "test_node_drain.py", []),
     ("worker-loss", "cluster", "test_worker_loss.py", []),
     ("stateful-cluster", "cluster", "test_stateful_cluster.py", []),
+    ("placement", "cluster", "test_placement.py", []),
     ("worker-intent", "cluster", "test_worker_intent.py", []),
     ("job-groups", "cluster", "test_job_groups.py", []),
     (
