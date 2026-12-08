@@ -190,6 +190,37 @@ A liveness check that fails stops the application the same way.
 The log shows the output of init steps, sidecars, and the hook with each line led by the name in brackets, such as `[migrate]`, and the application's output as it is.
 `capsid run` takes `--init COMMAND`, which it may repeat, `--pre-stop COMMAND`, and `--stop-grace-seconds`, and runs each command with `/bin/sh -c`; sidecars need a manifest.
 
+## Disruption budgets
+
+A service's `[disruption]` table limits how many of its replicas the controller takes down on its own initiative.
+It holds one of two counts:
+
+```toml
+[disruption]
+min_ready = 2          # or max_unavailable = 1
+```
+
+`min_ready` is how many replicas must stay ready.
+`max_unavailable` is how many of the desired replicas may be down at once, so it follows the replica count as the workload scales.
+A replica counts as ready while its instance runs and passes its readiness check, its worker is reachable, and no move or update has started to stop it.
+A replica that is down for any reason counts against the budget, including a crash or a lost worker, so the controller waits while the workload is already short.
+
+The budget limits:
+
+- a drain, which moves a workload's replicas with volumes only while the budget allows, and moves the rest once those are ready on their new worker;
+- preemption, which looks for other victims or another worker rather than retire a replica the budget keeps;
+- an update with `stop_before_start`, which is how every stateful workload updates, and which waits before stopping each ready replica;
+- `capsid workload move` and `capsid move` of a replica, which are refused unless they pass `--force`.
+
+It does not limit a rolling update, which starts each new replica before it stops an old one, nor a drain of replicas without volumes, which is replaced the same way.
+Scaling down, `capsid stop`, `capsid rm`, and removing the workload are not limited either.
+
+A replica that waits on the budget says so in `capsid workload inspect`, with a `disruption budget` reason that the event stream records as `replica_blocked`.
+A drain lists it as a `budget` blocker and keeps draining; when the drain's deadline passes first, the phase becomes `deadline_exceeded`, and the budget still holds.
+`capsid workload inspect` shows the budget, the replicas ready now, and how many more it allows down.
+Changing the table is no template change, so a deploy that only changes it starts no update, and `capsid deploy --plan` warns when a budget allows no disruption at all, such as `min_ready = 1` on a single replica.
+Jobs take no budget.
+
 ## Scripts
 
 A script is a set of JavaScript modules whose main module exports `fetch` and `scheduled` handlers, in the style of service workers.

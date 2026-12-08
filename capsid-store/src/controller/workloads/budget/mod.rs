@@ -55,7 +55,11 @@ pub(crate) fn holds(
 
 // Refuses a voluntary disruption of `instance` that its workload's budget
 // does not allow.
-pub(crate) fn admit(connection: &Connection, workload: &Workload, instance: &Instance) -> Result<()> {
+pub(crate) fn admit(
+    connection: &Connection,
+    workload: &Workload,
+    instance: &Instance,
+) -> Result<()> {
     match holds(connection, workload, instance, 0)? {
         Some(allowance) => Err(StoreError::busy(allowance.reason())),
         None => Ok(()),

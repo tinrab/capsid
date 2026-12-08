@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError, records};
@@ -564,11 +564,11 @@ fn budgeted(
     let Some(workload) = workloads::owner(connection, instance.id)? else {
         return Ok(None);
     };
-    if !spare.contains_key(&workload.id) {
+    if let Entry::Vacant(entry) = spare.entry(workload.id) {
         let Some(allowance) = budget::allowance(connection, &workload)? else {
             return Ok(None);
         };
-        spare.insert(workload.id, allowance.spare());
+        entry.insert(allowance.spare());
     }
     Ok(Some(workload.id))
 }

@@ -1,7 +1,8 @@
 # A key-value store with three replicas. Each keeps its keys on its own volume,
 # kv-data-0 to kv-data-2, which outlive scale-down and `capsid workload rm`;
 # `capsid workload rm kv --volumes` removes them. The replicas start in turn,
-# each once the one before it answers /health.
+# each once the one before it answers /health. A drain or an update takes down
+# one replica at a time, and only while the other two answer /health.
 #
 # A replica is reached by its ordinal on a private network with ordinal names.
 # Create the network, uncomment [private_network] below with the network's ID,
@@ -74,6 +75,9 @@ path = "/health"
 [volumes.data]
 size_mib = 256
 path = "/data"
+
+[disruption]
+max_unavailable = 1
 
 # [private_network]
 # network = "NETWORK_ID"

@@ -2,8 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackupId, CheckpointId, InstanceId, NodeId, RelocationId, RequestId, VolumeId, WorkloadId,
-    is_default,
-    time::UnixMillis,
+    is_default, time::UnixMillis,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

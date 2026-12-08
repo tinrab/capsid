@@ -187,6 +187,11 @@ test-lifecycle *args:
 test-stateful *args:
     {{ python }} scripts/test_stateful.py "$@"
 
+# Disruption budgets: drains that move replicas one at a time, forced moves, and stop-first updates that wait.
+[positional-arguments]
+test-disruption *args:
+    {{ python }} scripts/test_disruption.py "$@"
+
 # A stateful workload on two workers: replicas placed with their volumes, and a drain that moves one.
 [positional-arguments]
 test-stateful-cluster *args:
