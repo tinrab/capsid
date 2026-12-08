@@ -11,7 +11,7 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
+    Demand, EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     error::{Error, Result},
     is_default,
@@ -177,6 +177,18 @@ pub struct Launch {
 }
 
 impl Launch {
+    pub fn demand(&self) -> Demand<'_> {
+        Demand {
+            isolation: self.isolation,
+            egress: self.egress,
+            private_network: self.private_network.is_some(),
+            volumes: !self.mounts.is_empty(),
+            workspaces: !self.workspaces.is_empty(),
+            gpus: self.resources.gpus,
+            published_ports: &self.published_ports,
+        }
+    }
+
     pub fn new(image: String) -> Self {
         Self {
             image,
@@ -221,7 +233,7 @@ impl Validate for Launch {
     type Error = Error;
 
     fn validate(&self) -> Result<()> {
-        self.runtime.validate_isolation(self.isolation)?;
+        self.runtime.validate(&self.demand())?;
         validate_image(&self.image)?;
         if let Some(attachment) = &self.private_network {
             attachment.validate()?;
@@ -458,6 +470,18 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
+    pub fn demand(&self) -> Demand<'_> {
+        Demand {
+            isolation: self.isolation,
+            egress: self.egress,
+            private_network: self.private_network.is_some(),
+            volumes: !self.mounts.is_empty(),
+            workspaces: !self.workspaces.is_empty(),
+            gpus: self.resources.gpus,
+            published_ports: &self.published_ports,
+        }
+    }
+
     pub fn has_exclusive_storage(&self) -> bool {
         exclusive_storage(
             self.mounts.len(),
@@ -490,6 +514,7 @@ impl Validate for InstanceSpec {
     type Error = Error;
 
     fn validate(&self) -> Result<()> {
+        self.runtime.validate(&self.demand())?;
         self.resources.validate()?;
         validate_process_input(&self.argv, &self.environment)?;
         validate_secrets(&self.secrets, &self.environment)?;
@@ -556,6 +581,38 @@ mod tests {
             serde_json::json!({"name": "web"}),
         ] {
             assert!(serde_json::from_value::<RunSpec>(value).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_host_runtime_takes_only_what_needs_no_isolation() -> Result {
+        let host = |extra: serde_json::Value| -> Result<RunSpec> {
+            let mut value = serde_json::json!({
+                "name": "web", "image": "alpine", "runtime": "host", "egress": "public",
+                "published_ports": ["8080:8080"]
+            });
+            if let (Some(value), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+                value.extend(extra.clone());
+            }
+            Ok(serde_json::from_value(value)?)
+        };
+        assert!(host(serde_json::json!({}))?.validate().is_ok());
+        for (extra, refusal) in [
+            (serde_json::json!({"egress": "none"}), "egress policy"),
+            (serde_json::json!({"published_ports": ["8080:80"]}), "80 cannot become 8080"),
+            (serde_json::json!({"isolation": "gvisor"}), "docker runtime"),
+            (serde_json::json!({"resources": {"gpus": 1}}), "GPUs"),
+            (
+                serde_json::json!({"mounts": [{"volume": "data", "target": "/data"}]}),
+                "volumes",
+            ),
+        ] {
+            let error = host(extra)?.validate().err().map(|error| error.to_string());
+            assert!(
+                error.as_deref().is_some_and(|error| error.contains(refusal)),
+                "{error:?} does not mention {refusal}"
+            );
         }
         Ok(())
     }

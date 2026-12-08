@@ -48,6 +48,7 @@ HOST = [
     ("registry-login", "core", "test_registry_login.py", []),
     ("guest", "core", "test_guest.py", [UNJAILED]),
     ("commit", "images", "test_commit.py", [UNJAILED]),
+    ("host-runtime", "images", "test_host_runtime.py", []),
     ("image-clones", "images", "test_image_clones.py", [UNJAILED]),
     ("image-jobs", "images", "test_image_jobs.py", [UNJAILED]),
     ("image-services", "images", "test_image_services.py", [UNJAILED]),

@@ -71,7 +71,9 @@ pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;
-pub use runtime::{ARCHITECTURE, Isolation, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
+pub use runtime::{
+    ARCHITECTURE, Demand, Isolation, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode,
+};
 pub use secrets::{
     SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings, validate_secrets,
 };

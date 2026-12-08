@@ -11,7 +11,7 @@ use std::{
 use capsid_host::{effective_capabilities, find_executable, poll_until};
 use capsid_model::versions;
 use capsid_protocol::ErrorReport;
-use capsid_runtime::{docker::Engine, firecracker};
+use capsid_runtime::{Host, docker::Engine, firecracker};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -26,6 +26,8 @@ pub struct DoctorOptions {
     pub gvisor_runtime: Option<String>,
 
     pub gvisor_gpu_runtime: Option<String>,
+
+    pub host_runtime: bool,
 }
 
 #[derive(Debug, Error)]
@@ -145,6 +147,18 @@ pub fn inspect(options: &DoctorOptions) -> DoctorReport {
 fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     if let Some(socket) = &options.docker_socket {
         inspect_docker(options, socket, report);
+    }
+
+    if options.host_runtime {
+        report.checks.push(Check::from_result(
+            "host_runtime",
+            Host::probe()
+                .map(|()| {
+                    "unprivileged user namespaces are on; host-runtime instances run unisolated, as the daemon's user on the host's network".to_owned()
+                })
+                .map_err(failed("host runtime")),
+            "Allow unprivileged user namespaces: set kernel.unprivileged_userns_clone=1 and kernel.apparmor_restrict_unprivileged_userns=0 where they exist.",
+        ));
     }
 
     report.checks.push(Check::from_result(

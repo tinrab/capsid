@@ -4,7 +4,7 @@ use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, InstanceSpec,
+    EgressPolicy, PublishedPort,
     error::{Error, Result},
     is_default,
 };
@@ -21,26 +21,30 @@ named_enum! {
     }
 }
 
-impl Runtime {
-    pub(crate) fn validate_isolation(self, isolation: Isolation) -> Result<()> {
-        match (self, isolation) {
-            (Self::Firecracker | Self::Host, Isolation::Gvisor) => Err(Error::unsupported(
-                "gvisor isolation requires the docker runtime",
-            )),
-            _ => Ok(()),
-        }
-    }
+// What a launch or an instance asks of its runtime.
+pub struct Demand<'a> {
+    pub isolation: Isolation,
+    pub egress: EgressPolicy,
+    pub private_network: bool,
+    pub volumes: bool,
+    pub workspaces: bool,
+    pub gpus: u8,
+    pub published_ports: &'a [PublishedPort],
+}
 
-    pub fn validate(self, spec: &InstanceSpec) -> Result<()> {
-        self.validate_isolation(spec.isolation)?;
-        if self == Self::Host {
-            return validate_host(spec);
+impl Runtime {
+    pub fn validate(self, demand: &Demand<'_>) -> Result<()> {
+        if demand.isolation == Isolation::Gvisor && self != Self::Docker {
+            return Err(Error::unsupported(
+                "gvisor isolation requires the docker runtime",
+            ));
         }
 
         let missing = match self {
-            Self::Firecracker if spec.resources.gpus > 0 => Some("gpus"),
-            Self::Docker if !spec.workspaces.is_empty() => Some("workspaces"),
-            Self::Firecracker | Self::Docker | Self::Host => None,
+            Self::Host => return validate_host(demand),
+            Self::Firecracker if demand.gpus > 0 => Some("gpus"),
+            Self::Docker if demand.workspaces => Some("workspaces"),
+            Self::Firecracker | Self::Docker => None,
         };
         match missing {
             Some(feature) => Err(Error::unsupported(format!(
@@ -52,33 +56,32 @@ impl Runtime {
 }
 
 // The host runtime isolates nothing: the instance shares the host's network
-// and runs as the user who runs Capsid. What needs isolation to mean anything
-// is refused rather than quietly weakened.
-fn validate_host(spec: &InstanceSpec) -> Result<()> {
+// and runs as the daemon's user, so it takes only what needs no isolation.
+fn validate_host(demand: &Demand<'_>) -> Result<()> {
     let refused = |reason: &str| Err(Error::unsupported(format!("the host runtime {reason}")));
-    if spec.egress != EgressPolicy::Public {
+    if demand.egress != EgressPolicy::Public {
         return refused(
             "shares the host's network and cannot enforce an egress policy; use public egress",
         );
     }
 
-    if spec.private_network.is_some() {
+    if demand.private_network {
         return refused("shares the host's network and cannot join a private network");
     }
 
-    if !spec.mounts.is_empty() {
+    if demand.volumes {
         return refused("has no block devices for volumes");
     }
 
-    if !spec.workspaces.is_empty() {
+    if demand.workspaces {
         return refused("does not mount workspaces");
     }
 
-    if spec.resources.gpus > 0 {
+    if demand.gpus > 0 {
         return refused("does not assign GPUs");
     }
 
-    if let Some(port) = spec
+    if let Some(port) = demand
         .published_ports
         .iter()
         .find(|port| port.host_port != port.guest_port)

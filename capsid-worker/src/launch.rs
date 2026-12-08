@@ -106,7 +106,7 @@ impl Worker {
     }
 
     pub fn validate_image(&self, spec: &InstanceSpec) -> Result<()> {
-        spec.runtime.validate(spec)?;
+        spec.runtime.validate(&spec.demand())?;
         spec.validate()?;
         spec.process.validate()?;
         image::check_prepared(&self.root, &spec.image, spec.runtime)?;

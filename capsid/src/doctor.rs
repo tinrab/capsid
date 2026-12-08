@@ -21,6 +21,10 @@ pub(crate) struct DoctorArgs {
 
     #[arg(long, requires = "docker_socket")]
     gvisor_gpu_runtime: Option<String>,
+
+    // Checks what the host runtime needs, as `daemon --allow-host-runtime`.
+    #[arg(long)]
+    host_runtime: bool,
 }
 
 pub(crate) fn run(args: DoctorArgs, json: bool) -> Result<ExitCode> {
@@ -30,6 +34,7 @@ pub(crate) fn run(args: DoctorArgs, json: bool) -> Result<ExitCode> {
         docker_socket: args.docker_socket,
         gvisor_runtime: args.gvisor_runtime,
         gvisor_gpu_runtime: args.gvisor_gpu_runtime,
+        host_runtime: args.host_runtime,
     });
     output::show(json, &report, |out| {
         for check in &report.checks {

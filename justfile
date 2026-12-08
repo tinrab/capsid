@@ -325,6 +325,11 @@ test-credentials *args:
 test-commit *args:
     {{ python }} scripts/test_commit.py "$@"
 
+# Run images in the host runtime and with `capsid run --local`, without root or KVM.
+[positional-arguments]
+test-host-runtime *args:
+    {{ python }} scripts/test_host_runtime.py "$@"
+
 # Plan deploys on two workers: placement, refusals per worker, --expect, and why a replica waits.
 [positional-arguments]
 test-plan *args:
