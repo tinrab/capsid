@@ -176,6 +176,7 @@ pub struct Launch {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub isolation: Isolation,
+
     // Which instances this one may displace when a worker has no room, and
     // whether any instance of a higher priority may displace this one.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -491,6 +492,7 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub placement: Rules,
+
     // Which instances this one may displace when a worker has no room, and
     // whether any instance of a higher priority may displace this one.
     #[serde(default, skip_serializing_if = "is_default")]

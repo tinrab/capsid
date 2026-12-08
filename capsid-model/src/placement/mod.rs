@@ -98,8 +98,8 @@ impl Display for Rejection {
             Self::Runtime => formatter.write_str("does not run the instance's runtime"),
             Self::Isolation => formatter.write_str("does not provide the instance's isolation"),
             Self::Gpus => formatter.write_str("has fewer GPUs than the instance needs"),
-            Self::Labels => formatter.write_str("lacks the required labels"),
             Self::Taint => formatter.write_str("has a taint the instance does not tolerate"),
+            Self::Labels => formatter.write_str("lacks the required labels"),
             Self::Unavailable => formatter.write_str("draining or unavailable"),
         }
     }
@@ -148,12 +148,6 @@ impl Display for Refusal {
             Rejection::Avoided => formatter.write_str(
                 "placement blocked: every worker runs a workload this one avoids",
             ),
-            Rejection::Labels => {
-                formatter.write_str("placement blocked: no online worker carries the required labels")
-            }
-            Rejection::Taint => formatter.write_str(
-                "placement blocked: every worker that fits has a taint the instance does not tolerate",
-            ),
             Rejection::RestrictedEgress => formatter.write_str(
                 "placement blocked: no online worker supports restricted egress through an authenticated network authority",
             ),
@@ -183,6 +177,12 @@ impl Display for Refusal {
             ),
             Rejection::Gpus => {
                 formatter.write_str("placement blocked: no online worker has enough GPUs")
+            }
+            Rejection::Taint => formatter.write_str(
+                "placement blocked: every worker that fits has a taint the instance does not tolerate",
+            ),
+            Rejection::Labels => {
+                formatter.write_str("placement blocked: no online worker carries the required labels")
             }
             Rejection::Unavailable => formatter
                 .write_str("placement blocked: every matching worker is draining or unavailable"),

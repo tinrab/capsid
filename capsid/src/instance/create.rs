@@ -204,8 +204,8 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "standard")]
     isolation: Isolation,
 
-    // From 0 to 100: a cluster workload of a higher priority may preempt
-    // this instance only if it is preemptible or in its project.
+    // From 0 to 100. A higher priority may stop this instance to make room
+    // on a worker only when it is --preemptible.
     #[arg(long, default_value_t = Priority::default())]
     priority: Priority,
 

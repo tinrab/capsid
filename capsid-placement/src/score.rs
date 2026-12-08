@@ -171,11 +171,11 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refus
     choices.sort_unstable();
     choices
         .first()
-        .map(|rank| rank.4)
+        .map(|&(.., node)| node)
         .ok_or_else(|| Refusal::new(rejected))
 }
 
-// A worker where stopping replaceable instances of a lower priority would
+// A worker where stopping displaceable instances of a lower priority would
 // make room, when lack of room alone refuses the request: the one that needs
 // the fewest victims, then the one whose highest victim priority is lowest.
 // The caller marks as displaceable only the residents the request may stop.

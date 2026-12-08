@@ -203,7 +203,7 @@ impl Request for Fork {
         };
 
         context.worker.validate_image(&spec)?;
-        let new = NewInstance::new(self.request.request_id, spec).fork(record.id);
+        let mut new = NewInstance::new(self.request.request_id, spec).fork(record.id);
         let creation = match (self.request.node, &self.request.labels) {
             // Without a placement the fork starts beside its source, which
             // holds the checkpoint's files.
@@ -236,7 +236,6 @@ impl Request for Fork {
                     return Err(Error::busy("no online worker can restore this checkpoint"));
                 }
 
-                let mut new = new;
                 new.spec.placement.labels = labels.clone();
                 context.store.create_instance(new.scheduled(&candidates))?
             }

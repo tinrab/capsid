@@ -12,12 +12,12 @@ use capsid_model::{
     cluster::Labels,
     drain::DrainRequest,
     job::Outcome,
-    placement::{Refusal, Rejection, Resource as Shortage, WorkerRejection},
+    placement::{Preference, Refusal, Rejection, Resource as Shortage, WorkerRejection},
     private_network::Attachment,
     run::RunSource,
     time::UnixMillis,
     versions,
-    workload::Placement,
+    workload::{Placement, Spec, Workload},
 };
 use capsid_placement::{
     labels_match,
@@ -30,19 +30,6 @@ use crate::{
     controller::placement::*,
     testing::{self, Result, valid_name},
 };
-
-// The worker placement picks for an instance of the default project.
-fn select<'a>(
-    connection: &Connection,
-    request: RequestId,
-    spec: &InstanceSpec,
-    candidates: impl IntoIterator<Item = &'a Candidate>,
-) -> capsid_database::Result<NodeId> {
-    match super::select(connection, ProjectId::DEFAULT, request, spec, candidates)? {
-        Placed::Worker(worker) => Ok(worker),
-        Placed::Refused { refusal, .. } => Err(StoreError::unplaced(refusal)),
-    }
-}
 
 #[test]
 fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacity() -> Result {
@@ -180,7 +167,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             concurrency: 1.try_into()?,
         })?,
     )?;
-    let definition: capsid_model::workload::Spec = serde_json::from_value(
+    let definition: Spec = serde_json::from_value(
         serde_json::json!({"name":"member","kind":"job","image":"test","egress":"none","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let workload = store.submit_group_job(
@@ -227,7 +214,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     let connection = Connection::open(&path)?;
     let (_, next) = input("next")?;
     assert!(matches!(
-        select(
+        select_worker(
             &connection,
             RequestId::new(),
             &next,
@@ -266,7 +253,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
         &boot,
     )?;
     assert!(matches!(
-        select(
+        select_worker(
             &connection,
             RequestId::new(),
             &next,
@@ -288,7 +275,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
         &boot,
     )?;
     assert_eq!(
-        select(
+        select_worker(
             &connection,
             RequestId::new(),
             &next,
@@ -305,7 +292,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
         .fits_disk(worker.report.capacity.storage_available_bytes, 0)
     );
     assert!(matches!(
-        select(
+        select_worker(
             &connection,
             RequestId::new(),
             &next,
@@ -335,7 +322,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
             .capabilities
             .remove(&Capability::PrivateNetworks);
         assert!(matches!(
-            select(
+            select_worker(
                 &connection,
                 RequestId::new(),
                 &spec,
@@ -350,7 +337,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
         .insert(Capability::PrivateNetworks);
     worker.report.ingress = None;
     assert!(matches!(
-        select(
+        select_worker(
             &connection,
             RequestId::new(),
             &spec,
@@ -363,7 +350,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
         endpoint: "127.0.0.2:9000".parse()?,
     });
     assert_eq!(
-        select(
+        select_worker(
             &connection,
             RequestId::new(),
             &spec,
@@ -381,7 +368,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
         + scheduling.public_egress_mib
         + 63;
     assert!(matches!(
-        select(
+        select_worker(
             &connection,
             RequestId::new(),
             &spec,
@@ -485,14 +472,14 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         target: "/data".into(),
         read_only: false,
     }];
-    assert!(select(&connection, RequestId::new(), &spec, &workers).is_err());
+    assert!(select_worker(&connection, RequestId::new(), &spec, &workers).is_err());
     store.observe_volume(volume.id, volume::State::Ready)?;
     assert_eq!(
-        select(&connection, RequestId::new(), &spec, &workers)?,
+        select_worker(&connection, RequestId::new(), &spec, &workers)?,
         workers[0].node
     );
     assert!(matches!(
-        select(&connection, RequestId::new(), &spec, &workers[1..]),
+        select_worker(&connection, RequestId::new(), &spec, &workers[1..]),
         Err(StoreError::Unplaced(_))
     ));
     let second = store.create_volume_on(
@@ -510,7 +497,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         read_only: true,
     });
     assert!(matches!(
-        select(&connection, RequestId::new(), &spec, &workers),
+        select_worker(&connection, RequestId::new(), &spec, &workers),
         Err(StoreError::Conflict(_))
     ));
     let local = store.create_volume(
@@ -524,7 +511,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     spec.mounts.truncate(1);
     spec.mounts[0].volume = local.id;
     assert!(matches!(
-        select(&connection, RequestId::new(), &spec, &workers),
+        select_worker(&connection, RequestId::new(), &spec, &workers),
         Err(StoreError::Conflict(_))
     ));
     Ok(())
@@ -539,25 +526,25 @@ fn test_published_services_require_an_active_data_route_with_the_supported_proto
     spec.published_ports = vec!["127.0.0.1:18080:8080".parse()?];
     let mut worker = candidate(2);
     let request = RequestId::new();
-    assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
+    assert!(select_worker(&connection, request, &spec, slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER_PROTOCOL,
         endpoint: "127.0.0.1:19000".parse()?,
     });
     assert_eq!(
-        select(&connection, request, &spec, slice::from_ref(&worker))?,
+        select_worker(&connection, request, &spec, slice::from_ref(&worker))?,
         worker.node
     );
     worker.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER_PROTOCOL + 1,
         endpoint: "127.0.0.1:19000".parse()?,
     });
-    assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
+    assert!(select_worker(&connection, request, &spec, slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER_PROTOCOL,
         endpoint: "203.0.113.1:19000".parse()?,
     });
-    assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
+    assert!(select_worker(&connection, request, &spec, slice::from_ref(&worker)).is_err());
     let peer = capsid_p2p::PeerId::random();
     worker.report.peer_network = Some(capsid_p2p::MemoryReservation {
         version: capsid_p2p::MEMORY_RESERVATION_VERSION,
@@ -568,14 +555,14 @@ fn test_published_services_require_an_active_data_route_with_the_supported_proto
         peer,
         connected: false,
     });
-    assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
+    assert!(select_worker(&connection, request, &spec, slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(Ingress::Libp2p {
         version: versions::CLUSTER_PROTOCOL,
         peer,
         connected: true,
     });
     assert_eq!(
-        select(&connection, request, &spec, slice::from_ref(&worker))?,
+        select_worker(&connection, request, &spec, slice::from_ref(&worker))?,
         worker.node
     );
     Ok(())
@@ -919,7 +906,7 @@ fn test_spreading_accounts_for_already_reserved_manual_instances() -> Result {
 fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
     let mut store = testing::store()?;
     let candidates = [candidate(4), candidate(4)];
-    let declaration: capsid_model::workload::Spec = serde_json::from_value(serde_json::json!({
+    let declaration: Spec = serde_json::from_value(serde_json::json!({
         "name":"distributed", "kind":"service", "image":"test", "replicas":2,
         "egress":"none", "placement":{"mode":"cluster"}
     }))?;
@@ -962,19 +949,15 @@ fn test_omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publication
 -> Result {
     let legacy =
         serde_json::json!({"name":"legacy", "kind":"service", "image":"test", "egress":"none"});
-    let spec: capsid_model::workload::Spec = serde_json::from_value(legacy.clone())?;
+    let spec: Spec = serde_json::from_value(legacy.clone())?;
     assert_eq!(spec.template.placement, Placement::Local);
     assert!(serde_json::to_value(&spec)?.get("placement").is_none());
     let mut value = legacy;
     value["placement"] = serde_json::json!({"mode":"cluster"});
     value["published_ports"] = serde_json::json!(["127.0.0.1:8080:80"]);
-    Valid::create(serde_json::from_value::<capsid_model::workload::Spec>(
-        value.clone(),
-    )?)?;
+    Valid::create(serde_json::from_value::<Spec>(value.clone())?)?;
     value["restart"] = serde_json::json!("on_failure");
-    Valid::create(serde_json::from_value::<capsid_model::workload::Spec>(
-        value,
-    )?)?;
+    Valid::create(serde_json::from_value::<Spec>(value)?)?;
     Ok(())
 }
 
@@ -1012,8 +995,23 @@ fn pinned(worker: &Candidate) -> Candidate {
     }
 }
 
-fn rules(value: serde_json::Value) -> Result<Rules> {
-    Ok(serde_json::from_value(value)?)
+// Deploys a cluster service with `fields` added to a small one, and returns
+// it with the rules its replicas are placed with.
+fn deploy(store: &mut ControllerStore, fields: serde_json::Value) -> Result<(Workload, Rules)> {
+    let mut value = serde_json::json!({"kind": "service", "image": "test", "egress": "none"});
+    if let (Some(value), Some(fields)) = (value.as_object_mut(), fields.as_object()) {
+        value.extend(fields.clone());
+    }
+    let declaration: Spec = serde_json::from_value(value)?;
+    let Placement::Cluster(rules) = declaration.template.placement.clone() else {
+        return Err("a cluster workload".into());
+    };
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(declaration)?,
+        UnixMillis::now(),
+    )?;
+    Ok((workload, rules))
 }
 
 #[test]
@@ -1030,7 +1028,7 @@ fn test_rules_require_labels_and_taints_the_instance_tolerates() -> Result {
         place(&mut store, "any", &Rules::default())?,
         Ok(workers[0].node)
     );
-    let pool = rules(serde_json::json!({"labels": {"zone": "b"}}))?;
+    let pool: Rules = serde_json::from_value(serde_json::json!({"labels": {"zone": "b"}}))?;
     let refused = place(&mut store, "pool", &pool)?.err().ok_or("placed")?;
     assert_eq!(
         refused.workers,
@@ -1046,7 +1044,9 @@ fn test_rules_require_labels_and_taints_the_instance_tolerates() -> Result {
         ]
     );
     assert!(refused.to_string().contains("does not tolerate"));
-    let tolerant = rules(serde_json::json!({"labels": {"zone": "b"}, "tolerate": {"pool": "x"}}))?;
+    let tolerant: Rules = serde_json::from_value(serde_json::json!({
+        "labels": {"zone": "b"}, "tolerate": {"pool": "x"}
+    }))?;
     assert_eq!(
         place(&mut store, "tolerant", &tolerant)?,
         Ok(workers[1].node)
@@ -1056,39 +1056,28 @@ fn test_rules_require_labels_and_taints_the_instance_tolerates() -> Result {
 
 #[test]
 fn test_preferences_rank_before_spread_and_spread_before_siblings() -> Result {
-    let mut store = testing::store()?;
     let workers = [
         labelled(8, "zone=a,disk=ssd", "")?,
         labelled(8, "zone=a", "")?,
         labelled(8, "zone=b", "")?,
     ];
-    let declaration: capsid_model::workload::Spec = serde_json::from_value(serde_json::json!({
-        "name": "spread", "kind": "service", "image": "test", "replicas": 4, "egress": "none",
+    let fields = serde_json::json!({
+        "name": "spread", "replicas": 4,
         "placement": {"mode": "cluster", "spread": "zone", "max_per_worker": 2}
-    }))?;
-    let workload = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(declaration.clone())?,
-        UnixMillis::now(),
-    )?;
-    let Placement::Cluster(spread) = &declaration.template.placement else {
-        return Err("a cluster workload".into());
-    };
+    });
+    let mut store = testing::store()?;
+    let (workload, spread) = deploy(&mut store, fields.clone())?;
     let first = [pinned(&workers[0])];
-    let mut placed = vec![place_with(
-        &mut store,
-        workload.replicas[0].run_request,
-        "spread-0",
-        spread,
-        &first,
-    )?];
-    for (index, replica) in workload.replicas.iter().enumerate().skip(1) {
+    let mut placed = Vec::new();
+    for (index, replica) in workload.replicas.iter().enumerate() {
+        let candidates = if index == 0 { &first[..] } else { &workers[..] };
+        let name = format!("spread-{index}");
         placed.push(place_with(
             &mut store,
             replica.run_request,
-            &format!("spread-{index}"),
-            spread,
-            &workers,
+            &name,
+            &spread,
+            candidates,
         )?);
     }
     // Zone b holds none, then each zone one, where the worker without a
@@ -1097,23 +1086,20 @@ fn test_preferences_rank_before_spread_and_spread_before_siblings() -> Result {
     assert_eq!(placed, expected);
 
     // A preference outweighs the spread, and `max_per_worker` caps it.
-    let mut preferring = spread.clone();
-    preferring.prefer = rules(serde_json::json!({
-        "prefer": [{"labels": {"disk": "ssd"}, "weight": 10}]
-    }))?
-    .prefer;
+    let mut preferring = spread;
+    preferring.prefer = vec![Preference {
+        labels: "disk=ssd".parse()?,
+        weight: 10,
+    }];
     let mut store = testing::store()?;
-    let workload = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(declaration)?,
-        UnixMillis::now(),
-    )?;
+    let (workload, _) = deploy(&mut store, fields)?;
     let mut placed = Vec::new();
     for (index, replica) in workload.replicas.iter().enumerate() {
+        let name = format!("prefer-{index}");
         placed.push(place_with(
             &mut store,
             replica.run_request,
-            &format!("prefer-{index}"),
+            &name,
             &preferring,
             &workers,
         )?);
@@ -1128,62 +1114,32 @@ fn test_preferences_rank_before_spread_and_spread_before_siblings() -> Result {
 fn test_max_per_worker_and_avoid_refuse_workers_by_name() -> Result {
     let mut store = testing::store()?;
     let workers = [candidate(8), candidate(8)];
-    let deploy = |store: &mut ControllerStore,
-                  name: &str,
-                  placement: serde_json::Value|
-     -> Result<(capsid_model::workload::Workload, Rules)> {
-        let declaration: capsid_model::workload::Spec =
-            serde_json::from_value(serde_json::json!({
-                "name": name, "kind": "service", "image": "test", "replicas": 3, "egress": "none",
-                "placement": placement
-            }))?;
-        let rules = match &declaration.template.placement {
-            Placement::Cluster(rules) => rules.clone(),
-            Placement::Local => Rules::default(),
-        };
-        let workload = store.deploy_workload(
-            RequestId::new(),
-            Valid::create(declaration)?,
-            UnixMillis::now(),
-        )?;
-        Ok((workload, rules))
-    };
-    let (cache, rules) = deploy(&mut store, "cache", serde_json::json!({"mode": "cluster"}))?;
+    let (cache, rules) = deploy(
+        &mut store,
+        serde_json::json!({"name": "cache", "replicas": 3, "placement": {"mode": "cluster"}}),
+    )?;
     let first = [pinned(&workers[0])];
+    let request = cache.replicas[0].run_request;
     assert_eq!(
-        place_with(
-            &mut store,
-            cache.replicas[0].run_request,
-            "cache-0",
-            &rules,
-            &first
-        )?,
+        place_with(&mut store, request, "cache-0", &rules, &first)?,
         Ok(workers[0].node)
     );
     let (web, rules) = deploy(
         &mut store,
-        "web",
-        serde_json::json!({"mode": "cluster", "avoid": ["cache"], "max_per_worker": 1}),
+        serde_json::json!({
+            "name": "web", "replicas": 3,
+            "placement": {"mode": "cluster", "avoid": ["cache"], "max_per_worker": 1}
+        }),
     )?;
+    let request = web.replicas[0].run_request;
     assert_eq!(
-        place_with(
-            &mut store,
-            web.replicas[0].run_request,
-            "web-0",
-            &rules,
-            &workers
-        )?,
+        place_with(&mut store, request, "web-0", &rules, &workers)?,
         Ok(workers[1].node)
     );
-    let refused = place_with(
-        &mut store,
-        web.replicas[1].run_request,
-        "web-1",
-        &rules,
-        &workers,
-    )?
-    .err()
-    .ok_or("placed")?;
+    let request = web.replicas[1].run_request;
+    let refused = place_with(&mut store, request, "web-1", &rules, &workers)?
+        .err()
+        .ok_or("placed")?;
     let mut rejections: Vec<_> = refused
         .workers
         .iter()
@@ -1201,14 +1157,9 @@ fn test_max_per_worker_and_avoid_refuse_workers_by_name() -> Result {
 fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
     let mut store = testing::store()?;
     let workers = [candidate(1)];
-    let declaration: capsid_model::workload::Spec = serde_json::from_value(serde_json::json!({
-        "name": "batch", "kind": "service", "image": "test", "replicas": 1, "egress": "none",
-        "priority": 10, "placement": {"mode": "cluster"}
-    }))?;
-    let batch = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(declaration)?,
-        UnixMillis::now(),
+    let (batch, _) = deploy(
+        &mut store,
+        serde_json::json!({"name": "batch", "priority": 10, "placement": {"mode": "cluster"}}),
     )?;
     let (run, mut spec) = input("batch-0")?;
     spec.priority = 10.try_into()?;

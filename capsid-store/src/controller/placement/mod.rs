@@ -57,7 +57,6 @@ struct Hold {
     node: NodeId,
     project: ProjectId,
     demand: Demand,
-    victims: Vec<InstanceId>,
     expires_at: UnixMillis,
 }
 
@@ -74,17 +73,67 @@ pub(crate) enum Placed<T = NodeId> {
 // Where a plan puts one replica, or why it cannot, with the instances it
 // would preempt to make room.
 pub(crate) struct Planned {
-    pub(crate) choice: std::result::Result<NodeId, Refusal>,
+    pub(crate) choice: Result<NodeId, Refusal>,
     pub(crate) preemption: Option<Preemption>,
 }
 
-// What one placement is for, besides the spec.
+// What one placement is for, besides the instance's demand.
 struct Subject<'a> {
     project: ProjectId,
     request: Option<RequestId>,
     workload: Option<WorkloadId>,
     restarting: Option<InstanceId>,
     rules: &'a Rules,
+}
+
+// The inputs for one placement, with the taints the instance tolerates and
+// the workloads it avoids.
+struct Prepared<'a> {
+    inputs: Inputs<'a>,
+    tolerate: Labels,
+    avoid: Vec<WorkloadId>,
+}
+
+impl Subject<'_> {
+    fn prepare<'a>(
+        &self,
+        connection: &Connection,
+        mounts: &[VolumeMount],
+        candidates: impl IntoIterator<Item = &'a Candidate>,
+    ) -> Result<Prepared<'a>> {
+        let inputs = gather(connection, self, mounts, candidates)?;
+        let tolerate = policy::tolerations(connection, self.project)?.under(&self.rules.tolerate);
+        let mut avoid = Vec::with_capacity(self.rules.avoid.len());
+        for name in &self.rules.avoid {
+            let id: Option<WorkloadId> = connection
+                .query_row(WORKLOAD_ID, params![self.project, name.as_str()], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            avoid.extend(id);
+        }
+        Ok(Prepared {
+            inputs,
+            tolerate,
+            avoid,
+        })
+    }
+
+    fn request<'r>(
+        &'r self,
+        demand: &'r Demand,
+        tolerate: &'r Labels,
+        avoid: &'r [WorkloadId],
+    ) -> Request<'r> {
+        Request {
+            demand,
+            workload: self.workload,
+            restarting: self.restarting,
+            rules: self.rules,
+            tolerate,
+            avoid,
+        }
+    }
 }
 
 impl ControllerStore {
@@ -126,24 +175,20 @@ pub(crate) fn select<'a>(
         rules: &spec.placement,
     };
     let demand = Demand::from(spec);
-    let (inputs, tolerate, avoid) = prepare(connection, &subject, &spec.mounts, candidates)?;
-    let placing = Request {
-        demand: &demand,
-        workload: subject.workload,
-        restarting: None,
-        rules: subject.rules,
-        tolerate: &tolerate,
-        avoid: &avoid,
-    };
+    let Prepared {
+        mut inputs,
+        tolerate,
+        avoid,
+    } = subject.prepare(connection, &spec.mounts, candidates)?;
+    let placing = subject.request(&demand, &tolerate, &avoid);
     let refusal = match placement::score(&inputs, &placing) {
         Ok(worker) => return Ok(Placed::Worker(worker)),
         Err(refusal) => refusal,
     };
-    let now = UnixMillis::now();
-    let preemption = if records::exists(connection, HOLDING, params![request, now])? {
+    let held = records::exists(connection, HOLDING, params![request, UnixMillis::now()])?;
+    let preemption = if held {
         None
     } else {
-        let mut inputs = inputs;
         spare(connection, project, &mut inputs)?;
         placement::preempt(&inputs, &placing)
     };
@@ -151,6 +196,21 @@ pub(crate) fn select<'a>(
         refusal,
         preemption,
     })
+}
+
+// The worker `select` picks for an instance of the default project, with a
+// refusal as the error it becomes.
+#[cfg(test)]
+pub(crate) fn select_worker<'a>(
+    connection: &Connection,
+    request: RequestId,
+    spec: &InstanceSpec,
+    candidates: impl IntoIterator<Item = &'a Candidate>,
+) -> Result<NodeId> {
+    match select(connection, ProjectId::DEFAULT, request, spec, candidates)? {
+        Placed::Worker(worker) => Ok(worker),
+        Placed::Refused { refusal, .. } => Err(StoreError::unplaced(refusal)),
+    }
 }
 
 // Keeps from preemption the residents that are neither in `project`'s
@@ -170,7 +230,7 @@ fn spare(connection: &Connection, project: ProjectId, inputs: &mut Inputs<'_>) -
 // Holds the worker for `request` and stops the victims: a service replica
 // retires and its workload starts another, and any other instance stops.
 pub(crate) fn preempt(
-    connection: &Transaction<'_>,
+    tx: &Transaction<'_>,
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
@@ -182,11 +242,10 @@ pub(crate) fn preempt(
         node: preemption.node,
         project,
         demand: Demand::from(spec),
-        victims: preemption.victims.clone(),
         expires_at: now.after(HOLD_MS),
     };
-    connection.execute(RELEASE, params![request, now])?;
-    connection.execute(
+    tx.execute(RELEASE, params![request, now])?;
+    tx.execute(
         INSERT_HOLD,
         params![
             request,
@@ -201,8 +260,8 @@ pub(crate) fn preempt(
         spec.priority.get()
     );
     for &victim in &preemption.victims {
-        let mut instance = find_instance(connection, victim)?;
-        match workloads::owner(connection, victim)? {
+        let mut instance = find_instance(tx, victim)?;
+        match workloads::owner(tx, victim)? {
             Some(mut workload) => {
                 let Some(index) = workload
                     .replicas
@@ -212,19 +271,19 @@ pub(crate) fn preempt(
                     continue;
                 };
                 scaling::retire(
-                    connection,
+                    tx,
                     &mut workload.replicas[index],
                     workload.update.drain_timeout_ms,
                 )?;
-                scaling::add_replica(connection, &mut workload, RequestId::new(), None)?;
-                workloads::update_workload(connection, &workload, now)?;
+                scaling::add_replica(tx, &mut workload, RequestId::new(), None)?;
+                workloads::update_workload(tx, &workload, now)?;
             }
             None => {
                 // A preempted instance stays stopped until someone starts it.
                 instance.restart.phase = Phase::Suspended;
-                update_instance(connection, &instance)?;
+                update_instance(tx, &instance)?;
                 request_in_transaction(
-                    connection,
+                    tx,
                     None,
                     victim,
                     RequestId::new(),
@@ -234,7 +293,7 @@ pub(crate) fn preempt(
             }
         }
 
-        events::preempted(connection, &instance, reason.clone(), now)?;
+        events::preempted(tx, &instance, reason.clone(), now)?;
     }
     Ok(())
 }
@@ -263,7 +322,11 @@ pub(crate) fn select_replica<'a>(
         restarting: None,
         rules: &spec.placement,
     };
-    let (mut inputs, tolerate, avoid) = prepare(connection, &subject, &spec.mounts, candidates)?;
+    let Prepared {
+        mut inputs,
+        tolerate,
+        avoid,
+    } = subject.prepare(connection, &spec.mounts, candidates)?;
     let mut siblings = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for volume in claims::owned(connection, project, &template.name)? {
@@ -277,14 +340,7 @@ pub(crate) fn select_replica<'a>(
     inputs.siblings = Some(siblings);
     let mut demand = Demand::from(spec);
     demand.volumes_mib = template.volumes.values().map(|claim| claim.size_mib).sum();
-    let request = Request {
-        demand: &demand,
-        workload: Some(workload),
-        restarting: None,
-        rules: subject.rules,
-        tolerate: &tolerate,
-        avoid: &avoid,
-    };
+    let request = subject.request(&demand, &tolerate, &avoid);
     placement::score(&inputs, &request).map_err(StoreError::unplaced)
 }
 
@@ -317,18 +373,10 @@ pub(crate) fn admit_restart(
         restarting: Some(instance.id),
         rules: &instance.spec.placement,
     };
-    let (inputs, tolerate, avoid) =
-        prepare(connection, &subject, &instance.spec.mounts, candidates)?;
+    let prepared = subject.prepare(connection, &instance.spec.mounts, candidates)?;
     let demand = Demand::from(&instance.spec);
-    let request = Request {
-        demand: &demand,
-        workload: subject.workload,
-        restarting: subject.restarting,
-        rules: subject.rules,
-        tolerate: &tolerate,
-        avoid: &avoid,
-    };
-    placement::score(&inputs, &request).map_err(StoreError::unplaced)
+    let request = subject.request(&demand, &prepared.tolerate, &prepared.avoid);
+    placement::score(&prepared.inputs, &request).map_err(StoreError::unplaced)
 }
 
 // Where each new replica of a workload would go, in the order the scheduler
@@ -355,17 +403,13 @@ pub(crate) fn preview(
         restarting: None,
         rules,
     };
-    let (mut inputs, tolerate, avoid) =
-        prepare(connection, &subject, mounts, candidates.iter().copied())?;
+    let Prepared {
+        mut inputs,
+        tolerate,
+        avoid,
+    } = subject.prepare(connection, mounts, candidates.iter().copied())?;
     spare(connection, project, &mut inputs)?;
-    let request = Request {
-        demand,
-        workload: Some(workload),
-        restarting: None,
-        rules,
-        tolerate: &tolerate,
-        avoid: &avoid,
-    };
+    let request = subject.request(demand, &tolerate, &avoid);
     let mut placed = Vec::with_capacity(replacing.len());
     for &old in replacing {
         if stop_first {
@@ -414,30 +458,6 @@ fn retire(inputs: &mut Inputs<'_>, instance: Option<InstanceId>) {
             .residents
             .retain(|resident| resident.id != Some(instance));
     }
-}
-
-// The inputs for one placement, with the taints the instance tolerates and
-// the workloads it avoids.
-fn prepare<'a>(
-    connection: &Connection,
-    subject: &Subject<'_>,
-    mounts: &[VolumeMount],
-    candidates: impl IntoIterator<Item = &'a Candidate>,
-) -> Result<(Inputs<'a>, Labels, Vec<WorkloadId>)> {
-    let inputs = gather(connection, subject, mounts, candidates)?;
-    let tolerate = policy::tolerations(connection, subject.project)?.under(&subject.rules.tolerate);
-    let mut avoid = Vec::with_capacity(subject.rules.avoid.len());
-    for name in &subject.rules.avoid {
-        let id: Option<WorkloadId> = connection
-            .query_row(
-                WORKLOAD_ID,
-                params![subject.project, name.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        avoid.extend(id);
-    }
-    Ok((inputs, tolerate, avoid))
 }
 
 fn gather<'a>(

@@ -174,13 +174,9 @@ impl TryFrom<BTreeMap<String, String>> for Labels {
     fn try_from(labels: BTreeMap<String, String>) -> Result<Self> {
         let invalid = labels.len() > MAX_LABELS
             || labels.iter().any(|(key, value)| {
-                key.is_empty()
-                    || key.len() > MAX_LABEL_KEY_BYTES
+                !valid_key(key)
                     || value.is_empty()
                     || value.len() > MAX_LABEL_VALUE_BYTES
-                    || !key
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
                     || value.chars().any(char::is_control)
             });
         if invalid {
@@ -190,6 +186,14 @@ impl TryFrom<BTreeMap<String, String>> for Labels {
         }
         Ok(Self(labels))
     }
+}
+
+pub(crate) fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_LABEL_KEY_BYTES
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
 }
 
 // `KEY=VALUE` pairs separated by commas, as label selectors are written.

@@ -1,13 +1,15 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
+    fmt::{self, Display, Formatter},
     num::NonZeroU16,
+    str::FromStr,
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Name, Validate,
-    cluster::Labels,
+    cluster::{Labels, valid_key},
     error::{Error, Result},
 };
 
@@ -75,18 +77,19 @@ impl Validate for Rules {
                 preference.labels.is_empty() || !(1..=MAX_WEIGHT).contains(&preference.weight)
             })
         {
-            return Err(Error::invalid(
-                "placement takes at most 8 preferences, each with labels and a weight of 1 to 100",
-            ));
+            return Err(Error::invalid(format!(
+                "placement takes at most {MAX_PREFERENCES} preferences, each with labels and a weight of 1 to {MAX_WEIGHT}"
+            )));
         }
 
-        if let Some(key) = &self.spread {
-            Labels::try_from(BTreeMap::from([(key.clone(), "spread".to_owned())]))
-                .map_err(|_| Error::invalid("placement spread names a label key"))?;
+        if self.spread.as_deref().is_some_and(|key| !valid_key(key)) {
+            return Err(Error::invalid("placement spread names a label key"));
         }
 
         if self.avoid.len() > MAX_AVOIDED {
-            return Err(Error::invalid("placement avoids at most 8 workloads"));
+            return Err(Error::invalid(format!(
+                "placement avoids at most {MAX_AVOIDED} workloads"
+            )));
         }
         Ok(())
     }
@@ -101,14 +104,20 @@ pub struct Priority(u8);
 impl Priority {
     pub const MAXIMUM: u8 = 100;
 
+    const DEFAULT: u8 = 50;
+
     pub fn get(self) -> u8 {
         self.0
+    }
+
+    fn invalid() -> Error {
+        Error::invalid(format!("a priority is between 0 and {}", Self::MAXIMUM))
     }
 }
 
 impl Default for Priority {
     fn default() -> Self {
-        Self(50)
+        Self(Self::DEFAULT)
     }
 }
 
@@ -117,7 +126,7 @@ impl TryFrom<u8> for Priority {
 
     fn try_from(value: u8) -> Result<Self> {
         if value > Self::MAXIMUM {
-            return Err(Error::invalid("a priority is between 0 and 100"));
+            return Err(Self::invalid());
         }
         Ok(Self(value))
     }
@@ -129,20 +138,17 @@ impl From<Priority> for u8 {
     }
 }
 
-impl std::fmt::Display for Priority {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for Priority {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
-impl std::str::FromStr for Priority {
+impl FromStr for Priority {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        value
-            .parse::<u8>()
-            .map_err(|_| Error::invalid("a priority is between 0 and 100"))?
-            .try_into()
+        value.parse::<u8>().map_err(|_| Self::invalid())?.try_into()
     }
 }
 
@@ -163,7 +169,7 @@ impl Default for Tolerations {
 }
 
 // `any`, `none`, or the taints as `KEY=VALUE` pairs separated by commas.
-impl std::str::FromStr for Tolerations {
+impl FromStr for Tolerations {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
