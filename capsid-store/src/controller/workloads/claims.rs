@@ -14,6 +14,8 @@ use crate::{
 
 const BY_NAME: &str = "SELECT record FROM volumes WHERE name = ?1 AND project = ?2";
 
+const WORKLOAD_BY_NAME: &str = "SELECT record FROM workloads WHERE name = ?1 AND project = ?2";
+
 const OWNED: &str = "
     SELECT record FROM volumes
     WHERE project = ?1 AND state <> 'removed'
@@ -26,7 +28,7 @@ pub enum ClaimVolumes {
     // Every claim has a ready volume; these mount them.
     Ready(Vec<VolumeMount>),
 
-    // A volume is not ready, or its name belongs to something else.
+    // A volume is not ready, or another owner holds its name.
     Waiting(String),
 
     // Some claims have no volume yet. A replica's volumes share a worker, so
@@ -35,7 +37,8 @@ pub enum ClaimVolumes {
     Missing { existing: Vec<Volume> },
 }
 
-fn named(connection: &Connection, project: ProjectId, owner: &Owner) -> Result<Option<Volume>> {
+// The volume with the name `owner` claims, whoever owns it.
+fn claimed(connection: &Connection, project: ProjectId, owner: &Owner) -> Result<Option<Volume>> {
     records::get(
         connection,
         BY_NAME,
@@ -44,7 +47,8 @@ fn named(connection: &Connection, project: ProjectId, owner: &Owner) -> Result<O
 }
 
 // Refuses a deploy or scale whose replicas would claim a volume name that
-// something else holds: adopting it would hand its data to the workload.
+// another owner holds, since adopting it would hand its data to the workload,
+// or whose own volume has another size, since volumes do not resize.
 pub(crate) fn check_names(
     connection: &Connection,
     project: ProjectId,
@@ -52,13 +56,21 @@ pub(crate) fn check_names(
     replicas: u16,
 ) -> Result<()> {
     for ordinal in 0..replicas {
-        for (owner, _) in template.claims(ordinal)? {
-            if let Some(volume) = named(connection, project, &owner)?
-                && volume.owner.as_ref() != Some(&owner)
-            {
+        for (owner, claim) in template.claims(ordinal)? {
+            let Some(volume) = claimed(connection, project, &owner)? else {
+                continue;
+            };
+            let name = &volume.spec.name;
+            if volume.owner.as_ref() != Some(&owner) {
                 return Err(StoreError::conflict(format!(
-                    "volume {} exists and is not this workload's; remove or rename it",
-                    volume.spec.name
+                    "volume {name} exists and is not this workload's; remove or rename it"
+                )));
+            }
+
+            if volume.spec.size_mib != claim.size_mib {
+                return Err(StoreError::conflict(format!(
+                    "volume {name} has {} MiB and the claim asks for {}; volumes do not resize",
+                    volume.spec.size_mib, claim.size_mib
                 )));
             }
         }
@@ -67,11 +79,7 @@ pub(crate) fn check_names(
 }
 
 // The volumes a workload's replicas own, whether it still exists or not.
-pub(crate) fn owned(
-    connection: &Connection,
-    project: ProjectId,
-    workload: &str,
-) -> Result<Vec<Volume>> {
+fn owned(connection: &Connection, project: ProjectId, workload: &str) -> Result<Vec<Volume>> {
     records::list(connection, OWNED, params![project, workload])
 }
 
@@ -82,7 +90,7 @@ pub(crate) fn held(connection: &Connection, volume: &Volume) -> Result<bool> {
     };
     let found: Option<Workload> = records::get(
         connection,
-        "SELECT record FROM workloads WHERE name = ?1 AND project = ?2",
+        WORKLOAD_BY_NAME,
         params![owner.workload.as_str(), volume.project],
     )?;
     Ok(found.is_some_and(|workload| {
@@ -106,21 +114,16 @@ impl ControllerStore {
         let mut existing = Vec::new();
         let mut missing = false;
         for (owner, claim) in template.claims(ordinal)? {
-            let Some(volume) = named(&self.connection, workload.project, &owner)? else {
+            let Some(volume) = claimed(&self.connection, workload.project, &owner)? else {
                 missing = true;
                 continue;
             };
+            // Deploys refuse a name another owner holds, but one can be made
+            // later, before the replica first starts.
             let name = &volume.spec.name;
             if volume.owner.as_ref() != Some(&owner) {
                 return Ok(ClaimVolumes::Waiting(format!(
-                    "volume {name} belongs to something else; remove or rename it"
-                )));
-            }
-
-            if volume.spec.size_mib != claim.size_mib {
-                return Ok(ClaimVolumes::Waiting(format!(
-                    "volume {name} has {} MiB and the claim asks for {}; volumes do not resize",
-                    volume.spec.size_mib, claim.size_mib
+                    "volume {name} exists and is not this workload's; remove or rename it"
                 )));
             }
 
@@ -180,7 +183,7 @@ impl ControllerStore {
         worker: Option<NodeId>,
     ) -> Result<()> {
         for (owner, claim) in template.claims(ordinal)? {
-            if named(&self.connection, workload.project, &owner)?.is_some() {
+            if claimed(&self.connection, workload.project, &owner)?.is_some() {
                 continue;
             }
 
@@ -217,14 +220,16 @@ impl ControllerStore {
         let workload = find_by_id(&self.connection, workload)?;
         let scope = self.scope;
         self.set_scope(Scope::Project(workload.project));
-        let removed =
-            owned(&self.connection, workload.project, &workload.name).and_then(|volumes| {
-                volumes.iter().try_for_each(|volume| {
-                    let request = RequestId::derived(volume.request_id, "owner removal");
-                    self.remove_volume(volume.id, request).map(drop)
-                })
-            });
+        let removed = self.remove_claims(&workload);
         self.set_scope(scope);
         removed
+    }
+
+    fn remove_claims(&mut self, workload: &Workload) -> Result<()> {
+        for volume in owned(&self.connection, workload.project, &workload.name)? {
+            let request = RequestId::derived(volume.request_id, "owner removal");
+            self.remove_volume(volume.id, request)?;
+        }
+        Ok(())
     }
 }

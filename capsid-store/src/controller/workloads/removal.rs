@@ -104,31 +104,25 @@ impl ControllerStore {
     }
 
     pub fn finish_workload_removal(&mut self, id: WorkloadId, wall: UnixMillis) -> Result<()> {
-        let workload = find_by_id(&self.connection, id)?;
-        // Before the workload goes, so that a failure here is tried again.
-        if workload.remove_volumes
-            && workload.state == Lifecycle::Deleting
-            && workload
+        let mut workload = find_by_id(&self.connection, id)?;
+        if workload.state != Lifecycle::Deleting
+            || workload
                 .replicas
                 .iter()
-                .all(|replica| replica.state == State::Removed)
+                .any(|replica| replica.state != State::Removed)
         {
+            return Ok(());
+        }
+
+        // Before the workload goes, so that a failure here is tried again.
+        if workload.remove_volumes {
             self.remove_owned_volumes(id)?;
         }
 
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
-        if workload.state == Lifecycle::Deleting
-            && workload
-                .replicas
-                .iter()
-                .all(|replica| replica.state == State::Removed)
-        {
-            jobs::removed(&tx, &workload)?;
-            workload.state = Lifecycle::Removed;
-            update_workload(&tx, &workload, wall)?;
-        }
-
+        jobs::removed(&tx, &workload)?;
+        workload.state = Lifecycle::Removed;
+        update_workload(&tx, &workload, wall)?;
         tx.commit()?;
         Ok(())
     }

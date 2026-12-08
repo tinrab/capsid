@@ -97,7 +97,6 @@ struct PrivateRole {
     may_serve: bool,
     // The workload the instance is a replica of, for callers rules.
     workload: Option<String>,
-
     // The serving replica's ordinal, which its ordinal names reach.
     ordinal: Option<u16>,
 }

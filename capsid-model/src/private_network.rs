@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
+    fmt, iter,
     net::Ipv4Addr,
     num::NonZeroU16,
     str::FromStr,
@@ -232,6 +232,8 @@ impl Attachment {
 
 pub const MAX_SERVICES: usize = 64;
 
+pub const MAX_ORDINALS: u16 = 16;
+
 pub const MAX_NETWORKS: u64 = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,8 +275,6 @@ impl Validate for NetworkSpec {
         ServicePort::validate_distinct(&self.services)
     }
 }
-
-pub const MAX_ORDINALS: u16 = 16;
 
 // A service's ordinal names, `SERVICE=COUNT` on the command line: `db=3`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,7 +338,7 @@ impl Service {
 
     // The service's addresses with what each reaches.
     pub fn addresses(&self) -> impl Iterator<Item = (Ipv4Addr, Addressed)> + '_ {
-        std::iter::once((self.address, Addressed::Service)).chain(
+        iter::once((self.address, Addressed::Service)).chain(
             (0u16..)
                 .zip(&self.ordinals)
                 .map(|(ordinal, address)| (*address, Addressed::Ordinal(ordinal))),
@@ -381,7 +381,8 @@ pub struct Member {
 
     pub attachment: Attachment,
 
-    // The replica ordinal of a stateful workload's member.
+    // The ordinal of a member that is a workload's serving replica, which
+    // the service's ordinal names reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ordinal: Option<u16>,
 

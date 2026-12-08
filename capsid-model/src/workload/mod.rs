@@ -2,7 +2,7 @@ mod inspection;
 mod plan;
 mod rollout;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -293,7 +293,7 @@ impl Template {
             targets.push(&claim.path);
         }
 
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         if targets.iter().any(|target| !seen.insert(*target)) {
             return Err(Error::invalid(
                 "volume claims, volumes, and workspaces need distinct mount paths",

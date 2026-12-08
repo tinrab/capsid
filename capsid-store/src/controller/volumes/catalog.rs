@@ -276,7 +276,7 @@ impl ControllerStore {
             ));
         }
 
-        // A failed or lost one goes, so that the replica gets a new one.
+        // A failed or lost volume may go, so that its replica gets a new one.
         if !matches!(volume.state, State::Failed { .. } | State::Lost)
             && claims::held(&self.connection, &volume)?
         {
