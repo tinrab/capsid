@@ -11,9 +11,9 @@ pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
 
-    #[error("could not connect to PostgreSQL")]
+    #[error("could not connect to the database")]
     Connect(#[source] std::io::Error),
 
-    #[error("PostgreSQL refused the request")]
+    #[error("the database refused the request")]
     Postgres(#[source] tokio_postgres::Error),
 }

@@ -112,14 +112,23 @@ fn test_an_attempt_waits_for_its_user_then_gets_it_with_a_url() -> Result {
     let retried = again[0].password.as_ref().ok_or("no password")?;
     assert_eq!(password.expose(), retried.expose());
 
-    assert_eq!(work(&mut store, &key, wall, Some("connection refused"))?, [CredentialStep::Issue]);
+    assert_eq!(
+        work(&mut store, &key, wall, Some("connection refused"))?,
+        [CredentialStep::Issue]
+    );
     let failing = store.deliver_credentials(&key, &instance, &request, wall)?;
-    assert_eq!(failing.pending.as_deref(), Some("credential db: connection refused"));
+    assert_eq!(
+        failing.pending.as_deref(),
+        Some("credential db: connection refused")
+    );
     // Not due again until the backoff passes.
     assert!(work(&mut store, &key, wall, None)?.is_empty());
 
     let later = UnixMillis::from_ms(wall.as_ms() + 10_000);
-    assert_eq!(work(&mut store, &key, later, None)?, [CredentialStep::Issue]);
+    assert_eq!(
+        work(&mut store, &key, later, None)?,
+        [CredentialStep::Issue]
+    );
     let issued = store.deliver_credentials(&key, &instance, &request, later)?;
     assert_eq!(issued.pending, None);
     let value = &issued.values["db"];
@@ -168,18 +177,27 @@ fn test_a_running_attempt_renews_and_an_ended_one_is_revoked_with_retries() -> R
         store.instance_credentials(instance.id)?[0].state,
         CredentialState::Revoking
     );
-    assert_eq!(work(&mut store, &key, half, Some("timed out"))?, [CredentialStep::Revoke]);
+    assert_eq!(
+        work(&mut store, &key, half, Some("timed out"))?,
+        [CredentialStep::Revoke]
+    );
     let failing = &store.instance_credentials(instance.id)?[0];
     assert_eq!(failing.error.as_deref(), Some("timed out"));
     assert_eq!(failing.failures, 1);
     // Issuers with users left to revoke stay.
     assert_eq!(
-        store.remove_issuer("orders").err().map(|error| error.category()),
+        store
+            .remove_issuer("orders")
+            .err()
+            .map(|error| error.category()),
         Some(Category::Conflict)
     );
 
     let later = UnixMillis::from_ms(half.as_ms() + 10_000);
-    assert_eq!(work(&mut store, &key, later, None)?, [CredentialStep::Revoke]);
+    assert_eq!(
+        work(&mut store, &key, later, None)?,
+        [CredentialStep::Revoke]
+    );
     let revoked = &store.instance_credentials(instance.id)?[0];
     assert_eq!(revoked.state, CredentialState::Revoked);
     assert_eq!(revoked.error, None);
@@ -198,7 +216,10 @@ fn test_issuers_cap_their_users_and_hold_their_secret_and_bindings() -> Result {
         .deliver_credentials(&key, &second, &CredentialsRequest::default(), wall)
         .err()
         .ok_or("a second user was issued")?;
-    assert!(refused.to_string().contains("already has its 1 users"), "{refused}");
+    assert!(
+        refused.to_string().contains("already has its 1 users"),
+        "{refused}"
+    );
 
     let bound = store
         .remove_issuer("orders")

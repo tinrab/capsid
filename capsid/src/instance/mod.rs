@@ -161,7 +161,10 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             let path = route::instance_credentials(route::selector(&target)?);
             let credentials: Vec<Credential> = client.get(&path).await?;
             output::show(json, &credentials, |out| {
-                writeln!(out, "NAME\tISSUER\tUSER\tSTATE\tVALID UNTIL\tATTEMPT\tERROR")?;
+                writeln!(
+                    out,
+                    "NAME\tISSUER\tUSER\tSTATE\tVALID UNTIL\tATTEMPT\tERROR"
+                )?;
                 for credential in &credentials {
                     writeln!(
                         out,

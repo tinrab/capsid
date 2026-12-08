@@ -1,18 +1,17 @@
+pub mod credentials;
+
 use std::{collections::BTreeMap, fmt, num::NonZeroU64, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 pub use self::credentials::{
-    CredentialBinding, CredentialValue, CredentialValues, CredentialsRequest, MAX_CREDENTIALS,
-    Part,
+    CredentialBinding, CredentialValue, CredentialValues, CredentialsRequest, MAX_CREDENTIALS, Part,
 };
 use crate::{
     MAX_ENVIRONMENT_VALUE_BYTES, Signal,
     error::{Error, Result},
 };
-
-pub mod credentials;
 
 // Where the guest agent writes an attempt's secret files.
 pub const DIRECTORY: &str = "/run/capsid/secrets";

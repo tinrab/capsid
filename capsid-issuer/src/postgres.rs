@@ -95,7 +95,11 @@ async fn run(client: &Client, operation: &Operation) -> Result<()> {
                 return Ok(());
             }
 
-            batch(client, &format!("ALTER ROLE {} NOLOGIN", quote_ident(username))).await?;
+            batch(
+                client,
+                &format!("ALTER ROLE {} NOLOGIN", quote_ident(username)),
+            )
+            .await?;
             // Ending sessions and dropping owned objects need more than
             // CREATEROLE on some servers; the role is dropped either way.
             let _ = client
@@ -105,7 +109,11 @@ async fn run(client: &Client, operation: &Operation) -> Result<()> {
                 )
                 .await;
             let _ = batch(client, &format!("DROP OWNED BY {}", quote_ident(username))).await;
-            batch(client, &format!("DROP ROLE IF EXISTS {}", quote_ident(username))).await
+            batch(
+                client,
+                &format!("DROP ROLE IF EXISTS {}", quote_ident(username)),
+            )
+            .await
         }
     }
 }
@@ -190,7 +198,8 @@ fn quote_literal(value: &str) -> Result<String> {
 
 fn timestamp(at: UnixMillis) -> Result<String> {
     let ms = i64::try_from(at.as_ms()).map_err(|_| Error::Invalid("expiry is out of range"))?;
-    let at = Timestamp::from_millisecond(ms).map_err(|_| Error::Invalid("expiry is out of range"))?;
+    let at =
+        Timestamp::from_millisecond(ms).map_err(|_| Error::Invalid("expiry is out of range"))?;
     Ok(at.to_string())
 }
 

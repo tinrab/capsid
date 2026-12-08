@@ -5,8 +5,8 @@ use capsid_database::{
 use capsid_model::{
     Instance, InstanceId, NodeId, ObservedState, ProjectId, RevisionId,
     durable::Durable,
-    issuer::Credential,
     event::{Change, Detail, Event, Kind, MAX_EVENTS, Page, Phase, RETENTION_MS},
+    issuer::Credential,
     job::{self, Run, group::Group},
     run::{self, RunIntent},
     time::UnixMillis,

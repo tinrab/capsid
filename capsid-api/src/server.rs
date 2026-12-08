@@ -30,9 +30,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
     control::cluster::{ApiEndpoints, MemberNode},
-    durables, egress, events, grants, groups, health, identity, images, instances, issuers, keyring,
-    ledgers, metrics, networks, pools, profiles, projects, registry_logins, relocations, scripts,
-    secrets, templates, tls, usage, volumes, workloads, workspaces,
+    durables, egress, events, grants, groups, health, identity, images, instances, issuers,
+    keyring, ledgers, metrics, networks, pools, profiles, projects, registry_logins, relocations,
+    scripts, secrets, templates, tls, usage, volumes, workloads, workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;

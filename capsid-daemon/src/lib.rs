@@ -5,6 +5,6 @@ mod actor;
 pub mod daemon;
 pub mod doctor;
 mod helper_process;
-mod issuers;
 pub mod internal;
+mod issuers;
 mod keyring;

@@ -118,15 +118,19 @@ fn apply(
 
     let mut environment = BTreeMap::new();
     for (name, binding) in bindings {
-        let value = reply
-            .values
-            .get(name)
-            .ok_or_else(|| Error::Rejected(format!("the host did not deliver credential {name}")))?;
+        let value = reply.values.get(name).ok_or_else(|| {
+            Error::Rejected(format!("the host did not deliver credential {name}"))
+        })?;
         let path = directory.join(name);
         prepare(&path, owner)?;
         let handle = open_directory(&path)?;
         for part in Part::ALL {
-            replace(&handle, part.file_name(), value.part(part).as_bytes(), owner)?;
+            replace(
+                &handle,
+                part.file_name(),
+                value.part(part).as_bytes(),
+                owner,
+            )?;
         }
 
         for (variable, part) in &binding.environment {

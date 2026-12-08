@@ -14,8 +14,8 @@ pub mod execution;
 pub mod failure;
 pub mod identity;
 pub mod image;
-pub mod issuer;
 mod instance;
+pub mod issuer;
 pub mod job;
 pub mod keyring;
 pub mod ledger;
@@ -56,12 +56,11 @@ use serde::{Deserialize, Serialize};
 
 pub use capsid_protocol::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, CredentialId, DiskStagingId,
-    DurableClassId,
-    DurableId, EgressGrantId, InstanceId, IssuerId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
-    NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId, ProjectId, RelocationId,
-    ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ScriptId, ServiceId, TemplateId,
-    TicketId, TokenId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId,
-    WorkspaceId,
+    DurableClassId, DurableId, EgressGrantId, InstanceId, IssuerId, JobGroupId, JobRunId, LeaseId,
+    LeaseToken, LedgerId, NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId,
+    ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ScriptId,
+    ServiceId, TemplateId, TicketId, TokenId, TransferId, VolumeId, WorkloadId,
+    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use egress::{EgressPolicy, PolicyReference};
 pub use error::{Category, Error, Result};

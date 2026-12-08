@@ -23,13 +23,11 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::{
-    controller::{
-        ControllerStore, events,
-        keyring::{current_project_key, project_key},
-        projects,
-        secrets::{self, open_secret},
-    },
+use crate::controller::{
+    ControllerStore, events,
+    keyring::{current_project_key, project_key},
+    projects,
+    secrets::{self, open_secret},
 };
 
 // The first retry of a failed database operation, doubled after each failure
@@ -375,6 +373,7 @@ impl ControllerStore {
                 }
             }
         }
+
         tx.commit()?;
         if let Some(pending) = pending {
             return Ok(CredentialValues {
@@ -514,7 +513,8 @@ impl ControllerStore {
                 }
             }
 
-            let issuer: Option<Issuer> = records::get(&self.connection, BY_ID, [credential.issuer])?;
+            let issuer: Option<Issuer> =
+                records::get(&self.connection, BY_ID, [credential.issuer])?;
             let Some(issuer) = issuer else {
                 continue;
             };
@@ -526,7 +526,12 @@ impl ControllerStore {
                 issuer.spec.admin_secret(),
             )?;
             let password = match step {
-                CredentialStep::Issue => Some(open_password(&self.connection, &root, authority, &credential)?),
+                CredentialStep::Issue => Some(open_password(
+                    &self.connection,
+                    &root,
+                    authority,
+                    &credential,
+                )?),
                 CredentialStep::Renew | CredentialStep::Revoke => None,
             };
             work.push(CredentialWork {
@@ -535,9 +540,8 @@ impl ControllerStore {
                 username: credential.username.clone(),
                 password,
                 roles: issuer.spec.roles().to_vec(),
-                valid_until: (step != CredentialStep::Revoke).then(|| {
-                    UnixMillis::from_ms(wall.as_ms().saturating_add(credential.lease_ms))
-                }),
+                valid_until: (step != CredentialStep::Revoke)
+                    .then(|| UnixMillis::from_ms(wall.as_ms().saturating_add(credential.lease_ms))),
                 admin,
                 policy: projects::terms(&self.connection, credential.project)?.policy(),
             });
@@ -589,17 +593,20 @@ impl ControllerStore {
                     CredentialStep::Renew => credential.valid_until = valid_until,
                     CredentialStep::Revoke => {
                         credential.state = CredentialState::Revoked;
-                        tx.prepare_cached(FORGET_PASSWORD)?.execute([credential.id])?;
+                        tx.prepare_cached(FORGET_PASSWORD)?
+                            .execute([credential.id])?;
                     }
                 }
             }
         }
+
         put_credential(&tx, &credential)?;
         // A renewal is routine; everything else shows on the instance.
         if step != CredentialStep::Renew || credential.error.is_some() {
             let instance: Option<Instance> = records::get(&tx, INSTANCE, [credential.instance])?;
             events::credential(&tx, instance.as_ref(), &credential, wall)?;
         }
+
         tx.commit()?;
         Ok(())
     }

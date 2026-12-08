@@ -73,7 +73,10 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             });
             spec.validate()?;
             let issuer: Issuer = client
-                .post(&route::issuer(route::issuer_name(&name)?), &PutIssuer { spec })
+                .post(
+                    &route::issuer(route::issuer_name(&name)?),
+                    &PutIssuer { spec },
+                )
                 .await?;
             output::describe(json, &issuer)?;
         }

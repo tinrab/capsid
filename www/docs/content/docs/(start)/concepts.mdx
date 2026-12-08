@@ -201,10 +201,10 @@ Resume starts the instances that suspension stopped and leaves the ones that wer
 
 ## Removing a project
 
-`capsid project rm` removes a project only when it holds nothing: no instance, workload, volume, backup, checkpoint, template, pool, durable class or sandbox, job group, workspace, ledger, private network, egress policy, secret, or pending run, named or not.
+`capsid project rm` removes a project only when it holds nothing: no instance, workload, volume, backup, checkpoint, template, pool, durable class or sandbox, job group, workspace, ledger, private network, egress policy, issuer, secret, or pending run, named or not.
 A project with projects below it is not removed.
 `capsid project rm --purge` removes everything in the project and in every project below it first, each project before its parent.
-From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then durable sandboxes and their classes, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, volumes, and templates, then ledgers, networks, egress policies, and secrets.
+From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then durable sandboxes and their classes, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, volumes, and templates, then ledgers, networks, egress policies, issuers, and secrets.
 When nothing is left, it deletes the project with its tokens, role grants, registry logins, bundles, and secret keys.
 A removal that cannot happen yet, such as a volume that an instance mounts until its worker has removed the instance, holds the purge up; `capsid project inspect` shows why, and `--wait` prints it.
 The project's usage stays exportable for its 35 days.
@@ -265,6 +265,42 @@ A suffix says what else happens:
 Any process in the sandbox can ask the guest API for the sandbox's bound secrets, as it can for its identity tokens, so treat the sandbox as the boundary, not the process.
 `capsid secret inspect` lists what binds a secret, and `capsid secret rm` refuses a secret while anything binds it.
 A checkpoint holds the sandbox's memory, and with it the values it read; a template refuses a sandbox that binds secrets, since a template can be shared with other projects.
+
+### Database users for each attempt
+
+An issuer creates a PostgreSQL user for each attempt of a sandbox that binds it, and drops the user when the attempt ends.
+It logs in with an admin URL kept as a secret of the project:
+
+```sh
+printf '%s' 'postgres://capsid_admin:PASSWORD@db.internal:5432/orders' | capsid secret put orders-admin
+capsid issuer put orders --admin-secret orders-admin --role orders_reader --lease-ms 3600000
+capsid run --credential db=orders IMAGE
+```
+
+A manifest binds an issuer under `[secrets.credentials]`, and can put the parts in environment variables:
+
+```toml
+[secrets.credentials.db]
+issuer = "orders"
+environment = { DATABASE_URL = "url", PGUSER = "username", PGPASSWORD = "password" }
+```
+
+The guest agent writes `username`, `password`, and `url` to `/run/capsid/credentials/db/` before the process starts, and the sandbox stays pending until the user exists.
+A sandbox binds at most four issuers.
+The user is named `capsid_` and 20 hexadecimal digits, logs in until the end of its lease, and is a member of the issuer's roles, which hold the grants.
+The controller extends the lease at half its length while the attempt runs.
+
+When the attempt stops, fails, or is replaced, the controller locks the user, ends its sessions, drops the objects it owns, and drops it.
+A step the database refuses is retried with a growing delay, and the error shows in `capsid inspect NAME --credentials` and in the instance's events until the drop succeeds.
+`capsid issuer rm` refuses an issuer that a sandbox binds or that still has users to drop, and `capsid secret rm` refuses the admin secret while an issuer names it.
+An issuer has at most `--max-live` users at once, 100 by default, and a project at most 32 issuers.
+
+The controller connects to the database, not the guest.
+The project's profile lists where its issuers may connect: `any`, `public` for addresses outside private and loopback ranges, or `HOST:PORT`, set with `capsid profile set NAME --issuer-destination db.internal:5432`.
+The default profile allows `any`; a profile without destinations allows none.
+The connection does not use TLS, but the password crosses it only as a SCRAM-SHA-256 verifier.
+When guests reach the database at another address than the controller does, `--guest-address HOST:PORT` sets the address in the URL they get.
+A sandbox with issued users cannot be checkpointed or moved.
 
 ## Workload identity
 

@@ -13,6 +13,7 @@
     "build-a-web-scraper",
     "restrict-outbound-traffic",
     "verify-sandbox-identity",
+    "connect-to-a-database",
     "schedule-cron-jobs",
     "build-a-platform"
   ]

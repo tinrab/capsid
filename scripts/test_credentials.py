@@ -121,10 +121,12 @@ def main():
         # The image's first start runs a server on a socket only; TCP answers
         # once the real one is up.
         session.wait(
-            lambda: session.execute(
-                "exec", "db", "--", "pg_isready", "-h", "127.0.0.1", expected=None
-            ).returncode
-            == 0,
+            lambda: (
+                session.execute(
+                    "exec", "db", "--", "pg_isready", "-h", "127.0.0.1", expected=None
+                ).returncode
+                == 0
+            ),
             120,
         )
         sql(SETUP)
@@ -155,7 +157,9 @@ def main():
         login = sql("SELECT current_user, (SELECT count(*) FROM orders)", url=url)
         assert login.stdout.strip() == f"{username}|1", login.stdout
         password = read("app", "password")
-        wrong = sql("SELECT 1", url=url.replace(password, "not-the-password"), expected=2)
+        wrong = sql(
+            "SELECT 1", url=url.replace(password, "not-the-password"), expected=2
+        )
         assert "password authentication failed" in wrong.stderr, wrong.stderr
         refused = sql("INSERT INTO orders VALUES (2)", url=url, expected=1)
         assert "permission denied" in refused.stderr, refused.stderr
@@ -179,7 +183,9 @@ def main():
         session.command("stop", "app", timeout=120)
 
         def failing():
-            [credential] = [c for c in credentials("app") if c["username"] == replacement]
+            [credential] = [
+                c for c in credentials("app") if c["username"] == replacement
+            ]
             return credential if credential.get("error") else None
 
         stuck = session.wait(failing, 60)
@@ -203,8 +209,9 @@ def main():
         remove("app")
         session.wait(lambda: last not in users(), 60)
         session.wait(
-            lambda: session.execute("issuer", "rm", "orders", expected=None).returncode
-            == 0,
+            lambda: (
+                session.execute("issuer", "rm", "orders", expected=None).returncode == 0
+            ),
             60,
         )
         assert session.json("issuer", "ls") == []

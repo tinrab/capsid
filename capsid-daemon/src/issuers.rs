@@ -82,12 +82,10 @@ impl Issuers {
         {
             let (sender, outcome) = mpsc::sync_channel(1);
             let (id, step, valid_until) = (work.id, work.step, work.valid_until);
-            let spawned = thread::Builder::new()
-                .name("issuer".into())
-                .spawn(move || {
-                    let error = perform(work).err().map(|error| reason::of(&error));
-                    let _ = sender.send(error);
-                });
+            let spawned = thread::Builder::new().name("issuer".into()).spawn(move || {
+                let error = perform(work).err().map(|error| reason::of(&error));
+                let _ = sender.send(error);
+            });
             // A thread that could not start leaves the work due for the next
             // pass.
             if spawned.is_ok() {
@@ -158,10 +156,15 @@ fn perform(work: CredentialWork) -> Result<()> {
             password: Zeroizing::new(url.password()),
             database: url.database(),
         };
-        tokio::time::timeout(OPERATION_TIMEOUT, capsid_issuer::execute(&admin, &operation))
-            .await
-            .map_err(|_| Error::timed_out("the database did not answer in time"))?
-            .map_err(|error| Error::conflict("the issuer's database operation failed").with_source(error))
+        tokio::time::timeout(
+            OPERATION_TIMEOUT,
+            capsid_issuer::execute(&admin, &operation),
+        )
+        .await
+        .map_err(|_| Error::timed_out("the database did not answer in time"))?
+        .map_err(|error| {
+            Error::conflict("the issuer's database operation failed").with_source(error)
+        })
     })
 }
 

@@ -66,7 +66,9 @@ pub(crate) fn validate(credentials: &BTreeMap<String, CredentialBinding>) -> Res
             || issuer.len() > MAX_ISSUER_NAME_BYTES
             || issuer.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
         {
-            return Err(Error::Invalid("a credential names an issuer of the project"));
+            return Err(Error::Invalid(
+                "a credential names an issuer of the project",
+            ));
         }
     }
     Ok(())

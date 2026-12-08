@@ -40,10 +40,7 @@ async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<Issuer
     state.call(control::Remove { name }).await.map(Json)
 }
 
-async fn credentials(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Vec<Credential>>> {
+async fn credentials(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Credential>>> {
     state
         .call(control::InstanceCredentials { target })
         .await

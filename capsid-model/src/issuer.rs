@@ -320,7 +320,11 @@ impl fmt::Debug for PostgresUrl {
 fn split_address(address: &str) -> Result<(&str, u16)> {
     let invalid = || Error::invalid("an issuer's guest_address is HOST:PORT");
     let (host, port) = address.rsplit_once(':').ok_or_else(invalid)?;
-    let port = port.parse().ok().filter(|port| *port > 0).ok_or_else(invalid)?;
+    let port = port
+        .parse()
+        .ok()
+        .filter(|port| *port > 0)
+        .ok_or_else(invalid)?;
     if host.is_empty() || host.contains(|c: char| c.is_whitespace() || "/@?#".contains(c)) {
         return Err(invalid());
     }
@@ -337,9 +341,16 @@ mod tests {
 
     #[test]
     fn test_admin_urls_need_a_login_host_and_database() -> Result<()> {
-        let url = PostgresUrl::parse("postgres://admin:p%40ss@db.example:6432/orders?sslmode=disable")?;
+        let url =
+            PostgresUrl::parse("postgres://admin:p%40ss@db.example:6432/orders?sslmode=disable")?;
         assert_eq!(
-            (url.user(), url.password(), url.host(), url.port(), url.database()),
+            (
+                url.user(),
+                url.password(),
+                url.host(),
+                url.port(),
+                url.database()
+            ),
             (
                 "admin".to_owned(),
                 "p@ss".to_owned(),
@@ -380,8 +391,16 @@ mod tests {
                 guest_address: None,
             })
         };
-        assert!(spec(&["readers", "app-write"], DEFAULT_LEASE_MS, 10).validate().is_ok());
-        assert!(spec(&["drop table"], DEFAULT_LEASE_MS, 10).validate().is_err());
+        assert!(
+            spec(&["readers", "app-write"], DEFAULT_LEASE_MS, 10)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            spec(&["drop table"], DEFAULT_LEASE_MS, 10)
+                .validate()
+                .is_err()
+        );
         assert!(spec(&["a", "a"], DEFAULT_LEASE_MS, 10).validate().is_err());
         assert!(spec(&[], 1_000, 10).validate().is_err());
         assert!(spec(&[], DEFAULT_LEASE_MS, 0).validate().is_err());
