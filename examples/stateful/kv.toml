@@ -1,0 +1,80 @@
+# A key-value store with three replicas. Each keeps its keys on its own volume,
+# kv-data-0 to kv-data-2, which outlive scale-down and `capsid workload rm`;
+# `capsid workload rm kv --volumes` removes them. The replicas start in turn,
+# each once the one before it answers /health.
+#
+# A replica is reached by its ordinal on a private network with ordinal names.
+# Create the network, uncomment [private_network] below with the network's ID,
+# and deploy:
+#
+# capsid pull docker.io/library/python:3.13-slim
+# capsid network create store --service kv:8080 --ordinals kv=3
+# capsid deploy kv.toml
+#
+# A sandbox on the network that allows kv:8080 then writes a key to replica 1
+# with `curl -X PUT -d value http://1.kv:8080/name` and reads it from the
+# same address.
+name = "kv"
+kind = "service"
+image = "docker.io/library/python:3.13-slim"
+replicas = 3
+egress = "none"
+argv = ["python3", "-c", '''
+import http.server, os, pathlib
+
+root = pathlib.Path("/data/keys")
+root.mkdir(exist_ok=True)
+replica = os.environ["CAPSID_REPLICA_ORDINAL"]
+
+
+class Store(http.server.BaseHTTPRequestHandler):
+    def reply(self, status, body):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Replica", replica)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def key(self):
+        name = self.path.strip("/")
+        return root / name if name.isalnum() else None
+
+    def do_GET(self):
+        if self.path == "/health":
+            return self.reply(200, b"ok")
+        key = self.key()
+        if key is None or not key.exists():
+            return self.reply(404, b"")
+        self.reply(200, key.read_bytes())
+
+    def do_PUT(self):
+        key = self.key()
+        if key is None:
+            return self.reply(400, b"")
+        key.write_bytes(self.rfile.read(int(self.headers["Content-Length"])))
+        self.reply(204, b"")
+
+    def log_message(self, *arguments):
+        pass
+
+
+http.server.HTTPServer(("0.0.0.0", 8080), Store).serve_forever()
+''']
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 256
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[volumes.data]
+size_mib = 256
+path = "/data"
+
+# [private_network]
+# network = "NETWORK_ID"
+# provide = ["kv:8080"]

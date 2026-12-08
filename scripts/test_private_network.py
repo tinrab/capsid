@@ -704,6 +704,33 @@ def lab(args):
         checked(
             "declarative_replay_replica_replacement_and_jobs_preserve_private_intent"
         )
+
+        named = session.json(
+            "network", "create", "named", "--service", "echo:8080", "--ordinals", "echo=2"
+        )
+        ordinals = named["services"][0]["ordinals"]
+        assert len(ordinals) == 2, named
+        manifest = root / "named.toml"
+        manifest.write_text(
+            'name = "named"\nkind = "service"\nimage = "api"\nreplicas = 2\n'
+            'entrypoint = "/app/private-network"\nargv = ["echo", "CAPSID_REPLICA_ORDINAL"]\n'
+            'egress = "none"\nreadiness = { kind = "http", port = 8080, path = "/query" }\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+            f'[private_network]\nnetwork = "{named["id"]}"\n'
+            'provide = ["echo:8080"]\nallow = ["echo:8080"]\n'
+        )
+        replicas = session.json("deploy", manifest, timeout=300)["replicas"]
+        caller = replicas[0]["instance"]["id"]
+        for ordinal, address in enumerate(ordinals):
+            assert probe(caller, "resolve", f"{ordinal}.echo:8080").strip() == address
+            for _ in range(4):
+                answer = probe(caller, "http", f"{ordinal}.echo:8080")
+                assert answer == f"{ordinal}\n", answer
+        answers = {probe(caller, "http", "echo:8080") for _ in range(16)}
+        assert answers == {"0\n", "1\n"}, answers
+        session.command("workload", "rm", "named", timeout=300)
+        session.command("network", "rm", "named")
+        checked("an_ordinal_name_reaches_only_the_replica_with_that_ordinal")
         command("ip", "link", "add", "wan0", "type", "dummy")
         command("ip", "addr", "add", "192.0.2.1/24", "dev", "wan0")
         command("ip", "link", "set", "wan0", "up")

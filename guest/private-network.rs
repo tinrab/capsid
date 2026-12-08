@@ -145,9 +145,28 @@ fn main() -> io::Result<()> {
                 );
             }
         }
+        // Answers every request with the value of an environment variable,
+        // so that a caller can tell the replicas apart.
+        [mode, variable] if mode == "echo" => {
+            let body = format!("{}\n", std::env::var(variable).unwrap_or_default());
+            let listener = TcpListener::bind("0.0.0.0:8080")?;
+            for incoming in listener.incoming() {
+                let mut stream = incoming?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut request = [0; 1024];
+                if !matches!(stream.read(&mut request), Ok(size) if size > 0) {
+                    continue;
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        }
         _ => {
             return Err(io::Error::other(
-                "expected resolve, connect, query, or serve and HOST:PORT",
+                "expected resolve, connect, query, or serve and HOST:PORT, or echo and a variable",
             ));
         }
     }

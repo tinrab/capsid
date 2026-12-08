@@ -66,6 +66,35 @@ Without backups, a lost worker's sandboxes cannot be restored.
 
 Reaching a sandbox takes `durable.write` on its class to activate it and `instance.exec` to open a stream to its port.
 
+## Stateful workloads
+
+A service whose manifest declares `[volumes]` is stateful: each replica gets a volume of its own for each claim and keeps it through restarts, updates, and moves.
+
+```toml
+[volumes.data]
+size_mib = 1024
+path = "/data"
+```
+
+A replica's volume is named after the workload, the claim, and the replica's ordinal, so the service `db` above has `db-data-0`, `db-data-1`, and so on.
+The first start of an ordinal creates its volumes on the worker the scheduler picks for that replica and then starts the replica there; later starts follow the volumes.
+Each replica reads its ordinal from `CAPSID_REPLICA_ORDINAL`.
+
+Replicas start in order, each once the one before it is ready.
+Scaling down removes the highest ordinals first, and an update replaces one replica at a time from the highest, stopping the old replica before it starts the new one.
+`ordering = "parallel"` starts the replicas without waiting for each other; scale-down and updates keep their order.
+
+The volumes outlive the replicas.
+Scaling down keeps the volumes of the ordinals it removes, and scaling up mounts them again.
+`capsid workload rm` keeps them too, and the next deploy under the same name takes them back; `capsid workload rm --volumes` removes them.
+`capsid volume ls` shows which replica owns each volume.
+A deploy is refused when a volume that the workload does not own already has one of its volume names, and `capsid volume rm` is refused while the replica that owns the volume exists.
+A claim's size cannot change once its volumes exist.
+
+A drain moves each replica with its volumes, and the replica keeps its ordinal on the new worker.
+When a worker is lost, its replicas start on another worker from their volumes' latest backups, so set `backups` on a claim to bound what they lose; without a backup, a replica on a lost worker cannot be restored.
+Stateful workloads cannot autoscale.
+
 ## Scripts
 
 A script is a set of JavaScript modules whose main module exports `fetch` and `scheduled` handlers, in the style of service workers.
@@ -116,6 +145,10 @@ A worker receives its routes on its poll of the controller, only when they chang
 New connections therefore keep working while no controller answers, and a change reaches each worker at its next poll, within a fraction of a second.
 The caller's worker tries the backends starting from a random one, and moves to the next when one refuses or does not answer.
 `capsid network inspect app` lists each member with the backends it may reach now, or why it may reach none.
+
+`--ordinals db=3` also gives the service names for its first three replicas, `0.db`, `1.db`, and `2.db`.
+Each has an address of its own and reaches only the replica of the workload with that ordinal, which is how the replicas of a stateful workload find one another.
+A service has at most 16 ordinal names, and a replica past them is reached only through `db`.
 
 ## Projects
 

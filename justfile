@@ -177,6 +177,16 @@ test-updates *args:
 test-rollouts *args:
     {{ python }} scripts/test_rollouts.py "$@"
 
+# Per-replica volumes, ordered starts, scale-down and updates from the highest ordinal, and adoption.
+[positional-arguments]
+test-stateful *args:
+    {{ python }} scripts/test_stateful.py "$@"
+
+# A stateful workload on two workers: replicas placed with their volumes, and a drain that moves one.
+[positional-arguments]
+test-stateful-cluster *args:
+    {{ python }} scripts/test_stateful_cluster.py "$@"
+
 # Lose the leader of three controllers during dispatch, rollout, and cleanup; needs a fault-injection build.
 [positional-arguments]
 test-ha *args:

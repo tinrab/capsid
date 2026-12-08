@@ -119,7 +119,7 @@ pub(crate) fn validate_template_change(
                 ));
             }
             if (instance.spec.has_exclusive_storage() || next.launch.has_exclusive_storage())
-                && next.update.strategy != UpdateStrategy::StopBeforeStart
+                && next.effective_update().strategy != UpdateStrategy::StopBeforeStart
             {
                 return Err(StoreError::conflict(
                     "exclusive volumes and workspace writers require update.strategy = 'stop_before_start'",

@@ -43,6 +43,7 @@ HOST = [
     ("jobs", "core", "test_jobs.py", [UNJAILED]),
     ("updates", "core", "test_updates.py", [UNJAILED]),
     ("rollouts", "core", "test_rollouts.py", [UNJAILED]),
+    ("stateful", "core", "test_stateful.py", [UNJAILED]),
     ("functions", "core", "test_functions.py", [UNJAILED]),
     ("readiness", "core", "test_readiness.py", [UNJAILED]),
     ("registry-login", "core", "test_registry_login.py", []),
@@ -64,6 +65,7 @@ HOST = [
     ("scaling", "cluster", "test_scaling.py", [UNJAILED]),
     ("node-drain", "cluster", "test_node_drain.py", []),
     ("worker-loss", "cluster", "test_worker_loss.py", []),
+    ("stateful-cluster", "cluster", "test_stateful_cluster.py", []),
     ("worker-intent", "cluster", "test_worker_intent.py", []),
     ("job-groups", "cluster", "test_job_groups.py", []),
     (

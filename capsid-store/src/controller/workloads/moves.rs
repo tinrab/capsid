@@ -94,9 +94,11 @@ pub(crate) fn check_movable(
 
 impl ControllerStore {
     // Points the service at its moved volumes: a revision with the same
-    // template resolves the volume names to their new allocations, the
-    // replica on the old worker retires, and a replica launched under the
-    // move's replacement request takes its place. Repeating it does nothing.
+    // template resolves named volumes to their new allocations, the replica
+    // on the old worker retires, and a replica with its ordinal, launched
+    // under the move's replacement request, takes its place. Claims resolve
+    // by name at launch, so a stateful workload keeps its revision and its
+    // other replicas. Repeating it does nothing.
     pub fn remap_service(&mut self, record: &Relocation, wall: UnixMillis) -> Result<()> {
         let id = record
             .workload
@@ -112,7 +114,9 @@ impl ControllerStore {
         }
 
         let current = revision(&tx, workload.revision)?;
-        renew_revision(&tx, &mut workload, &current)?;
+        if !current.mounts.is_empty() {
+            renew_revision(&tx, &mut workload, &current)?;
+        }
         let drain_timeout_ms = workload.update.drain_timeout_ms;
         let replica = workload
             .replicas
