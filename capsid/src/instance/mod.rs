@@ -2,6 +2,7 @@ mod copy;
 mod create;
 mod exec;
 mod forward;
+mod local;
 mod logs;
 mod terminal;
 
@@ -137,6 +138,7 @@ impl Change {
 
 pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
+        Command::Run(args) if args.local => return local::run(*args, json).await,
         Command::Run(args) => return create::run(*args, client, json).await,
         Command::Logs(args) => return logs::run(args, client).await,
         Command::Result { target, attempt } => {

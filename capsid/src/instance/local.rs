@@ -1,0 +1,264 @@
+use std::{
+    env, fs,
+    num::NonZeroU32,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitCode, Stdio},
+    time::{Duration, Instant},
+};
+
+use capsid_client::Client;
+use capsid_error::{Error, Result};
+use capsid_model::{
+    Category, EgressPolicy, Name, RequestId, Runtime,
+    api::{Health, route},
+    profile::{PolicyUpdate, Profile, ProfileUpdate},
+    project::{CreateRequest, Inspection, PortRange, Project, RuntimeChoice},
+};
+use rustix::process::{Pid, Signal, kill_process};
+use tokio::signal::unix::{SignalKind, signal};
+
+use super::{Change, change, create::RunArgs};
+use crate::image;
+
+// The project and profile a local daemon runs everything in; the `default`
+// project keeps its built-in profile, which never lists the host runtime.
+const PROJECT: &str = "local";
+
+const PROFILE: &str = "local";
+
+const STATE_VARIABLE: &str = "CAPSID_LOCAL_STATE";
+
+const SOCKET: &str = "sock";
+
+const DAEMON_LOG: &str = "daemon.log";
+
+const START_TIMEOUT: Duration = Duration::from_secs(90);
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
+const POLL: Duration = Duration::from_millis(200);
+
+// The status of a process that SIGINT ended, as a shell reports it.
+const INTERRUPTED: u8 = 130;
+
+// Runs an image on this machine in the host runtime. A daemon of its own
+// serves the run from a state directory in the user's home, which keeps
+// pulled and imported images between runs, and stops when the run ends.
+pub(crate) async fn run(mut args: RunArgs, json: bool) -> Result<ExitCode> {
+    match args.runtime {
+        None | Some(Runtime::Host) => args.runtime = Some(Runtime::Host),
+        Some(runtime) => {
+            return Err(Error::invalid(format!(
+                "--local runs the host runtime, not {runtime}"
+            )));
+        }
+    }
+
+    args.egress.get_or_insert(EgressPolicy::Public);
+    args.auto_remove = !args.keep;
+    let name = match &args.name {
+        Some(name) => name.clone(),
+        None => Name::create(format!("local-{}", &RequestId::new().to_string()[..8]))?,
+    };
+    args.name = Some(name.clone());
+    let assets = args.guest_assets.take().ok_or_else(|| {
+        Error::invalid("--local needs the guest asset bundle: set --guest-assets or CAPSID_GUEST_ASSETS")
+    })?;
+    let state = state_directory()?;
+    capsid_host::private_directory(&state)?;
+    let daemon = Daemon::start(&state, &assets).await?;
+    let result = serve(&daemon, args, &name, json).await;
+    let stopped = daemon.stop().await;
+    let code = result?;
+    stopped?;
+    Ok(code)
+}
+
+async fn serve(daemon: &Daemon, mut args: RunArgs, name: &Name, json: bool) -> Result<ExitCode> {
+    let admin = daemon.client();
+    prepare_project(&admin).await?;
+    let client = admin.in_project(Some(PROJECT.to_owned()));
+    if let Some(layout) = args.layout.take() {
+        let image = args
+            .image
+            .clone()
+            .ok_or_else(|| Error::invalid("--layout needs the name to import it as"))?;
+        let import = image::Import {
+            request_id: RequestId::new(),
+            archive: layout,
+            name: image,
+            reference: None,
+            runtime: Runtime::Host,
+        };
+        image::import(&client, import, json).await?;
+    }
+
+    let keep = args.keep;
+    // The run stops the instance at the first Ctrl-C once it follows its
+    // output; a second one gives up on it. Listening from the start also keeps
+    // an early Ctrl-C from ending this process and leaving the daemon behind.
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    let (result, interrupted) = tokio::select! {
+        result = super::create::run(args, &client, json) => (result, false),
+        _ = async {
+            interrupts.recv().await;
+            interrupts.recv().await
+        } => (Ok(ExitCode::from(INTERRUPTED)), true),
+    };
+    // An interrupted or failed run may leave the instance behind; the daemon
+    // is about to stop, so stop it and, without --keep, remove it.
+    if interrupted || result.is_err() {
+        let target = name.as_str();
+        let _ = change(&client, target, Change::Stop, RequestId::new(), None, true).await;
+        if !keep {
+            let _ = change(&client, target, Change::Remove, RequestId::new(), None, true).await;
+        }
+    }
+    result
+}
+
+// A profile that allows the host runtime and every host port, and a project
+// that uses it; both stay for the next run.
+async fn prepare_project(client: &Client) -> Result<()> {
+    let update = ProfileUpdate {
+        limits: Default::default(),
+        policy: PolicyUpdate {
+            runtimes: Some(
+                [RuntimeChoice {
+                    runtime: Runtime::Host,
+                    isolation: Default::default(),
+                }]
+                .into(),
+            ),
+            host_ports: Some(Some(PortRange {
+                first: 1,
+                last: u16::MAX,
+            })),
+            public_bind: Some(true),
+            ..PolicyUpdate::default()
+        },
+        defaults: Vec::new(),
+    };
+    let _: Profile = client.post(&route::profile(PROFILE), &update).await?;
+    let existing: Result<Inspection, _> = client
+        .get(&route::project(route::project_target(PROJECT)))
+        .await;
+    match existing {
+        Ok(_) => Ok(()),
+        Err(error) if error.category() == Category::NotFound => {
+            let request = CreateRequest {
+                request_id: RequestId::new(),
+                path: PROJECT.to_owned(),
+                kind: None,
+                profile: Some(PROFILE.to_owned()),
+                labels: Default::default(),
+            };
+            let _: Project = client.post(route::PROJECTS, &request).await?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+// `$CAPSID_LOCAL_STATE`, or `capsid` under the user's state directory. Guest
+// channel sockets live below it, so it has to stay short.
+fn state_directory() -> Result<PathBuf> {
+    if let Some(path) = env::var_os(STATE_VARIABLE) {
+        return Ok(PathBuf::from(path));
+    }
+
+    let base = match env::var_os("XDG_STATE_HOME") {
+        Some(path) => PathBuf::from(path),
+        None => PathBuf::from(
+            env::var_os("HOME")
+                .ok_or_else(|| Error::invalid("--local needs HOME or CAPSID_LOCAL_STATE"))?,
+        )
+        .join(".local/state"),
+    };
+    fs::create_dir_all(&base)?;
+    Ok(base.join("capsid"))
+}
+
+struct Daemon {
+    child: Child,
+    socket: PathBuf,
+    pid: NonZeroU32,
+}
+
+impl Daemon {
+    async fn start(state: &Path, assets: &Path) -> Result<Self> {
+        let socket = state.join(SOCKET);
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(state.join(DAEMON_LOG))?;
+        let child = Command::new(capsid_task::executable()?)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("daemon")
+            .arg("--state-dir")
+            .arg(state)
+            .arg("--diagnostic-unjailed")
+            .arg("--allow-host-runtime")
+            .arg("--guest-assets")
+            .arg(assets)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            // A terminal's Ctrl-C reaches only the run, which then stops
+            // the instance before it stops the daemon.
+            .process_group(0)
+            .spawn()?;
+        let pid = NonZeroU32::new(child.id())
+            .ok_or_else(|| Error::internal("the local daemon has no process ID"))?;
+        let mut daemon = Self { child, socket, pid };
+        daemon.ready(state).await?;
+        Ok(daemon)
+    }
+
+    fn client(&self) -> Client {
+        Client::for_local_process(self.socket.clone(), self.pid)
+    }
+
+    async fn ready(&mut self, state: &Path) -> Result<()> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Err(Error::internal(format!(
+                    "the local daemon exited ({status}); see {}",
+                    state.join(DAEMON_LOG).display()
+                )));
+            }
+
+            if self.client().get::<Health>(route::HEALTH).await.is_ok() {
+                return Ok(());
+            }
+
+            if started.elapsed() > START_TIMEOUT {
+                let _ = self.child.kill();
+                return Err(Error::timed_out(format!(
+                    "the local daemon did not start; see {}",
+                    state.join(DAEMON_LOG).display()
+                )));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    async fn stop(mut self) -> Result<()> {
+        let pid = Pid::from_raw(self.pid.get().cast_signed())
+            .ok_or_else(|| Error::internal("the local daemon has no process ID"))?;
+        kill_process(pid, Signal::TERM)?;
+        let started = Instant::now();
+        while self.child.try_wait()?.is_none() {
+            if started.elapsed() > STOP_TIMEOUT {
+                self.child.kill()?;
+                self.child.wait()?;
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        Ok(())
+    }
+}

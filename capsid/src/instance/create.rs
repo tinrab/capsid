@@ -46,7 +46,25 @@ const REMOVAL_TIMEOUT: Duration = Duration::from_secs(45);
 #[derive(Args)]
 pub(crate) struct RunArgs {
     #[arg(long)]
-    name: Option<Name>,
+    pub(crate) name: Option<Name>,
+
+    // Runs the image on this machine in the host runtime, through a daemon of
+    // its own that stops when the run ends. Nothing isolates the process: it
+    // shares this machine's network and runs as this user.
+    #[arg(long, conflicts_with_all = ["prepared", "worker", "detach"])]
+    pub(crate) local: bool,
+
+    // An OCI layout directory that --local imports as IMAGE first.
+    #[arg(long, requires = "local")]
+    pub(crate) layout: Option<PathBuf>,
+
+    // Keeps a --local instance, stopped, after the run.
+    #[arg(long, requires = "local", conflicts_with = "auto_remove")]
+    pub(crate) keep: bool,
+
+    // The guest asset bundle whose agent a --local run starts.
+    #[arg(long, env = "CAPSID_GUEST_ASSETS")]
+    pub(crate) guest_assets: Option<PathBuf>,
 
     #[arg(long, required_unless_present = "image", conflicts_with = "image")]
     prepared: Option<PathBuf>,
@@ -55,7 +73,7 @@ pub(crate) struct RunArgs {
     worker: Option<NodeId>,
 
     #[arg(required_unless_present = "prepared", conflicts_with = "prepared")]
-    image: Option<String>,
+    pub(crate) image: Option<String>,
 
     #[arg(long = "pull", default_value = "missing", conflicts_with = "prepared")]
     pull_policy: PullPolicy,
@@ -128,8 +146,9 @@ pub(crate) struct RunArgs {
     #[arg(long = "allow-service", requires = "network")]
     allowed_services: Vec<ServicePort>,
 
-    #[arg(long, env = "CAPSID_EGRESS", default_value = "none")]
-    egress: EgressPolicy,
+    // `none` unless --local, which shares this machine's network.
+    #[arg(long, env = "CAPSID_EGRESS")]
+    pub(crate) egress: Option<EgressPolicy>,
 
     #[arg(long, conflicts_with = "egress")]
     egress_policy: Option<String>,
@@ -138,7 +157,7 @@ pub(crate) struct RunArgs {
     detach: bool,
 
     #[arg(long = "rm")]
-    auto_remove: bool,
+    pub(crate) auto_remove: bool,
 
     #[arg(long, default_value = "never")]
     restart: Policy,
@@ -171,8 +190,9 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value_t = 0)]
     gpus: u8,
 
-    #[arg(long, default_value = "firecracker")]
-    runtime: Runtime,
+    // `firecracker` unless --local, which runs `host`.
+    #[arg(long)]
+    pub(crate) runtime: Option<Runtime>,
 
     #[arg(long, default_value = "standard")]
     isolation: Isolation,
@@ -319,7 +339,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     bundle::Mount::validate_all(&args.bundles)?;
     let egress = match args.egress_policy {
         Some(selector) => egress::selection(client, &selector).await?,
-        None => args.egress,
+        None => args.egress.unwrap_or_default(),
     };
     let private_network = private_network::attachment(
         client,
@@ -383,7 +403,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             writable_mib: args.writable_mib,
             gpus: args.gpus,
         },
-        runtime: args.runtime,
+        runtime: args.runtime.unwrap_or_default(),
         isolation: args.isolation,
     })
 }

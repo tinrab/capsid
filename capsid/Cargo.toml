@@ -45,7 +45,7 @@ capsid-task.workspace = true
 capsid-worker.workspace = true
 clap.workspace = true
 futures-util.workspace = true
-rustix = { workspace = true, features = ["fs", "termios"] }
+rustix = { workspace = true, features = ["fs", "process", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = [

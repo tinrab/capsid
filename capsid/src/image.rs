@@ -231,26 +231,14 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
             runtime,
             request,
         } => {
-            let request_id = request.announce("image import", json);
-            let archive = client.upload_image(&archive).await?;
-            let request = ImportRequest {
-                request_id,
+            let request = Import {
+                request_id: request.announce("image import", json),
                 archive,
                 name,
                 reference,
-                manifest: None,
                 runtime,
             };
-            let preparation: Preparation = client.post(route::IMAGE_IMPORTS, &request).await?;
-            if !json {
-                eprintln!(
-                    "image preparation {} attempt {}",
-                    preparation.id, preparation.attempt
-                );
-            }
-
-            let preparation = wait_preparation(client, preparation, json).await?;
-            output::show(json, &preparation, |out| writeln!(out, "{}", request.name))?;
+            import(client, request, json).await?;
         }
         ImageCommand::Export { name, file } => {
             let digest = client.export_image(&name, &file).await?;
@@ -372,6 +360,38 @@ fn preparation_name(state: &PreparationState) -> &'static str {
         PreparationState::Failed { .. } => "failed",
         PreparationState::Unknown { .. } => "unknown",
     }
+}
+
+pub(crate) struct Import {
+    pub(crate) request_id: RequestId,
+    pub(crate) archive: PathBuf,
+    pub(crate) name: String,
+    pub(crate) reference: Option<String>,
+    pub(crate) runtime: Runtime,
+}
+
+// Uploads an OCI archive or layout and waits until the image is prepared.
+pub(crate) async fn import(client: &Client, import: Import, json: bool) -> Result<()> {
+    let archive = client.upload_image(&import.archive).await?;
+    let request = ImportRequest {
+        request_id: import.request_id,
+        archive,
+        name: import.name,
+        reference: import.reference,
+        manifest: None,
+        runtime: import.runtime,
+    };
+    let preparation: Preparation = client.post(route::IMAGE_IMPORTS, &request).await?;
+    if !json {
+        eprintln!(
+            "image preparation {} attempt {}",
+            preparation.id, preparation.attempt
+        );
+    }
+
+    let preparation = wait_preparation(client, preparation, json).await?;
+    output::show(json, &preparation, |out| writeln!(out, "{}", request.name))?;
+    Ok(())
 }
 
 async fn wait_preparation(
