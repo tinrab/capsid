@@ -4,7 +4,8 @@ use capsid_model::{
     placement::Blocked,
     time::UnixMillis,
     workload::{
-        AcquisitionState, Action, Change, DeployPlan, PlannedReplica, Spec, State, UpdateStrategy,
+        AcquisitionState, Action, Change, DeployPlan, PlannedReplica, Placement, Spec, State,
+        UpdateStrategy,
     },
 };
 use capsid_placement::{Candidate, Demand};
@@ -93,7 +94,9 @@ impl ControllerStore {
             AcquisitionState::Ready { resolved, .. } => Some(resolved),
             _ => None,
         };
-        if let Some(candidates) = candidates {
+        if let (Some(candidates), Placement::Cluster(rules)) =
+            (candidates, &current.spec.placement)
+        {
             let demand = match &resolved {
                 Some(resolved) => Demand::from(&**resolved),
                 None => Demand::from(&current.spec.launch),
@@ -113,8 +116,10 @@ impl ControllerStore {
                 .collect::<Vec<_>>();
             let placed = placement::preview(
                 &tx,
+                project,
                 after.id,
                 &demand,
+                rules,
                 &current.mounts,
                 &candidates,
                 &replacing,

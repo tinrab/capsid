@@ -231,6 +231,10 @@ impl Ingress {
 pub struct Scheduling {
     pub labels: Labels,
 
+    // Only an instance that tolerates every one of these runs here.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub taints: Labels,
+
     pub public_egress: bool,
 
     pub overhead_mib: u64,

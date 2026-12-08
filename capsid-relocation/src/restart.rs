@@ -7,7 +7,6 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
     Category, DesiredState, Instance, ObservedState, RequestId,
-    cluster::Labels,
     restart::{Control, Decision, Phase, Plan, RESET_AFTER_MS, Waiting, decision, delay_ms},
     time::BootTime,
 };
@@ -42,11 +41,11 @@ fn admit(context: &Context<'_>, instance: &Instance) -> Result<Vec<Candidate>> {
         // Placement picks another worker for an instance whose worker was
         // lost.
         Some(node) if store.worker_lost(node)? => {
-            Ok(placement_candidates(store, root, &Labels::default())?)
+            Ok(placement_candidates(store, root)?)
         }
         Some(node) => {
             require_worker(store, root, node, &[Capability::Execution])?;
-            let candidates = placement_candidates(store, root, &Labels::default())?;
+            let candidates = placement_candidates(store, root)?;
             if !candidates.iter().any(|candidate| candidate.node == node) {
                 return Err(Error::busy("the instance's worker is not available"));
             }

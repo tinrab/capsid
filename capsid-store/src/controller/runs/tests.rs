@@ -15,6 +15,7 @@ fn input(name: &str) -> RunSpec {
     RunSpec {
         name: valid_name(name),
         auto_remove: false,
+        tolerate: Default::default(),
         launch: Launch::new("registry.example/team/app:latest".to_owned()),
     }
 }
@@ -50,6 +51,9 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         process: Default::default(),
         resources: run.launch.resources.clone(),
         identity: Default::default(),
+        placement: Default::default(),
+        priority: Default::default(),
+        preemptible: false,
     }
 }
 

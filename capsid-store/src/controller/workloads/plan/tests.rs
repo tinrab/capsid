@@ -22,6 +22,7 @@ fn worker(memory_mib: u64) -> Candidate {
     report.capacity.storage_available_bytes = 64 << 30;
     report.scheduling = Some(Scheduling {
         labels: Labels::default(),
+        taints: Default::default(),
         public_egress: false,
         overhead_mib: 0,
         public_egress_mib: 0,

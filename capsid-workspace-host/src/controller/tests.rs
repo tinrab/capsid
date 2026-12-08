@@ -61,6 +61,9 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 exposed_ports: Vec::new(),
                 script_host: false,
                 identity: Default::default(),
+                placement: Default::default(),
+                priority: Default::default(),
+                preemptible: false,
             },
         ))?
         .instance;

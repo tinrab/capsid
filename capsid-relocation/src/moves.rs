@@ -6,7 +6,6 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, OperationKind, RequestId,
     checkpoint::{self, Checkpoint},
-    cluster::Labels,
     drain::Mode,
     relocation::{MoveRequest, Relocation, Restored, State, VolumeMove},
     volume::{self, Volume, backup::RestoreRequest},
@@ -245,7 +244,7 @@ fn replace(
         .as_ref()
         .ok_or_else(|| Error::conflict("the checkpoint has no complete manifest"))?;
     let draining = draining(store)?;
-    let candidates: Vec<_> = restore_candidates(store, root, &Labels::default(), manifest)?
+    let candidates: Vec<_> = restore_candidates(store, root, manifest)?
         .into_iter()
         .filter(|candidate| {
             Some(candidate.node) != source.worker && !draining.contains(&candidate.node)
@@ -371,12 +370,13 @@ fn cold_target(
     }
 
     let draining = draining(store)?;
-    for candidate in placement_candidates(store, root, &Labels::default())? {
+    for candidate in placement_candidates(store, root)? {
         if Some(candidate.node) == source.worker
             || record.node.is_some_and(|node| node != candidate.node)
             || draining.contains(&candidate.node)
             || !candidate.report.has(Capability::RemoteVolumes)
             || !candidate.report.has(Capability::Execution)
+            || !store.admits_rules(source, &candidate.report)?
         {
             continue;
         }
@@ -442,7 +442,7 @@ fn start(
             .ok_or_else(|| Error::internal("a mounted volume did not move"))?;
     }
 
-    let candidates = placement_candidates(store, root, &Labels::default())?;
+    let candidates = placement_candidates(store, root)?;
     let new = NewInstance::new(record.replacement_request, spec)
         .replaces(source.id)
         .targeted(node, &candidates);

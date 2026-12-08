@@ -274,7 +274,7 @@ fn published_service(store: &ControllerStore, request: &RoutePoll) -> Result<Wor
     let revision = store.find_workload_revision(workload.revision)?;
     if revision.spec.kind != Kind::Service
         || !workload.managed_publications()
-        || !matches!(revision.spec.placement, Placement::Cluster { .. })
+        || !matches!(revision.spec.placement, Placement::Cluster(_))
         || request.ports.iter().any(|p| {
             !revision
                 .spec

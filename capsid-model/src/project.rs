@@ -18,6 +18,7 @@ use crate::{
     job::group,
     ledger,
     name::NameRule,
+    placement::Tolerations,
     pool, private_network,
     profile::{self, Restriction, Terms},
     script,
@@ -900,6 +901,10 @@ pub struct Policy {
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub placement: Labels,
 
+    // The worker taints the project's instances may tolerate.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tolerations: Tolerations,
+
     // Where the project's issuers may connect: `any`, `public` for any
     // address outside the blocked ranges, or an exact `HOST:PORT`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -957,6 +962,7 @@ impl Default for Policy {
             public_bind: false,
             egress: EgressMode::Public,
             placement: Labels::default(),
+            tolerations: Tolerations::default(),
             issuer_destinations: BTreeSet::new(),
         }
     }
@@ -985,6 +991,7 @@ impl Policy {
             public_bind: self.public_bind && child.public_bind,
             egress: self.egress.min(child.egress),
             placement: self.placement.under(&child.placement),
+            tolerations: self.tolerations.narrow(&child.tolerations),
             issuer_destinations: child
                 .issuer_destinations
                 .iter()
@@ -1026,6 +1033,7 @@ impl Policy {
             public_bind: true,
             egress: EgressMode::Public,
             placement: Labels::default(),
+            tolerations: Tolerations::Any,
             issuer_destinations: BTreeSet::from([ANY_DESTINATION.to_owned()]),
         }
     }

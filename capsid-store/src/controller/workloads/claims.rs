@@ -8,7 +8,7 @@ use capsid_placement::Candidate;
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, placement, workloads::find_by_id},
+    controller::{ControllerStore, placement, projects::policy, workloads::find_by_id},
     scope::Scope,
 };
 
@@ -79,7 +79,7 @@ pub(crate) fn check_names(
 }
 
 // The volumes a workload's replicas own, whether it still exists or not.
-fn owned(connection: &Connection, project: ProjectId, workload: &str) -> Result<Vec<Volume>> {
+pub(crate) fn owned(connection: &Connection, project: ProjectId, workload: &str) -> Result<Vec<Volume>> {
     records::list(connection, OWNED, params![project, workload])
 }
 
@@ -204,15 +204,26 @@ impl ControllerStore {
     }
 
     // The worker for a stateful replica's first start, before its claims
-    // have volumes: the scheduler's choice for the replica, spread from its
-    // siblings and pinned to any named volume it mounts.
+    // have volumes: the scheduler's choice for the replica, with room for its
+    // volumes, spread from its siblings, and pinned to any named volume it
+    // mounts.
     pub fn place_replica(
         &self,
         workload: WorkloadId,
+        template: &Template,
         spec: &InstanceSpec,
         candidates: &[Candidate],
     ) -> Result<NodeId> {
-        placement::select_replica(&self.connection, workload, spec, candidates)
+        let workload = find_by_id(&self.connection, workload)?;
+        let candidates = policy::placement(&self.connection, workload.project, candidates, None)?;
+        placement::select_replica(
+            &self.connection,
+            workload.project,
+            workload.id,
+            template,
+            spec,
+            candidates,
+        )
     }
 
     // Removes the volumes a removed workload's replicas owned.

@@ -526,6 +526,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                     run: RunSpec {
                         name: valid_name("app"),
                         auto_remove: false,
+                        tolerate: Default::default(),
                         launch: Launch::new("local".to_owned()),
                     },
                 },

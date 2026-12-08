@@ -4,4 +4,7 @@ mod score;
 #[cfg(test)]
 mod testing;
 
-pub use score::{Candidate, Demand, Inputs, Node, Request, Resident, labels_match, score};
+pub use score::{
+    Candidate, Demand, Inputs, Node, Preemption, Request, Resident, Standing, labels_match,
+    preempt, score,
+};

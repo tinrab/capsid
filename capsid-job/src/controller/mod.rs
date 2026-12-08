@@ -5,7 +5,6 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
     AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage,
-    cluster::Labels,
     failure::{Retirement, Uncertainty},
     job::{self, Outcome, RetryPlan, Run, Settings, State, schedule::Concurrency},
     placement::Blocked,
@@ -474,7 +473,7 @@ fn retry(
     }
 
     let candidates = if instance.worker.is_some() {
-        match placement_candidates(context.store, context.root, &Labels::default()) {
+        match placement_candidates(context.store, context.root) {
             Ok(candidates) => candidates,
             Err(error) => return step.block(context.store, plan, error.blocked()),
         }

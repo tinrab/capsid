@@ -75,6 +75,9 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             process: Default::default(),
             resources: Default::default(),
             identity: Default::default(),
+            placement: Default::default(),
+            priority: Default::default(),
+            preemptible: false,
         },
     ))?;
     store.observe_instance(

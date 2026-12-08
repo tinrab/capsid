@@ -144,13 +144,24 @@ impl Labels {
     }
 
     // These labels with `child`'s added, keeping these where both set a key.
-    pub(crate) fn under(&self, child: &Labels) -> Labels {
+    pub fn under(&self, child: &Labels) -> Labels {
         let mut labels = child.0.clone();
         labels.extend(self.0.clone());
         Labels(labels)
     }
 
-    pub fn contains(&self, required: &Labels) -> bool {
+    // The pairs both carry.
+    pub fn intersection(&self, other: &Labels) -> Labels {
+        Labels(
+            self.0
+                .iter()
+                .filter(|(key, value)| other.get(key) == Some(value.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        )
+    }
+
+        pub fn contains(&self, required: &Labels) -> bool {
         required
             .iter()
             .all(|(key, value)| self.get(key) == Some(value))

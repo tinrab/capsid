@@ -178,7 +178,7 @@ pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) 
         } else if !lost && instance.desired != DesiredState::Running || manual_stop(tx, &instance)?
         {
             Some("worker unavailable: manually stopped or retained execution is not replaced")
-        } else if !matches!(definition.spec.placement, Placement::Cluster { .. }) {
+        } else if !matches!(definition.spec.placement, Placement::Cluster(_)) {
             Some("worker unavailable: explicit placement requires operator action")
         } else if replica.revision != workload.revision
             || replica.generation != workload.template_generation

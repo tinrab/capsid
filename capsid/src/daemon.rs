@@ -88,6 +88,10 @@ pub(crate) struct WorkerArgs {
     #[arg(long = "label", value_parser = label)]
     labels: Vec<(String, String)>,
 
+    // Only instances that tolerate every taint run on this worker, as KEY=VALUE.
+    #[arg(long = "taint", value_parser = label)]
+    taints: Vec<(String, String)>,
+
     #[arg(long, conflicts_with = "libp2p_ingress")]
     ingress_endpoint: Option<Endpoint>,
 
@@ -186,14 +190,8 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
 }
 
 pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
-    let mut labels = BTreeMap::new();
-    for (key, value) in args.labels {
-        if labels.insert(key.clone(), value).is_some() {
-            return Err(Error::invalid(format!("duplicate worker label: {key}")));
-        }
-    }
-
-    let labels = Labels::try_from(labels)?;
+    let labels = pairs("label", args.labels)?;
+    let taints = pairs("taint", args.taints)?;
 
     let connectivity = match args.ingress_endpoint {
         Some(endpoint) => Connectivity::Direct(endpoint),
@@ -202,8 +200,18 @@ pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
         None => Connectivity::load(&args.state_dir)?,
     };
     let runtime = args.runtime.resolve(args.state_dir)?;
-    cluster::agent::serve(runtime.host, labels, connectivity).await?;
+    cluster::agent::serve(runtime.host, labels, taints, connectivity).await?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn pairs(what: &str, assignments: Vec<(String, String)>) -> Result<Labels> {
+    let mut pairs = BTreeMap::new();
+    for (key, value) in assignments {
+        if pairs.insert(key.clone(), value).is_some() {
+            return Err(Error::invalid(format!("duplicate worker {what}: {key}")));
+        }
+    }
+    Ok(Labels::try_from(pairs)?)
 }
 
 pub(crate) fn label(assignment: &str) -> Result<(String, String)> {

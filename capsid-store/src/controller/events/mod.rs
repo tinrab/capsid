@@ -124,6 +124,29 @@ pub(crate) fn instance(
     )
 }
 
+// A preemption, as an event of the instance it stops.
+pub(crate) fn preempted(
+    connection: &Connection,
+    instance: &Instance,
+    reason: String,
+    at: UnixMillis,
+) -> Result<()> {
+    let state = state_name(&instance.observed)?;
+    append(
+        connection,
+        Some(state.clone()),
+        Draft {
+            project: instance.project,
+            kind: Kind::Instance,
+            object: instance.id.to_string(),
+            name: Some(instance.spec.name.to_string()),
+            state,
+            details: vec![Detail::Reason { reason }],
+        },
+        at,
+    )
+}
+
 // A credential's change, as an event of the instance it was issued for.
 pub(crate) fn credential(
     connection: &Connection,

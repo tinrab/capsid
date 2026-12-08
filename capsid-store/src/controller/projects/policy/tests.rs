@@ -8,6 +8,7 @@ use capsid_database::StoreError;
 use capsid_model::{
     Category, EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
     cluster::Labels,
+    placement::Tolerations,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, EgressMode, PortRange},
     time::UnixMillis,
@@ -99,6 +100,7 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
             minimum_isolation: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Labels::try_from(labels)?,
+                taints: Default::default(),
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
@@ -258,6 +260,74 @@ fn test_instance_ceilings_refuse_larger_instances_and_name_the_layer() -> Result
     assert!(
         refused.contains("project team-a restricts instance_memory_mib to 256"),
         "{refused}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_tolerations_come_from_the_policy_and_bound_what_a_spec_names() -> Result {
+    let mut store = testing::store()?;
+    project(&mut store)?;
+    let mut pool = worker(&[("pool", "x")])?;
+    if let Some(scheduling) = &mut pool.report.scheduling {
+        scheduling.taints = "pool=x".parse()?;
+    }
+    let candidates = [pool];
+    let schedule = |store: &mut ControllerStore, spec: InstanceSpec| {
+        store
+            .create_instance(NewInstance::new(RequestId::new(), spec).scheduled(&candidates))
+            .map(|creation| creation.instance.worker)
+    };
+    assert!(matches!(
+        schedule(&mut store, testing::small_spec("untolerated")),
+        Err(StoreError::Unplaced(_))
+    ));
+    let mut tolerant = testing::small_spec("tolerant");
+    tolerant.placement.tolerate = "pool=x".parse()?;
+    assert!(
+        denied(schedule(&mut store, tolerant.clone()).map(|_| ()))?
+            .contains("--tolerations pool=x")
+    );
+
+    // A listed taint is tolerated by every instance of the project.
+    update(
+        &mut store,
+        PolicyUpdate {
+            tolerations: Some(Tolerations::Only("pool=x".parse()?)),
+            ..PolicyUpdate::default()
+        },
+    )?;
+    assert_eq!(
+        schedule(&mut store, testing::small_spec("granted"))?,
+        Some(candidates[0].node)
+    );
+    assert_eq!(schedule(&mut store, tolerant)?, Some(candidates[0].node));
+    let mut other = testing::small_spec("other");
+    other.placement.tolerate = "gpu=yes".parse()?;
+    assert!(denied(schedule(&mut store, other).map(|_| ()))?.contains("--tolerations gpu=yes"));
+    Ok(())
+}
+
+#[test]
+fn test_the_priority_ceiling_refuses_higher_priorities() -> Result {
+    let mut store = testing::store()?;
+    project(&mut store)?;
+    store.put_profile(
+        None,
+        "plan",
+        &ProfileUpdate {
+            limits: LimitsUpdate {
+                ceilings: vec![(Ceiling::InstancePriority, Some(40))],
+                ..LimitsUpdate::default()
+            },
+            ..ProfileUpdate::default()
+        },
+    )?;
+    let mut low = testing::small_spec("low");
+    low.priority = 40.try_into()?;
+    create(&mut store, low)?;
+    assert!(
+        denied(create(&mut store, testing::small_spec("default")))?.contains("instance_priority")
     );
     Ok(())
 }

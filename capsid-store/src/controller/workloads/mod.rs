@@ -5,7 +5,7 @@ mod plan;
 mod progress;
 mod removal;
 mod rollout;
-mod scaling;
+pub(crate) mod scaling;
 
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};

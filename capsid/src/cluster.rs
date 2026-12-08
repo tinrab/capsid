@@ -20,7 +20,7 @@ use capsid_identity::{ControlTransport, Info, private_read};
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
     api::{Revocation, route},
-    cluster::{Endpoint, Role},
+    cluster::{Endpoint, Labels, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     failure::LostWorker,
 };
@@ -487,7 +487,7 @@ fn members(ids: &[u64]) -> String {
 }
 
 fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
-    writeln!(out, "NODE\tSTATE\tSCHEDULING\tARCH\tCPUS")?;
+    writeln!(out, "NODE\tSTATE\tSCHEDULING\tARCH\tCPUS\tLABELS\tTAINTS")?;
     for node in nodes {
         let state = match node.availability {
             _ if node.lost => "lost",
@@ -505,12 +505,22 @@ fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
                 )
             },
         );
+        let scheduling = node
+            .report
+            .as_ref()
+            .and_then(|report| report.scheduling.as_ref());
+        let pairs = |labels: Option<&Labels>| match labels {
+            Some(labels) if !labels.is_empty() => labels.to_string(),
+            _ => "-".to_owned(),
+        };
         writeln!(
             out,
-            "{}\t{}\t{}\t{arch}\t{cpus}",
+            "{}\t{}\t{}\t{arch}\t{cpus}\t{}\t{}",
             node.id,
             state,
             if node.draining { "disabled" } else { "enabled" },
+            pairs(scheduling.map(|scheduling| &scheduling.labels)),
+            pairs(scheduling.map(|scheduling| &scheduling.taints)),
         )?;
     }
     Ok(())

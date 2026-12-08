@@ -144,6 +144,7 @@ impl ClassSpec {
         RunSpec {
             name,
             auto_remove: false,
+            tolerate: Default::default(),
             launch: Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),

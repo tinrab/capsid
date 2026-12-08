@@ -48,6 +48,9 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
             gpus: 0,
         },
         identity: Default::default(),
+        placement: Default::default(),
+        priority: Default::default(),
+        preemptible: false,
     })
 }
 

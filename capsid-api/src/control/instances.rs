@@ -18,7 +18,6 @@ use capsid_model::{
     Attempt, AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, NodeId, ObservedState,
     Operation, OperationId, OperationKind, PublishedPort, RequestId, TransferId,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
-    cluster::Labels,
     management as remote,
     run::{RunIntent, RunResponse},
 };
@@ -504,7 +503,7 @@ fn create(
         // A named worker still has to carry the project's placement labels,
         // which the store checks against the candidates.
         Some(node) => {
-            let candidates = placement_candidates(context.store, context.root, &Labels::default())?;
+            let candidates = placement_candidates(context.store, context.root)?;
             context
                 .store
                 .create_instance(new.targeted(node, &candidates))?
@@ -689,7 +688,7 @@ fn stopped_remote_copy_target(
         ));
     }
 
-    let report = placement_candidates(context.store, context.root, &Default::default())?
+    let report = placement_candidates(context.store, context.root)?
         .into_iter()
         .find(|candidate| candidate.node == node && candidate.report.has(Capability::Management))
         .ok_or_else(|| {

@@ -46,7 +46,7 @@ pub(crate) fn check_movable(
         ));
     }
 
-    if !matches!(definition.spec.placement, Placement::Cluster { .. }) {
+    if !matches!(definition.spec.placement, Placement::Cluster(_)) {
         return Err(StoreError::conflict(
             "only a service placed on the cluster can move",
         ));

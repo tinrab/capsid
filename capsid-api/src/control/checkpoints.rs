@@ -8,7 +8,6 @@ use capsid_model::{
     DesiredState, IdempotentRequest, ObservedState, OperationKind, RequestId,
     api::Creation,
     checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
-    cluster::Labels,
 };
 use capsid_placement::node::Capability;
 use capsid_store::{NewInstance, Placement, PoolAccess};
@@ -222,7 +221,7 @@ impl Request for Fork {
             }
             (Some(node), _) => {
                 let candidates =
-                    restore_candidates(context.store, context.root, &Labels::default(), manifest)?;
+                    restore_candidates(context.store, context.root, manifest)?;
                 if !candidates.iter().any(|candidate| candidate.node == node) {
                     return Err(Error::conflict(format!(
                         "worker {node} is not an online worker that can restore this checkpoint"
@@ -233,12 +232,12 @@ impl Request for Fork {
                     .create_instance(new.targeted(node, &candidates))?
             }
             (None, Some(labels)) => {
-                let candidates = restore_candidates(context.store, context.root, labels, manifest)?;
+                let candidates = restore_candidates(context.store, context.root, manifest)?;
                 if candidates.is_empty() {
-                    return Err(Error::busy(
-                        "no online worker with these labels can restore this checkpoint",
-                    ));
+                    return Err(Error::busy("no online worker can restore this checkpoint"));
                 }
+                let mut new = new;
+                new.spec.placement.labels = labels.clone();
                 context.store.create_instance(new.scheduled(&candidates))?
             }
         };

@@ -176,6 +176,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
             minimum_isolation: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Default::default(),
+                taints: Default::default(),
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,

@@ -4,6 +4,7 @@ use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Valid, WorkloadId,
     ledger::Access,
+    placement::Rules,
     time::UnixMillis,
     workload::{Lifecycle, Placement, Spec, Template, Workload},
 };
@@ -57,14 +58,19 @@ impl ChildDefinition {
         let name = spec.template.name.clone();
         NAME.validate(&name)?;
         check_definition(parent, &spec)?;
-        // Children follow their parent: onto its runtime and isolation, and
-        // onto enrolled workers when it runs on one.
+        // Children follow their parent: onto its runtime and isolation, no
+        // higher than its priority, and onto enrolled workers that carry its
+        // labels when it runs on one.
         spec.template.launch.runtime = parent.spec.runtime;
         spec.template.launch.isolation = parent.spec.isolation;
+        spec.template.launch.priority = spec.template.launch.priority.min(parent.spec.priority);
+        spec.template.launch.preemptible |= parent.spec.preemptible;
         if parent.worker.is_some() {
-            spec.template.placement = Placement::Cluster {
-                labels: Default::default(),
-            };
+            spec.template.placement = Placement::Cluster(Rules {
+                labels: parent.spec.placement.labels.clone(),
+                tolerate: parent.spec.placement.tolerate.clone(),
+                ..Rules::default()
+            });
         }
 
         spec.template.name = workload_name(parent.id, &name);

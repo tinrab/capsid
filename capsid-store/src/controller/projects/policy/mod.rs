@@ -2,8 +2,11 @@ use capsid_database::{Result, StoreError};
 use capsid_model::{
     EgressPolicy, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort, Resources,
     Runtime,
+    cluster::Labels,
+    placement::Priority,
     profile::{self, Ceiling, Terms},
     project::RuntimeChoice,
+    workload::{Placement, Template},
 };
 use capsid_placement::{Candidate, labels_match};
 use rusqlite::Connection;
@@ -17,6 +20,8 @@ pub(crate) struct Shape<'a> {
     resources: &'a Resources,
     ports: &'a [PublishedPort],
     egress: &'a EgressPolicy,
+    priority: Priority,
+    tolerate: Option<&'a Labels>,
 }
 
 impl<'a> From<&'a InstanceSpec> for Shape<'a> {
@@ -27,6 +32,8 @@ impl<'a> From<&'a InstanceSpec> for Shape<'a> {
             resources: &spec.resources,
             ports: &spec.published_ports,
             egress: &spec.egress,
+            priority: spec.priority,
+            tolerate: Some(&spec.placement.tolerate),
         }
     }
 }
@@ -39,6 +46,21 @@ impl<'a> From<&'a Launch> for Shape<'a> {
             resources: &launch.resources,
             ports: &launch.published_ports,
             egress: &launch.egress,
+            priority: launch.priority,
+            tolerate: None,
+        }
+    }
+}
+
+impl<'a> From<&'a Template> for Shape<'a> {
+    fn from(template: &'a Template) -> Self {
+        let tolerate = match &template.placement {
+            Placement::Cluster(rules) => Some(&rules.tolerate),
+            Placement::Local => None,
+        };
+        Self {
+            tolerate,
+            ..Shape::from(&template.launch)
         }
     }
 }
@@ -94,6 +116,7 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
             u64::from(resources.writable_mib),
         ),
         (Ceiling::InstanceGpus, u64::from(resources.gpus)),
+        (Ceiling::InstancePriority, u64::from(shape.priority.get())),
     ] {
         terms.check(ceiling, value)?;
     }
@@ -156,6 +179,16 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
         }
     }
 
+    if let Some(tolerate) = shape.tolerate
+        && !policy.tolerations.allows(tolerate)
+    {
+        return Err(refuse(
+            terms,
+            &format!("does not allow tolerating the taints {tolerate}"),
+            &format!("--tolerations {tolerate}"),
+        ));
+    }
+
     if !policy.egress.allows(shape.egress) {
         let (kind, mode) = match shape.egress {
             EgressPolicy::Public => ("public", "public"),
@@ -195,6 +228,11 @@ pub(crate) fn placement<'c>(
         ));
     }
     Ok(allowed)
+}
+
+// The taints every instance of the project tolerates.
+pub(crate) fn tolerations(connection: &Connection, project: ProjectId) -> Result<Labels> {
+    Ok(terms(connection, project)?.policy().tolerations.granted())
 }
 
 // The controller's own host carries no labels, so a project with placement

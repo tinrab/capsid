@@ -5,10 +5,10 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId,
     checkpoint::Manifest,
-    cluster::{Labels, Role},
+    cluster::Role,
 };
 use capsid_placement::{
-    self as placement, Candidate,
+    Candidate,
     node::{Capability, Report},
 };
 use capsid_store::ControllerStore;
@@ -67,11 +67,7 @@ pub fn worker_inventory(store: &ControllerStore, root: &Path) -> Result<Option<(
     Ok(Some((epoch.get(), nodes)))
 }
 
-pub fn placement_candidates(
-    store: &ControllerStore,
-    root: &Path,
-    labels: &Labels,
-) -> Result<Vec<Candidate>> {
+pub fn placement_candidates(store: &ControllerStore, root: &Path) -> Result<Vec<Candidate>> {
     let (_, nodes) = worker_inventory(store, root)?.ok_or_else(|| {
         Error::busy("cluster placement requires capsid cluster init and an enrolled online worker")
     })?;
@@ -82,10 +78,9 @@ pub fn placement_candidates(
                 return None;
             }
 
-            let report = node.report?;
-            placement::labels_match(labels, &report).then_some(Candidate {
+            Some(Candidate {
                 node: node.id,
-                report,
+                report: node.report?,
             })
         })
         .collect())
@@ -95,10 +90,9 @@ pub fn placement_candidates(
 pub fn restore_candidates(
     store: &ControllerStore,
     root: &Path,
-    labels: &Labels,
     manifest: &Manifest,
 ) -> Result<Vec<Candidate>> {
-    Ok(placement_candidates(store, root, labels)?
+    Ok(placement_candidates(store, root)?
         .into_iter()
         .filter(|candidate| {
             candidate.report.has(Capability::Execution)

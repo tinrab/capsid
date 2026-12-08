@@ -226,7 +226,7 @@ pub(crate) fn visible(connection: &Connection, scope: Scope, project: ProjectId)
 }
 
 // Whether `project` is `root` or below it.
-fn within(connection: &Connection, project: ProjectId, root: ProjectId) -> Result<bool> {
+pub(crate) fn within(connection: &Connection, project: ProjectId, root: ProjectId) -> Result<bool> {
     Ok(ancestry(connection, project)?.contains(&format!("/{root}/")))
 }
 

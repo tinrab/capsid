@@ -11,7 +11,6 @@ use capsid_error::Result;
 use capsid_host::diagnostic;
 use capsid_model::{
     InstanceId, WorkloadId,
-    cluster::Labels,
     publication::{Publication, PublicationTarget},
     workload::{Lifecycle, Placement, Replica, Revision, State, Workload},
 };
@@ -111,8 +110,8 @@ impl Publishers {
         workload: &Workload,
         revision: &Revision,
     ) -> Result<Vec<PublicationTarget>> {
-        let nodes = if matches!(revision.spec.placement, Placement::Cluster { .. }) {
-            placement_candidates(store, &self.root, &Labels::default())?
+        let nodes = if matches!(revision.spec.placement, Placement::Cluster(_)) {
+            placement_candidates(store, &self.root)?
         } else {
             Vec::new()
         };

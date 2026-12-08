@@ -40,7 +40,7 @@ fn template_mounts(
     let mounts = resolve_mounts(connection, project, &template.launch.mounts)?;
     let target = match &template.placement {
         Placement::Local => None,
-        Placement::Cluster { .. } => match mounts.first() {
+        Placement::Cluster(_) => match mounts.first() {
             Some(mount) => Some(
                 find_volume(
                     connection,
@@ -167,7 +167,7 @@ fn admit_deployment(
 ) -> Result<()> {
     egress::validate_selection(tx, project, spec.template.launch.egress)?;
     projects::terms(tx, project)?.check_workload(spec)?;
-    policy::check(tx, home, project, &spec.template.launch)?;
+    policy::check(tx, home, project, &spec.template)?;
     bundles::check(tx, project, &spec.template.launch.bundles)?;
     claims::check_names(tx, project, &spec.template, spec.replicas)?;
     private_network::validate_attachment(tx, project, spec.template.launch.private_network.as_ref())

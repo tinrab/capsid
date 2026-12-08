@@ -313,7 +313,12 @@ fn diagnostic(error: &Error) -> String {
     reason::of(&error)
 }
 
-pub async fn serve(host: Host, labels: Labels, connectivity: Connectivity) -> Result<()> {
+pub async fn serve(
+    host: Host,
+    labels: Labels,
+    taints: Labels,
+    connectivity: Connectivity,
+) -> Result<()> {
     let Host {
         root,
         mode,
@@ -346,7 +351,7 @@ pub async fn serve(host: Host, labels: Labels, connectivity: Connectivity) -> Re
         renew_locked(&root, Role::Worker).await?;
     }
 
-    let mut agent = Agent::start(&root, connectivity, labels)?;
+    let mut agent = Agent::start(&root, connectivity, labels, taints)?;
     let services =
         match Services::start(&root, mode, drivers, network_options, network, connectivity).await {
             Ok(services) => services,
@@ -366,12 +371,18 @@ struct Agent {
     root: PathBuf,
     connectivity: Connectivity,
     labels: Labels,
+    taints: Labels,
     client: ClientState,
     record: Record,
 }
 
 impl Agent {
-    fn start(root: &Path, connectivity: Connectivity, labels: Labels) -> Result<Self> {
+    fn start(
+        root: &Path,
+        connectivity: Connectivity,
+        labels: Labels,
+        taints: Labels,
+    ) -> Result<Self> {
         let client = ClientState::open(root)?;
         let membership = client.renewer.membership();
         let record = Record {
@@ -390,6 +401,7 @@ impl Agent {
             root: root.to_owned(),
             connectivity,
             labels,
+            taints,
             client,
             record,
         };
@@ -463,6 +475,7 @@ impl Agent {
         };
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&self.labels);
+            scheduling.taints.clone_from(&self.taints);
         }
 
         report.execution_error = report

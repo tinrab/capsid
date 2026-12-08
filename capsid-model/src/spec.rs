@@ -13,10 +13,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Demand, EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, Validate,
     VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    cluster::Labels,
     error::{Error, Result},
     is_default,
     ledger::Binding,
     mounts::{Access, validate_disjoint},
+    placement::{Priority, Rules},
     private_network::{Attachment, tcp_ports},
     reference::MAX_REFERENCE_BYTES,
     restart::Policy,
@@ -174,6 +176,13 @@ pub struct Launch {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub isolation: Isolation,
+    // Which instances this one may displace when a worker has no room, and
+    // whether any instance of a higher priority may displace this one.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub priority: Priority,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub preemptible: bool,
 }
 
 impl Launch {
@@ -218,6 +227,8 @@ impl Launch {
             resources: Resources::default(),
             runtime: Runtime::default(),
             isolation: Isolation::default(),
+            priority: Priority::default(),
+            preemptible: false,
         }
     }
 
@@ -320,6 +331,10 @@ pub struct RunSpec {
     #[serde(default, skip_serializing_if = "is_default")]
     pub auto_remove: bool,
 
+    // Worker taints the instance tolerates, beside those its project grants.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub tolerate: Labels,
+
     #[serde(flatten)]
     pub launch: Launch,
 }
@@ -376,6 +391,12 @@ impl RunSpec {
             resources: launch.resources.clone(),
             runtime: launch.runtime,
             isolation: launch.isolation,
+            placement: Rules {
+                tolerate: self.tolerate.clone(),
+                ..Rules::default()
+            },
+            priority: launch.priority,
+            preemptible: launch.preemptible,
         })
     }
 }
@@ -467,6 +488,16 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub isolation: Isolation,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub placement: Rules,
+    // Which instances this one may displace when a worker has no room, and
+    // whether any instance of a higher priority may displace this one.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub priority: Priority,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub preemptible: bool,
 }
 
 impl InstanceSpec {
@@ -522,6 +553,7 @@ impl Validate for InstanceSpec {
         self.restart.validate(self.auto_remove)?;
         validate_lifetime(self.lifetime_ms)?;
         self.identity.validate()?;
+        self.placement.validate()?;
         VolumeMount::validate_all(&self.mounts)?;
         WorkspaceMount::validate_all(&self.workspaces)?;
         validate_disjoint(

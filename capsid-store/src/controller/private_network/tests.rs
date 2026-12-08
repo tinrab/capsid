@@ -575,6 +575,9 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         process: Default::default(),
         resources: Default::default(),
         identity: Default::default(),
+        placement: Default::default(),
+        priority: Default::default(),
+        preemptible: false,
     };
     assert!(
         store

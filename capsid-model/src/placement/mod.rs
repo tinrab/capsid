@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::NodeId;
 
+mod rules;
+
+pub use self::rules::{MAX_AVOIDED, MAX_PREFERENCES, MAX_WEIGHT, Preference, Priority, Rules, Tolerations};
+
 // How many refusing workers a stored record keeps; the reason covers the rest.
 pub const MAX_LISTED_WORKERS: usize = 16;
 
@@ -42,6 +46,12 @@ impl Display for Resource {
 pub enum Rejection {
     Capacity { resource: Resource },
 
+    Held,
+
+    MaxPerWorker,
+
+    Avoided,
+
     RestrictedEgress,
 
     PublicEgress,
@@ -62,6 +72,10 @@ pub enum Rejection {
 
     Gpus,
 
+    Taint,
+
+    Labels,
+
     Unavailable,
 }
 
@@ -69,6 +83,9 @@ impl Display for Rejection {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
         match self {
             Self::Capacity { resource } => write!(formatter, "not enough unreserved {resource}"),
+            Self::Held => formatter.write_str("held for an instance that preempted others"),
+            Self::MaxPerWorker => formatter.write_str("holds the most replicas a worker may"),
+            Self::Avoided => formatter.write_str("runs a workload this one avoids"),
             Self::RestrictedEgress => formatter.write_str("no authenticated network authority"),
             Self::PublicEgress => formatter.write_str("public egress is not permitted"),
             Self::PrivateNetwork => formatter.write_str("no private networks"),
@@ -79,6 +96,8 @@ impl Display for Rejection {
             Self::Runtime => formatter.write_str("does not run the instance's runtime"),
             Self::Isolation => formatter.write_str("does not provide the instance's isolation"),
             Self::Gpus => formatter.write_str("has fewer GPUs than the instance needs"),
+            Self::Labels => formatter.write_str("lacks the required labels"),
+            Self::Taint => formatter.write_str("has a taint the instance does not tolerate"),
             Self::Unavailable => formatter.write_str("draining or unavailable"),
         }
     }
@@ -117,6 +136,21 @@ impl Display for Refusal {
             Rejection::Capacity { resource } => write!(
                 formatter,
                 "placement blocked: compatible workers lack unreserved {resource}; waiting for capacity"
+            ),
+            Rejection::Held => formatter.write_str(
+                "placement blocked: the workers with room are held for instances that preempted others",
+            ),
+            Rejection::MaxPerWorker => formatter.write_str(
+                "placement blocked: every worker holds the most replicas its placement allows",
+            ),
+            Rejection::Avoided => formatter.write_str(
+                "placement blocked: every worker runs a workload this one avoids",
+            ),
+            Rejection::Labels => {
+                formatter.write_str("placement blocked: no online worker carries the required labels")
+            }
+            Rejection::Taint => formatter.write_str(
+                "placement blocked: every worker that fits has a taint the instance does not tolerate",
             ),
             Rejection::RestrictedEgress => formatter.write_str(
                 "placement blocked: no online worker supports restricted egress through an authenticated network authority",

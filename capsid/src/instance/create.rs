@@ -16,7 +16,9 @@ use capsid_model::{
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
     bundle,
+    cluster::Labels,
     ledger::Binding,
+    placement::{Priority, Rules},
     private_network::{Attachment, Caller, ServicePort},
     restart::Policy,
     run::{self, RunResponse, RunStage},
@@ -31,7 +33,7 @@ use clap::Args;
 
 use crate::{
     cli::RequestArgs,
-    egress,
+    daemon, egress,
     instance::{
         logs::{self, Follow},
         wait_operation,
@@ -202,6 +204,18 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "standard")]
     isolation: Isolation,
 
+    // From 0 to 100: a cluster workload of a higher priority may preempt
+    // this instance only if it is preemptible or in its project.
+    #[arg(long, default_value_t = Priority::default())]
+    priority: Priority,
+
+    #[arg(long)]
+    preemptible: bool,
+
+    // A worker taint, as KEY=VALUE, that the instance tolerates.
+    #[arg(long = "tolerate", value_parser = daemon::label)]
+    tolerate: Vec<(String, String)>,
+
     #[arg(last = true)]
     argv: Vec<String>,
 }
@@ -243,6 +257,9 @@ struct Settings {
     resources: Resources,
     runtime: Runtime,
     isolation: Isolation,
+    priority: Priority,
+    preemptible: bool,
+    tolerate: Labels,
 }
 
 pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<ExitCode> {
@@ -411,6 +428,9 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         },
         runtime: args.runtime.unwrap_or_default(),
         isolation: args.isolation,
+        priority: args.priority,
+        preemptible: args.preemptible,
+        tolerate: Labels::try_from(args.tolerate.into_iter().collect::<BTreeMap<_, _>>())?,
     })
 }
 
@@ -423,6 +443,7 @@ fn run_spec(
     RunSpec {
         name: settings.name,
         auto_remove: settings.auto_remove,
+        tolerate: settings.tolerate,
         launch: Launch {
             image,
             pull_policy,
@@ -451,6 +472,8 @@ fn run_spec(
             resources: settings.resources,
             runtime: settings.runtime,
             isolation: settings.isolation,
+            priority: settings.priority,
+            preemptible: settings.preemptible,
         },
     }
 }
@@ -522,6 +545,12 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         runtime: settings.runtime,
         isolation: settings.isolation,
         identity: settings.identity,
+        placement: Rules {
+            tolerate: settings.tolerate,
+            ..Rules::default()
+        },
+        priority: settings.priority,
+        preemptible: settings.preemptible,
     })
 }
 

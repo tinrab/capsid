@@ -1,11 +1,14 @@
+use std::{cmp::Reverse, collections::BTreeMap};
+
 use capsid_model::{
-    EgressPolicy, InstanceId, InstanceSpec, Isolation, Launch, NodeId, Resources, Runtime,
-    WorkloadId,
+    EgressPolicy, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ProjectId, Resources,
+    Runtime, WorkloadId,
     cluster::Labels,
     execution::ACTIVE_CAPACITY,
     mib,
-    placement::{Refusal, Rejection, Resource, WorkerRejection},
+    placement::{Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     node::{Capability, Ingress, Report, Scheduling},
@@ -19,7 +22,8 @@ pub struct Candidate {
 
 // What placement reads of an instance: a resolved spec, or the launch of a
 // revision whose image a plan has not resolved.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Demand {
     pub resources: Resources,
     pub egress: EgressPolicy,
@@ -28,6 +32,13 @@ pub struct Demand {
     pub isolation: Isolation,
     pub workspaces: bool,
     pub published_ports: bool,
+    // Volumes the first placement of a stateful replica creates on the worker.
+    #[serde(default)]
+    pub volumes_mib: u64,
+    #[serde(default)]
+    pub priority: Priority,
+    #[serde(default)]
+    pub preemptible: bool,
 }
 
 impl From<&InstanceSpec> for Demand {
@@ -40,6 +51,9 @@ impl From<&InstanceSpec> for Demand {
             isolation: spec.isolation,
             workspaces: !spec.workspaces.is_empty(),
             published_ports: !spec.published_ports.is_empty(),
+            volumes_mib: 0,
+            priority: spec.priority,
+            preemptible: spec.preemptible,
         }
     }
 }
@@ -54,6 +68,9 @@ impl From<&Launch> for Demand {
             isolation: launch.isolation,
             workspaces: !launch.workspaces.is_empty(),
             published_ports: !launch.published_ports.is_empty(),
+            volumes_mib: 0,
+            priority: launch.priority,
+            preemptible: launch.preemptible,
         }
     }
 }
@@ -75,6 +92,11 @@ pub struct Request<'a> {
     pub demand: &'a Demand,
     pub workload: Option<WorkloadId>,
     pub restarting: Option<InstanceId>,
+    pub rules: &'a Rules,
+    // The taints the instance tolerates: its own and its project's.
+    pub tolerate: &'a Labels,
+    // The workloads its rules avoid, by ID.
+    pub avoid: &'a [WorkloadId],
 }
 
 pub struct Node<'a> {
@@ -83,13 +105,30 @@ pub struct Node<'a> {
     pub reserved: Reservations,
 }
 
+// What a resident is, which decides whether it counts and may be displaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    // Counts against the worker; preemption never displaces it.
+    Fixed,
+
+    // An instance preemption may stop for one of a higher priority.
+    Displaceable,
+
+    // Holds no resources now, such as a job group's member waiting its turn.
+    Dormant,
+
+    // Room held for an instance that preempted others, not yet placed.
+    Held,
+}
+
 // An instance a worker holds, or one a plan would add, which has no ID yet.
 pub struct Resident {
     pub id: Option<InstanceId>,
     pub worker: NodeId,
+    pub project: ProjectId,
     pub workload: Option<WorkloadId>,
     pub demand: Demand,
-    pub dormant: bool,
+    pub standing: Standing,
 }
 
 // Everything placement reads from the store, gathered before any scoring.
@@ -97,16 +136,31 @@ pub struct Inputs<'a> {
     pub storage_node: Option<NodeId>,
     pub nodes: Vec<Node<'a>>,
     pub residents: Vec<Resident>,
+    // A stateful workload's replicas by worker, counted by the volumes its
+    // ordinals own there rather than by running instances.
+    pub siblings: Option<BTreeMap<NodeId, usize>>,
 }
 
+// The instances to stop so that a worker takes the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preemption {
+    pub node: NodeId,
+    pub victims: Vec<InstanceId>,
+}
+
+// How a worker ranks once the hard rules accept it; lower is better.
+type Rank = (Reverse<u32>, usize, usize, u64, NodeId);
+
 // Queued work explains, worker by worker, whether it waits for capacity or
-// for a capable worker.
+// for a capable worker. The ranking is lexicographic: the preferences the
+// worker satisfies, then the replicas in its spread value, then the replicas
+// on the worker, then its committed CPU.
 pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refusal> {
     let mut choices = Vec::new();
     let mut rejected = Vec::new();
     for node in &inputs.nodes {
-        match evaluate(inputs, node, request) {
-            Ok(choice) => choices.push(choice),
+        match evaluate(inputs, node, request, &[]) {
+            Ok(rank) => choices.push(rank),
             Err(rejection) => rejected.push(WorkerRejection {
                 node: node.candidate.node,
                 rejection,
@@ -117,15 +171,83 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refus
     choices.sort_unstable();
     choices
         .first()
-        .map(|(_, _, node)| *node)
+        .map(|rank| rank.4)
         .ok_or_else(|| Refusal::new(rejected))
 }
 
+// A worker where stopping replaceable instances of a lower priority would
+// make room, when lack of room alone refuses the request: the one that needs
+// the fewest victims, then the one whose highest victim priority is lowest.
+// The caller marks as displaceable only the residents the request may stop.
+pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption> {
+    let mut found: Option<((usize, Priority, NodeId), Preemption)> = None;
+    for node in &inputs.nodes {
+        if !matches!(
+            evaluate(inputs, node, request, &[]),
+            Err(Rejection::Capacity { .. })
+        ) {
+            continue;
+        }
+
+        let mut eligible: Vec<&Resident> = inputs
+            .residents
+            .iter()
+            .filter(|resident| {
+                resident.worker == node.candidate.node
+                    && resident.standing == Standing::Displaceable
+                    && resident.id.is_some()
+                    && resident.demand.priority < request.demand.priority
+            })
+            .collect();
+        // The lowest priorities go first, and the largest of each first, so
+        // that few instances stop.
+        eligible.sort_by_key(|resident| {
+            let resources = &resident.demand.resources;
+            (
+                resident.demand.priority,
+                Reverse(resources.memory_mib),
+                Reverse(resources.vcpus),
+                resident.id,
+            )
+        });
+        let mut victims = Vec::new();
+        for resident in eligible {
+            victims.extend(resident.id);
+            if evaluate(inputs, node, request, &victims).is_err() {
+                continue;
+            }
+
+            let highest = inputs
+                .residents
+                .iter()
+                .filter(|resident| resident.id.is_some_and(|id| victims.contains(&id)))
+                .map(|resident| resident.demand.priority)
+                .max()
+                .unwrap_or_default();
+            let key = (victims.len(), highest, node.candidate.node);
+            if found.as_ref().is_none_or(|(best, _)| key < *best) {
+                found = Some((
+                    key,
+                    Preemption {
+                        node: node.candidate.node,
+                        victims: victims.clone(),
+                    },
+                ));
+            }
+            break;
+        }
+    }
+    found.map(|(_, preemption)| preemption)
+}
+
+// The rank of a worker that may take the request once `excluded` stop, or
+// why it may not.
 fn evaluate(
     inputs: &Inputs<'_>,
     node: &Node<'_>,
     request: &Request<'_>,
-) -> Result<(usize, u64, NodeId), Rejection> {
+    excluded: &[InstanceId],
+) -> Result<Rank, Rejection> {
     let report = &node.candidate.report;
     if node.unavailable {
         return Err(Rejection::Unavailable);
@@ -143,8 +265,90 @@ fn evaluate(
         return Err(missing);
     }
 
-    let (siblings, cpu) = load(inputs, node, capabilities, peer_memory, request)?;
-    Ok((siblings, cpu, node.candidate.node))
+    if !capabilities.labels.contains(&request.rules.labels) {
+        return Err(Rejection::Labels);
+    }
+
+    if !request.tolerate.contains(&capabilities.taints) {
+        return Err(Rejection::Taint);
+    }
+
+    let siblings = siblings(inputs, node.candidate.node, request, excluded);
+    if request
+        .rules
+        .max_per_worker
+        .is_some_and(|max| siblings >= usize::from(max.get()))
+    {
+        return Err(Rejection::MaxPerWorker);
+    }
+
+    if inputs.residents.iter().any(|resident| {
+        resident.worker == node.candidate.node
+            && resident.standing != Standing::Held
+            && resident.workload.is_some_and(|w| request.avoid.contains(&w))
+            && !resident.id.is_some_and(|id| excluded.contains(&id))
+    }) {
+        return Err(Rejection::Avoided);
+    }
+
+    let cpu = load(inputs, node, capabilities, peer_memory, request, excluded)?;
+    Ok((
+        Reverse(request.rules.preference(&capabilities.labels)),
+        spread(inputs, node, request),
+        siblings,
+        cpu,
+        node.candidate.node,
+    ))
+}
+
+// The request's workload's replicas on `worker`, not counting the instance
+// that restarts or those that would stop.
+fn siblings(
+    inputs: &Inputs<'_>,
+    worker: NodeId,
+    request: &Request<'_>,
+    excluded: &[InstanceId],
+) -> usize {
+    if let Some(siblings) = &inputs.siblings {
+        return siblings.get(&worker).copied().unwrap_or_default();
+    }
+
+    let Some(workload) = request.workload else {
+        return 0;
+    };
+    inputs
+        .residents
+        .iter()
+        .filter(|resident| {
+            resident.worker == worker
+                && resident.workload == Some(workload)
+                && resident.id.is_none_or(|id| {
+                    Some(id) != request.restarting && !excluded.contains(&id)
+                })
+        })
+        .count()
+}
+
+// The replicas on every worker that shares this one's value of the spread
+// label; a worker without the label shares it with the others that lack it.
+fn spread(inputs: &Inputs<'_>, node: &Node<'_>, request: &Request<'_>) -> usize {
+    let Some(key) = &request.rules.spread else {
+        return 0;
+    };
+    let value = |node: &Node<'_>| {
+        node.candidate
+            .report
+            .scheduling
+            .as_ref()
+            .and_then(|scheduling| scheduling.labels.get(key).map(str::to_owned))
+    };
+    let own = value(node);
+    inputs
+        .nodes
+        .iter()
+        .filter(|other| value(other) == own)
+        .map(|other| siblings(inputs, other.candidate.node, request, &[]))
+        .sum()
 }
 
 fn peer_memory(report: &Report) -> Result<u64, Rejection> {
@@ -190,15 +394,44 @@ fn missing_capability(
     }
 }
 
-// Returns the node's sibling count and committed CPUs with this instance
-// added, or a capacity rejection.
+// What the residents of a worker use.
+#[derive(Default)]
+struct Usage {
+    active: i64,
+    cpu: u64,
+    gpus: usize,
+    memory_mib: u64,
+    disk_bytes: u64,
+}
+
+impl Usage {
+    fn add(&mut self, demand: &Demand, memory_mib: u64, restarting: bool, dormant: bool) {
+        self.active += 1;
+        if !restarting {
+            self.gpus += usize::from(demand.resources.gpus);
+        }
+
+        if !restarting && !dormant {
+            self.cpu = self.cpu.saturating_add(u64::from(demand.resources.vcpus));
+            self.memory_mib = self.memory_mib.saturating_add(memory_mib);
+        }
+
+        self.disk_bytes = self
+            .disk_bytes
+            .saturating_add(mib(u64::from(demand.resources.writable_mib)));
+    }
+}
+
+// Returns the node's committed CPUs with this instance added, or a capacity
+// rejection; `Held` when only room held for a preemption is missing.
 fn load(
     inputs: &Inputs<'_>,
     node: &Node<'_>,
     capabilities: &Scheduling,
     peer_memory: u64,
     request: &Request<'_>,
-) -> Result<(usize, u64), Rejection> {
+    excluded: &[InstanceId],
+) -> Result<u64, Rejection> {
     let report = &node.candidate.report;
     let capacity = &report.capacity;
     let demand = request.demand;
@@ -206,66 +439,84 @@ fn load(
         instance.memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
     };
     let authority_memory = report.egress_authority_memory_mib();
-    let mut cpu = u64::from(demand.resources.vcpus);
-    let mut gpus = usize::from(demand.resources.gpus);
-    let mut ram = memory(demand)
-        .saturating_add(authority_memory)
-        .saturating_add(peer_memory)
-        .saturating_add(node.reserved.memory_mib);
     let writable = if request.restarting.is_none() {
         mib(u64::from(demand.resources.writable_mib))
     } else {
         0
     };
-    let mut disk = writable.saturating_add(node.reserved.disk_bytes);
-    let mut active = 0;
-    let mut siblings = 0;
+    let mut own = Usage {
+        active: i64::from(request.restarting.is_none()),
+        cpu: u64::from(demand.resources.vcpus),
+        gpus: usize::from(demand.resources.gpus),
+        memory_mib: memory(demand)
+            .saturating_add(authority_memory)
+            .saturating_add(peer_memory)
+            .saturating_add(node.reserved.memory_mib),
+        disk_bytes: writable
+            .saturating_add(mib(demand.volumes_mib))
+            .saturating_add(node.reserved.disk_bytes),
+    };
+    let mut held = Usage::default();
     for resident in &inputs.residents {
-        if resident.worker != node.candidate.node {
+        if resident.worker != node.candidate.node
+            || resident.id.is_some_and(|id| excluded.contains(&id))
+        {
             continue;
         }
 
         let restarting = resident.id.is_some() && resident.id == request.restarting;
-        active += 1;
-        siblings +=
-            usize::from(request.workload.is_some() && resident.workload == request.workload);
-        if !restarting {
-            gpus += usize::from(resident.demand.resources.gpus);
-        }
-
-        if !restarting && !resident.dormant {
-            cpu = cpu.saturating_add(u64::from(resident.demand.resources.vcpus));
-            ram = ram.saturating_add(memory(&resident.demand));
-        }
-
-        disk = disk.saturating_add(mib(u64::from(resident.demand.resources.writable_mib)));
+        let usage = if resident.standing == Standing::Held {
+            &mut held
+        } else {
+            &mut own
+        };
+        usage.add(
+            &resident.demand,
+            memory(&resident.demand),
+            restarting,
+            resident.standing == Standing::Dormant,
+        );
     }
 
-    // Available disk already excludes allocated backing. Charging complete
-    // allocations again is conservative while reports contain no per-file usage.
-    let reservations = Reservations {
-        memory_mib: ram,
-        disk_bytes: disk,
+    let short = |usage: &Usage| {
+        // Available disk already excludes allocated backing. Charging complete
+        // allocations again is conservative while reports contain no
+        // per-file usage.
+        let reservations = Reservations {
+            memory_mib: usage.memory_mib,
+            disk_bytes: usage.disk_bytes,
+        };
+        if usage.active > ACTIVE_CAPACITY {
+            Some(Resource::Instances)
+        } else if usage.cpu > capacity.logical_cpus as u64 {
+            Some(Resource::Cpu)
+        } else if usage.gpus > capacity.gpus {
+            Some(Resource::Gpus)
+        } else if !reservations.fits_memory(capacity.memory_total_mib, 0)
+            || !Reservations::default().fits_memory(capacity.memory_available_mib, memory(demand))
+        {
+            Some(Resource::Memory)
+        } else if !reservations.fits_disk(capacity.storage_available_bytes, 0) {
+            Some(Resource::Disk)
+        } else {
+            None
+        }
     };
-    let short = if active + i64::from(request.restarting.is_none()) > ACTIVE_CAPACITY {
-        Some(Resource::Instances)
-    } else if cpu > capacity.logical_cpus as u64 {
-        Some(Resource::Cpu)
-    } else if gpus > capacity.gpus {
-        Some(Resource::Gpus)
-    } else if !reservations.fits_memory(capacity.memory_total_mib, 0)
-        || !Reservations::default().fits_memory(capacity.memory_available_mib, memory(demand))
-    {
-        Some(Resource::Memory)
-    } else if !reservations.fits_disk(capacity.storage_available_bytes, 0) {
-        Some(Resource::Disk)
-    } else {
-        None
-    };
-    match short {
-        Some(resource) => Err(Rejection::Capacity { resource }),
-        None => Ok((siblings, cpu)),
+    if let Some(resource) = short(&own) {
+        return Err(Rejection::Capacity { resource });
     }
+
+    let total = Usage {
+        active: own.active + held.active,
+        cpu: own.cpu.saturating_add(held.cpu),
+        gpus: own.gpus + held.gpus,
+        memory_mib: own.memory_mib.saturating_add(held.memory_mib),
+        disk_bytes: own.disk_bytes.saturating_add(held.disk_bytes),
+    };
+    if short(&total).is_some() {
+        return Err(Rejection::Held);
+    }
+    Ok(own.cpu)
 }
 
 pub fn labels_match(required: &Labels, report: &Report) -> bool {

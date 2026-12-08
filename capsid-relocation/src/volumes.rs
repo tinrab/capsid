@@ -4,7 +4,7 @@ use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::Context;
 use capsid_error::Result;
 use capsid_model::{
-    Category, NodeId, RequestId, cluster::Labels, relocation::MoveRequest, volume::Volume,
+    Category, NodeId, RequestId, relocation::MoveRequest, volume::Volume,
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::reason;
@@ -61,7 +61,7 @@ pub fn volume_target(
     volume: &Volume,
 ) -> Result<Option<NodeId>> {
     let draining = draining(store)?;
-    for candidate in placement_candidates(store, root, &Labels::default())? {
+    for candidate in placement_candidates(store, root)? {
         if Some(candidate.node) == volume.worker
             || draining.contains(&candidate.node)
             || !candidate.report.has(Capability::RemoteVolumes)

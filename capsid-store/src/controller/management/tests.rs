@@ -1,9 +1,10 @@
 use std::{fs, slice};
 
 use capsid_authority::Authority;
+use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{
-    OperationKind, RequestId,
+    InstanceSpec, NodeId, OperationKind, ProjectId, RequestId,
     execution::Command,
     worker::{CleanupState, WorkerRecord},
 };
@@ -540,14 +541,14 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
             report: report.clone(),
         }];
         assert_eq!(
-            placement::select(&f.source.connection, RequestId::new(), &spec, &candidates)?,
+            select(&f.source.connection, RequestId::new(), &spec, &candidates)?,
             report.id
         );
         let request = f.request();
         let lease = f.source.begin_management(&request, &report)?;
         f.deliver()?;
         assert!(matches!(
-            placement::select(&f.source.connection, RequestId::new(), &spec, &candidates),
+            select(&f.source.connection, RequestId::new(), &spec, &candidates),
             Err(StoreError::Unplaced(_))
         ));
         f.worker.observe_management(&Observation {
@@ -558,7 +559,7 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
             },
         })?;
         f.send_observation()?;
-        let after = placement::select(&f.source.connection, RequestId::new(), &spec, &candidates);
+        let after = select(&f.source.connection, RequestId::new(), &spec, &candidates);
         if memory_bound {
             assert_eq!(after?, report.id);
         } else {
@@ -573,7 +574,7 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
         })?;
         f.send_observation()?;
         assert_eq!(
-            placement::select(&f.source.connection, RequestId::new(), &spec, &candidates)?,
+            select(&f.source.connection, RequestId::new(), &spec, &candidates)?,
             report.id
         );
     }
@@ -598,4 +599,17 @@ fn test_missing_current_launch_marker_is_refused_without_silently_repairing_owne
         |row| row.get::<_, bool>(0)
     )?);
     Ok(())
+}
+
+// The worker placement picks for an instance of the default project.
+fn select<'a>(
+    connection: &Connection,
+    request: RequestId,
+    spec: &InstanceSpec,
+    candidates: impl IntoIterator<Item = &'a Candidate>,
+) -> capsid_database::Result<NodeId> {
+    match placement::select(connection, ProjectId::DEFAULT, request, spec, candidates)? {
+        placement::Placed::Worker(worker) => Ok(worker),
+        placement::Placed::Refused { refusal, .. } => Err(StoreError::unplaced(refusal)),
+    }
 }

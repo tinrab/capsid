@@ -1,7 +1,7 @@
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_error::Result;
 use capsid_host::diagnostic;
-use capsid_model::{Instance, NodeId, api::Creation, cluster::Labels};
+use capsid_model::{Instance, NodeId, api::Creation};
 use capsid_placement::{Candidate, reservation::Footprint};
 use capsid_protocol::ErrorReport;
 use capsid_store::NewInstance;
@@ -10,15 +10,15 @@ use crate::Context;
 
 // Where a new instance runs.
 #[derive(Debug, Clone, Copy)]
-pub enum Destination<'a> {
+pub enum Destination {
     // This host, admitted against its own capacity.
     Local,
 
     // The named worker.
     Worker(NodeId),
 
-    // A worker the scheduler picks among those carrying the labels.
-    Scheduled(&'a Labels),
+    // A worker the scheduler picks under the spec's placement rules.
+    Scheduled,
 }
 
 impl Context<'_> {
@@ -27,7 +27,7 @@ impl Context<'_> {
     pub fn create_instance(
         &mut self,
         instance: NewInstance<'_>,
-        destination: Destination<'_>,
+        destination: Destination,
     ) -> Result<Creation> {
         match destination {
             Destination::Local => {
@@ -41,13 +41,13 @@ impl Context<'_> {
                 Ok(creation)
             }
             Destination::Worker(node) => {
-                let candidates = self.candidates(&instance, &Labels::default())?;
+                let candidates = self.candidates(&instance)?;
                 Ok(self
                     .store
                     .create_instance(instance.targeted(node, &candidates))?)
             }
-            Destination::Scheduled(labels) => {
-                let candidates = self.candidates(&instance, labels)?;
+            Destination::Scheduled => {
+                let candidates = self.candidates(&instance)?;
                 Ok(self
                     .store
                     .create_instance(instance.scheduled(&candidates))?)
@@ -70,8 +70,8 @@ impl Context<'_> {
     }
 
     // A worker fetches the image itself, so only the image is checked here.
-    fn candidates(&self, instance: &NewInstance<'_>, labels: &Labels) -> Result<Vec<Candidate>> {
+    fn candidates(&self, instance: &NewInstance<'_>) -> Result<Vec<Candidate>> {
         self.worker.validate_image(&instance.spec)?;
-        placement_candidates(self.store, self.root, labels)
+        placement_candidates(self.store, self.root)
     }
 }

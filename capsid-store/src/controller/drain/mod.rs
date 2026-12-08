@@ -296,7 +296,7 @@ impl ControllerStore {
     ) -> Result<Blocker> {
         let revision = self.find_workload_revision(workload.revision)?;
         let mut progressing = workload.state == Lifecycle::Active
-            && matches!(revision.spec.placement, Placement::Cluster { .. })
+            && matches!(revision.spec.placement, Placement::Cluster(_))
             && !revision.spec.launch.has_exclusive_storage()
             && (workload.managed_publications() || revision.spec.launch.published_ports.is_empty())
             && !instance.spec.has_exclusive_storage()

@@ -196,7 +196,10 @@ pub fn launch(
             fault::service_capacity(context.root, request)?;
             Destination::Local
         }
-        Placement::Cluster { labels } => Destination::Scheduled(labels),
+        Placement::Cluster(rules) => {
+            spec.placement = rules.clone();
+            Destination::Scheduled
+        }
     };
     let instance = NewInstance::new(request, spec).run(NamedCreation { run, manifest });
     Ok(Launched::Created(Box::new(
@@ -231,16 +234,18 @@ fn create_volumes(
     let worker = match (existing.first(), &revision.spec.placement) {
         (Some(volume), _) => volume.worker,
         (None, Placement::Local) => None,
-        (None, Placement::Cluster { labels }) => {
-            let Some((_, spec)) = resolved(context, revision)? else {
+        (None, Placement::Cluster(rules)) => {
+            let Some((_, mut spec)) = resolved(context, revision)? else {
                 return Ok(Launched::Waiting(None));
             };
-            let candidates = placement_candidates(context.store, context.root, labels)?;
-            Some(
-                context
-                    .store
-                    .place_replica(workload.id, &spec, &candidates)?,
-            )
+            spec.placement = rules.clone();
+            let candidates = placement_candidates(context.store, context.root)?;
+            Some(context.store.place_replica(
+                workload.id,
+                &revision.spec,
+                &spec,
+                &candidates,
+            )?)
         }
     };
     context

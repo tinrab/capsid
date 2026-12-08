@@ -195,7 +195,7 @@ fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<boo
 
     let definition = revision(connection, workload.revision)?;
     Ok(
-        !matches!(definition.spec.placement, Placement::Cluster { .. })
+        !matches!(definition.spec.placement, Placement::Cluster(_))
             || definition.spec.launch.has_exclusive_storage()
             || !workload.managed_publications()
                 && !definition.spec.launch.published_ports.is_empty(),

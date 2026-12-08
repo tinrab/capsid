@@ -12,6 +12,7 @@ use crate::{
     error::{Error, Result},
     is_default, job,
     name::NameRule,
+    placement::{Priority, Tolerations},
     project::{
         Budget, EgressMode, Limit, Policy, PortRange, Quota, RuntimeChoice, Shortfall, present,
         validate_issuer_destinations,
@@ -41,6 +42,7 @@ named_enum! {
         InstanceMemoryMib = "instance_memory_mib",
         InstanceWritableMib = "instance_writable_mib",
         InstanceGpus = "instance_gpus",
+        InstancePriority = "instance_priority",
         WorkloadReplicas = "workload_replicas",
         JobTimeoutMs = "job_timeout_ms",
         JobAttempts = "job_attempts",
@@ -53,11 +55,12 @@ named_enum! {
 }
 
 impl Ceiling {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::InstanceVcpus,
         Self::InstanceMemoryMib,
         Self::InstanceWritableMib,
         Self::InstanceGpus,
+        Self::InstancePriority,
         Self::WorkloadReplicas,
         Self::JobTimeoutMs,
         Self::JobAttempts,
@@ -76,6 +79,7 @@ impl Ceiling {
             Self::InstanceMemoryMib => u64::from(runtime::MAX_MEMORY_MIB),
             Self::InstanceWritableMib => u64::from(runtime::MAX_WRITABLE_MIB),
             Self::InstanceGpus => u64::from(u8::MAX),
+            Self::InstancePriority => u64::from(Priority::MAXIMUM),
             Self::WorkloadReplicas => u64::from(workload::MAX_REPLICAS),
             Self::JobTimeoutMs => job::MAX_TIMEOUT_MS,
             Self::JobAttempts => u64::from(job::MAX_ATTEMPTS),
@@ -94,7 +98,10 @@ impl Ceiling {
             Self::InstanceWritableMib => u64::from(runtime::MIN_WRITABLE_MIB),
             Self::ScriptMemoryMib => u64::from(script::MIN_MEMORY_MIB),
             Self::JobTimeoutMs => job::MIN_TIMEOUT_MS,
-            Self::InstanceGpus | Self::ScriptSubrequests | Self::ScriptWaitUntilMs => 0,
+            Self::InstanceGpus
+            | Self::InstancePriority
+            | Self::ScriptSubrequests
+            | Self::ScriptWaitUntilMs => 0,
             Self::InstanceVcpus
             | Self::WorkloadReplicas
             | Self::JobAttempts
@@ -379,6 +386,9 @@ pub struct PolicyUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<Labels>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerations: Option<Tolerations>,
+
     // Replaces every issuer destination.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issuer_destinations: Option<BTreeSet<String>>,
@@ -408,6 +418,10 @@ impl PolicyUpdate {
 
         if let Some(placement) = &self.placement {
             policy.placement.clone_from(placement);
+        }
+
+        if let Some(tolerations) = &self.tolerations {
+            policy.tolerations.clone_from(tolerations);
         }
 
         if let Some(destinations) = &self.issuer_destinations {

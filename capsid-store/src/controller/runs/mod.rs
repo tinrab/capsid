@@ -20,7 +20,9 @@ use crate::{
             get_creation, get_intent, insert_instance, insert_operation, update_instance,
             update_intent,
         },
-        job_groups, ledgers, placement, pools, private_network,
+        job_groups, ledgers,
+        placement::{self, Placed},
+        pools, private_network,
         projects::{self, policy, quota},
         volumes::{resolve_mounts, validate_placed_mounts},
         workloads, workspaces,
@@ -431,7 +433,24 @@ impl ControllerStore {
             update_instance(&tx, &source)?;
         }
 
-        let worker = place(&tx, project, request, &spec, placement, several)?;
+        let worker = match place(&tx, project, request, &spec, placement, several)? {
+            Placed::Worker(worker) => worker,
+            Placed::Refused {
+                refusal,
+                preemption,
+            } => {
+                // The refusal rolls this creation back; the preemption
+                // commits on its own, and a later try takes the held worker.
+                drop(tx);
+                if let Some(preemption) = preemption.filter(|_| replaces.is_none()) {
+                    let tx = self.connection.write()?;
+                    placement::preempt(&tx, project, request, &spec, &preemption)?;
+                    tx.commit()?;
+                }
+                return Err(StoreError::unplaced(refusal));
+            }
+        };
+        placement::release(&tx, request)?;
         let intent = admit_creation(&tx, project, request, &spec, placement.target(), worker)?;
         let mut instance = Instance {
             created_by: self.actor.clone(),
@@ -495,21 +514,34 @@ fn place(
     spec: &InstanceSpec,
     placement: Placement<'_>,
     several: bool,
-) -> Result<Option<NodeId>> {
+) -> Result<Placed<Option<NodeId>>> {
     let target = placement.target();
     if target.is_some() {
         validate_placed_mounts(tx, project, &spec.mounts, target)?;
     }
 
     let worker = match placement.candidates() {
-        Some(candidates) => Some(placement::select(
+        Some(candidates) => match placement::select(
             tx,
+            project,
             request,
             spec,
             policy::placement(tx, project, candidates, target)?
                 .into_iter()
                 .filter(|candidate| target.is_none_or(|node| candidate.node == node)),
-        )?),
+        )? {
+            Placed::Worker(worker) => Some(worker),
+            Placed::Refused {
+                refusal,
+                preemption,
+            } => {
+                return Ok(Placed::Refused {
+                    refusal,
+                    // A worker named outright is not one to make room on.
+                    preemption: preemption.filter(|_| target.is_none()),
+                });
+            }
+        },
         None => target,
     };
     if worker.is_none() {
@@ -536,7 +568,7 @@ fn place(
             ),
         )?;
     }
-    Ok(worker)
+    Ok(Placed::Worker(worker))
 }
 
 fn admit_creation(

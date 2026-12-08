@@ -34,9 +34,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     )?;
     store.observe_volume(local.id, capsid_model::volume::State::Ready)?;
     let mut definition = spec()?;
-    definition.template.placement = Placement::Cluster {
-        labels: Default::default(),
-    };
+    definition.template.placement = Placement::Cluster(Default::default());
     definition.template.launch.mounts = vec![capsid_model::VolumeMountRequest {
         volume: local.id.to_string(),
         target: "/data".into(),
@@ -71,9 +69,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
         Err(StoreError::Conflict(_))
     ));
     assert!(store.list_workloads()?.is_empty());
-    definition.template.placement = Placement::Cluster {
-        labels: Default::default(),
-    };
+    definition.template.placement = Placement::Cluster(Default::default());
     store.deploy_workload(
         RequestId::new(),
         Valid::create(definition)?,

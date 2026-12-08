@@ -91,6 +91,7 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
     let (root, service, worker, mut report) = fixture(Duration::from_secs(1800)).await?;
     report.scheduling = Some(capsid_placement::node::Scheduling {
         labels: Default::default(),
+        taints: Default::default(),
         public_egress: false,
         overhead_mib: 128,
         public_egress_mib: 0,

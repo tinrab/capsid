@@ -11,13 +11,12 @@ use crate::{
     Validate, VolumeMount, WorkloadId, WorkspaceMount,
     access::Principal,
     autoscale,
-    cluster::Labels,
     error::{Error, Result},
     failure::Retirement,
     is_default,
     job::{Settings, schedule},
     one,
-    placement::Blocked,
+    placement::{Blocked, Rules},
     publication::Http,
     time::BootTime,
     volume::{Claim, Owner},
@@ -310,6 +309,7 @@ impl Template {
         RunSpec {
             name,
             auto_remove: false,
+            tolerate: Default::default(),
             launch: self.launch.clone(),
         }
     }
@@ -358,6 +358,12 @@ impl Validate for Template {
 
         self.update.validate()?;
         self.validate_claims()?;
+        if let Placement::Cluster(rules) = &self.placement {
+            rules.validate()?;
+            if rules.avoid.iter().any(|name| name.as_str() == self.name) {
+                return Err(Error::invalid("a workload cannot avoid itself"));
+            }
+        }
 
         self.run_for_name(Name::create(self.name.clone())?)
             .validate()
@@ -365,15 +371,12 @@ impl Validate for Template {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Placement {
     #[default]
     Local,
 
-    Cluster {
-        #[serde(default)]
-        labels: Labels,
-    },
+    Cluster(Rules),
 }
 
 impl Placement {
@@ -621,9 +624,7 @@ mod tests {
         let mut job: Spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"python", "egress":"none", "replicas":1
         }))?;
-        job.template.placement = Placement::Cluster {
-            labels: Labels::default(),
-        };
+        job.template.placement = Placement::Cluster(Rules::default());
         job.validate()?;
         Ok(())
     }
@@ -725,9 +726,7 @@ mod tests {
         job.template.kind = Kind::Job;
         assert!(job.validate().is_err());
         let mut cluster = spec.clone();
-        cluster.template.placement = Placement::Cluster {
-            labels: Default::default(),
-        };
+        cluster.template.placement = Placement::Cluster(Rules::default());
         assert!(cluster.validate().is_err());
         let mut unpublished = spec;
         unpublished.template.launch.published_ports.clear();

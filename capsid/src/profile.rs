@@ -5,6 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     api::route,
     cluster::Labels,
+    placement::Tolerations,
     profile::{self, Ceiling, LimitsUpdate, PolicyUpdate, Profile, ProfileList, ProfileUpdate},
     project::{Budget, EgressMode, Limit, PortRange, RuntimeChoice, parse_mib},
 };
@@ -167,6 +168,12 @@ pub(crate) struct PolicyArgs {
     #[arg(long)]
     clear_placement: bool,
 
+    // The worker taints a project's instances may tolerate: `any`, `none`,
+    // or KEY=VALUE pairs separated by commas, which every instance then
+    // tolerates.
+    #[arg(long)]
+    tolerations: Option<Tolerations>,
+
     // Where the project's issuers may connect: `any`, `public`, or
     // HOST:PORT; repeat for several. Replaces the current list.
     #[arg(long = "issuer-destination")]
@@ -204,6 +211,7 @@ impl PolicyArgs {
             public_bind: self.public_bind,
             egress: self.egress,
             placement,
+            tolerations: self.tolerations,
             issuer_destinations,
         })
     }

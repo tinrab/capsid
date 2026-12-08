@@ -111,6 +111,7 @@ impl Spec {
         RunSpec {
             name: self.name.clone(),
             auto_remove: false,
+            tolerate: Default::default(),
             launch: Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),

@@ -384,6 +384,9 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 process: Default::default(),
                 resources: Resources::default(),
                 identity: Default::default(),
+                placement: Default::default(),
+                priority: Default::default(),
+                preemptible: false,
             },
         ))?
         .instance;
