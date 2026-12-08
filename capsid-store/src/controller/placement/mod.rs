@@ -554,13 +554,18 @@ fn gather<'a>(
     })
 }
 
-// The workload whose disruption budget covers `instance`, with what that
-// budget spares recorded in `spare`.
+// The workload whose disruption budget stopping `instance` would spend, with
+// what that budget spares recorded in `spare`. Stopping a replica that is not
+// ready spends nothing.
 fn budgeted(
     connection: &Connection,
     instance: &Instance,
     spare: &mut BTreeMap<WorkloadId, u16>,
 ) -> Result<Option<WorkloadId>> {
+    if !budget::instance_ready(connection, instance)? {
+        return Ok(None);
+    }
+
     let Some(workload) = workloads::owner(connection, instance.id)? else {
         return Ok(None);
     };

@@ -8,15 +8,6 @@ use rusqlite::Connection;
 
 use crate::controller::{ControllerStore, drain, failure, instances::find_instance, relocations};
 
-// What decides whether a stop-before-start rollout waits on the budget.
-struct Update {
-    generation: u64,
-
-    // An update that stops replicas first, with no rollout under way and
-    // not halted; only then is the budget all it waits on.
-    waiting: bool,
-}
-
 // What `workload`'s disruption budget allows now, if it has one.
 pub(crate) fn allowance(connection: &Connection, workload: &Workload) -> Result<Option<Allowance>> {
     let Some(budget) = workload.disruption else {
@@ -36,18 +27,16 @@ pub(crate) fn allowance(connection: &Connection, workload: &Workload) -> Result<
 }
 
 // The allowance that keeps a voluntary disruption from taking `instance`
-// down now, when `taken` other disruptions of the workload are already
-// decided. Taking down a replica that is not ready costs nothing.
-pub(crate) fn holds(
+// down now. Taking down a replica that is not ready costs nothing.
+pub(crate) fn held(
     connection: &Connection,
     workload: &Workload,
     instance: &Instance,
-    taken: u16,
 ) -> Result<Option<Allowance>> {
     let Some(allowance) = allowance(connection, workload)? else {
         return Ok(None);
     };
-    if allowance.spare() > taken || !instance_ready(connection, instance)? {
+    if allowance.spare() > 0 || !instance_ready(connection, instance)? {
         return Ok(None);
     }
     Ok(Some(allowance))
@@ -60,7 +49,7 @@ pub(crate) fn admit(
     workload: &Workload,
     instance: &Instance,
 ) -> Result<()> {
-    match holds(connection, workload, instance, 0)? {
+    match held(connection, workload, instance)? {
         Some(allowance) => Err(StoreError::busy(allowance.reason())),
         None => Ok(()),
     }
@@ -71,27 +60,14 @@ pub(crate) fn admit(
 // waits; a replica blocked for another reason keeps that reason.
 pub(crate) fn mark(connection: &Connection, workload: &mut Workload) -> Result<()> {
     let held = allowance(connection, workload)?.filter(|allowance| allowance.spare() == 0);
-    let update = Update {
-        generation: workload.template_generation,
-        waiting: workload.update.strategy == UpdateStrategy::StopBeforeStart
-            && !workload.replicas.iter().any(|replica| {
-                replica
-                    .rollout
-                    .as_ref()
-                    .is_some_and(|rollout| !rollout.phase.terminal())
-            })
-            && !workload
-                .update_status
-                .as_ref()
-                .is_some_and(|status| status.state.halted()),
-    };
+    let update = waiting_update(workload);
     for replica in &mut workload.replicas {
         let marked = replica
             .blocked
             .as_ref()
             .is_some_and(|blocked| blocked.reason.starts_with(BUDGET_REASON));
         match held {
-            Some(allowance) if waits(connection, replica, &update)? => {
+            Some(allowance) if waits(connection, replica, update)? => {
                 if replica.blocked.is_none() || marked {
                     replica.blocked = Some(Blocked::new(&allowance.reason(), None));
                 }
@@ -103,9 +79,26 @@ pub(crate) fn mark(connection: &Connection, workload: &mut Workload) -> Result<(
     Ok(())
 }
 
-// Whether a drain move or `update` would take `replica` down now if the
-// budget allowed it.
-fn waits(connection: &Connection, replica: &Replica, update: &Update) -> Result<bool> {
+// The template generation a stop-first update moves replicas to, when the
+// budget is all it waits on: no rollout is under way and it is not halted.
+fn waiting_update(workload: &Workload) -> Option<u64> {
+    let under_way = workload.replicas.iter().any(|replica| {
+        replica
+            .rollout
+            .as_ref()
+            .is_some_and(|rollout| !rollout.phase.terminal())
+    });
+    let halted = workload
+        .update_status
+        .as_ref()
+        .is_some_and(|status| status.state.halted());
+    (workload.update.strategy == UpdateStrategy::StopBeforeStart && !under_way && !halted)
+        .then_some(workload.template_generation)
+}
+
+// Whether a drain move or the update to generation `update` would take
+// `replica` down now if the budget allowed it.
+fn waits(connection: &Connection, replica: &Replica, update: Option<u64>) -> Result<bool> {
     let State::Bound { instance } = replica.state else {
         return Ok(false);
     };
@@ -114,7 +107,7 @@ fn waits(connection: &Connection, replica: &Replica, update: &Update) -> Result<
         return Ok(false);
     }
 
-    if update.waiting && !replica.targets(update.generation) {
+    if update.is_some_and(|generation| !replica.targets(generation)) {
         return Ok(true);
     }
 

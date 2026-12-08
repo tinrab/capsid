@@ -282,7 +282,7 @@ impl ControllerStore {
         // workload's disruption budget allows.
         if relocations::drain_pending(&self.connection, instance, drain.request)? {
             if relocations::moving(&self.connection, instance)?.is_none()
-                && let Some(allowance) = budget::holds(&self.connection, &workload, instance, 0)?
+                && let Some(allowance) = budget::held(&self.connection, &workload, instance)?
             {
                 return Ok(Blocker::Budget {
                     workload: workload.id,

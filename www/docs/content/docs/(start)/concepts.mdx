@@ -218,7 +218,7 @@ Scaling down, `capsid stop`, `capsid rm`, and removing the workload are not limi
 A replica that waits on the budget says so in `capsid workload inspect`, with a `disruption budget` reason that the event stream records as `replica_blocked`.
 A drain lists it as a `budget` blocker and keeps draining; when the drain's deadline passes first, the phase becomes `deadline_exceeded`, and the budget still holds.
 `capsid workload inspect` shows the budget, the replicas ready now, and how many more it allows down.
-Changing the table is no template change, so a deploy that only changes it starts no update, and `capsid deploy --plan` warns when a budget allows no disruption at all, such as `min_ready = 1` on a single replica.
+Changing the table is no template change, so a deploy that only changes it starts no update, and `capsid deploy --plan` warns when a budget keeps every replica, such as `min_ready = 1` on a single replica.
 Jobs take no budget.
 
 ## Scripts

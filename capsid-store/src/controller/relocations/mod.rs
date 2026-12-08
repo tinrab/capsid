@@ -182,7 +182,7 @@ impl ControllerStore {
     // move only as far as its disruption budget allows.
     pub fn drain_moves(&self) -> Result<Vec<(RequestId, Instance)>> {
         let mut moves = Vec::new();
-        let mut taken: BTreeMap<WorkloadId, u16> = BTreeMap::new();
+        let mut spare: BTreeMap<WorkloadId, u16> = BTreeMap::new();
         for policy in self.list_node_policies()? {
             if !matches!(policy.mode, Mode::Draining { .. }) {
                 continue;
@@ -197,13 +197,16 @@ impl ControllerStore {
                     continue;
                 }
 
-                if let Some(workload) = workloads::owner(&self.connection, instance.id)? {
-                    let used = taken.entry(workload.id).or_default();
-                    if budget::holds(&self.connection, &workload, &instance, *used)?.is_some() {
+                if let Some(workload) = workloads::owner(&self.connection, instance.id)?
+                    && let Some(allowance) = budget::allowance(&self.connection, &workload)?
+                    && budget::instance_ready(&self.connection, &instance)?
+                {
+                    let spare = spare.entry(workload.id).or_insert(allowance.spare());
+                    if *spare == 0 {
                         continue;
                     }
 
-                    *used += 1;
+                    *spare -= 1;
                 }
 
                 moves.push((policy.request_id, instance));

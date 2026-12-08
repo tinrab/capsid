@@ -145,7 +145,7 @@ impl ControllerStore {
             && budget.required(after.desired_replicas) >= after.desired_replicas
         {
             warnings.push(format!(
-                "disruption budget {budget} allows no disruption of {} replicas; drains, moves, and preemption wait on it",
+                "disruption budget {budget} keeps all {} replicas; drains and moves wait on it",
                 after.desired_replicas
             ));
         }

@@ -169,26 +169,26 @@ def main():
         checked("inspect_shows_the_budget_and_what_it_allows")
 
         session.json("cluster", "drain", nodes[0], "--timeout-seconds", "600", "-d")
-        held = []
+        blockers = []
         most = 0
 
         def drained():
             nonlocal most
             most = max(most, len(disrupting()))
             status = session.json("cluster", "drain-status", nodes[0])
-            held.extend(b for b in status["blockers"] if b["kind"] == "budget")
+            blockers.extend(b for b in status["blockers"] if b["kind"] == "budget")
             return status["phase"] == "drained" and on(nodes[1])()
 
         wait(drained, timeout=900)
         assert most == 1, most
-        assert held and held[0]["reason"].startswith(BUDGET_REASON), held
+        assert blockers and blockers[0]["reason"].startswith(BUDGET_REASON), blockers
         checked("a_drain_moves_the_replicas_one_at_a_time_within_the_budget")
 
         session.command("cluster", "resume", nodes[0])
         strict = manifest(root / "strict.toml", 2)
         plan = session.json("deploy", "--plan", strict)
         assert plan["action"] == "scale", plan
-        assert any("allows no disruption" in w for w in plan["warnings"]), plan
+        assert any("keeps all 2 replicas" in w for w in plan["warnings"]), plan
         session.command("deploy", strict, timeout=300)
         refused = session.execute("workload", "move", "db", "-d", expected=1)
         assert BUDGET_REASON in refused.stderr, refused.stderr
@@ -198,8 +198,8 @@ def main():
         checked("a_move_past_the_budget_needs_force")
 
         session.command("deploy", "-d", manifest(root / "two.toml", 2, "two"))
-        held = wait(lambda: waiting(inspect()) or None, timeout=120)
-        assert sorted(held) == [0, 1], held
+        marked = wait(lambda: waiting(inspect()) or None, timeout=120)
+        assert sorted(marked) == [0, 1], marked
         assert not any(e["replica"].get("rollout") for e in inspect()["replicas"])
         session.command("deploy", manifest(root / "loose.toml", 1, "two"), timeout=600)
 

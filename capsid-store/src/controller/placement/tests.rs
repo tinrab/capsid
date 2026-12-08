@@ -1153,21 +1153,20 @@ fn test_max_per_worker_and_avoid_refuse_workers_by_name() -> Result {
     Ok(())
 }
 
-#[test]
-fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
-    let mut store = testing::store()?;
-    let workers = [candidate(1)];
-    let (batch, _) = deploy(
-        &mut store,
-        serde_json::json!({"name": "batch", "priority": 10, "placement": {"mode": "cluster"}}),
-    )?;
+// Places the first replica of `batch` at priority 10 among `workers` and
+// binds it.
+fn bind_batch(
+    store: &mut ControllerStore,
+    batch: &Workload,
+    workers: &[Candidate],
+) -> Result<Instance> {
     let (run, mut spec) = input("batch-0")?;
     spec.priority = 10.try_into()?;
     let victim = store
         .create_instance(
             NewInstance::new(batch.replicas[0].run_request, spec)
                 .run(run)
-                .scheduled(&workers),
+                .scheduled(workers),
         )?
         .instance;
     store.observe_replica(
@@ -1179,6 +1178,18 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
         },
         UnixMillis::now(),
     )?;
+    Ok(victim)
+}
+
+#[test]
+fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
+    let mut store = testing::store()?;
+    let workers = [candidate(1)];
+    let (batch, _) = deploy(
+        &mut store,
+        serde_json::json!({"name": "batch", "priority": 10, "placement": {"mode": "cluster"}}),
+    )?;
+    let victim = bind_batch(&mut store, &batch, &workers)?;
     let urgent = |name: &str, priority: u8| -> Result<(NamedCreation, InstanceSpec)> {
         let (run, mut spec) = input(name)?;
         spec.priority = priority.try_into()?;
@@ -1244,15 +1255,7 @@ fn test_preemption_spares_a_replica_its_disruption_budget_keeps() -> Result {
             "disruption": {"min_ready": 1},
         }),
     )?;
-    let (run, mut spec) = input("batch-0")?;
-    spec.priority = 10.try_into()?;
-    let victim = store
-        .create_instance(
-            NewInstance::new(batch.replicas[0].run_request, spec)
-                .run(run)
-                .scheduled(&workers),
-        )?
-        .instance;
+    let victim = bind_batch(&mut store, &batch, &workers)?;
     store.observe_instance(
         victim.id,
         victim.attempt,
@@ -1261,15 +1264,6 @@ fn test_preemption_spares_a_replica_its_disruption_budget_keeps() -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
-    )?;
-    store.observe_replica(
-        batch.id,
-        batch.replicas[0].id,
-        &State::Pending,
-        State::Bound {
-            instance: victim.id,
-        },
-        UnixMillis::now(),
     )?;
 
     let (run, mut spec) = input("urgent")?;
