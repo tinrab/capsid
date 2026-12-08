@@ -5,7 +5,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use capsid_attachment::selection::{Purpose, Selection};
+use capsid_attachment::selection::Purpose;
 use capsid_controller::reject_internal;
 use capsid_error::Result;
 use capsid_model::{
@@ -177,14 +177,10 @@ pub(crate) async fn action(
             ordinal: request.ordinal,
         })
         .await?;
+    let attempt = run.instance.attempt;
     let selection = state
-        .attachment_target(run.instance.id.to_string(), None, Purpose::Command)
+        .attachment_target(run.instance.id.to_string(), Some(attempt), Purpose::Command)
         .await?;
-    let attempt = match &selection {
-        Selection::Remote { target } => target.attempt,
-        Selection::Local { attempt, .. } => *attempt,
-        Selection::Complete { .. } => run.instance.attempt,
-    };
     let result = state
         .guest_result(
             selection,

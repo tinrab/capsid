@@ -192,6 +192,16 @@ test-stateful *args:
 test-disruption *args:
     {{ python }} scripts/test_disruption.py "$@"
 
+# A system workload: one replica on each worker with its labels, following workers as they change.
+[positional-arguments]
+test-system *args:
+    {{ python }} scripts/test_system.py "$@"
+
+# Named workload actions: manifest commands run through `workload action` with `workload.act`.
+[positional-arguments]
+test-actions *args:
+    {{ python }} scripts/test_actions.py "$@"
+
 # A stateful workload on two workers: replicas placed with their volumes, and a drain that moves one.
 [positional-arguments]
 test-stateful-cluster *args:
