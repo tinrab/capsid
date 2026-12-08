@@ -575,6 +575,11 @@ def lab(args):
             "declarative_cluster_job_uses_the_same_private_name_and_permission_contract"
         )
 
+        # Each worker has two CPUs and a stopped instance keeps its share, so
+        # make room on worker 0; the stopped db keeps the network in use.
+        session.command("stop", "api")
+        session.command("rm", "api")
+        session.command("stop", "db")
         session.json("network", "create", "rules", "--service", "gate:8080")
         run(
             "gate",
