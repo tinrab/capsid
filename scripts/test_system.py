@@ -127,7 +127,8 @@ def main():
             active = [
                 e
                 for e in inspection["replicas"]
-                if e["replica"]["state"]["kind"] not in ("retiring", "deleting", "removed")
+                if e["replica"]["state"]["kind"]
+                not in ("retiring", "deleting", "removed")
             ]
             if sorted(live) == sorted(expected) and len(active) == len(expected):
                 return inspection
@@ -147,7 +148,9 @@ def main():
         session.command("image", "import", layout, "--name", "base", timeout=300)
 
         plan = session.json("deploy", "--plan", manifest(root / "agent.toml"))
-        planned = sorted(r["worker"] for r in plan["replicas"] if r["change"] == "launch")
+        planned = sorted(
+            r["worker"] for r in plan["replicas"] if r["change"] == "launch"
+        )
         assert planned == sorted(nodes[:2]), plan
         checked("a_plan_names_each_covered_worker")
 
@@ -168,8 +171,9 @@ def main():
 
         session.json("cluster", "drain", nodes[0], "--timeout-seconds", "60", "-d")
         wait(
-            lambda: session.json("cluster", "drain-status", nodes[0])["phase"]
-            == "drained",
+            lambda: (
+                session.json("cluster", "drain-status", nodes[0])["phase"] == "drained"
+            ),
             timeout=120,
         )
         assert running(nodes)(), inspect()

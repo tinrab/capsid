@@ -319,6 +319,7 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
             Some(node) => writeln!(out, "\tworker={node}")?,
             None => writeln!(out)?,
         }
+
         if let Some(instance) = &entry.instance {
             writeln!(
                 out,

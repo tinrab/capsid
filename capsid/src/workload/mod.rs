@@ -384,9 +384,15 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
                 }
 
                 let request_id = RequestId::new();
-                let outcome =
-                    run_action(client, &target, &action, Some(replica.ordinal), request_id, json)
-                        .await?;
+                let outcome = run_action(
+                    client,
+                    &target,
+                    &action,
+                    Some(replica.ordinal),
+                    request_id,
+                    json,
+                )
+                .await?;
                 if outcome != ExitCode::SUCCESS {
                     code = outcome;
                 }

@@ -7,9 +7,9 @@ mod scope;
 pub mod testing;
 
 pub use controller::{
-    ActionRun, Backend, Child, ChildDefinition, ClaimVolumes, ClassSource, ControllerStore, CredentialStep,
-    CredentialWork, EventFilter, Filter, GrantReport, ManagementLease, Membership, NewInstance,
-    NewSeal, Observation, Placement, PoolAccess, Reach, RecoveryOwnership, Resolved,
+    ActionRun, Backend, Child, ChildDefinition, ClaimVolumes, ClassSource, ControllerStore,
+    CredentialStep, CredentialWork, EventFilter, Filter, GrantReport, ManagementLease, Membership,
+    NewInstance, NewSeal, Observation, Placement, PoolAccess, Reach, RecoveryOwnership, Resolved,
     VolumeReferences, WorkerPresence,
 };
 pub use recovery::OfflineDatabase;

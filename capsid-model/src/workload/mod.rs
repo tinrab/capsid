@@ -190,8 +190,7 @@ impl Validate for Spec {
             return Err(Error::invalid("finite jobs require exactly one replica"));
         }
 
-        if self.template.kind == Kind::System && (self.replicas != 1 || self.autoscale.is_some())
-        {
+        if self.template.kind == Kind::System && (self.replicas != 1 || self.autoscale.is_some()) {
             return Err(Error::invalid(
                 "a system workload runs one replica on each worker it covers; leave replicas and autoscale unset",
             ));

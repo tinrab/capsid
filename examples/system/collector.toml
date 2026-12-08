@@ -1,0 +1,39 @@
+# A log collector on every worker labeled `role=edge`, including the ones
+# tainted `dedicated=ingress`. A worker that joins with the label gets a
+# replica, and one that loses it gives its replica up. `flush` and `status`
+# are actions an operator runs without exec access to the replicas.
+#
+# capsid pull docker.io/library/busybox:1.37
+# capsid deploy collector.toml
+# capsid workload action collector status --all
+name = "collector"
+kind = "system"
+image = "docker.io/library/busybox:1.37"
+egress = "none"
+argv = ["/bin/sh", "-c", "while true; do date >> /var/log/collector.log; sleep 10; done"]
+
+[resources]
+vcpus = 1
+memory_mib = 64
+writable_mib = 64
+
+[placement]
+mode = "cluster"
+
+[placement.labels]
+role = "edge"
+
+[placement.tolerate]
+dedicated = "ingress"
+
+[update]
+max_parallel = 4
+
+[disruption]
+max_unavailable = 4
+
+[actions.flush]
+argv = ["/bin/sh", "-c", "wc -l < /var/log/collector.log && : > /var/log/collector.log"]
+
+[actions.status]
+argv = ["/bin/sh", "-c", "tail -n 1 /var/log/collector.log"]

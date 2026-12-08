@@ -5,9 +5,7 @@ use capsid_database::Result;
 use capsid_model::{
     NodeId, RequestId, WorkloadId,
     time::UnixMillis,
-    workload::{
-        Lifecycle, MAX_OWNED_REPLICAS, MAX_SYSTEM_REPLICAS, Placement, Template, Workload,
-    },
+    workload::{Lifecycle, MAX_OWNED_REPLICAS, MAX_SYSTEM_REPLICAS, Placement, Template, Workload},
 };
 use capsid_placement::{Candidate, Demand, covers};
 

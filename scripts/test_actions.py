@@ -33,7 +33,7 @@ def manifest(path, image):
         f'image = "{image}"\n'
         'entrypoint = "/bin/sh"\nargv = ["-c", "exec sleep 600"]\n'
         'user = "0:0"\negress = "none"\nreplicas = 2\n'
-        "[environment]\nGREETING = \"hello\"\n"
+        '[environment]\nGREETING = "hello"\n'
         "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
         "[actions.greet]\n"
         'argv = ["/bin/sh", "-c", "echo $GREETING from $(pwd)"]\n'
@@ -106,7 +106,9 @@ def main():
     try:
         session.start()
         session.command("cluster", "init", "--endpoint", free_endpoint())
-        listed = session.command("deploy", manifest(root / "web.toml", image), timeout=300)
+        listed = session.command(
+            "deploy", manifest(root / "web.toml", image), timeout=300
+        )
         assert "actions\tfail,greet" in listed, listed
         deployed = session.json("workload", "inspect", "web")
         assert deployed["revision"]["spec"]["actions"].keys() == {"greet", "fail"}

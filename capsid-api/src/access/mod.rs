@@ -121,9 +121,7 @@ fn entry(pattern: &str) -> Option<Entry> {
 
     let instance = || record(ObjectKind::Instance);
     Some(match pattern {
-        WORKLOAD_ACTION | WORKLOAD_ACTION_STATUS => {
-            class(record(ObjectKind::Workload), Class::Act)
-        }
+        WORKLOAD_ACTION | WORKLOAD_ACTION_STATUS => class(record(ObjectKind::Workload), Class::Act),
         CLUSTER_CONTROLLERS
         | CLUSTER_CONTROLLER_REMOVE
         | CLUSTER_NETWORKING

@@ -92,7 +92,11 @@ fn test_a_system_workload_runs_one_replica_on_each_covered_worker() -> Result {
     // A second pass finds every covered worker held.
     let again = reconcile(&mut store, &workers)?;
     assert_eq!(again.replicas.len(), 2);
-    assert!(store.scale_workload("agent", RequestId::new(), 3, UnixMillis::now()).is_err());
+    assert!(
+        store
+            .scale_workload("agent", RequestId::new(), 3, UnixMillis::now())
+            .is_err()
+    );
     Ok(())
 }
 
