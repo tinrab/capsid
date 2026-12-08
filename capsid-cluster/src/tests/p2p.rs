@@ -706,14 +706,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                 incoming.peer,
                 |origin| {
                     net::serve_bridged(incoming.stream, |socket| {
-                        let (_, current) = tokio::sync::watch::channel(None);
-                        ingress_server::serve(
-                            destination.clone(),
-                            socket,
-                            None,
-                            Some(current),
-                            Some(origin),
-                        )
+                        ingress_server::serve(destination.clone(), socket, None, true, Some(origin))
                     })
                 },
             )
@@ -734,16 +727,17 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         requested?;
         let error = served
             .err()
-            .ok_or("disconnected private service accepted")?;
+            .ok_or("a worker without routes accepted a private connection")?;
         assert_eq!(error.category(), Category::PermissionDenied);
-        // The matching peer passes the identity boundary and reaches ordinary
-        // private-service session admission; the substituted credential cannot.
+        // The matching peer passes the identity boundary and reaches the
+        // destination's routes, which it has none of yet; the substituted
+        // credential cannot.
         assert_eq!(
             error.to_string(),
             if substituted {
                 "inner credential differs from the authenticated data peer"
             } else {
-                "private destination worker is disconnected"
+                "this worker has no private routes yet; it gets them from its controller"
             }
         );
     }

@@ -24,7 +24,7 @@ impl Request for Connect {
         let Backend {
             service,
             instance: target,
-        } = context.store.private_destination(&request, None)?;
+        } = context.store.private_destination(&request)?;
         verify_source(
             context.root,
             &context.store.find_instance(request.instance)?,

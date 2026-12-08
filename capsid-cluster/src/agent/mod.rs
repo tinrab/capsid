@@ -561,7 +561,7 @@ impl Services {
                     root.to_owned(),
                     endpoint,
                     Some(attachments.direct(worker.management())),
-                    private.as_ref().map(private_services::Gateway::context),
+                    private.is_some(),
                 )
                 .await?,
             ),
@@ -574,7 +574,7 @@ impl Services {
                     network,
                     matches!(connectivity, Connectivity::Libp2p)
                         .then(|| attachments.direct(worker.management())),
-                    private.as_ref().map(private_services::Gateway::context),
+                    private.is_some(),
                 )
             })
             .transpose()?;
@@ -616,9 +616,6 @@ impl Services {
         self.egress.source().update(session);
         self.workspace_gateway.update(session);
         self.guest_gateway.update(session);
-        if let Some(private) = &self.private {
-            private.update(session);
-        }
     }
 
     fn execution_error(&self) -> Option<String> {

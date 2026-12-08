@@ -17,7 +17,7 @@ use capsid_model::{
     api::{CreateRequest, Creation, RunRequest, route},
     bundle,
     ledger::Binding,
-    private_network::{Attachment, ServicePort},
+    private_network::{Attachment, Caller, ServicePort},
     restart::Policy,
     run::{self, RunResponse, RunStage},
     validate_secrets, volume, workspace,
@@ -145,6 +145,11 @@ pub(crate) struct RunArgs {
 
     #[arg(long = "allow-service", requires = "network")]
     allowed_services: Vec<ServicePort>,
+
+    // Who may call the services this instance provides, as workload/NAME or
+    // instance/NAME; without one, every caller that allows them may.
+    #[arg(long = "allow-caller", requires = "network")]
+    allowed_callers: Vec<Caller>,
 
     // `none` unless --local, which shares this machine's network.
     #[arg(long, env = "CAPSID_EGRESS")]
@@ -346,6 +351,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         args.network,
         args.private_services,
         args.allowed_services,
+        args.allowed_callers,
     )
     .await?;
     let environment = environment(args.environment)?;

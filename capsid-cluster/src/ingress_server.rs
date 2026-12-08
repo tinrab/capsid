@@ -12,7 +12,7 @@ use capsid_host::{ServiceTask, net};
 use capsid_identity::{PeerDigest, ScopedGrant, grant_live};
 use capsid_membership::{load_membership, p2p::Origin};
 use capsid_model::{
-    cluster::{Endpoint, Role, WorkerSession},
+    cluster::{Endpoint, Role},
     time::UnixMillis,
 };
 use capsid_protocol::forwarding;
@@ -21,7 +21,7 @@ use capsid_proxy::{
     ingress::credentials::{GRANT_TTL, IngressGrant},
 };
 use capsid_runtime::Purpose;
-use tokio::{net::TcpListener, sync::watch};
+use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 use crate::{attachments::direct_worker, private_services};
@@ -40,7 +40,7 @@ pub async fn listen(
     root: PathBuf,
     endpoint: Endpoint,
     direct: Option<direct_worker::Context>,
-    private: Option<watch::Receiver<Option<WorkerSession>>>,
+    private: bool,
 ) -> Result<ServiceTask<Error>> {
     if !server_capable(&root)? {
         return Err(Error::unsupported(
@@ -57,7 +57,7 @@ pub async fn listen(
                 MAX_CONNECTIONS,
                 stop,
                 "worker ingress",
-                move |socket| serve(root.clone(), socket, direct.clone(), private.clone(), None),
+                move |socket| serve(root.clone(), socket, direct.clone(), private, None),
             )
             .await?)
         },
@@ -68,7 +68,7 @@ pub async fn serve<T>(
     root: PathBuf,
     socket: T,
     direct: Option<direct_worker::Context>,
-    private: Option<watch::Receiver<Option<WorkerSession>>>,
+    private: bool,
     origin: Option<Origin>,
 ) -> Result<()>
 where
@@ -81,7 +81,7 @@ where
         &membership.key,
         vec![capsid_cluster_protocol::INGRESS_ALPN.to_vec()],
     )?;
-    if private.is_some() {
+    if private {
         config
             .alpn_protocols
             .push(capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec());
@@ -108,9 +108,12 @@ where
             origin.worker(&PeerDigest::of(certificate.as_ref()))?;
         }
 
-        let private = private.ok_or_else(|| Error::unsupported("private services unavailable"))?;
+        if !private {
+            return Err(Error::unsupported("private services unavailable"));
+        }
+
         // Each protocol's handler is large; boxing keeps this dispatcher small.
-        return Box::pin(private_services::incoming(root, stream, private)).await;
+        return Box::pin(private_services::incoming(root, stream)).await;
     }
 
     if stream.get_ref().1.alpn_protocol() == Some(direct::ALPN) {

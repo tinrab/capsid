@@ -13,6 +13,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
         network: NetworkId::new(),
         provide: vec![],
         allow: vec![],
+        callers: Vec::new(),
     });
     assert_eq!(reserved_memory_mib(&private)? - isolated, 832);
     private.egress = EgressPolicy::Public;

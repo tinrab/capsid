@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     egress_authority::{self, EgressCall},
-    private_services::{self, Dial, PrivateServiceRequest},
+    private_services::RouteTable,
     workspaces::{self, WorkspaceDataRequest},
 };
 
@@ -40,6 +40,10 @@ pub(crate) struct WorkerPoll {
     pub volumes: Option<remote::Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management_image: Option<AttemptId>,
+    // The digest of the private routes the worker holds, so the reply
+    // carries new ones only when they changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_routes: Option<ContentDigest>,
     pub session: WorkerSession,
     pub receipt: Option<Receipt>,
     pub observation: Option<Observation>,
@@ -59,6 +63,8 @@ pub(crate) struct ObservationAck {
 pub(crate) struct Polled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<Vec<Network>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_routes: Option<RouteTable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<Snapshot>,
     pub session: WorkerSession,
@@ -258,14 +264,6 @@ impl WorkerCall for WorkspaceDataRequest {
     }
 }
 
-impl WorkerCall for PrivateServiceRequest {
-    type Reply = Option<Dial>;
-
-    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Option<Dial>> {
-        private_services::execute(worker, self)
-    }
-}
-
 impl WorkerCall for EgressCall {
     type Reply = egress_authority::Reply;
 
@@ -394,6 +392,7 @@ fn poll(worker: Worker<'_>, request: WorkerPoll) -> Result<Polled> {
     } = worker;
     let node = request.session.node;
     let cluster = registry.identity.info.id;
+    let nodes = registry.nodes(epoch, now.boot_ms)?;
     registry.with_execution(peer, request.session, epoch, now, |report| {
         let volumes = match &request.volumes {
             Some(facts) => volume_snapshot(store, cluster, node, report, facts)?,
@@ -436,13 +435,19 @@ fn poll(worker: Worker<'_>, request: WorkerPoll) -> Result<Polled> {
             },
             command,
         });
-        let private_networks = if report.has(Capability::PrivateNetworks) {
-            Some(store.list_private_networks()?)
+        let (private_networks, private_routes) = if report.has(Capability::PrivateNetworks) {
+            let routes = RouteTable::compile(store, &nodes, node)?;
+            let changed = request.private_routes != Some(routes.digest()?);
+            (
+                Some(store.list_private_networks()?),
+                changed.then_some(routes),
+            )
         } else {
-            None
+            (None, None)
         };
         Ok(Polled {
             private_networks,
+            private_routes,
             volumes,
             session: request.session,
             acknowledged,

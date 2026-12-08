@@ -4,8 +4,8 @@ use capsid_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
-    PublishedPort, RequestId, ServiceId, StartupStage, Validate,
+    AttemptId, DesiredState, Instance, InstanceId, Name, NetworkId, NodeId, ObservedState,
+    ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
     error::{Error, Result},
     script,
 };
@@ -121,6 +121,53 @@ impl ServicePort {
     }
 }
 
+// Who may call a backend, by name in the network's project: the replicas of a
+// workload, or one instance.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Caller {
+    Workload(Name),
+
+    Instance(Name),
+}
+
+impl FromStr for Caller {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.split_once('/') {
+            Some(("workload", name)) => Ok(Self::Workload(name.parse()?)),
+            Some(("instance", name)) => Ok(Self::Instance(name.parse()?)),
+            _ => Err(Error::invalid(
+                "a private caller is workload/NAME or instance/NAME",
+            )),
+        }
+    }
+}
+
+impl fmt::Display for Caller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Workload(name) => write!(f, "workload/{name}"),
+            Self::Instance(name) => write!(f, "instance/{name}"),
+        }
+    }
+}
+
+impl TryFrom<String> for Caller {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
+    }
+}
+
+impl From<Caller> for String {
+    fn from(value: Caller) -> Self {
+        value.to_string()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attachment {
@@ -131,18 +178,47 @@ pub struct Attachment {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<ServicePort>,
+
+    // The callers the provided services admit; none admits every caller that
+    // allows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callers: Vec<Caller>,
 }
 
 impl Attachment {
     pub fn validate(&self) -> Result<()> {
-        if self.provide.len() > MAX_PORTS || self.allow.len() > MAX_PORTS {
+        if self.provide.len() > MAX_PORTS
+            || self.allow.len() > MAX_PORTS
+            || self.callers.len() > MAX_PORTS
+        {
             return Err(Error::invalid(
-                "private attachment exceeds 16 provided ports or access rules",
+                "private attachment exceeds 16 provided ports, access rules, or callers",
             ));
+        }
+
+        if !self.callers.is_empty() && self.provide.is_empty() {
+            return Err(Error::invalid(
+                "private callers apply only to an attachment that provides a service",
+            ));
+        }
+
+        let mut seen = BTreeSet::new();
+        if self.callers.iter().any(|caller| !seen.insert(caller)) {
+            return Err(Error::invalid("duplicate private caller"));
         }
 
         ServicePort::validate_distinct(&self.provide)?;
         ServicePort::validate_distinct(&self.allow)
+    }
+
+    // Whether the provided services admit a caller with this instance name
+    // and, for a replica, this workload name.
+    pub fn admits(&self, instance: &Name, workload: Option<&str>) -> bool {
+        self.callers.is_empty()
+            || self.callers.iter().any(|caller| match caller {
+                Caller::Workload(name) => workload == Some(name.as_str()),
+                Caller::Instance(name) => name == instance,
+            })
     }
 }
 
@@ -231,6 +307,12 @@ pub enum Denial {
     NoServicePermission,
 
     NoReadyBackend,
+
+    // Every ready backend lists its callers, and this caller is not one.
+    NotACaller,
+
+    // Every ready backend has broader egress than this caller.
+    BroaderBackend,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,6 +406,84 @@ pub struct ConnectRequest {
     pub port: NonZeroU16,
 }
 
+// One attempt of an instance on a worker, as a route names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    pub instance: InstanceId,
+
+    pub attempt: AttemptId,
+
+    pub node: NodeId,
+}
+
+// A caller's way to one service port, with the backends it may use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallRoute {
+    pub caller: Endpoint,
+
+    pub address: Ipv4Addr,
+
+    pub port: NonZeroU16,
+
+    pub service: ServiceId,
+
+    pub backends: Vec<Endpoint>,
+}
+
+// A backend's service port, with the callers it admits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServeRoute {
+    pub backend: Endpoint,
+
+    pub service: ServiceId,
+
+    pub port: NonZeroU16,
+
+    pub callers: Vec<Endpoint>,
+}
+
+// One worker's share of the private service policy, which the controller
+// compiles: where its callers may connect, and who may reach its backends.
+// Both ends of a connection decide from their own copy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Routes {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<CallRoute>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serves: Vec<ServeRoute>,
+}
+
+impl Routes {
+    pub fn call(&self, request: &ConnectRequest) -> Option<&CallRoute> {
+        self.calls.iter().find(|route| {
+            route.caller.instance == request.instance
+                && route.caller.attempt == request.attempt
+                && route.address == request.address
+                && route.port == request.port
+        })
+    }
+
+    pub fn serve(
+        &self,
+        backend: InstanceId,
+        attempt: AttemptId,
+        service: ServiceId,
+        port: NonZeroU16,
+    ) -> Option<&ServeRoute> {
+        self.serves.iter().find(|route| {
+            route.backend.instance == backend
+                && route.backend.attempt == attempt
+                && route.service == service
+                && route.port == port
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,6 +540,7 @@ mod tests {
             network: id,
             provide: vec![],
             allow: vec![],
+            callers: Vec::new(),
         };
         network.validate_attachment(&attachment)?;
         assert!(attachment.allow.is_empty());
@@ -388,6 +549,37 @@ mod tests {
         attachment.allow.clear();
         attachment.network = NetworkId::new();
         assert!(network.validate_attachment(&attachment).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_callers_name_a_workload_or_an_instance_of_a_providing_attachment() -> Result {
+        let caller: Caller = "workload/web".parse()?;
+        assert_eq!(serde_json::to_string(&caller)?, "\"workload/web\"");
+        for bad in ["web", "service/web", "workload/", "workload/a b"] {
+            assert!(bad.parse::<Caller>().is_err(), "{bad}");
+        }
+
+        let mut attachment = Attachment {
+            network: NetworkId::new(),
+            provide: vec![],
+            allow: vec![],
+            callers: vec![caller.clone()],
+        };
+        assert!(attachment.validate().is_err());
+        attachment.provide.push("db:5432".parse()?);
+        attachment.validate()?;
+        attachment.callers.push(caller);
+        assert!(attachment.validate().is_err());
+        attachment.callers = vec!["instance/tools".parse()?];
+        let tools: Name = "tools".parse()?;
+        let web: Name = "web-1".parse()?;
+        assert!(attachment.admits(&tools, None));
+        assert!(!attachment.admits(&web, Some("web")));
+        attachment.callers.push("workload/web".parse()?);
+        assert!(attachment.admits(&web, Some("web")));
+        attachment.callers.clear();
+        assert!(attachment.admits(&web, None));
         Ok(())
     }
 }

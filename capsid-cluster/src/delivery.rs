@@ -34,6 +34,7 @@ use crate::{
         WorkerPoll,
     },
     polling::{SessionPoller, SessionWork},
+    private_services::RouteTable,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -327,6 +328,9 @@ async fn poll(
     let request = WorkerPoll {
         volumes: volumes.then(|| journal.volume_report()).transpose()?,
         management_image,
+        private_routes: RouteTable::load(root)?
+            .map(|routes| routes.digest())
+            .transpose()?,
         session,
         receipt: journal.get_execution_receipt()?,
         observation: observation.clone(),
@@ -360,6 +364,10 @@ async fn poll(
         if capsid_host::read_json::<Vec<Network>>(&path).ok().as_ref() != Some(networks) {
             capsid_host::atomic_json(&path, networks)?;
         }
+    }
+
+    if let Some(routes) = &reply.private_routes {
+        routes.store(root)?;
     }
 
     if let Some(ack) = &reply.acknowledged {

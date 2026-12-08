@@ -262,6 +262,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
             network: network.id,
             provide: Vec::new(),
             allow: vec!["db:5432".parse()?],
+            callers: Vec::new(),
         }),
         ..testing::spec("attached")
     };

@@ -110,6 +110,9 @@ pub trait StateLayout {
 
     fn private_networks(&self) -> PathBuf;
 
+    // The private routes a worker's controller compiled for it.
+    fn private_routes(&self) -> PathBuf;
+
     fn network_protection(&self) -> PathBuf;
 
     fn network_protection_lock(&self) -> PathBuf;
@@ -365,6 +368,10 @@ impl StateLayout for Path {
 
     fn private_networks(&self) -> PathBuf {
         self.join("private-networks.json")
+    }
+
+    fn private_routes(&self) -> PathBuf {
+        self.join("private-routes.json")
     }
 
     fn network_protection(&self) -> PathBuf {

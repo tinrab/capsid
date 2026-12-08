@@ -6,16 +6,10 @@ use capsid_host::{
     net::{self, ErrorLog},
 };
 use capsid_membership::p2p::{Network, with_authority};
-use capsid_model::{
-    cluster::{Role, WorkerSession},
-    versions,
-};
+use capsid_model::{cluster::Role, versions};
 use capsid_p2p::{Incoming, PeerId};
 use capsid_placement::node::Ingress;
-use tokio::{
-    sync::watch,
-    task::{JoinError, JoinSet},
-};
+use tokio::task::{JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::{attachments::direct_worker::Context, ingress_server};
@@ -32,7 +26,7 @@ impl PeerIngress {
         root: PathBuf,
         mut network: Network,
         direct: Option<Context>,
-        private: Option<watch::Receiver<Option<WorkerSession>>>,
+        private: bool,
     ) -> Result<Self> {
         let handle = network
             .runtime
@@ -87,7 +81,7 @@ impl PeerIngress {
 struct Streams {
     root: PathBuf,
     direct: Option<Context>,
-    private: Option<watch::Receiver<Option<WorkerSession>>>,
+    private: bool,
     data_streams: usize,
     running: JoinSet<Result<()>>,
 }
@@ -129,8 +123,7 @@ impl Streams {
             return;
         }
 
-        let (root, direct, private) =
-            (self.root.clone(), self.direct.clone(), self.private.clone());
+        let (root, direct, private) = (self.root.clone(), self.direct.clone(), self.private);
         self.running.spawn(async move {
             with_authority(&root, Role::Worker, incoming.peer, |origin| {
                 let serving = |socket| {

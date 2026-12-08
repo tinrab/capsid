@@ -2,11 +2,11 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
-    RequestId, ServiceId, Valid,
+    DesiredState, Instance, NetworkId, NodeId, ObservedState, ProjectId, RequestId, ServiceId,
+    Valid,
     private_network::{
-        self, Attachment, ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network,
-        NetworkSpec, Service, ServicePort,
+        self, Attachment, CallRoute, ConnectRequest, ConnectionStatus, Denial, Endpoint,
+        Inspection, Member, Network, NetworkSpec, Routes, ServeRoute, Service, ServicePort,
     },
     project::Limit,
     workload::{Lifecycle, State, UpdatePhase, Workload},
@@ -91,10 +91,12 @@ impl Named for Network {
             AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct PrivateRole {
     may_call: bool,
     may_serve: bool,
+    // The workload whose replica the instance is, which callers rules name.
+    workload: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -116,29 +118,9 @@ pub(crate) fn validate_attachment(
     Ok(())
 }
 
-struct Source {
-    network: NetworkId,
-    service: ServiceId,
-    binding: ServicePort,
-}
-
 pub struct Backend {
     pub service: ServiceId,
     pub instance: Instance,
-}
-
-pub struct Backends {
-    pub service: ServiceId,
-    pub instances: Vec<Instance>,
-}
-
-impl Backends {
-    // The backends in random order, so that connections spread over the
-    // replicas instead of all going to the first.
-    pub fn shuffled(mut self) -> Self {
-        shuffle(&mut self.instances);
-        self
-    }
 }
 
 // A Fisher-Yates shuffle drawing from the random bits of a version 4 UUID.
@@ -146,6 +128,90 @@ fn shuffle<T>(items: &mut [T]) {
     for index in (1..items.len()).rev() {
         let other = (Uuid::new_v4().as_u128() % (index as u128 + 1)) as usize;
         items.swap(index, other);
+    }
+}
+
+// An instance attached to a private network, with what it may do there. Every
+// decision about a private connection goes through these checks, whether the
+// controller makes it or compiles it into a worker's routes.
+struct Party {
+    instance: Instance,
+    role: PrivateRole,
+}
+
+// Why a ready backend refuses a caller.
+#[derive(Clone, Copy)]
+enum Refusal {
+    BroaderEgress,
+    NotACaller,
+}
+
+impl Refusal {
+    fn denial(self) -> Denial {
+        match self {
+            Self::BroaderEgress => Denial::BroaderBackend,
+            Self::NotACaller => Denial::NotACaller,
+        }
+    }
+
+    fn error(self) -> StoreError {
+        StoreError::conflict(match self {
+            Self::BroaderEgress => "private service backend has broader egress than its caller",
+            Self::NotACaller => "private service backends do not list this caller",
+        })
+    }
+}
+
+impl Party {
+    fn attachment(&self) -> Option<&Attachment> {
+        self.instance.spec.private_network.as_ref()
+    }
+
+    // A caller may connect once its application runs, or before its first
+    // application observation reaches the controller, as a job may; stopped,
+    // unknown, and superseded attempts may not.
+    fn calling(&self) -> bool {
+        let pending = self.instance.desired == DesiredState::Running
+            && matches!(self.instance.observed, ObservedState::Pending { .. });
+        self.role.may_call && (private_network::active(&self.instance) || pending)
+    }
+
+    fn serving(&self) -> bool {
+        self.instance.serves_traffic() && self.role.may_serve
+    }
+
+    fn provides(&self, network: NetworkId, binding: &ServicePort) -> bool {
+        self.attachment()
+            .is_some_and(|a| a.network == network && a.provide.contains(binding))
+    }
+
+    fn allows(&self, network: NetworkId, binding: &ServicePort) -> bool {
+        self.attachment()
+            .is_some_and(|a| a.network == network && a.allow.contains(binding))
+    }
+
+    fn refusal(&self, caller: &Self) -> Option<Refusal> {
+        if !caller
+            .instance
+            .spec
+            .egress
+            .covers(&self.instance.spec.egress)
+        {
+            return Some(Refusal::BroaderEgress);
+        }
+
+        let admits = self
+            .attachment()
+            .is_some_and(|a| a.admits(&caller.instance.spec.name, caller.role.workload.as_deref()));
+        (!admits).then_some(Refusal::NotACaller)
+    }
+
+    fn endpoint(&self) -> Option<Endpoint> {
+        Some(Endpoint {
+            instance: self.instance.id,
+            attempt: self.instance.attempt,
+            node: self.instance.worker?,
+        })
     }
 }
 
@@ -161,6 +227,7 @@ impl ControllerStore {
             return Ok(PrivateRole {
                 may_call: instance.publisher.is_none(),
                 may_serve: instance.publisher.is_none(),
+                workload: None,
             });
         };
         let workload: Workload = records::decode(&record)?;
@@ -173,6 +240,7 @@ impl ControllerStore {
                 return Ok(PrivateRole {
                     may_call: true,
                     may_serve: true,
+                    workload: Some(workload.name),
                 });
             }
 
@@ -191,10 +259,32 @@ impl ControllerStore {
                 return Ok(PrivateRole {
                     may_call: true,
                     may_serve: false,
+                    workload: Some(workload.name),
                 });
             }
         }
         Ok(PrivateRole::default())
+    }
+
+    fn party(&self, instance: Instance) -> Result<Party> {
+        Ok(Party {
+            role: self.private_role(&instance)?,
+            instance,
+        })
+    }
+
+    // Every attached instance that is not removed, in a stable order.
+    fn parties(&self) -> Result<Vec<Party>> {
+        let mut instances = self.list_instances()?;
+        instances.sort_by_key(|instance| instance.id);
+        instances
+            .into_iter()
+            .filter(|instance| {
+                instance.spec.private_network.is_some()
+                    && instance.observed != ObservedState::Removed
+            })
+            .map(|instance| self.party(instance))
+            .collect()
     }
 
     pub fn inspect_private_network(
@@ -203,94 +293,86 @@ impl ControllerStore {
     ) -> Result<Inspection> {
         let target = target.into();
         let network = self.find_private_network(&target)?;
-        let instances = self.list_instances()?;
-        let roles = instances
+        let parties = self.parties()?;
+        let members = parties
             .iter()
-            .map(|instance| Ok((instance.id, self.private_role(instance)?)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let members = instances
-            .iter()
-            .filter_map(|instance| {
-                let attachment = instance.spec.private_network.as_ref()?;
-                if attachment.network != network.id || instance.observed == ObservedState::Removed {
-                    return None;
-                }
+            .filter_map(|member| {
+                let attachment = member.attachment().filter(|a| a.network == network.id)?;
+                let active = private_network::active(&member.instance) && member.role.may_call;
+                let connections = attachment
+                    .allow
+                    .iter()
+                    .map(|destination| {
+                        let mut refusal = None;
+                        let ready_backends: Vec<_> = parties
+                            .iter()
+                            .filter(|backend| {
+                                backend.instance.worker.is_some()
+                                    == member.instance.worker.is_some()
+                                    && backend.serving()
+                                    && backend.provides(network.id, destination)
+                            })
+                            .filter(|backend| match backend.refusal(member) {
+                                Some(reason) => {
+                                    refusal.get_or_insert(reason);
+                                    false
+                                }
+                                None => true,
+                            })
+                            .map(|backend| backend.instance.id)
+                            .collect();
+                        let denial = if !active {
+                            Some(Denial::CallerInactive)
+                        } else if ready_backends.is_empty() {
+                            Some(refusal.map_or(Denial::NoReadyBackend, Refusal::denial))
+                        } else {
+                            None
+                        };
+                        ConnectionStatus {
+                            destination: destination.clone(),
+                            ready_backends,
+                            denial,
+                        }
+                    })
+                    .collect();
                 Some(Member {
-                    instance: instance.id,
-                    name: instance.spec.name.to_string(),
-                    attempt: instance.attempt,
-                    worker: instance.worker,
-                    active: private_network::active(instance) && roles[&instance.id].may_call,
-                    ready: instance.serves_traffic() && roles[&instance.id].may_serve,
+                    instance: member.instance.id,
+                    name: member.instance.spec.name.to_string(),
+                    attempt: member.instance.attempt,
+                    worker: member.instance.worker,
+                    active,
+                    ready: member.serving(),
                     attachment: attachment.clone(),
-                    denial: if !private_network::active(instance) || !roles[&instance.id].may_call {
+                    denial: if !active {
                         Some(Denial::CallerInactive)
                     } else if attachment.allow.is_empty() {
                         Some(Denial::NoServicePermission)
                     } else {
                         None
                     },
-                    connections: attachment
-                        .allow
-                        .iter()
-                        .map(|destination| {
-                            let ready_backends: Vec<_> = instances
-                                .iter()
-                                .filter(|backend| {
-                                    backend.worker.is_some() == instance.worker.is_some()
-                                        && backend.serves_traffic()
-                                        && roles[&backend.id].may_serve
-                                        && backend.spec.private_network.as_ref().is_some_and(|a| {
-                                            a.network == network.id
-                                                && a.provide.contains(destination)
-                                        })
-                                })
-                                .map(|backend| backend.id)
-                                .collect();
-                            let denial = if !private_network::active(instance)
-                                || !roles[&instance.id].may_call
-                            {
-                                Some(Denial::CallerInactive)
-                            } else if ready_backends.is_empty() {
-                                Some(Denial::NoReadyBackend)
-                            } else {
-                                None
-                            };
-                            ConnectionStatus {
-                                destination: destination.clone(),
-                                ready_backends,
-                                denial,
-                            }
-                        })
-                        .collect(),
+                    connections,
                 })
             })
             .collect();
         Ok(Inspection { network, members })
     }
 
-    fn private_source(&self, request: &ConnectRequest, worker: Option<NodeId>) -> Result<Source> {
-        let source = self.find_instance(request.instance)?;
-        // The owning worker checks its live local attempt before
-        // asking. A job can connect before its first application observation
-        // reaches the controller. Pending intent remains bound to that worker
-        // and attempt; stopped, unknown, and superseded attempts still fail.
-        let pending_observation = source.desired == DesiredState::Running
-            && matches!(source.observed, ObservedState::Pending { .. });
-        if source.attempt != request.attempt
-            || source.worker != worker
-            || !(private_network::active(&source) || pending_observation)
-            || !self.private_role(&source)?.may_call
+    // A ready backend for a caller on this host, chosen at random so that
+    // connections spread over the replicas. Only a daemon with no workers
+    // decides here; a cluster's workers decide from their routes.
+    pub fn private_destination(&self, request: &ConnectRequest) -> Result<Backend> {
+        let caller = self.party(self.find_instance(request.instance)?)?;
+        if caller.instance.attempt != request.attempt
+            || caller.instance.worker.is_some()
+            || !caller.calling()
         {
             return Err(StoreError::conflict(
-                "private caller attempt is not active on this worker",
+                "private caller attempt is not active on this host",
             ));
         }
 
-        let attachment = source
-            .spec
-            .private_network
-            .as_ref()
+        let attachment = caller
+            .attachment()
             .ok_or_else(|| StoreError::conflict("caller has no private network attachment"))?;
         let network = self.find_private_network(attachment.network)?;
         let service = network
@@ -304,111 +386,115 @@ impl ControllerStore {
             service: service.name.clone(),
             port: request.port,
         };
-        if !attachment.allow.contains(&binding) {
+        if !caller.allows(network.id, &binding) {
             return Err(StoreError::conflict(
                 "private service access denied for this caller",
             ));
         }
-        Ok(Source {
-            network: network.id,
-            service: service.id,
-            binding,
-        })
-    }
 
-    pub fn private_destination(
-        &self,
-        request: &ConnectRequest,
-        worker: Option<NodeId>,
-    ) -> Result<Backend> {
-        let Backends { service, instances } =
-            self.private_destinations(request, worker)?.shuffled();
-        let instance = instances.into_iter().next().ok_or_else(|| {
-            StoreError::conflict("private service has no ready backend on a reachable worker")
-        })?;
-        Ok(Backend { service, instance })
-    }
-
-    pub fn private_destinations(
-        &self,
-        request: &ConnectRequest,
-        worker: Option<NodeId>,
-    ) -> Result<Backends> {
-        let Source {
-            network,
-            service,
-            binding,
-        } = self.private_source(request, worker)?;
-        let caller = self.find_instance(request.instance)?.spec.egress;
-        let mut instances = self.list_instances()?;
-        instances.sort_by_key(|i| i.id);
+        let mut refusal = None;
         let mut targets = Vec::new();
-        let mut broader = false;
-        for instance in instances {
-            if instance.worker.is_some() == worker.is_some()
-                && instance.serves_traffic()
-                && self.private_role(&instance)?.may_serve
-                && instance
-                    .spec
-                    .private_network
-                    .as_ref()
-                    .is_some_and(|a| a.network == network && a.provide.contains(&binding))
+        for backend in self.parties()? {
+            if backend.instance.worker.is_some()
+                || !backend.serving()
+                || !backend.provides(network.id, &binding)
             {
-                if caller.covers(&instance.spec.egress) {
-                    targets.push(instance);
-                } else {
-                    broader = true;
+                continue;
+            }
+
+            match backend.refusal(&caller) {
+                Some(reason) => {
+                    refusal.get_or_insert(reason);
                 }
+                None => targets.push(backend.instance),
             }
         }
 
-        if targets.is_empty() && broader {
-            return Err(broader_backend());
+        shuffle(&mut targets);
+        match (targets.into_iter().next(), refusal) {
+            (Some(instance), _) => Ok(Backend {
+                service: service.id,
+                instance,
+            }),
+            (None, Some(reason)) => Err(reason.error()),
+            (None, None) => Err(StoreError::conflict(
+                "private service has no ready backend on a reachable worker",
+            )),
         }
-        Ok(Backends {
-            service,
-            instances: targets,
-        })
     }
 
-    pub fn check_private_destination(
-        &self,
-        request: &ConnectRequest,
-        worker: NodeId,
-        service: ServiceId,
-        target: InstanceId,
-        attempt: AttemptId,
-    ) -> Result<Instance> {
-        let Source {
-            network,
-            service: current,
-            binding,
-        } = self.private_source(request, Some(worker))?;
-        let instance = self.find_instance(target)?;
-        if !self
-            .find_instance(request.instance)?
-            .spec
-            .egress
-            .covers(&instance.spec.egress)
-        {
-            return Err(broader_backend());
+    // A worker's routes: for each caller on it, the backends of each service
+    // it allows, and for each backend on it, the callers of each service it
+    // provides. The checks are those of `private_destination`, so a worker
+    // decides as the controller would have when it compiled them.
+    pub fn private_routes(&self, node: NodeId) -> Result<Routes> {
+        let parties = self.parties()?;
+        let networks: BTreeMap<NetworkId, Network> = self
+            .list_private_networks()?
+            .into_iter()
+            .map(|network| (network.id, network))
+            .collect();
+        let local = |party: &&Party| party.instance.worker == Some(node);
+        let mut routes = Routes::default();
+        for caller in parties.iter().filter(local).filter(|p| p.calling()) {
+            let (Some(attachment), Some(endpoint)) = (caller.attachment(), caller.endpoint())
+            else {
+                continue;
+            };
+            let Some(network) = networks.get(&attachment.network) else {
+                continue;
+            };
+            for binding in &attachment.allow {
+                let Ok(service) = network.service(binding) else {
+                    continue;
+                };
+                routes.calls.push(CallRoute {
+                    caller: endpoint,
+                    address: service.address,
+                    port: binding.port,
+                    service: service.id,
+                    backends: parties
+                        .iter()
+                        .filter(|backend| {
+                            backend.serving()
+                                && backend.provides(network.id, binding)
+                                && backend.refusal(caller).is_none()
+                        })
+                        .filter_map(Party::endpoint)
+                        .collect(),
+                });
+            }
         }
 
-        if current != service
-            || instance.attempt != attempt
-            || !instance.serves_traffic()
-            || !self.private_role(&instance)?.may_serve
-            || !instance
-                .spec
-                .private_network
-                .as_ref()
-                .is_some_and(|a| a.network == network && a.provide.contains(&binding))
-        {
-            return Err(StoreError::conflict(
-                "private route no longer authorizes this ready backend",
-            ));
+        for backend in parties.iter().filter(local).filter(|p| p.serving()) {
+            let (Some(attachment), Some(endpoint)) = (backend.attachment(), backend.endpoint())
+            else {
+                continue;
+            };
+            let Some(network) = networks.get(&attachment.network) else {
+                continue;
+            };
+            for binding in &attachment.provide {
+                let Ok(service) = network.service(binding) else {
+                    continue;
+                };
+                routes.serves.push(ServeRoute {
+                    backend: endpoint,
+                    service: service.id,
+                    port: binding.port,
+                    callers: parties
+                        .iter()
+                        .filter(|caller| {
+                            caller.calling()
+                                && caller.allows(network.id, binding)
+                                && backend.refusal(caller).is_none()
+                        })
+                        .filter_map(Party::endpoint)
+                        .collect(),
+                });
+            }
         }
-        Ok(instance)
+        Ok(routes)
     }
 
     pub fn find_private_network(&self, target: impl Into<Target<NetworkId>>) -> Result<Network> {
@@ -567,10 +653,6 @@ fn allocate_services(connection: &Connection, spec: &NetworkSpec) -> Result<Vec<
         });
     }
     Ok(services)
-}
-
-fn broader_backend() -> StoreError {
-    StoreError::conflict("private service backend has broader egress than its caller")
 }
 
 #[cfg(test)]

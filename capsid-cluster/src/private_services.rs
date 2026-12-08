@@ -1,214 +1,105 @@
 use std::{
+    collections::BTreeMap,
     fs,
-    num::NonZeroU64,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use capsid_attempt::private_network;
 use capsid_client::Stream;
-use capsid_cluster_protocol::{PRIVATE_SERVICE_ALPN, Route};
-use capsid_cluster_registry::{Moment, Registry, Worker};
+use capsid_cluster_protocol::{PRIVATE_SERVICE_ALPN, sessions::Node};
 use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateLayout,
     net::{self, read_frame, write_frame},
 };
-use capsid_identity::PeerDigest;
+use capsid_identity::Membership;
 use capsid_membership::{load_membership, p2p};
 use capsid_model::{
-    AttemptId, InstanceId, ServiceId,
-    cluster::{Role, WorkerSession},
-    private_network::ConnectRequest,
+    AttemptId, InstanceId, NodeId, ServiceId,
+    cluster::Role,
+    private_network::{CallRoute, ConnectRequest, Endpoint, Routes},
 };
-use capsid_placement::node::{Capability, Ingress, Report};
-use capsid_protocol::forwarding;
+use capsid_placement::node::{Capability, Ingress};
+use capsid_protocol::{ContentDigest, forwarding};
 use capsid_proxy::backend::Backend;
-use capsid_store::Backends;
+use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
-use tokio::{net::UnixStream, sync::watch};
+use tokio::net::UnixStream;
+use uuid::Uuid;
 
-const PLAN_MS: u64 = 5_000;
+// How long one backend's worker may take to accept a connection before the
+// caller's worker tries the next; all of them share `CONNECT_TIMEOUT`.
+const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
 
+// What a worker holds of the private service policy: the routes the
+// controller compiled for it, and how to reach the workers their backends
+// run on. Both ends of a connection decide from their own table, so a
+// connection needs no controller, and a change applies as soon as either
+// worker has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RouteTable {
+    pub routes: Routes,
+
+    pub ingress: BTreeMap<NodeId, Ingress>,
+}
+
+impl RouteTable {
+    // The controller's side: the routes of `node`, keeping only backends on
+    // workers that serve private connections.
+    pub(crate) fn compile(store: &ControllerStore, nodes: &[Node], node: NodeId) -> Result<Self> {
+        let ingress: BTreeMap<_, _> = nodes
+            .iter()
+            .filter(|node| node.serves(&[Capability::PrivateNetworks]))
+            .filter_map(|node| {
+                let report = node
+                    .report
+                    .as_ref()
+                    .filter(|r| r.serves_private_networks())?;
+                Some((node.id, report.ingress?))
+            })
+            .collect();
+        let mut routes = store.private_routes(node)?;
+        for route in &mut routes.calls {
+            route
+                .backends
+                .retain(|backend| ingress.contains_key(&backend.node));
+        }
+        Ok(Self { routes, ingress })
+    }
+
+    pub(crate) fn digest(&self) -> Result<ContentDigest> {
+        Ok(ContentDigest::of(&serde_json::to_vec(self)?))
+    }
+
+    pub(crate) fn load(root: &Path) -> Result<Option<Self>> {
+        Ok(capsid_host::read_json_optional(&root.private_routes())?)
+    }
+
+    pub(crate) fn store(&self, root: &Path) -> Result<()> {
+        Ok(capsid_host::atomic_json(&root.private_routes(), self)?)
+    }
+
+    fn require(root: &Path) -> Result<Self> {
+        Self::load(root)?.ok_or_else(|| {
+            Error::denied("this worker has no private routes yet; it gets them from its controller")
+        })
+    }
+}
+
+// What a caller's worker asks of a backend's worker for one connection.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Dial {
-    source_session: WorkerSession,
-    destination_session: WorkerSession,
+struct Call {
     source: ConnectRequest,
     service: ServiceId,
-    instance: InstanceId,
+    backend: InstanceId,
     attempt: AttemptId,
-    ingress: Ingress,
-    expires_ms: u64,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum PrivateServiceRequest {
-    Connect {
-        session: WorkerSession,
-        source: ConnectRequest,
-    },
-    Check {
-        session: WorkerSession,
-        source_peer: PeerDigest,
-        dial: Box<Dial>,
-    },
-}
-
-// A check answers `null`, the encoding of `None`.
-pub(crate) fn execute(worker: Worker<'_>, request: PrivateServiceRequest) -> Result<Option<Dial>> {
-    match request {
-        PrivateServiceRequest::Connect { session, source } => {
-            connect(worker, session, source).map(Some)
-        }
-        PrivateServiceRequest::Check {
-            session,
-            source_peer,
-            dial,
-        } => check(worker, session, &source_peer, &dial).map(|()| None),
-    }
-}
-
-fn authenticate(
-    registry: &mut Registry,
-    peer: &PeerDigest,
-    session: WorkerSession,
-    epoch: NonZeroU64,
-    now: Moment,
-) -> Result<()> {
-    registry.with_execution(peer, session, epoch, now, |report| {
-        if report.serves_private_networks() {
-            Ok(())
-        } else {
-            Err(Error::denied(
-                "worker has no direct private-service capability",
-            ))
-        }
-    })
-}
-
-fn connect(worker: Worker<'_>, session: WorkerSession, source: ConnectRequest) -> Result<Dial> {
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
-    authenticate(registry, peer, session, epoch, now)?;
-    let Backends {
-        service,
-        instances: targets,
-    } = store
-        .private_destinations(&source, Some(session.node))?
-        .shuffled();
-    let nodes = registry.nodes(epoch, now.boot_ms)?;
-    let (target, node) = targets
-        .into_iter()
-        .find_map(|target| {
-            let node = nodes.iter().find(|node| {
-                Some(node.id) == target.worker
-                    && node.serves(&[Capability::PrivateNetworks])
-                    && node
-                        .report
-                        .as_ref()
-                        .is_some_and(Report::serves_private_networks)
-            })?;
-            Some((target, node))
-        })
-        .ok_or_else(|| {
-            Error::denied("private service has no ready backend with a connected worker gateway")
-        })?;
-    let agent = node
-        .agent
-        .ok_or_else(|| Error::denied("private backend has no active worker session"))?;
-    let ingress = node
-        .report
-        .as_ref()
-        .ok_or_else(|| Error::denied("private backend has no capacity report"))?
-        .ingress
-        .ok_or_else(|| Error::denied("private backend has no ingress"))?;
-    Ok(Dial {
-        source_session: session,
-        destination_session: WorkerSession {
-            cluster: session.cluster,
-            node: node.id,
-            agent,
-            controller_epoch: epoch,
-        },
-        source,
-        service,
-        instance: target.id,
-        attempt: target.attempt,
-        ingress,
-        expires_ms: now.wall.after(PLAN_MS).as_ms(),
-    })
-}
-
-fn check(
-    worker: Worker<'_>,
-    session: WorkerSession,
-    source_peer: &PeerDigest,
-    dial: &Dial,
-) -> Result<()> {
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
-    authenticate(registry, peer, session, epoch, now)?;
-    authenticate(registry, source_peer, dial.source_session, epoch, now)?;
-    if session != dial.destination_session {
-        return Err(Error::denied(
-            "private route belongs to another destination session",
-        ));
-    }
-
-    let remaining = dial.expires_ms.saturating_sub(now.wall.as_ms());
-    if remaining == 0 || remaining > PLAN_MS {
-        return Err(Error::denied("private connection authorization expired"));
-    }
-
-    let target = store.check_private_destination(
-        &dial.source,
-        dial.source_session.node,
-        dial.service,
-        dial.instance,
-        dial.attempt,
-    )?;
-    if target.worker != Some(session.node) {
-        return Err(Error::denied("private backend belongs to another worker"));
-    }
-    Ok(())
-}
-
-async fn control<T: serde::de::DeserializeOwned>(
-    root: &Path,
-    request: &PrivateServiceRequest,
-) -> Result<T> {
-    let member = load_membership(root, Role::Worker)?;
-    tokio::time::timeout(
-        forwarding::CONNECT_TIMEOUT,
-        capsid_cluster_protocol::request(
-            root,
-            &member.cluster,
-            Some(member.credentials()),
-            Route::Private,
-            request,
-        ),
-    )
-    .await
-    .map_err(|_| Error::timed_out("private authorization timed out"))?
 }
 
 pub struct Gateway {
-    current: watch::Sender<Option<WorkerSession>>,
     task: ServiceTask<Error>,
 }
 
@@ -216,7 +107,6 @@ impl Gateway {
     pub fn start(root: PathBuf) -> Result<Self> {
         let path = root.private_socket();
         let listener = net::bind_owned_socket(&path)?;
-        let (current, session) = watch::channel(None);
         let task = ServiceTask::spawn("private worker gateway", move |stop| async move {
             let result = net::serve_connections(
                 listener,
@@ -225,23 +115,14 @@ impl Gateway {
                 "private service connection denied or failed",
                 move |stream| {
                     let root = root.clone();
-                    let session = *session.borrow();
-                    async move { outgoing(&root, stream, session).await }
+                    async move { outgoing(&root, stream).await }
                 },
             )
             .await;
             fs::remove_file(path)?;
             Ok(result?)
         });
-        Ok(Self { current, task })
-    }
-
-    pub fn update(&self, session: Option<WorkerSession>) {
-        self.current.send_replace(session);
-    }
-
-    pub fn context(&self) -> watch::Receiver<Option<WorkerSession>> {
-        self.current.subscribe()
+        Ok(Self { task })
     }
 
     pub fn check(&self) -> Result<()> {
@@ -253,65 +134,31 @@ impl Gateway {
     }
 }
 
-async fn outgoing(
-    root: &Path,
-    mut stream: UnixStream,
-    session: Option<WorkerSession>,
-) -> Result<()> {
-    let session = session.ok_or_else(|| Error::denied("private source worker is disconnected"))?;
+async fn outgoing(root: &Path, mut stream: UnixStream) -> Result<()> {
     let source: ConnectRequest = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "private connection request",
         read_frame(&mut stream),
     )
     .await??;
+    let member = load_membership(root, Role::Worker)?;
     let instance =
         WorkerJournal::open(&root.worker_db())?.find_execution_instance(source.instance)?;
-    if instance.worker != Some(session.node) {
+    if instance.worker != Some(member.certificate.member.node) {
         return Err(Error::denied("private source belongs to another worker"));
     }
 
     private_network::verify_source(root, &instance, &source)?;
-    let dial: Dial = control(
-        root,
-        &PrivateServiceRequest::Connect {
-            session,
-            source: source.clone(),
-        },
-    )
-    .await?;
-    if dial.source_session != session
-        || dial.source.instance != source.instance
-        || dial.source.attempt != source.attempt
-        || dial.source.address != source.address
-        || dial.source.port != source.port
-    {
-        return Err(Error::denied(
-            "controller returned a different private caller or destination",
-        ));
-    }
-
-    let member = load_membership(root, Role::Worker)?;
+    let table = RouteTable::require(root)?;
+    let route = table.routes.call(&source).ok_or_else(|| {
+        Error::denied(
+            "this worker's private routes do not let the caller reach that service; a new caller waits for the next update from the controller",
+        )
+    })?;
     let mut remote = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "private worker connection",
-        async {
-            let socket = p2p::connect_data(root, dial.ingress).await?;
-            let mut remote = capsid_cluster_protocol::connect_worker(
-                &member.cluster,
-                member.credentials(),
-                dial.destination_session.node,
-                PRIVATE_SERVICE_ALPN,
-                socket,
-            )
-            .await?;
-            write_frame(&mut remote, &dial).await?;
-            let accepted: forwarding::Response = read_frame(&mut remote).await?;
-            accepted.verify(dial.attempt).map_err(|error| {
-                Error::denied("private backend rejected the connection").with_source(error)
-            })?;
-            Ok::<_, Error>(remote)
-        },
+        connect(root, &member, &table, route, &source),
     )
     .await??;
     write_frame(
@@ -322,55 +169,131 @@ async fn outgoing(
     Ok(net::relay(&mut stream, &mut remote).await?)
 }
 
+// Tries the route's backends from a random one onward, so connections spread
+// over the replicas, and moves on when a backend's worker refuses or does not
+// answer.
+async fn connect(
+    root: &Path,
+    member: &Membership,
+    table: &RouteTable,
+    route: &CallRoute,
+    source: &ConnectRequest,
+) -> Result<impl Stream + use<>> {
+    let mut backends = route.backends.clone();
+    if !backends.is_empty() {
+        let start = Uuid::new_v4().as_u128() % backends.len() as u128;
+        backends.rotate_left(start as usize);
+    }
+
+    let mut failure = None;
+    for backend in backends {
+        let Some(ingress) = table.ingress.get(&backend.node).copied() else {
+            continue;
+        };
+        let call = Call {
+            source: source.clone(),
+            service: route.service,
+            backend: backend.instance,
+            attempt: backend.attempt,
+        };
+        let attempt = capsid_host::with_deadline(
+            BACKEND_TIMEOUT,
+            "private backend connection",
+            dial(root, member, backend, ingress, &call),
+        )
+        .await;
+        match attempt {
+            Ok(Ok(remote)) => return Ok(remote),
+            Ok(Err(error)) => failure = Some(error),
+            Err(error) => failure = Some(error.into()),
+        }
+    }
+    Err(failure.unwrap_or_else(|| {
+        Error::denied("private service has no ready backend this caller may reach")
+    }))
+}
+
+async fn dial(
+    root: &Path,
+    member: &Membership,
+    backend: Endpoint,
+    ingress: Ingress,
+    call: &Call,
+) -> Result<impl Stream + use<>> {
+    let socket = p2p::connect_data(root, ingress).await?;
+    let mut remote = capsid_cluster_protocol::connect_worker(
+        &member.cluster,
+        member.credentials(),
+        backend.node,
+        PRIVATE_SERVICE_ALPN,
+        socket,
+    )
+    .await?;
+    write_frame(&mut remote, call).await?;
+    let accepted: forwarding::Response = read_frame(&mut remote).await?;
+    accepted.verify(call.attempt).map_err(|error| {
+        Error::denied("private backend rejected the connection").with_source(error)
+    })?;
+    Ok(remote)
+}
+
 pub async fn incoming<T>(
     root: PathBuf,
     mut stream: tokio_rustls::server::TlsStream<T>,
-    current: watch::Receiver<Option<WorkerSession>>,
 ) -> Result<()>
 where
     T: Stream + 'static,
 {
-    let session = (*current.borrow())
-        .ok_or_else(|| Error::denied("private destination worker is disconnected"))?;
-    let source_peer = stream
+    let member = load_membership(&root, Role::Worker)?;
+    let certificate = stream
         .get_ref()
         .1
         .peer_certificates()
         .and_then(|c| c.first())
-        .map(|c| PeerDigest::of(c.as_ref()))
         .ok_or_else(|| Error::denied("private source worker certificate required"))?;
-    let dial: Dial = capsid_host::with_deadline(
+    let source_node =
+        capsid_identity::member_node(member.cluster.id, Role::Worker, certificate.as_ref())?;
+    let table = RouteTable::require(&root)?;
+    let call: Call = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
-        "private connection plan",
+        "private connection call",
         read_frame(&mut stream),
     )
     .await??;
-    control::<()>(
-        &root,
-        &PrivateServiceRequest::Check {
-            session,
-            source_peer,
-            dial: Box::new(dial.clone()),
-        },
-    )
-    .await?;
-    let attempt = dial.attempt;
-    let guest = tokio::task::spawn_blocking(move || guest(&root, &dial)).await??;
+    let route = table
+        .routes
+        .serve(call.backend, call.attempt, call.service, call.source.port)
+        .cloned()
+        .ok_or_else(|| Error::denied("this worker's private routes have no such ready backend"))?;
+    let caller = Endpoint {
+        instance: call.source.instance,
+        attempt: call.source.attempt,
+        node: source_node,
+    };
+    if !route.callers.contains(&caller) {
+        return Err(Error::denied(
+            "this worker's private routes do not admit the caller",
+        ));
+    }
+
+    let node = member.certificate.member.node;
+    let attempt = call.attempt;
+    let guest = tokio::task::spawn_blocking(move || guest(&root, node, &call)).await??;
     let mut guest = UnixStream::from_std(guest)?;
     write_frame(&mut stream, &forwarding::Response::new(attempt, true)).await?;
     Ok(net::relay(&mut stream, &mut guest).await?)
 }
 
-fn guest(root: &Path, dial: &Dial) -> Result<std::os::unix::net::UnixStream> {
+fn guest(root: &Path, node: NodeId, call: &Call) -> Result<std::os::unix::net::UnixStream> {
     let backend = Backend {
-        node: dial.destination_session.node,
-        instance: dial.instance,
-        attempt: dial.attempt,
-        port: dial.source.port,
+        node,
+        instance: call.backend,
+        attempt: call.attempt,
+        port: call.source.port,
     };
     backend.open(root, |running| {
         if running.config.spec != running.instance.spec
-            || running.status.attempt != dial.attempt
+            || running.status.attempt != call.attempt
             || running.status.host_boot_id != capsid_host::boot_id()?
             || !capsid_host::process_is_live(&running.status.supervisor)?
             || !running
@@ -378,7 +301,7 @@ fn guest(root: &Path, dial: &Dial) -> Result<std::os::unix::net::UnixStream> {
                 .spec
                 .private_network
                 .as_ref()
-                .is_some_and(|network| network.provide.iter().any(|p| p.port == dial.source.port))
+                .is_some_and(|network| network.provide.iter().any(|p| p.port == call.source.port))
         {
             return Err(Error::denied(
                 "private destination requires the current ready application VM",

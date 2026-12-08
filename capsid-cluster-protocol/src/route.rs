@@ -43,7 +43,6 @@ pub enum Route {
     Upload,
     Egress,
     EgressCredential,
-    Private,
     Guest,
     DirectAttachment,
     Attachments,
@@ -105,7 +104,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 31] = [
+    const ALL: [Self; 30] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -127,7 +126,6 @@ impl Route {
         Self::Upload,
         Self::Egress,
         Self::EgressCredential,
-        Self::Private,
         Self::Guest,
         Self::DirectAttachment,
         Self::Attachments,
@@ -193,7 +191,6 @@ impl Route {
                     EGRESS_BODY_LIMIT,
                 )
             },
-            Self::Private => leader("/worker/v1/private"),
             // A script host loads a whole script version in one reply.
             Self::Guest => Attributes {
                 response_limit: GUEST_RESPONSE_LIMIT,

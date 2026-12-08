@@ -6,7 +6,7 @@ use capsid_model::{
     IdempotentRequest, Validate,
     api::route,
     private_network::{
-        Attachment, CreateRequest, DnsLabel, Inspection, Network, NetworkSpec, ServicePort,
+        Attachment, Caller, CreateRequest, DnsLabel, Inspection, Network, NetworkSpec, ServicePort,
     },
 };
 use clap::Subcommand;
@@ -82,6 +82,7 @@ pub(crate) async fn attachment(
     target: Option<String>,
     provide: Vec<ServicePort>,
     allow: Vec<ServicePort>,
+    callers: Vec<Caller>,
 ) -> Result<Option<Attachment>> {
     let Some(target) = target else {
         return Ok(None);
@@ -93,6 +94,7 @@ pub(crate) async fn attachment(
         network: network.id,
         provide,
         allow,
+        callers,
     };
     network.validate_attachment(&attachment)?;
     Ok(Some(attachment))

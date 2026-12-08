@@ -40,7 +40,6 @@ use crate::{
     controllers::{self, artifacts, keyring},
     dispatch::{Artifact, Caller, DirectCall, Upload, WorkerCall, WorkerPoll, WorkerRequest},
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
-    private_services::PrivateServiceRequest,
     transport::{Connection, require_peer},
 };
 
@@ -116,16 +115,6 @@ pub(crate) async fn handle(
         ),
         Route::Upload => json_reply(
             worker::<Upload>(request, route, peer, connection, "invalid upload request").await,
-        ),
-        Route::Private => json_reply(
-            worker::<PrivateServiceRequest>(
-                request,
-                route,
-                peer,
-                connection,
-                "invalid private-service request",
-            )
-            .await,
         ),
         Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
         Route::ProxyRoutes | Route::ProxyOutbound => json_reply(

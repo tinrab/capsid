@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
-    InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
+    AttemptId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
     time::UnixMillis,
     workload::{AcquisitionState, Spec, State, UpdatePhase},
 };
@@ -79,7 +79,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         port,
     };
     assert_eq!(
-        store.private_destination(&request(&old), None)?.instance.id,
+        store.private_destination(&request(&old))?.instance.id,
         old.id
     );
     let mut next = definition;
@@ -96,10 +96,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         rollout.selection.run_request,
     )?;
     assert_eq!(
-        store
-            .private_destination(&request(&candidate), None)?
-            .instance
-            .id,
+        store.private_destination(&request(&candidate))?.instance.id,
         old.id
     );
     store.advance_rollout(
@@ -111,12 +108,9 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         UnixMillis::now(),
     )?;
     assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Running);
-    assert!(store.private_destination(&request(&old), None).is_err());
+    assert!(store.private_destination(&request(&old)).is_err());
     assert_eq!(
-        store
-            .private_destination(&request(&candidate), None)?
-            .instance
-            .id,
+        store.private_destination(&request(&candidate))?.instance.id,
         candidate.id
     );
     store.remove_workload(
@@ -125,93 +119,183 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         UnixMillis::now(),
         &testing::boot(),
     )?;
-    assert!(
-        store
-            .private_destination(&request(&candidate), None)
-            .is_err()
-    );
+    assert!(store.private_destination(&request(&candidate)).is_err());
     Ok(())
 }
 
 #[test]
-fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt() -> Result {
+fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     let mut store = testing::store()?;
     let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let source_node = NodeId::new();
     let destination_node = NodeId::new();
     let make = |name: &str,
                 provide: Vec<&str>,
-                allow: Vec<&str>|
+                allow: Vec<&str>,
+                callers: Vec<&str>|
      -> Result<InstanceSpec, serde_json::Error> {
-        serde_json::from_value(
-            serde_json::json!({"name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["app"],"environment":{},
-            "resources":capsid_model::Resources::default(),"private_network":{"network":network.id,"provide":provide,"allow":allow}}),
-        )
+        serde_json::from_value(serde_json::json!({
+            "name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["app"],"environment":{},
+            "resources":capsid_model::Resources::default(),
+            "private_network":{"network":network.id,"provide":provide,"allow":allow,"callers":callers}
+        }))
     };
     let source = store
         .create_instance(
-            NewInstance::new(RequestId::new(), make("source", vec![], vec!["db:5432"])?)
-                .on(source_node),
+            NewInstance::new(
+                RequestId::new(),
+                make("source", vec![], vec!["db:5432"], vec![])?,
+            )
+            .on(source_node),
         )?
         .instance;
-    let target = store
-        .create_instance(
-            NewInstance::new(RequestId::new(), make("target", vec!["db:5432"], vec![])?)
+    let mut backends = Vec::new();
+    for (name, callers) in [
+        ("open", vec![]),
+        ("listed", vec!["instance/source"]),
+        ("closed", vec!["workload/web"]),
+    ] {
+        let backend = store
+            .create_instance(
+                NewInstance::new(
+                    RequestId::new(),
+                    make(name, vec!["db:5432"], vec![], callers)?,
+                )
                 .on(destination_node),
-        )?
-        .instance;
-    store.observe_instance(
-        target.id,
-        target.attempt,
-        ObservedState::Running {
-            readiness: None,
-            application_ready: true,
-        },
-    )?;
+            )?
+            .instance;
+        store.observe_instance(
+            backend.id,
+            backend.attempt,
+            ObservedState::Running {
+                readiness: None,
+                application_ready: true,
+            },
+        )?;
+        backends.push(backend);
+    }
+    let endpoint = |instance: &Instance, node| Endpoint {
+        instance: instance.id,
+        attempt: instance.attempt,
+        node,
+    };
     let request = ConnectRequest {
         instance: source.id,
         attempt: source.attempt,
         address: network.services[0].address,
         port: 5432.try_into()?,
     };
-    assert!(store.private_destination(&request, None).is_err());
-    assert!(
-        store
-            .private_destination(&request, Some(destination_node))
-            .is_err()
+    // A caller on a worker connects through its worker's routes.
+    assert!(store.private_destination(&request).is_err());
+
+    let routes = store.private_routes(source_node)?;
+    assert!(routes.serves.is_empty());
+    let call = routes.call(&request).ok_or("missing the caller's route")?;
+    assert_eq!(call.service, network.services[0].id);
+    assert_eq!(
+        call.backends,
+        vec![
+            endpoint(&backends[0], destination_node),
+            endpoint(&backends[1], destination_node)
+        ]
     );
-    let Backend {
-        service,
-        instance: selected,
-    } = store.private_destination(&request, Some(source_node))?;
-    assert_eq!(selected.id, target.id);
-    assert!(matches!(
-        store.find_instance(source.id)?.observed,
-        ObservedState::Pending { .. }
-    ));
-    store.check_private_destination(&request, source_node, service, target.id, target.attempt)?;
-    assert!(
-        store
-            .check_private_destination(
-                &request,
-                source_node,
-                ServiceId::new(),
-                target.id,
-                target.attempt
-            )
-            .is_err()
+
+    let routes = store.private_routes(destination_node)?;
+    assert!(routes.calls.is_empty());
+    let caller = endpoint(&source, source_node);
+    for (backend, admitted) in backends.iter().zip([true, true, false]) {
+        let serve = routes
+            .serve(backend.id, backend.attempt, call.service, request.port)
+            .ok_or("missing a backend's route")?;
+        assert_eq!(serve.callers.contains(&caller), admitted);
+    }
+    assert_eq!(store.private_routes(destination_node)?, routes);
+    assert_eq!(store.private_routes(NodeId::new())?, Routes::default());
+
+    let inspection = store.inspect_private_network("app")?;
+    let member = inspection
+        .members
+        .iter()
+        .find(|member| member.instance == source.id)
+        .ok_or("missing the caller")?;
+    assert_eq!(
+        member.connections[0].ready_backends,
+        vec![backends[0].id, backends[1].id]
     );
-    assert!(
-        store
-            .check_private_destination(&request, source_node, service, target.id, AttemptId::new())
-            .is_err()
-    );
+
     store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
+    assert!(store.private_routes(source_node)?.calls.is_empty());
     assert!(
         store
-            .check_private_destination(&request, source_node, service, target.id, target.attempt)
-            .is_err()
+            .private_routes(destination_node)?
+            .serves
+            .iter()
+            .all(|serve| serve.callers.is_empty())
     );
+    Ok(())
+}
+
+#[test]
+fn test_inspection_names_a_caller_every_backend_refuses() -> Result {
+    let mut store = testing::store()?;
+    let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
+    let make = |name: &str,
+                attachment: serde_json::Value|
+     -> Result<InstanceSpec, serde_json::Error> {
+        let mut attachment = attachment;
+        attachment["network"] = serde_json::json!(network.id);
+        serde_json::from_value(serde_json::json!({
+            "name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["app"],"environment":{},
+            "resources":capsid_model::Resources::default(),"private_network":attachment
+        }))
+    };
+    let caller = store
+        .create_instance(NewInstance::new(
+            RequestId::new(),
+            make("caller", serde_json::json!({"allow":["db:5432"]}))?,
+        ))?
+        .instance;
+    let backend = store
+        .create_instance(NewInstance::new(
+            RequestId::new(),
+            make(
+                "backend",
+                serde_json::json!({"provide":["db:5432"],"callers":["workload/web"]}),
+            )?,
+        ))?
+        .instance;
+    for instance in [&caller, &backend] {
+        store.observe_instance(
+            instance.id,
+            instance.attempt,
+            ObservedState::Running {
+                readiness: None,
+                application_ready: true,
+            },
+        )?;
+    }
+    let request = ConnectRequest {
+        instance: caller.id,
+        attempt: caller.attempt,
+        address: network.services[0].address,
+        port: 5432.try_into()?,
+    };
+    assert!(
+        store
+            .private_destination(&request)
+            .err()
+            .is_some_and(|error| error.to_string().contains("do not list this caller"))
+    );
+    let inspection = store.inspect_private_network("app")?;
+    let member = inspection
+        .members
+        .iter()
+        .find(|member| member.instance == caller.id)
+        .ok_or("missing the caller")?;
+    assert!(matches!(
+        member.connections[0].denial,
+        Some(Denial::NotACaller)
+    ));
     Ok(())
 }
 
@@ -266,7 +350,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
         address: network.services[0].address,
         port: binding.port,
     };
-    assert!(store.private_destination(&connect, None).is_err());
+    assert!(store.private_destination(&connect).is_err());
     store.observe_instance(
         backend.id,
         backend.attempt,
@@ -275,7 +359,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             application_ready: false,
         },
     )?;
-    assert!(store.private_destination(&connect, None).is_err());
+    assert!(store.private_destination(&connect).is_err());
     store.observe_instance(
         backend.id,
         backend.attempt,
@@ -284,20 +368,17 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             application_ready: true,
         },
     )?;
-    assert_eq!(
-        store.private_destination(&connect, None)?.instance.id,
-        backend.id
-    );
+    assert_eq!(store.private_destination(&connect)?.instance.id, backend.id);
     connect.port = 5433.try_into()?;
     assert!(
         store
-            .private_destination(&connect, None)
+            .private_destination(&connect)
             .err()
             .is_some_and(|error| error.to_string().contains("access denied"))
     );
     connect.port = binding.port;
     connect.attempt = AttemptId::new();
-    assert!(store.private_destination(&connect, None).is_err());
+    assert!(store.private_destination(&connect).is_err());
     connect.attempt = caller.attempt;
     let outsider = store
         .create_instance(NewInstance::new(
@@ -315,11 +396,11 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
     )?;
     connect.instance = outsider.id;
     connect.attempt = outsider.attempt;
-    assert!(store.private_destination(&connect, None).is_err());
+    assert!(store.private_destination(&connect).is_err());
     connect.instance = caller.id;
     connect.attempt = caller.attempt;
     store.request_operation(backend.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(store.private_destination(&connect, None).is_err());
+    assert!(store.private_destination(&connect).is_err());
     let without_probe = store
         .create_instance(NewInstance::new(
             RequestId::new(),
@@ -335,7 +416,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
         },
     )?;
     assert_eq!(
-        store.private_destination(&connect, None)?.instance.id,
+        store.private_destination(&connect)?.instance.id,
         without_probe.id
     );
     let inspection = store.inspect_private_network("app")?;
@@ -472,6 +553,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             network: network.id,
             provide: vec!["db:5433".parse()?],
             allow: vec![],
+            callers: Vec::new(),
         }),
         secrets: Default::default(),
         ledgers: Default::default(),

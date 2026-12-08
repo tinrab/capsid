@@ -60,7 +60,7 @@ pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;
 pub use management::ManagementLease;
 pub use pools::PoolAccess;
-pub use private_network::{Backend, Backends};
+pub use private_network::Backend;
 pub use runs::{NewInstance, Placement};
 pub use volumes::VolumeReferences;
 pub use workspaces::GrantReport;
