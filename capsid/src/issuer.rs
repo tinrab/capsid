@@ -36,6 +36,11 @@ pub(crate) enum Command {
         // The most users the issuer has at once.
         #[arg(long, default_value_t = 100)]
         max_live: u16,
+
+        // HOST:PORT for the URL guests get, when they reach the database at
+        // another address than the admin URL's.
+        #[arg(long)]
+        guest_address: Option<String>,
     },
 
     Ls,
@@ -57,12 +62,14 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             roles,
             lease_ms,
             max_live,
+            guest_address,
         } => {
             let spec = IssuerSpec::Postgres(PostgresIssuer {
                 admin_secret,
                 roles,
                 lease_ms,
                 max_live,
+                guest_address,
             });
             spec.validate()?;
             let issuer: Issuer = client

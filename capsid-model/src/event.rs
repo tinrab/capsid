@@ -177,6 +177,19 @@ pub enum Detail {
         reason: Option<String>,
     },
 
+    // A credential an issuer made for the instance's attempt changed state,
+    // or an operation on it failed.
+    Credential {
+        binding: String,
+
+        username: String,
+
+        state: String,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+
     ReplicaBound {
         replica: ReplicaId,
 
@@ -252,6 +265,18 @@ impl Display for Detail {
                 state,
                 reason: None,
             } => write!(formatter, "update={state} revision={revision}"),
+            Self::Credential {
+                binding,
+                username,
+                state,
+                error,
+            } => {
+                write!(formatter, "credential={binding} user={username} {state}")?;
+                match error {
+                    Some(error) => write!(formatter, ": {error}"),
+                    None => Ok(()),
+                }
+            }
             Self::ReplicaBound {
                 ordinal, instance, ..
             } => write!(formatter, "replica={ordinal} bound instance={instance}"),

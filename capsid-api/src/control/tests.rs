@@ -405,6 +405,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             roles: Vec::new(),
             lease_ms: 3_600_000,
             max_live: 10,
+            guest_address: None,
         }),
     )?;
     let bundle = Bundle {

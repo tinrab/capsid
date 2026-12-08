@@ -23,6 +23,7 @@ fn issuer(max_live: u16) -> IssuerSpec {
         roles: vec!["readers".into()],
         lease_ms: 600_000,
         max_live,
+        guest_address: None,
     })
 }
 
@@ -215,6 +216,7 @@ fn test_issuers_cap_their_users_and_hold_their_secret_and_bindings() -> Result {
         roles: Vec::new(),
         lease_ms: 600_000,
         max_live: 1,
+        guest_address: None,
     });
     assert!(store.put_issuer("broken", missing).is_err());
     Ok(())

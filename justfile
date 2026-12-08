@@ -315,6 +315,11 @@ test-identity *args:
 test-secrets *args:
     {{ python }} scripts/test_secrets.py "$@"
 
+# Database users an issuer creates for each attempt and drops when it ends, against PostgreSQL.
+[positional-arguments]
+test-credentials *args:
+    {{ python }} scripts/test_credentials.py "$@"
+
 # Plan deploys on two workers: placement, refusals per worker, --expect, and why a replica waits.
 [positional-arguments]
 test-plan *args:

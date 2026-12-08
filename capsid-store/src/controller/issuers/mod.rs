@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, events,
         keyring::{current_project_key, project_key},
         projects,
         secrets::{self, open_secret},
@@ -409,7 +409,11 @@ impl ControllerStore {
             values.insert(
                 name.clone(),
                 CredentialValue {
-                    url: admin.with_login(&credential.username, password)?,
+                    url: admin.with_login(
+                        &credential.username,
+                        password,
+                        issuer.spec.guest_address(),
+                    )?,
                     password: password.to_owned(),
                     valid_until_ms: credential.valid_until.map_or(0, |at| at.as_ms()),
                     username: credential.username,
@@ -441,6 +445,7 @@ impl ControllerStore {
                 credential.retry_at = None;
                 credential.error = None;
                 put_credential(&tx, &credential)?;
+                events::credential(&tx, instance.as_ref(), &credential, wall)?;
                 changed += 1;
             }
         }
@@ -590,6 +595,11 @@ impl ControllerStore {
             }
         }
         put_credential(&tx, &credential)?;
+        // A renewal is routine; everything else shows on the instance.
+        if step != CredentialStep::Renew || credential.error.is_some() {
+            let instance: Option<Instance> = records::get(&tx, INSTANCE, [credential.instance])?;
+            events::credential(&tx, instance.as_ref(), &credential, wall)?;
+        }
         tx.commit()?;
         Ok(())
     }

@@ -5,6 +5,7 @@ use capsid_database::{
 use capsid_model::{
     Instance, InstanceId, NodeId, ObservedState, ProjectId, RevisionId,
     durable::Durable,
+    issuer::Credential,
     event::{Change, Detail, Event, Kind, MAX_EVENTS, Page, Phase, RETENTION_MS},
     job::{self, Run, group::Group},
     run::{self, RunIntent},
@@ -118,6 +119,37 @@ pub(crate) fn instance(
             name: Some(after.spec.name.to_string()),
             state: state_name(&after.observed)?,
             details,
+        },
+        at,
+    )
+}
+
+// A credential's change, as an event of the instance it was issued for.
+pub(crate) fn credential(
+    connection: &Connection,
+    instance: Option<&Instance>,
+    credential: &Credential,
+    at: UnixMillis,
+) -> Result<()> {
+    let state = match instance {
+        Some(instance) => state_name(&instance.observed)?,
+        None => REMOVED.to_owned(),
+    };
+    append(
+        connection,
+        Some(state.clone()),
+        Draft {
+            project: credential.project,
+            kind: Kind::Instance,
+            object: credential.instance.to_string(),
+            name: instance.map(|instance| instance.spec.name.to_string()),
+            state,
+            details: vec![Detail::Credential {
+                binding: credential.binding.clone(),
+                username: credential.username.clone(),
+                state: credential.state.as_str().to_owned(),
+                error: credential.error.clone(),
+            }],
         },
         at,
     )

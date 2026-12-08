@@ -53,6 +53,11 @@ pub struct PostgresIssuer {
     // The most users the issuer has at once.
     #[serde(default = "default_max_live")]
     pub max_live: u16,
+
+    // The HOST:PORT guests reach the database at, for the URL they get, when
+    // it differs from the admin URL's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_address: Option<String>,
 }
 
 fn default_lease() -> u64 {
@@ -91,7 +96,16 @@ impl IssuerSpec {
         if !(1..=MAX_LIVE).contains(&postgres.max_live) {
             return Err(Error::invalid("an issuer's max_live is 1 to 1000"));
         }
+
+        if let Some(address) = &postgres.guest_address {
+            split_address(address)?;
+        }
         Ok(())
+    }
+
+    pub fn guest_address(&self) -> Option<&str> {
+        let Self::Postgres(postgres) = self;
+        postgres.guest_address.as_deref()
     }
 
     pub fn admin_secret(&self) -> &str {
@@ -275,12 +289,20 @@ impl PostgresUrl {
         decode(self.0.path().trim_start_matches('/'))
     }
 
-    // The same server and database, logging in as `user`.
-    pub fn with_login(&self, user: &str, password: &str) -> Result<String> {
+    // The same database logging in as `user`, at `address` instead of the
+    // admin URL's host and port when one is given.
+    pub fn with_login(&self, user: &str, password: &str, address: Option<&str>) -> Result<String> {
         let mut url = self.0.clone();
         url.set_username(user)
             .and_then(|()| url.set_password(Some(password)))
             .map_err(|()| Error::invalid("the admin URL takes no login"))?;
+        if let Some(address) = address {
+            let (host, port) = split_address(address)?;
+            url.set_host(Some(host))
+                .map_err(|_| Error::invalid("an issuer's guest_address is HOST:PORT"))?;
+            url.set_port(Some(port))
+                .map_err(|()| Error::invalid("an issuer's guest_address is HOST:PORT"))?;
+        }
         Ok(url.into())
     }
 }
@@ -293,6 +315,16 @@ impl fmt::Debug for PostgresUrl {
             .field("port", &self.port())
             .finish_non_exhaustive()
     }
+}
+
+fn split_address(address: &str) -> Result<(&str, u16)> {
+    let invalid = || Error::invalid("an issuer's guest_address is HOST:PORT");
+    let (host, port) = address.rsplit_once(':').ok_or_else(invalid)?;
+    let port = port.parse().ok().filter(|port| *port > 0).ok_or_else(invalid)?;
+    if host.is_empty() || host.contains(|c: char| c.is_whitespace() || "/@?#".contains(c)) {
+        return Err(invalid());
+    }
+    Ok((host, port))
 }
 
 fn decode(value: &str) -> String {
@@ -317,8 +349,12 @@ mod tests {
             )
         );
         assert_eq!(
-            url.with_login("capsid_ab", "secret")?,
+            url.with_login("capsid_ab", "secret", None)?,
             "postgres://capsid_ab:secret@db.example:6432/orders?sslmode=disable"
+        );
+        assert_eq!(
+            url.with_login("capsid_ab", "secret", Some("db.internal:5432"))?,
+            "postgres://capsid_ab:secret@db.internal:5432/orders?sslmode=disable"
         );
         assert_eq!(PostgresUrl::parse("postgresql://a:b@db/x")?.port(), 5432);
         for invalid in [
@@ -341,6 +377,7 @@ mod tests {
                 roles: roles.iter().map(|role| (*role).to_owned()).collect(),
                 lease_ms,
                 max_live,
+                guest_address: None,
             })
         };
         assert!(spec(&["readers", "app-write"], DEFAULT_LEASE_MS, 10).validate().is_ok());
