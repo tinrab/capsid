@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Category, IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
-    api::{CacheUsage, ShareRequest, route},
+    api::{CacheUsage, CommitRequest, ShareRequest, route},
     image::{
         Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation,
         State as PreparationState,
@@ -34,6 +34,21 @@ pub(crate) enum Command {
     Image(ImageCommand),
 
     Pull(PullArgs),
+
+    // Saves a running Firecracker sandbox's changes as an image with its
+    // command, working directory, and user; the environment stays the base
+    // image's.
+    Commit(CommitArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct CommitArgs {
+    sandbox: String,
+
+    name: String,
+
+    #[command(flatten)]
+    request: RequestArgs,
 }
 
 #[derive(Args)]
@@ -95,8 +110,29 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
     match command {
         Command::Pull(args) => pull(client, args, json).await?,
         Command::Image(command) => image(client, command, json).await?,
+        Command::Commit(args) => commit(client, args, json).await?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn commit(client: &Client, args: CommitArgs, json: bool) -> Result<()> {
+    let request = CommitRequest {
+        request_id: args.request.announce("commit", json),
+        name: args.name,
+    };
+    let preparation: Preparation = client
+        .post(&route::instance_commit(&args.sandbox), &request)
+        .await?;
+    if !json {
+        eprintln!(
+            "image preparation {} attempt {}",
+            preparation.id, preparation.attempt
+        );
+    }
+
+    let preparation = wait_preparation(client, preparation, json).await?;
+    output::show(json, &preparation, |out| writeln!(out, "{}", request.name))?;
+    Ok(())
 }
 
 async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {

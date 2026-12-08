@@ -13,7 +13,7 @@ use capsid_model::{
     Category, InstanceId, NodeId, RequestId, SecretReference, TransferId,
     api::{self, SecretMetadata, route},
 };
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, copy};
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -40,6 +40,9 @@ const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
 const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+
+// A commit reads the sandbox's layer and packs the image before it answers.
+const COMMIT_TIMEOUT: Duration = copy::LAYER_DEADLINE.saturating_add(Duration::from_secs(300));
 
 #[derive(Clone, Copy)]
 enum Upgrade {
@@ -389,7 +392,12 @@ impl Client {
         // RPC deadline; neither a timeout nor reconnect replays the mutation.
         let image_transfer = method == Method::PUT && route::within(route::ARTIFACTS, path)
             || method == Method::POST && route::within(route::PREPARED_IMAGES, path);
-        let deadline = if image_transfer {
+        let commit = method == Method::POST
+            && route::within(route::INSTANCES, path)
+            && path.ends_with("/commit");
+        let deadline = if commit {
+            COMMIT_TIMEOUT
+        } else if image_transfer {
             IMAGE_TRANSFER_TIMEOUT
         } else {
             CONTROL_TIMEOUT

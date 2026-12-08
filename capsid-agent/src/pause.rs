@@ -1,0 +1,77 @@
+use std::{fs, time::Duration};
+
+use capsid_guest::{Error, Result, poll_until, process};
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+const PAUSE_POLL: Duration = Duration::from_millis(5);
+
+const MAX_STOPPED: usize = 4096;
+
+// The guest processes this pause stopped, by PID and start time, so a
+// release continues only them and never a process that reused a PID.
+#[derive(Default)]
+pub(crate) struct Pause {
+    stopped: Vec<(u32, u64)>,
+}
+
+impl Pause {
+    // Stops every guest process but PID 1, the agent itself.
+    pub(crate) fn stop_all(&mut self) -> Result<()> {
+        poll_until(PAUSE_TIMEOUT, PAUSE_POLL, || self.stop_moving())?
+            .ok_or(Error::TimedOut("guest process quiescence"))
+    }
+
+    // Stops every running guest process; Some once none was left running.
+    fn stop_moving(&mut self) -> Result<Option<()>> {
+        let mut moving = false;
+        for entry in fs::read_dir("/proc")? {
+            let entry = entry?;
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|pid| *pid > 1)
+            else {
+                continue;
+            };
+            let Some(task) = process::stat(pid)? else {
+                continue;
+            };
+            if task.kernel_thread() || task.stopped() || task.exited() {
+                continue;
+            }
+
+            moving = true;
+            if self.stopped.len() >= MAX_STOPPED {
+                return Err(Error::Conflict("too many guest processes to pause"));
+            }
+            match kill(Pid::from_raw(pid as i32), Signal::SIGSTOP) {
+                Ok(()) => {
+                    if !self.stopped.contains(&(pid, task.start_ticks)) {
+                        self.stopped.push((pid, task.start_ticks));
+                    }
+                }
+                Err(nix::errno::Errno::ESRCH) => {}
+                Err(failure) => return Err(failure.into()),
+            }
+        }
+        Ok((!moving).then_some(()))
+    }
+
+    pub(crate) fn release(&self) -> Result<()> {
+        for &(pid, ticks) in &self.stopped {
+            if process::stat(pid)?.is_some_and(|task| task.start_ticks == ticks && !task.exited()) {
+                match kill(Pid::from_raw(pid as i32), Signal::SIGCONT) {
+                    Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+                    Err(failure) => return Err(failure.into()),
+                }
+            }
+        }
+        Ok(())
+    }
+}

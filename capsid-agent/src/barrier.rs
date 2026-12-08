@@ -1,24 +1,14 @@
-use std::{fs, time::Duration};
-
-use capsid_guest::{Error, Result, poll_until, process};
+use capsid_guest::{Error, Result, process};
 use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
     checkpoint::{Phase, Status},
 };
-use nix::{
-    sys::signal::{Signal, kill},
-    unistd::Pid,
-};
 
-const QUIESCE_TIMEOUT: Duration = Duration::from_secs(2);
-
-const QUIESCE_POLL: Duration = Duration::from_millis(5);
-
-const MAX_STOPPED: usize = 4096;
+use crate::pause::Pause;
 
 pub(crate) struct Barrier {
     status: Status,
-    stopped: Vec<(u32, u64)>,
+    pause: Pause,
     // A barrier taken before launch captures a booted guest that clones share.
     before_launch: bool,
 }
@@ -34,7 +24,7 @@ impl Barrier {
                 attempt,
                 phase: Phase::Preparing,
             },
-            stopped: Vec::new(),
+            pause: Pause::default(),
         }
     }
 
@@ -67,8 +57,7 @@ impl Barrier {
             return Err(Error::Conflict("checkpoint barrier requires guest PID 1"));
         }
 
-        poll_until(QUIESCE_TIMEOUT, QUIESCE_POLL, || self.stop_moving())?
-            .ok_or(Error::TimedOut("guest process quiescence"))?;
+        self.pause.stop_all()?;
         if let Some(main) = main
             && !process::stat(main)?.is_some_and(|task| !task.exited())
         {
@@ -81,53 +70,8 @@ impl Barrier {
         Ok(())
     }
 
-    // Stops every running guest process; Some once none was left running.
-    fn stop_moving(&mut self) -> Result<Option<()>> {
-        let mut moving = false;
-        for entry in fs::read_dir("/proc")? {
-            let entry = entry?;
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|value| value.parse::<u32>().ok())
-                .filter(|pid| *pid > 1)
-            else {
-                continue;
-            };
-            let Some(task) = process::stat(pid)? else {
-                continue;
-            };
-            if task.kernel_thread() || task.stopped() || task.exited() {
-                continue;
-            }
-
-            moving = true;
-            if self.stopped.len() >= MAX_STOPPED {
-                return Err(Error::Conflict("too many guest processes to checkpoint"));
-            }
-            match kill(Pid::from_raw(pid as i32), Signal::SIGSTOP) {
-                Ok(()) => {
-                    if !self.stopped.contains(&(pid, task.start_ticks)) {
-                        self.stopped.push((pid, task.start_ticks));
-                    }
-                }
-                Err(nix::errno::Errno::ESRCH) => {}
-                Err(failure) => return Err(failure.into()),
-            }
-        }
-        Ok((!moving).then_some(()))
-    }
-
     pub(crate) fn release(&self) -> Result<()> {
-        for &(pid, ticks) in &self.stopped {
-            if process::stat(pid)?.is_some_and(|task| task.start_ticks == ticks && !task.exited()) {
-                match kill(Pid::from_raw(pid as i32), Signal::SIGCONT) {
-                    Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-                    Err(failure) => return Err(failure.into()),
-                }
-            }
-        }
-        Ok(())
+        self.pause.release()
     }
 }
 

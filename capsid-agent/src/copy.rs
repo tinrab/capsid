@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -14,19 +14,26 @@ use capsid_guest::{
     transport::Transport,
 };
 use capsid_protocol::{
-    AttemptId, ContentDigest, MAX_FRAME_BYTES, RequestId,
-    copy::{self, Ack, Action, Receipt, Request, Response},
+    AttemptId, ContentDigest, HashingWriter, MAX_FRAME_BYTES, RequestId,
+    boot::Platform,
+    copy::{self, Ack, Action, Layer, Receipt, Request, Response},
     ports, read_bounded, read_frame, write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
-use crate::platform;
+use crate::{
+    layer::{self, UPPER},
+    pause::Pause,
+    platform,
+};
 
 const WIRE_POLL: Duration = Duration::from_millis(100);
 
 const REJECTION_DRAIN: Duration = Duration::from_secs(2);
+
+const LAYER_BUFFER_BYTES: usize = 256 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -332,12 +339,13 @@ fn transfer(
     };
     let mut wire = Wire {
         socket: handshake.into_socket(),
-        deadline: Instant::now() + copy::DEADLINE,
+        deadline: Instant::now() + request.action.deadline(),
         stop,
     };
     let root = Root::open(platform::application_root())?;
     let scratch = guest_files::fd_path(&disk.scratch);
     match &request.action {
+        Action::Layer => send_layer(&mut wire, request.request_id),
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
         Action::Upload {
             path,
@@ -385,6 +393,64 @@ fn download(
         return Ok(send_failure(wire, &diagnostic(&error))?);
     }
     complete(wire, receipt)
+}
+
+// Pauses every guest process, measures the layer, sends it, and resumes
+// them: the two passes read the same files only while nothing changes them.
+// `Ready` goes out first, since measuring can outlast the host's handshake.
+fn send_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
+    if platform::current() != Platform::Vm {
+        return respond(
+            wire,
+            &rejected("commit takes a Firecracker sandbox; a container's agent cannot see its changes"),
+        );
+    }
+
+    respond(wire, &Response::Ready)?;
+    let mut pause = Pause::default();
+    let result = pause.stop_all().and_then(|()| stream_layer(wire, request_id));
+    let released = pause.release();
+    result.and(released)
+}
+
+fn stream_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
+    let upper = Path::new(UPPER);
+    let mut measure = HashingWriter::new(io::sink());
+    if let Err(error) = layer::write(upper, &mut measure, copy::MAX_LAYER_BYTES) {
+        write_frame(
+            &mut *wire,
+            &Layer::Rejected {
+                message: diagnostic(&error),
+            },
+        )?;
+        return Ok(());
+    }
+
+    let (bytes, digest) = (measure.length(), measure.digest());
+    write_frame(
+        &mut *wire,
+        &Layer::Measured {
+            bytes,
+            digest: digest.clone(),
+        },
+    )?;
+    let mut sent = HashingWriter::new(BufWriter::with_capacity(LAYER_BUFFER_BYTES, &mut *wire));
+    let entries = layer::write(upper, &mut sent, bytes)?;
+    sent.flush()?;
+    if sent.length() != bytes || sent.digest() != digest {
+        return Err(Error::Conflict("the sandbox's files changed while they were committed"));
+    }
+
+    drop(sent);
+    complete(
+        wire,
+        Receipt {
+            request_id,
+            identity: digest,
+            entries,
+            bytes,
+        },
+    )
 }
 
 fn admit_upload(

@@ -198,6 +198,7 @@ routes! {
     INSTANCE_RESULT, instance_result = "/v1/instances/{target}/result" (target);
     INSTANCE_EGRESS, instance_egress = "/v1/instances/{target}/egress" (target);
     INSTANCE_CREDENTIALS, instance_credentials = "/v1/instances/{target}/credentials" (target);
+    INSTANCE_COMMIT, instance_commit = "/v1/instances/{target}/commit" (target);
 
     VOLUME, volume = "/v1/volumes/{target}" (target);
     VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);

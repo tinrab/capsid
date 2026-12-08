@@ -2,6 +2,7 @@ pub(crate) mod access;
 pub(crate) mod activity;
 pub(crate) mod bundles;
 pub(crate) mod checkpoints;
+pub(crate) mod commits;
 pub(crate) mod cluster;
 pub(crate) mod durables;
 pub(crate) mod egress;

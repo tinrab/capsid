@@ -16,6 +16,12 @@ pub const MAX_ENTRIES: usize = 4096;
 
 pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
+// The largest layer a commit sends, the source limit an image import takes.
+pub const MAX_LAYER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+// A layer can hold gigabytes, so its transfer gets longer than a copy's.
+pub const LAYER_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -44,17 +50,32 @@ pub enum Action {
 
         durable: bool,
     },
+
+    // The changes the running application made to its image, as an
+    // uncompressed OCI layer: the guest answers `Ready`, a `Layer`, the tar
+    // bytes, and `Complete`, and keeps the application paused meanwhile.
+    Layer,
 }
 
 impl Action {
-    pub fn path(&self) -> &[u8] {
+    pub fn path(&self) -> Option<&[u8]> {
         match self {
-            Self::Download { path } | Self::Upload { path, .. } => path,
+            Self::Download { path } | Self::Upload { path, .. } => Some(path),
+            Self::Layer => None,
+        }
+    }
+
+    pub fn deadline(&self) -> Duration {
+        match self {
+            Self::Layer => LAYER_DEADLINE,
+            Self::Download { .. } | Self::Upload { .. } => DEADLINE,
         }
     }
 
     pub fn validate(&self) -> Result<()> {
-        let path = self.path();
+        let Some(path) = self.path() else {
+            return Ok(());
+        };
         if !is_absolute(path) || path.split(|byte| *byte == b'/').any(|part| part == b"..") {
             return Err(Error::Invalid(
                 "copy requires an absolute guest path without parent traversal",
@@ -86,6 +107,17 @@ pub enum Response {
     Rejected { message: String },
 
     Uncertain { message: String },
+}
+
+// What follows a layer's `Ready`: the size and SHA-256 of the tar bytes
+// after it, which is also the layer's OCI digest and diff ID, or why the
+// guest could not write the layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Layer {
+    Measured { bytes: u64, digest: ContentDigest },
+
+    Rejected { message: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

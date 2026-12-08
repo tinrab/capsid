@@ -163,9 +163,10 @@ fn entry(pattern: &str) -> Option<Entry> {
         INSTANCE_EXEC_STATUS | INSTANCE_EXEC_SESSIONS | INSTANCE_LOGS | INSTANCE_RESULT => {
             class(instance(), Class::Output)
         }
-        INSTANCE_EXEC | INSTANCE_FILES | INSTANCE_TCP | INSTANCE_EXEC_SESSION_ATTACH => {
-            class(instance(), Class::Exec)
-        }
+        // A commit reads the sandbox's files; its handler also checks that the
+        // caller may write images.
+        INSTANCE_EXEC | INSTANCE_FILES | INSTANCE_TCP | INSTANCE_EXEC_SESSION_ATTACH
+        | INSTANCE_COMMIT => class(instance(), Class::Exec),
         VOLUMES => collection(ObjectKind::Volume),
         VOLUME | VOLUME_REMOVE | VOLUME_MOVE | VOLUME_BACKUPS | VOLUME_RESTORE
         | VOLUME_BACKUP_POLICY => record(ObjectKind::Volume),

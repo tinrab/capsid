@@ -2,7 +2,7 @@ mod testing;
 
 use std::{fs, io::Cursor, path::Path};
 
-use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
+use capsid_image::{ImageLimits, Layer, Process, VerifiedImage, extend, unpack_transport};
 use capsid_protocol::ContentDigest;
 use serde_json::{Value, json};
 
@@ -321,5 +321,73 @@ fn test_docker_schema_two_adapts_only_private_metadata_for_umoci() -> Result {
         "application/vnd.oci.image.layer.v1.tar+gzip"
     );
     assert_eq!(normalized["layers"][0]["digest"], layer["digest"]);
+    Ok(())
+}
+
+#[test]
+fn test_a_committed_layer_extends_the_selected_image_and_keeps_its_environment() -> Result {
+    let root = tempfile::tempdir()?;
+    fixture(root.path(), "amd64", None)?;
+    let base = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
+
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_ustar();
+    header.set_size(7);
+    header.set_mode(0o644);
+    header.set_cksum();
+    archive.append_data(&mut header, "changed", &b"changed"[..])?;
+    let bytes = archive.into_inner()?;
+    let digest = ContentDigest::of(&bytes);
+    let scratch = tempfile::tempdir()?;
+    let path = scratch.path().join("layer");
+    fs::write(&path, &bytes)?;
+
+    let argv = ["/bin/echo".to_owned(), "again".to_owned()];
+    let manifest = extend(
+        root.path(),
+        None,
+        &base.manifest,
+        &Layer {
+            path: &path,
+            digest: &digest,
+            bytes: bytes.len() as u64,
+        },
+        &Process {
+            argv: &argv,
+            working_directory: "/srv",
+            user: "1001:1002",
+            stop_signal: "SIGTERM".to_owned(),
+        },
+    )?;
+
+    let image = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
+    assert_eq!(image.manifest, manifest);
+    assert_ne!(image.manifest, base.manifest);
+    assert_eq!(image.defaults.entrypoint, ["/bin/echo"]);
+    assert_eq!(image.defaults.command, ["again"]);
+    assert_eq!(image.defaults.working_directory, "/srv");
+    assert_eq!(image.defaults.environment["VALUE"], "last=with-equals");
+    assert!(!path.exists());
+
+    let other = ["/bin/sh".to_owned()];
+    assert!(
+        extend(
+            root.path(),
+            None,
+            &base.manifest,
+            &Layer {
+                path: &path,
+                digest: &digest,
+                bytes: bytes.len() as u64,
+            },
+            &Process {
+                argv: &other,
+                working_directory: "/",
+                user: "0",
+                stop_signal: "SIGTERM".to_owned(),
+            },
+        )
+        .is_err()
+    );
     Ok(())
 }

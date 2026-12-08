@@ -92,7 +92,7 @@ async fn receive_artifact(
     }))
 }
 
-async fn stage(
+pub(crate) async fn stage(
     state: &ApiState,
     transfer: TransferId,
     object: ObjectSpec,

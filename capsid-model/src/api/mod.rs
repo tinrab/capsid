@@ -146,6 +146,16 @@ pub struct CopyRequest {
     pub action: copy::Action,
 }
 
+// Commits a running sandbox's changes as an image under `name`; the reply is
+// the preparation that builds it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitRequest {
+    pub request_id: RequestId,
+
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretMetadata {

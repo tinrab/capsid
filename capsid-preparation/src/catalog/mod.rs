@@ -245,6 +245,18 @@ impl Controller {
         }))
     }
 
+    // The ready preparation behind a prepared image the project sees, whose
+    // source archive a commit extends.
+    pub fn source(&self, lineage: &Lineage, image: &ContentDigest) -> Result<Preparation> {
+        self.list(Some(lineage))?
+            .into_iter()
+            .map(|entry| entry.preparation)
+            .find(|preparation| {
+                matches!(&preparation.state, State::Ready { image: ready, .. } if ready.id == *image)
+            })
+            .ok_or_else(|| Error::not_found("the sandbox's image is not in its project's catalog"))
+    }
+
     pub fn find(&self, id: PreparationId) -> Result<Preparation> {
         self.catalog
             .preparation(id)?

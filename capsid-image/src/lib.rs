@@ -1,4 +1,5 @@
 mod archive;
+mod commit;
 mod defaults;
 mod error;
 mod layout;
@@ -11,6 +12,7 @@ pub mod selection;
 mod testing;
 mod transport;
 
+pub use commit::{Layer, Process, extend};
 pub use error::{Error, Limit, Result};
 pub use layout::VerifiedImage;
 pub use limits::{

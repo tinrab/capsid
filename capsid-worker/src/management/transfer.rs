@@ -92,6 +92,11 @@ fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
             Some(snapshot)
         }
         CopyAction::Download { .. } => None,
+        CopyAction::Layer => {
+            return Err(Error::invalid(
+                "a stopped sandbox has no running changes to commit",
+            ));
+        }
     };
     let channel = control.ready()?;
     let mut guest = channel.connect(capsid_protocol::ports::COPY, copy::DEADLINE)?;

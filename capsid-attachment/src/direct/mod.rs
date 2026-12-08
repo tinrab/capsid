@@ -233,7 +233,7 @@ fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Gran
 fn windows(operation: &Operation) -> (Duration, Duration) {
     match operation {
         Operation::ManagedCopy { .. } => (MANAGED_CLAIM_TTL, copy::DEADLINE),
-        Operation::Copy { .. } => (CLAIM_TTL, copy::DEADLINE),
+        Operation::Copy { action, .. } => (CLAIM_TTL, action.deadline()),
         _ => (CLAIM_TTL, SESSION_LIFETIME),
     }
 }

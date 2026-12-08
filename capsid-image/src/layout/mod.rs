@@ -35,8 +35,8 @@ pub struct VerifiedImage {
     descriptor: Descriptor,
 }
 
-struct Layout {
-    root: PathBuf,
+pub(crate) struct Layout {
+    pub(crate) root: PathBuf,
 }
 
 impl Documents for Layout {
@@ -49,7 +49,7 @@ impl Documents for Layout {
 }
 
 impl Layout {
-    fn open(root: &Path) -> Result<Self> {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
         let layout = Self {
             root: fs::canonicalize(root)?,
         };
@@ -85,7 +85,7 @@ impl Layout {
         Ok(file)
     }
 
-    fn roots(&self, reference: Option<&str>) -> Result<Vec<Descriptor>> {
+    pub(crate) fn roots(&self, reference: Option<&str>) -> Result<Vec<Descriptor>> {
         let index: ImageIndex = self.json(&self.root.join(INDEX_FILE))?;
         let roots: Vec<_> = index
             .manifests

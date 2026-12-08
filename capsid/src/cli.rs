@@ -16,7 +16,7 @@ Commands are listed by concept:
   Sandboxes            run ps inspect attempts logs result exec cp forward start stop
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale job-group events
-  Templates            template pool image pull bundle
+  Images               image pull commit pool bundle
   Resources            volume network secret issuer keyring identity egress workspace
                        ledger
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery

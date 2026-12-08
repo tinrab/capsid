@@ -16,7 +16,7 @@ $B mkdir -p /run/lower /run/data /run/app
 $B mount -t ext4 -o ro /dev/vdb /run/lower
 $B mount -t ext4 /dev/vdc /run/data
 $B mkdir -p /run/data/upper /run/data/work
-$B mount -t overlay overlay -o lowerdir=/run/lower,upperdir=/run/data/upper,workdir=/run/data/work,index=on /run/app
+$B mount -t overlay overlay -o lowerdir=/run/lower,upperdir=/run/data/upper,workdir=/run/data/work,index=on,redirect_dir=off,metacopy=off /run/app
 $B mkdir -p /run/app/dev /run/app/proc /run/app/sys /run/app/tmp
 $B mount --rbind /dev /run/app/dev
 $B mount -t proc proc /run/app/proc

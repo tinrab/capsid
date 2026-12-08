@@ -99,14 +99,13 @@ async fn local(
     client: Client,
     permit: Permit,
 ) -> Result<Response> {
+    let deadline = request.action.deadline();
     let opening = endpoint
         .channel
         .open_copy(endpoint.attempt, request.request_id, request.action)
         .await?;
     Ok(match opening {
-        CopyOpening::Ready(guest) => {
-            client.relay(guest, permit, Some(copy::DEADLINE), FILES_PROTOCOL)
-        }
+        CopyOpening::Ready(guest) => client.relay(guest, permit, Some(deadline), FILES_PROTOCOL),
         CopyOpening::Answered(response) => answered(response),
     })
 }
@@ -118,6 +117,7 @@ async fn remote(
     client: Client,
     permit: Permit,
 ) -> Result<Response> {
+    let deadline = request.action.deadline();
     let operation = Operation::Copy {
         request_id: request.request_id,
         action: request.action,
@@ -137,7 +137,7 @@ async fn remote(
     .await??;
     match response {
         copy::Response::Ready => {
-            Ok(client.relay(channel, permit, Some(copy::DEADLINE), FILES_PROTOCOL))
+            Ok(client.relay(channel, permit, Some(deadline), FILES_PROTOCOL))
         }
         copy::Response::Complete { ref receipt } => {
             if receipt.request_id != request.request_id {
@@ -344,7 +344,7 @@ async fn report_failure(upgraded: Upgraded, action: &copy::Action, error: &Error
     let mut bytes = Vec::new();
     let message = reason::of(error);
     let encoded = match action {
-        copy::Action::Upload { .. } => {
+        copy::Action::Upload { .. } | copy::Action::Layer => {
             capsid_protocol::write_frame(&mut bytes, &copy::Response::Rejected { message })
         }
         copy::Action::Download { .. } => capsid_file::send_failure(&mut bytes, &message),

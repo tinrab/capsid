@@ -5,6 +5,7 @@ mod bundles;
 mod cache;
 mod checkpoints;
 mod cluster;
+mod commits;
 mod control;
 mod delegations;
 mod durables;

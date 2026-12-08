@@ -27,7 +27,7 @@ use capsid_model::{
     logs::LogStream,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
 };
-use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES};
+use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES, copy};
 use capsid_runtime::label;
 use serde::Deserialize;
 
@@ -313,6 +313,12 @@ pub(crate) async fn copy_files(
         .action
         .validate()
         .map_err(|error| Error::invalid("invalid copy request").with_source(error))?;
+    if request.action == copy::Action::Layer {
+        return Err(Error::invalid(
+            "a sandbox's changes leave through `capsid commit`, not a file copy",
+        ));
+    }
+
     attachments::open_copy(state, target, request, client, permit).await
 }
 
