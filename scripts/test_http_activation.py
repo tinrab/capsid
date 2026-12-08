@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run a prepared HTTP API through bounded activation, scaling, draining and recovery."""
+"""Run an HTTP API from a committed Python image through bounded activation,
+scaling, draining and recovery."""
 
 import concurrent.futures
 import copy
@@ -14,16 +15,24 @@ import time
 from pathlib import Path
 
 import scratch
-from acceptance_arguments import PYTHON, suite_parser
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import process, terminal, terminate_owned
 from acceptance_report import Report
 from cli_session import CliSession
+from committed_image import (
+    WHEEL_SHA256,
+    Fixture,
+    ResourceLimits,
+    commit,
+    image_disk,
+    import_python,
+    write_definition,
+)
 from guest_images import digest
 from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
-from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits, write_definition
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -80,7 +89,12 @@ server.serve_forever()
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+        __doc__,
+        "capsid",
+        "assets",
+        "wheel",
+        "diagnostic-unjailed",
+        python_layout=PYTHON_LAYOUT,
     )
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
@@ -125,7 +139,7 @@ def main():
         helper_sha256={
             name: digest(REPO / "scripts" / name)
             for name in (
-                "template_fixture.py",
+                "committed_image.py",
                 "cli_session.py",
                 "node_observer.py",
                 "acceptance_process.py",
@@ -330,68 +344,22 @@ def main():
 
     try:
         session.start()
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "source",
-            "--memory-mib",
-            "512",
-            "--writable-mib",
-            "128",
-            "--egress",
-            "none",
-            "--env",
-            "SOURCE_TOKEN=not-inherited",
-            "--prepared",
-            args.prepared.resolve(),
-            "--",
-            "/bin/sh",
-            "-c",
-            "while :; do sleep 1; done",
-            timeout=150,
-        )
-        source = lab.running("source")
-        lab.exec(source, "/bin/mkdir", "-p", "/work")
+        import_python(session, args.python_layout)
         project = root / "project"
         project.mkdir()
         (project / "server.py").write_text(SERVER)
-        session.command("cp", project, f"{source['id']}:/work/project")
-        session.command(
-            "cp", args.wheel.resolve(), f"{source['id']}:/tmp/{args.wheel.name}"
-        )
-        lab.exec(
-            source,
-            "/usr/local/bin/python3",
-            "-m",
-            "pip",
-            "install",
-            "--no-index",
-            "--no-deps",
-            "--no-cache-dir",
-            "--target",
-            "/work/deps",
-            f"/tmp/{args.wheel.name}",
-        )
-        session.command("stop", source["id"], timeout=45)
-        template = session.json(
-            "template",
-            "create",
-            "api-python",
-            "--from",
-            source["id"],
-            timeout=180,
-        )
-        sealed = root / "templates" / template["id"] / "private.ext4"
-        report["template"] = template
-        report["sealed_digest_before"] = digest(sealed)
-        session.command("rm", source["id"], timeout=60)
+        source = lab.python_source(project, args.wheel)
+        committed = commit(session, source["id"], "api-python")
+        report["committed"] = committed
+        disk = image_disk(root, committed["state"]["image"]["id"])
+        report["image_disk_before"] = digest(disk)
+        lab.remove(source)
         session.wait(lambda: terminal(root), timeout=45)
-        check("preparation source is removed before HTTP service deployment")
+        check("the committed image's source is removed before HTTP service deployment")
         spec = {
             "name": "api",
             "kind": "service",
-            "template": "api-python",
+            "image": "api-python",
             "replicas": 0,
             "egress": "none",
             "argv": ["/usr/local/bin/python3", "/work/project/server.py"],
@@ -606,9 +574,7 @@ def main():
         updated_spec["environment"]["APP_REVISION"] = "v2"
         updated = deploy(updated_spec)
         assert updated["workload"]["desired_replicas"] == 0 and no_vms()
-        session.command("--json", "template", "rm", template["id"])
         session.command("--json", "image", "prune", "--all", timeout=120)
-        report["sleeping_owners"] = lab.template(template["id"])
         second = completed(pool.submit(request, "/second"))
         report["second_response_seconds"] = next(
             timing["response_seconds"]
@@ -622,7 +588,7 @@ def main():
         )
         report["second_ready"] = inspect()
         check(
-            "an asleep update wakes a fresh replica from its retained template after deletion and pruning",
+            "an asleep update wakes a fresh replica from its retained image after cache pruning",
             second["revision"] == "v2"
             and second["count"] == 1
             and second["machine_id"] not in {result["machine_id"] for result in batch},
@@ -645,8 +611,11 @@ def main():
             "explicit resume wakes the historical pinned revision after rollback",
             resumed["revision"] == "v1",
         )
-        report["sealed_digest_after"] = digest(sealed)
-        assert report["sealed_digest_after"] == report["sealed_digest_before"]
+        report["image_disk_after"] = digest(disk)
+        check(
+            "replica work leaves the committed image's disk unchanged",
+            report["image_disk_after"] == report["image_disk_before"],
+        )
         before_recovery = inspect()
         old_publisher = before_recovery["publication"]["process"]
         loss_client = http_client()
@@ -737,16 +706,8 @@ def main():
             )
         else:
             remove(target)
-        session.wait(
-            lambda: lab.template(template["id"])["state"]["kind"] == "deleted",
-            timeout=45,
-        )
-        check(
-            "workload removal releases the listener and retained template after cleanup",
-            not sealed.parent.exists(),
-        )
+        check("workload removal releases the listener after cleanup")
         image_spec = copy.deepcopy(spec)
-        image_spec.pop("template")
         image_spec["image"] = f"{registry.authority}/test/app:latest"
         image_spec["entrypoint"] = "/bin/sh"
         image_spec["argv"] = [
@@ -793,9 +754,6 @@ def main():
                     session.command(
                         "--json", "workload", "rm", workload["id"], timeout=90
                     )
-                for template in session.json("template", "ls"):
-                    if template["deletion_request"] is None:
-                        session.command("--json", "template", "rm", template["id"])
                 for instance in session.json("ps"):
                     if instance["observed"]["kind"] != "removed":
                         session.command("stop", instance["id"], timeout=45)

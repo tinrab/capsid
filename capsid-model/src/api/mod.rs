@@ -31,6 +31,9 @@ pub const LEADER_NODE_HEADER: &str = "x-capsid-leader-node";
 
 pub const TRANSFER_HEADER: &str = "x-capsid-transfer";
 
+// The SHA-256 of an exported image archive, which the client checks.
+pub const ARCHIVE_DIGEST_HEADER: &str = "x-capsid-archive-digest";
+
 pub const SECRET_REQUEST_HEADER: &str = "x-capsid-secret-request";
 
 pub const SECRET_EXPECTED_HEADER: &str = "x-capsid-secret-expected";

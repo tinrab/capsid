@@ -46,6 +46,10 @@ pub const IMAGE_PULLS: &str = "/v1/image-pulls";
 
 pub const IMAGE_IMPORTS: &str = "/v1/image-imports";
 
+pub const IMAGE_ARCHIVE: &str = "/v1/image-archives/{*name}";
+
+pub const IMAGE_PUSHES: &str = "/v1/image-pushes";
+
 pub const ARTIFACTS: &str = "/v1/artifacts";
 
 pub const BUNDLES: &str = "/v1/bundles";
@@ -311,6 +315,10 @@ pub fn project_target(path: &str) -> String {
 // The image route captures the rest of the path, so its pattern is not a format string.
 pub fn image(name: impl Display) -> String {
     format!("{IMAGE_CATALOG}/{name}")
+}
+
+pub fn image_archive(name: impl Display) -> String {
+    format!("/v1/image-archives/{name}")
 }
 
 pub fn within(collection: &str, path: &str) -> bool {

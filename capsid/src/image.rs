@@ -6,8 +6,8 @@ use capsid_model::{
     Category, IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
     api::{CacheUsage, CommitRequest, ShareRequest, route},
     image::{
-        Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation,
-        State as PreparationState,
+        Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PushReceipt,
+        PushRequest, State as PreparationState,
         prune::{self, PruneOperation, PruneRequest},
         pull::{self, PullOperation, PullRequest},
     },
@@ -84,6 +84,22 @@ pub(crate) enum ImageCommand {
 
     Inspect {
         name: String,
+    },
+
+    // Writes an image's source, an OCI layout tar that `image import` and
+    // `docker load` read, to a new file.
+    Export {
+        name: String,
+
+        file: PathBuf,
+    },
+
+    // Pushes an image to a registry tag, with the project's login for that
+    // registry.
+    Push {
+        name: String,
+
+        reference: RegistryReference,
     },
 
     // Shares a name of the selected project with the projects below it, or
@@ -235,6 +251,18 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
 
             let preparation = wait_preparation(client, preparation, json).await?;
             output::show(json, &preparation, |out| writeln!(out, "{}", request.name))?;
+        }
+        ImageCommand::Export { name, file } => {
+            let digest = client.export_image(&name, &file).await?;
+            output::show(json, &digest, |out| writeln!(out, "{digest}"))?;
+        }
+        ImageCommand::Push { name, reference } => {
+            let receipt: PushReceipt = client
+                .post(route::IMAGE_PUSHES, &PushRequest { name, reference })
+                .await?;
+            output::show(json, &receipt, |out| {
+                writeln!(out, "{}@{}", receipt.reference, receipt.manifest)
+            })?;
         }
         ImageCommand::Ls => {
             let images: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;

@@ -3,15 +3,13 @@
 # `/hits` counts requests in memory since the server started, so it starts
 # over after a stop unless the class sets `idle = "checkpoint"`.
 #
+# A class never pulls, so pull its image first:
+#
 # capsid pull docker.io/library/python:3.13-slim
-# capsid run -d --name python-base --writable-mib 256 --egress none \
-#     docker.io/library/python:3.13-slim -- sleep infinity
-# capsid stop python-base
-# capsid template create python --from python-base
 # capsid durable class create counter.toml
 # capsid durable fetch counter/room-42 /count
 name = "counter"
-template = "python"
+image = "docker.io/library/python:3.13-slim"
 port = 8080
 idle_ms = 30000
 egress = "none"

@@ -31,7 +31,9 @@ PROGRAM = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "prepared", "diagnostic-unjailed")
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "layout", "prepared", "diagnostic-unjailed"
+    )
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
         return block(reason)
@@ -46,6 +48,7 @@ def main():
         root,
         args.report_dir,
         args.diagnostic_unjailed,
+        args.assets.resolve(),
         daemon_args=["--seal-file", key],
     )
     subprocess.run(
@@ -148,28 +151,10 @@ def main():
         )
         checked("bindings_name_existing_secrets_and_keep_them_from_removal")
 
-        # A service starts from a template of a plain sandbox.
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "base",
-            "--prepared",
-            args.prepared,
-            *sizes,
-            "--",
-            "/bin/sh",
-            "-c",
-            "touch /ready; sleep 600",
-            timeout=300,
-        )
-        session.wait(lambda: running("base"), 120)
-        session.command("stop", "base", timeout=120)
-        session.json("template", "create", "base", "--from", "base", timeout=300)
-        session.command("rm", "base", timeout=120)
+        session.command("image", "import", args.layout, "--name", "base", timeout=300)
         manifest = base / "web.toml"
         manifest.write_text(
-            'name = "web"\nkind = "service"\ntemplate = "base"\negress = "none"\n'
+            'name = "web"\nkind = "service"\nimage = "base"\negress = "none"\n'
             'argv = ["/bin/sh", "-c", "echo $TOKEN > /tmp/token; touch /ready; sleep 600"]\n'
             'readiness = { kind = "file", path = "/ready" }\n'
             "[resources]\nmemory_mib = 128\nwritable_mib = 64\n"

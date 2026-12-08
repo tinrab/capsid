@@ -1,6 +1,6 @@
 ---
 title: Concepts
-description: The objects Capsid manages, from instances and attempts to workloads, templates, volumes, and egress policies, and how projects, permissions, usage, and budgets divide a cluster between tenants.
+description: The objects Capsid manages, from instances and attempts to images, workloads, volumes, and egress policies, and how projects, permissions, usage, and budgets divide a cluster between tenants.
 icon: Shapes
 ---
 
@@ -14,12 +14,11 @@ This page is a work in progress and will grow into a section of its own.
 | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Instance      | One isolated environment: a microVM or a container, with its own writable disk and network rules. `capsid run` creates one. |
 | Attempt       | One boot of an instance on one host. A restart or a move starts a new attempt of the same instance.                         |
-| Image         | An OCI image from a registry or an archive. Capsid converts it into a disk before the first boot.                           |
-| Template      | A saved filesystem captured from a stopped instance, used to start new instances with the same files.                       |
+| Image         | An OCI image from a registry, an archive, or `capsid commit` of a running sandbox. Capsid converts it into a disk first.    |
 | Checkpoint    | The memory and disk state of a running instance, used to restore it or fork copies of it.                                   |
 | Workload      | A service or a job declared in a manifest and kept running by `capsid deploy`.                                              |
 | Volume        | A named disk that outlives instances. One instance mounts it at a time.                                                     |
-| Durable class | How the sandboxes reached by a key start: a template, resources, a port, an idle time, and a volume for each key.           |
+| Durable class | How the sandboxes reached by a key start: an image, resources, a port, an idle time, and a volume for each key.             |
 | Script        | JavaScript modules with `fetch` and `scheduled` handlers, run in V8 isolates on the project's script hosts.                 |
 | Egress policy | The hosts an instance may reach, and the credentials the host adds to its requests.                                         |
 | Project       | A namespace for all of the above, with its own quotas and API tokens, which can hold projects of its own.                   |
@@ -104,7 +103,7 @@ Its paths start at its own project: a token of `x/acme` names `acme` and `acme/s
 `--all-projects` from such a token selects its own project and everything below it.
 A project is created, changed, suspended, and removed from its parent, with `project.write` there, or on the cluster for a project at the top, so no project raises its own limits.
 
-A project shares an image name or a template with the projects below it with `capsid image share NAME --with subtree`, or with every project with `--with cluster`, which takes a cluster admin.
+A project shares an image name with the projects below it with `capsid image share NAME --with subtree`, or with every project with `--with cluster`, which takes a cluster admin.
 A lookup tries the project's own names first, then the nearest project above that shares one, then the cluster's.
 
 ## Profiles
@@ -135,7 +134,7 @@ capsid profile ls
 ```
 
 A compute or storage limit that the profile leaves unset is unlimited.
-The cluster also caps how many private networks, ledgers, pools, durable classes, scripts, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
+The cluster also caps how many private networks, ledgers, pools, durable classes, scripts, workloads, job groups, workspaces, and API tokens it holds across every project.
 A project at the top other than `default` whose profile leaves one of these limits unset gets an eighth of the cluster's cap, and half of a daemon's 16 streaming sessions, so that one tree cannot take all of them.
 The same tree also gets an eighth of the cluster's 8 GiB of template storage, unless its profile sets `snapshot_mib`.
 `--projects` caps the projects below a project, counted through every level.
@@ -201,10 +200,10 @@ Resume starts the instances that suspension stopped and leaves the ones that wer
 
 ## Removing a project
 
-`capsid project rm` removes a project only when it holds nothing: no instance, workload, volume, backup, checkpoint, template, pool, durable class or sandbox, job group, workspace, ledger, private network, egress policy, issuer, secret, or pending run, named or not.
+`capsid project rm` removes a project only when it holds nothing: no instance, workload, volume, backup, checkpoint, pool, durable class or sandbox, job group, workspace, ledger, private network, egress policy, issuer, secret, or pending run, named or not.
 A project with projects below it is not removed.
 `capsid project rm --purge` removes everything in the project and in every project below it first, each project before its parent.
-From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then durable sandboxes and their classes, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, volumes, and templates, then ledgers, networks, egress policies, issuers, and secrets.
+From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then durable sandboxes and their classes, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, and volumes, then ledgers, networks, egress policies, issuers, and secrets.
 When nothing is left, it deletes the project with its tokens, role grants, registry logins, bundles, and secret keys.
 A removal that cannot happen yet, such as a volume that an instance mounts until its worker has removed the instance, holds the purge up; `capsid project inspect` shows why, and `--wait` prints it.
 The project's usage stays exportable for its 35 days.
@@ -259,12 +258,13 @@ A suffix says what else happens:
 
 - none, the default: the files change, and an environment variable keeps its value until the next attempt;
 - `:SIGHUP`, or another signal, on a file: the agent sends the signal to the process after rewriting the file;
-- `:restart`: the service replaces its replicas one at a time, as a rolling update of the same template does, and each new replica reads the new value.
+- `:restart`: the service replaces its replicas one at a time, as a rolling update of the same revision does, and each new replica reads the new value.
   Only services take it; `capsid run` and jobs refuse it.
 
 Any process in the sandbox can ask the guest API for the sandbox's bound secrets, as it can for its identity tokens, so treat the sandbox as the boundary, not the process.
 `capsid secret inspect` lists what binds a secret, and `capsid secret rm` refuses a secret while anything binds it.
-A checkpoint holds the sandbox's memory, and with it the values it read; a template refuses a sandbox that binds secrets, since a template can be shared with other projects.
+A checkpoint holds the sandbox's memory, and with it the values it read.
+`capsid commit` keeps a bound secret's file out of the image, since `/run/capsid` is not part of the sandbox's files, and the image's environment is its base image's; a value the application wrote to its own files, though, goes into the image.
 
 ### Database users for each attempt
 
@@ -348,7 +348,7 @@ The controller adds up what each project holds once a minute:
 | `gpu_seconds`          | GPUs of running instances.                                                     |
 | `instance_seconds`     | Running instances.                                                             |
 | `disk_mib_seconds`     | Volumes and instance writable disks, whether or not anything runs.             |
-| `snapshot_mib_seconds` | Backups, checkpoints, and templates.                                           |
+| `snapshot_mib_seconds` | Backups and checkpoints.                                                       |
 | `script_invocations`   | Invocations of the project's scripts.                                          |
 | `script_cpu_ms`        | CPU time those invocations used.                                               |
 
@@ -418,4 +418,4 @@ A caller sees the events of its project and the projects below it, and only of t
 Commands that change state print a request ID, and `--request-id` retries a command under that ID: the retry returns the first result instead of acting twice.
 Capsid keeps each request ID for 24 hours; after that, the same ID starts a new request.
 A removed record stays for the same 24 hours after its removal finished, so a retried removal, `run --rm`, and the logs of a finished run still find it; then the controller deletes it.
-A project can make a bounded number of some requests, such as pool claims and template captures, within those 24 hours.
+A project can make a bounded number of some requests, such as pool claims, within those 24 hours.

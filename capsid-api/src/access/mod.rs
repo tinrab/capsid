@@ -178,7 +178,9 @@ fn entry(pattern: &str) -> Option<Entry> {
         NETWORKS => collection(ObjectKind::Network),
         NETWORK | NETWORK_STATUS | NETWORK_REMOVE => record(ObjectKind::Network),
         IMAGE_CATALOG | IMAGE | IMAGE_PULLS | IMAGE_PULL | IMAGE_IMPORTS | IMAGE_PREPARATION
-        | PREPARED_IMAGE | IMAGE_SHARES => collection(ObjectKind::Image),
+        | PREPARED_IMAGE | IMAGE_SHARES | IMAGE_ARCHIVE | IMAGE_PUSHES => {
+            collection(ObjectKind::Image)
+        }
         ARTIFACT => collection(ObjectKind::Artifact),
         BUNDLES | BUNDLE | BUNDLE_REMOVE => collection(ObjectKind::Bundle),
         CHECKPOINTS => collection(ObjectKind::Checkpoint),

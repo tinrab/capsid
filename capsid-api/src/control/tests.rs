@@ -52,7 +52,7 @@ use serde_json::json;
 use crate::{
     access::{Rule, rule},
     control::{
-        access, bundles, checkpoints, durables, egress, events, groups, images, instances, issuers,
+        access, bundles, checkpoints, commits, durables, egress, events, groups, images, instances, issuers,
         ledgers, networks, pools, profiles, projects, registry_logins, relocations, scripts,
         secrets, tokens, usage, volumes, workloads, workspaces,
     },
@@ -636,6 +636,16 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         ),
     );
     cases.hidden(
+        &[route::INSTANCE_COMMIT],
+        dispatch(
+            commits::Source {
+                caller: caller.clone(),
+                target: target(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
         &[route::INSTANCE_TCP],
         dispatch(
             instances::TcpAttach {
@@ -822,6 +832,26 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                 caller: caller.clone(),
                 name: "local".into(),
                 share: project::Share::Subtree,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::IMAGE_ARCHIVE],
+        dispatch(
+            images::Archive {
+                name: "local".into(),
+                push: None,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::IMAGE_PUSHES],
+        dispatch(
+            images::Archive {
+                name: "local".into(),
+                push: Some("registry.example/team/app:1".parse()?),
             },
             &mut core,
         ),

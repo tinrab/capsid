@@ -59,7 +59,6 @@
 - [capsid-publication](./capsid-publication): Publishes Capsid guest ports on the host, with HTTP and TCP forwarders into the guest.
 - [capsid-checkpoint](./capsid-checkpoint): Captures and restores Firecracker VM state for Capsid checkpoints, forks, and moves.
 - [capsid-transfer](./capsid-transfer): Moves Capsid disk images and checkpoints between hosts in resumable extents.
-- [capsid-template](./capsid-template): Capsid templates, instance disks that new instances start from, and their copies and moves between hosts.
 - [capsid-volume](./capsid-volume): Named Capsid volumes: provisioning, backups, and moves between hosts.
 - [capsid-supervisor](./capsid-supervisor): The Capsid VM supervisor, a process that boots one instance attempt, monitors it, and handles its boot snapshot.
 - [capsid-preparation](./capsid-preparation): Turns OCI images into bootable Capsid disks: registry pulls, the builder VM, and cache pruning.
@@ -79,7 +78,7 @@
 - [capsid-controller](./capsid-controller): The Capsid control actor's request loop, which runs requests one at a time against the controller's state.
 - [capsid-recovery](./capsid-recovery): Checks a Capsid node's state after a restart and inventories what a lost worker left behind.
 - [capsid-job](./capsid-job): Capsid jobs, job groups, and function runs: placing them on workers and recording how they finish.
-- [capsid-relocation](./capsid-relocation): Moves Capsid sandboxes between workers and restarts them after a worker fails, with checkpoints and templates.
+- [capsid-relocation](./capsid-relocation): Moves Capsid sandboxes between workers and restarts them after a worker fails, with checkpoints.
 - [capsid-workload](./capsid-workload): Capsid workloads and sandbox pools: revisions, rolling updates, autoscaling, and published services.
 - [capsid-workspace-host](./capsid-workspace-host): The host side of Capsid's shared workspaces: storage, mounts, and the gateway that guests reach them through.
 - [capsid-guest-gateway](./capsid-guest-gateway): Handles the calls a Capsid guest makes to its host, such as starting child sandboxes and opening attachments.

@@ -1,10 +1,15 @@
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use capsid_model::RegistryReference;
 use capsid_oci_spec::image::MediaType;
 use futures_util::StreamExt;
-use reqwest::{Client, Response, StatusCode, Url, header, redirect};
+use reqwest::{Body, Client, Method, Response, StatusCode, Url, header, redirect};
 use serde::Deserialize;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
@@ -28,6 +33,9 @@ const RETRY_BACKOFF: Duration = Duration::from_millis(200);
 const MAX_POLICY_ENTRIES: usize = 16;
 
 const MAX_DEADLINE: Duration = Duration::from_secs(180);
+
+// A push sends whole layers, which can take longer than a pull's metadata.
+const PUSH_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -132,10 +140,54 @@ impl Credentials {
 pub struct RegistrySession {
     pub(crate) client: RegistryClient,
     pub(crate) reference: RegistryReference,
-    origin: Url,
+    pub(crate) origin: Url,
     pub(crate) deadline: Instant,
+    access: Access,
     token: Option<header::HeaderValue>,
     login: Option<header::HeaderValue>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Pull,
+
+    Push,
+}
+
+impl Access {
+    fn scope(self) -> &'static str {
+        match self {
+            Self::Pull => "pull",
+            Self::Push => "pull,push",
+        }
+    }
+}
+
+// A request body that a retry can send again.
+pub(crate) enum Payload<'a> {
+    Bytes(&'a [u8], &'a str),
+
+    File(&'a Path, u64),
+}
+
+impl Payload<'_> {
+    async fn body(&self) -> Result<(Body, u64, String)> {
+        Ok(match self {
+            Self::Bytes(bytes, media) => (
+                Body::from(bytes.to_vec()),
+                bytes.len() as u64,
+                (*media).to_owned(),
+            ),
+            Self::File(path, size) => {
+                let file = tokio::fs::File::open(PathBuf::from(path)).await?;
+                (
+                    Body::wrap_stream(tokio_util::io::ReaderStream::new(file)),
+                    *size,
+                    "application/octet-stream".to_owned(),
+                )
+            }
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -215,6 +267,24 @@ impl RegistryClient {
         reference: RegistryReference,
         credentials: Option<&Credentials>,
     ) -> Result<RegistrySession> {
+        self.open(reference, credentials, Access::Pull, self.options.deadline)
+    }
+
+    pub fn push_session(
+        &self,
+        reference: RegistryReference,
+        credentials: Option<&Credentials>,
+    ) -> Result<RegistrySession> {
+        self.open(reference, credentials, Access::Push, PUSH_DEADLINE)
+    }
+
+    fn open(
+        &self,
+        reference: RegistryReference,
+        credentials: Option<&Credentials>,
+        access: Access,
+        deadline: Duration,
+    ) -> Result<RegistrySession> {
         let http = Url::parse(&format!("http://{}/", reference.host()))?;
         let origin = if self.check_url(&http).is_ok() {
             http
@@ -226,7 +296,8 @@ impl RegistryClient {
             client: self.clone(),
             reference,
             origin,
-            deadline: Instant::now() + self.options.deadline,
+            deadline: Instant::now() + deadline,
+            access,
             token: None,
             login: credentials.map(Credentials::basic).transpose()?,
         })
@@ -254,12 +325,16 @@ impl RegistryClient {
 }
 
 impl RegistrySession {
-    pub(crate) async fn get(&mut self, endpoint: Endpoint, selector: &str) -> Result<Response> {
-        let url = self.origin.join(&format!(
+    pub(crate) fn url(&self, endpoint: Endpoint, selector: &str) -> Result<Url> {
+        Ok(self.origin.join(&format!(
             "v2/{}/{}/{selector}",
             self.reference.repository(),
             endpoint.path()
-        ))?;
+        ))?)
+    }
+
+    pub(crate) async fn get(&mut self, endpoint: Endpoint, selector: &str) -> Result<Response> {
+        let url = self.url(endpoint, selector)?;
         let accept = endpoint.accept();
         let mut response = self
             .request(url.clone(), Authorization::Token, &accept)
@@ -277,6 +352,86 @@ impl RegistrySession {
         Ok(response)
     }
 
+    // Sends a request that changes the registry, authenticating once when the
+    // registry asks; it follows no redirects, and a body goes again on retry.
+    pub(crate) async fn write(
+        &mut self,
+        method: Method,
+        url: Url,
+        payload: Option<Payload<'_>>,
+    ) -> Result<Response> {
+        let mut response = self.send_write(&method, &url, payload.as_ref()).await?;
+        if response.status() == StatusCode::UNAUTHORIZED && url.origin() == self.origin.origin() {
+            self.authenticate(response.headers()).await?;
+            response = self.send_write(&method, &url, payload.as_ref()).await?;
+        }
+        Ok(response)
+    }
+
+    async fn send_write(
+        &self,
+        method: &Method,
+        url: &Url,
+        payload: Option<&Payload<'_>>,
+    ) -> Result<Response> {
+        self.client.check_url(url)?;
+        let credential = if url.origin() == self.origin.origin() {
+            self.token.as_ref()
+        } else {
+            None
+        };
+        let mut attempt = 0;
+        loop {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::Timeout);
+            }
+
+            let mut request = self
+                .client
+                .client
+                .request(method.clone(), url.clone())
+                .header(header::ACCEPT_ENCODING, "identity")
+                .timeout(remaining);
+            if let Some(credential) = credential {
+                request = request.header(header::AUTHORIZATION, credential.clone());
+            }
+
+            request = match payload {
+                Some(payload) => {
+                    let (body, length, media) = payload.body().await?;
+                    request
+                        .header(header::CONTENT_TYPE, media)
+                        .header(header::CONTENT_LENGTH, length)
+                        .body(body)
+                }
+                None => request.header(header::CONTENT_LENGTH, 0),
+            };
+
+            let result = tokio::time::timeout_at(self.deadline, request.send())
+                .await
+                .map_err(|_| Error::Timeout)?;
+            let backoff = RETRY_BACKOFF * (attempt + 1);
+            match result {
+                Ok(response) if retryable(response.status()) && attempt < MAX_RETRIES => {
+                    let delay = retry_after(&response);
+                    if delay.is_some_and(|delay| delay > MAX_RETRY_AFTER) {
+                        return Err(Error::Status(response.status().as_u16()));
+                    }
+
+                    self.pause(delay.unwrap_or(backoff)).await?;
+                }
+                Ok(response) => return Ok(response),
+                Err(error) if attempt < MAX_RETRIES && error.is_connect() => {
+                    self.pause(backoff).await?
+                }
+                Err(error) => return Err(error.into()),
+            }
+
+            attempt += 1;
+        }
+    }
+
     async fn authenticate(&mut self, headers: &header::HeaderMap) -> Result<()> {
         let (realm, service) = challenge(headers)?;
         let mut realm = Url::parse(&realm)?;
@@ -289,7 +444,11 @@ impl RegistrySession {
         realm.set_query(None);
         realm.query_pairs_mut().extend_pairs(retained).append_pair(
             "scope",
-            &format!("repository:{}:pull", self.reference.repository()),
+            &format!(
+                "repository:{}:{}",
+                self.reference.repository(),
+                self.access.scope()
+            ),
         );
         if let Some(service) = service {
             realm.query_pairs_mut().append_pair("service", &service);

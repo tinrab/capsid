@@ -16,8 +16,8 @@ import restricted_preparation
 import restricted_pressure
 import restricted_protection
 import restricted_recovery
+from committed_image import write_definition
 from node_observer import NodeObserver
-from template_fixture import write_definition
 
 
 def reference(value):

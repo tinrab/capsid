@@ -10,7 +10,7 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, PreparationId, ProjectId, RequestId, Result, Runtime, is_default,
+    AttemptId, PreparationId, ProjectId, RegistryReference, RequestId, Result, Runtime, is_default,
     worker::CleanupState,
 };
 
@@ -58,6 +58,23 @@ pub struct ImportRequest {
 
     #[serde(default)]
     pub runtime: Runtime,
+}
+
+// Pushes the source archive of an image the project sees to a registry tag,
+// with the project's login for that registry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushRequest {
+    pub name: String,
+
+    pub reference: RegistryReference,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushReceipt {
+    pub reference: RegistryReference,
+
+    pub manifest: ContentDigest,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

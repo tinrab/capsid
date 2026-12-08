@@ -47,12 +47,13 @@ HOST = [
     ("readiness", "core", "test_readiness.py", [UNJAILED]),
     ("registry-login", "core", "test_registry_login.py", []),
     ("guest", "core", "test_guest.py", [UNJAILED]),
-    ("templates", "templates", "test_templates.py", [UNJAILED]),
-    ("template-jobs", "templates", "test_template_jobs.py", [UNJAILED]),
-    ("template-services", "templates", "test_template_services.py", [UNJAILED]),
-    ("queue-scale-zero", "templates", "test_queue_scale_zero.py", [UNJAILED]),
-    ("http-activation", "templates", "test_http_activation.py", [UNJAILED]),
-    ("warm-sandbox-pools", "templates", "test_warm_sandbox_pools.py", [UNJAILED]),
+    ("commit", "images", "test_commit.py", [UNJAILED]),
+    ("image-clones", "images", "test_image_clones.py", [UNJAILED]),
+    ("image-jobs", "images", "test_image_jobs.py", [UNJAILED]),
+    ("image-services", "images", "test_image_services.py", [UNJAILED]),
+    ("queue-scale-zero", "images", "test_queue_scale_zero.py", [UNJAILED]),
+    ("http-activation", "images", "test_http_activation.py", [UNJAILED]),
+    ("warm-sandbox-pools", "images", "test_warm_sandbox_pools.py", [UNJAILED]),
     ("ha", "cluster", "test_ha.py", [UNJAILED]),
     ("p2p-network", "cluster", "test_p2p.py", []),
     ("p2p-capsid-proxy", "cluster", "test_p2p_capsid.py", ["--proxy", "--files"]),
@@ -230,7 +231,7 @@ def build():
             "--example",
             "egress_proxy",
         ],
-        [sys.executable, "scripts/build_fixtures.py", "--capsid", str(CAPSID)],
+        [sys.executable, "scripts/build_fixtures.py"],
     ):
         print("+", " ".join(command), flush=True)
         subprocess.run(command, cwd=REPO, check=True)

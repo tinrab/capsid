@@ -28,11 +28,11 @@ from capsid.options import (
     PYTHON,
     RUNNER,
     STOP_TIMEOUT,
+    _environment_name,
     _exists,
     _flags,
     _in_sandbox,
     _name,
-    _template_name,
     _workload_stem,
 )
 from capsid.remote import RemoteError, _decode, _finished
@@ -199,12 +199,11 @@ class Function:
         if options.timeout:
             job["timeout_ms"] = int(options.timeout * 1000)
         name = _name(self.app.name, self.__name__)
-        # A function with packages starts from the template the app built for
-        # them, which the endpoint's children budget names.
+        # A function with packages starts from the image the app committed
+        # for them, which the endpoint's children budget names.
         child = self._spawn_child(
             name,
-            options.image,
-            template=_template_name(options) if options.packages else None,
+            _environment_name(options) if options.packages else options.image,
             argv=RUNNER,
             environment=environment,
             resources={
@@ -493,15 +492,10 @@ class _Group:
 def _job_definition(function, name, bundles, environment, schedule=None):
     options = function.options
     app = function.app
-    source = app._source(options)
-    if source[0] == "--template":
-        source_line = f"template = {json.dumps(source[1])}"
-    else:
-        source_line = f"image = {json.dumps(source[0])}"
     lines = [
         f"name = {json.dumps(name)}",
         'kind = "job"',
-        source_line,
+        f"image = {json.dumps(app._source(options)[0])}",
         f"egress = {json.dumps(options.egress)}",
         f"argv = {json.dumps(RUNNER)}",
         f"working_directory = {json.dumps(CODE)}",

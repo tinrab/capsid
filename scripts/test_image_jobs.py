@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run local finite jobs from a pinned Python template with bounded group concurrency."""
+"""Run local finite jobs from a committed Python image with bounded group concurrency."""
 
 import json
 import shutil
@@ -7,14 +7,22 @@ import uuid
 from pathlib import Path
 
 import scratch
-from acceptance_arguments import PYTHON, suite_parser
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_process import terminal, terminate_owned
 from acceptance_report import Report
 from cli_session import CliSession
+from committed_image import (
+    WHEEL_SHA256,
+    Fixture,
+    ResourceLimits,
+    commit,
+    image_disk,
+    import_python,
+    write_definition,
+)
 from guest_images import digest
 from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits, write_definition
 
 REPO = Path(__file__).resolve().parent.parent
 TASK = """import json, os, pathlib, sys, time
@@ -58,7 +66,7 @@ def definition(name, value=0, *, fail_once=False, mode="hold", timeout_ms=90000)
     return {
         "name": name,
         "kind": "job",
-        "template": "python",
+        "image": "python",
         "egress": "none",
         "argv": ["/usr/local/bin/python3", "/work/project/job.py"],
         "environment": {
@@ -82,6 +90,17 @@ class Jobs(Fixture):
 
     def workload(self, target):
         return self.request("GET", f"/v1/workloads/{target}")
+
+    def pinned(self, target):
+        """The source a job resolved: its prepared image and manifest."""
+
+        def resolved():
+            state = self.workload(target)["source"]["state"]
+            assert state["kind"] != "failed", state
+            return state if state["kind"] == "ready" else None
+
+        state = self.session.wait(resolved, timeout=60)
+        return state["resolved"]["image"], state["manifest"]
 
     def create_group(self, name, concurrency):
         return self.session.json(
@@ -123,9 +142,13 @@ class Jobs(Fixture):
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+        __doc__,
+        "capsid",
+        "assets",
+        "wheel",
+        "diagnostic-unjailed",
+        python_layout=PYTHON_LAYOUT,
     )
-    parser.add_argument("--image", default="docker.io/library/python:3.13-alpine")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
         return block(reason)
@@ -151,7 +174,7 @@ def main():
         capsid=session.capsid,
         root=str(root),
         checks=checks,
-        helpers_sha256=digest(REPO / "scripts/template_fixture.py"),
+        helpers_sha256=digest(REPO / "scripts/committed_image.py"),
         assets_sha256=digest(args.assets),
         dependency_sha256=digest(args.wheel),
         native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
@@ -163,87 +186,20 @@ def main():
 
     try:
         session.start()
-        if args.prepared:
-            selection = ["--prepared", args.prepared.resolve()]
-        else:
-            session.command("--json", "pull", args.image, timeout=300)
-            session.wait(lambda: terminal(root, ["preparations"]), timeout=30)
-            selection = [args.image, "--pull", "never"]
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "source",
-            "--memory-mib",
-            "512",
-            "--writable-mib",
-            "128",
-            "--egress",
-            "none",
-            "--env",
-            "SOURCE_TOKEN=not-inherited",
-            *selection,
-            "--",
-            "/bin/sh",
-            "-c",
-            "while :; do sleep 1; done",
-            timeout=180,
-        )
-        source = lab.running("source")
-        lab.exec(source, "/bin/mkdir", "-p", "/work")
+        import_python(session, args.python_layout)
         project = root / "project"
         project.mkdir()
         (project / "job.py").write_text(TASK)
         (project / "base").write_text("prepared once")
-        session.command("cp", project, f"{source['id']}:/work/project", timeout=60)
-        session.command(
-            "cp",
-            args.wheel.resolve(),
-            f"{source['id']}:/tmp/{args.wheel.name}",
-            timeout=60,
-        )
-        lab.exec(
-            source,
-            "/usr/local/bin/python3",
-            "-m",
-            "pip",
-            "install",
-            "--no-index",
-            "--no-deps",
-            "--no-cache-dir",
-            "--target",
-            "/work/deps",
-            f"/tmp/{args.wheel.name}",
-        )
-        session.command("stop", source["id"], timeout=40)
-        template = session.json(
-            "template",
-            "create",
-            "python",
-            "--from",
-            source["id"],
-            timeout=180,
-        )
-        template_id = template["id"]
-        report["template"] = template
-        sealed = root / "templates" / template_id / "private.ext4"
-        sealed_digest = digest(sealed)
-        session.command("rm", source["id"], timeout=60)
-        session.command("--json", "image", "prune", "--all", timeout=120)
-        check("one prepared Python template survives source removal and image pruning")
-
-        wrong_size = definition("invalid-size")
-        wrong_size["resources"]["writable_mib"] = 256
-        lab.request(
-            "POST",
-            "/v1/workloads",
-            {"request_id": str(uuid.uuid4()), "spec": wrong_size},
-            expected=400,
-        )
-        check(
-            "template job disk resizing is rejected before acceptance",
-            not lab.request("GET", "/v1/workloads"),
-        )
+        source = lab.python_source(project, args.wheel)
+        committed = commit(session, source["id"], "python")
+        report["committed"] = committed
+        image = committed["state"]["image"]["id"]
+        disk = image_disk(root, image)
+        disk_digest = digest(disk)
+        lab.remove(source)
+        session.command("--json", "image", "prune", timeout=120)
+        check("the committed Python image survives source removal and cache pruning")
 
         # Exercise cancellation before the main batch so application and copy guests stay bounded.
         cancelled = lab.create_group("cancelled", 1)
@@ -261,7 +217,7 @@ def main():
             timeout=60,
         )
         check(
-            "cancellation stops active template work and never allocates the queued member",
+            "cancellation stops active work and never allocates the queued member",
             all(
                 m["run"]["state"]["result"]["kind"] == "cancelled"
                 for m in cancelled_state["members"]
@@ -286,7 +242,7 @@ def main():
             timeout=45,
         )
         check(
-            "ordinary local template job records a confirmed timeout without retry",
+            "a local job records a confirmed timeout without retry",
             timed_result["job"]["state"]["result"]["kind"] == "timed_out"
             and timed_result["job"]["attempts"] == 1,
         )
@@ -318,22 +274,15 @@ def main():
             "conflicting submission replay leaves the accepted batch unchanged",
             len(lab.group(group)["members"]) == 4,
         )
-        report["initial_template_consumers"] = lab.template(template_id)[
-            "workload_consumers"
-        ]
         check(
-            "four accepted jobs pin the template before the last two receive slots",
-            before["occupied"] == 2
-            and before["queued"] == 2
-            and len(lab.template(template_id)["workload_consumers"]) == 4,
+            "two of four accepted jobs hold slots while the other two wait",
+            before["occupied"] == 2 and before["queued"] == 2,
         )
+        pins = [lab.pinned(value[2]["workload"]["id"]) for value in submissions]
+        report["pins"] = pins
         check(
-            "inspection retains immutable template and manifest selections for queued jobs",
-            all(
-                value[2]["source"]["state"]["template"] == template_id
-                and value[2]["source"]["state"]["manifest"]
-                for value in submissions
-            ),
+            "queued and active jobs pin the committed image and its manifest",
+            all(pinned == image and manifest for pinned, manifest in pins),
         )
         identities = {
             member["workload"]: (member["instance"], member["attempt"])
@@ -343,22 +292,9 @@ def main():
         lab.exec(first, "/bin/touch", "/work/only-first")
         lab.exec(second, "/bin/sh", "-c", "test ! -e /work/only-first")
         check(
-            "active jobs own independent writable disks and leave sealed bytes unchanged",
-            digest(sealed) == sealed_digest,
+            "active jobs own independent writable disks and leave the image's disk unchanged",
+            digest(disk) == disk_digest,
         )
-        deletion = session.json("template", "rm", template_id)
-        check(
-            "template deletion retains queued and active job references",
-            deletion["state"]["kind"] == "deleting"
-            and len(deletion["workload_consumers"]) == 4,
-        )
-        lab.request(
-            "POST",
-            f"/v1/job-groups/{group}/submit",
-            {"request_id": str(uuid.uuid4()), "spec": definition("rejected")},
-            expected=409,
-        )
-        check("new template job submissions are rejected after deletion intent")
         session.crash_daemon()
         session.start()
         resumed = lab.group(group)
@@ -437,14 +373,13 @@ def main():
             and len({r["machine_id"] for r in results}) == 4,
         )
         check(
-            "successful jobs stop retrying and finished jobs retain template ownership",
+            "successful jobs stop retrying and leave the image's disk unchanged",
             [
                 m["run"]["attempts"]
                 for m in sorted(final["members"], key=lambda m: m["name"])
             ]
             == [1, 1, 2, 1]
-            and len(lab.template(template_id)["workload_consumers"]) == 4
-            and digest(sealed) == sealed_digest,
+            and digest(disk) == disk_digest,
         )
         retained = next(
             member for member in final["members"] if member["name"] == "task-0"
@@ -484,22 +419,15 @@ def main():
             "--detach",
         )
         check(
-            "explicit rerun and its replay retain the original disk after template deletion intent",
+            "explicit rerun and its replay retain the original disk and image",
             completed["instance"]["id"] == retained["instance"]
             and completed["instance"]["attempt"] != retained["attempt"]
             and rerun_result["executions"] == 2
             and rerun_result["machine_id"] == results[0]["machine_id"]
             and rerun["job"]["id"] == replayed["job"]["id"]
-            and completed["source"]["state"]["template"] == template_id,
+            and completed["source"]["state"]["resolved"]["image"] == image,
         )
         lab.remove_group(group)
-        session.wait(
-            lambda: lab.template(template_id)["state"]["kind"] == "deleted", timeout=40
-        )
-        check(
-            "removing retained jobs and copy owners releases template artifacts",
-            not sealed.parent.exists(),
-        )
         for request, path, value in submissions:
             replay = session.json(
                 "job-group",
@@ -510,65 +438,8 @@ def main():
                 request,
             )
             assert replay["workload"]["id"] == value["workload"]["id"]
-            assert replay["source"]["state"]["template"] == template_id
+            assert replay["source"]["state"]["resolved"]["image"] == image
         check("submission replay returns original removed jobs without new execution")
-        prepared = (
-            root
-            / "images"
-            / template["image"].removeprefix("sha256:")
-            / "prepared.json"
-        )
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "replacement-source",
-            "--memory-mib",
-            "512",
-            "--writable-mib",
-            "128",
-            "--egress",
-            "none",
-            "--prepared",
-            prepared,
-            "--",
-            "/bin/sh",
-            "-c",
-            "while :; do sleep 1; done",
-            timeout=180,
-        )
-        replacement_source = lab.running("replacement-source")
-        session.command("stop", replacement_source["id"], timeout=40)
-        replacement = session.json(
-            "template",
-            "create",
-            "python",
-            "--from",
-            replacement_source["id"],
-            timeout=180,
-        )
-        assert replacement["id"] != template_id
-        for request, path, value in submissions:
-            replay = session.json(
-                "job-group",
-                "submit",
-                group,
-                path,
-                "--request-id",
-                request,
-            )
-            assert replay["workload"]["id"] == value["workload"]["id"]
-            assert replay["source"]["state"]["template"] == template_id
-        check(
-            "template name reuse cannot redirect accepted submission receipts",
-            not lab.template(replacement["id"])["workload_consumers"],
-        )
-        session.command("rm", replacement_source["id"], timeout=60)
-        session.command("--json", "template", "rm", replacement["id"])
-        session.wait(
-            lambda: lab.template(replacement["id"])["state"]["kind"] == "deleted",
-            timeout=30,
-        )
         report.succeed()
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
@@ -590,9 +461,6 @@ def main():
                         value["workload"]["id"] if "workload" in value else value["id"]
                     )
                     session.command("--json", "workload", "rm", target)
-                for value in session.json("template", "ls"):
-                    if value["deletion_request"] is None:
-                        session.command("--json", "template", "rm", value["id"])
                 for instance in session.json("ps"):
                     session.command("stop", instance["id"], timeout=40)
                     session.command("rm", instance["id"], timeout=40)

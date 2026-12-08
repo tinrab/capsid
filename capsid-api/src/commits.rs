@@ -1,7 +1,7 @@
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 
@@ -9,7 +9,7 @@ use axum::{Json, Router, extract::Path as Target, routing::post};
 use capsid_artifact::Upload;
 use capsid_error::{Error, Result};
 use capsid_host::{
-    IgnoreNotFound, StateLayout, diagnostic,
+    StateLayout,
     net::{read_frame, write_frame},
 };
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, Process, pack_layout, unpack_transport};
@@ -30,6 +30,7 @@ use crate::{
         images::Import,
     },
     images::stage,
+    scratch::Scratch,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -53,7 +54,7 @@ pub(crate) async fn commit(
     let permit = state.session(&state.uploads, "commit")?;
     let caller = state.caller()?.clone();
     let base = state.call(Source { caller, target }).await?;
-    let scratch = Scratch::create(&state.root.imports(), request.request_id)?;
+    let scratch = Scratch::create(&state.root, &format!("commit-{}", request.request_id))?;
     let layer_path = scratch.path().join(LAYER_FILE);
     let (digest, bytes) = capsid_host::with_deadline(
         copy::LAYER_DEADLINE,
@@ -64,10 +65,9 @@ pub(crate) async fn commit(
 
     let root = state.root.clone();
     let directory = scratch.path().to_owned();
-    let object = tokio::task::spawn_blocking(move || {
-        compose(&root, &directory, &base, &digest, bytes)
-    })
-    .await??;
+    let object =
+        tokio::task::spawn_blocking(move || compose(&root, &directory, &base, &digest, bytes))
+            .await??;
 
     let archive = object.digest.clone();
     let transfer = TransferId::new();
@@ -92,38 +92,7 @@ pub(crate) async fn commit(
         manifest: None,
         runtime: Runtime::Firecracker,
     };
-    state
-        .call(Import { request, transfer })
-        .await
-        .map(Json)
-}
-
-// A commit's working directory, removed when the commit ends however it ends.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn create(parent: &Path, request_id: RequestId) -> Result<Self> {
-        let path = parent.join(format!("commit-{request_id}"));
-        // A commit with this request ID that stopped with its daemon left it.
-        if fs::symlink_metadata(&path).ignore_not_found()?.is_some() {
-            fs::remove_dir_all(&path)?;
-        }
-
-        capsid_host::private_directory(&path)?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.0) {
-            diagnostic::warning!("commit scratch cleanup: {error}");
-        }
-    }
+    state.call(Import { request, transfer }).await.map(Json)
 }
 
 async fn read_layer(
@@ -192,7 +161,9 @@ async fn receive(
         copy::Layer::Rejected { message } => return Err(Error::conflict(message)),
     };
     if bytes > copy::MAX_LAYER_BYTES {
-        return Err(Error::invalid("the sandbox's layer exceeds the largest commit"));
+        return Err(Error::invalid(
+            "the sandbox's layer exceeds the largest commit",
+        ));
     }
 
     let mut file = tokio::fs::File::create(path).await?;
@@ -200,7 +171,9 @@ async fn receive(
     let mut buffer = vec![0; LAYER_BUFFER_BYTES];
     let mut remaining = bytes;
     while remaining > 0 {
-        let wanted = buffer.len().min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        let wanted = buffer
+            .len()
+            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
         let count = stream.read(&mut buffer[..wanted]).await?;
         if count == 0 {
             return Err(Error::internal("the sandbox's layer ended early"));
@@ -210,9 +183,12 @@ async fn receive(
         file.write_all(&buffer[..count]).await?;
         remaining -= count as u64;
     }
+
     file.sync_all().await?;
     if hasher.digest() != digest {
-        return Err(Error::internal("the sandbox's layer differs from its measure"));
+        return Err(Error::internal(
+            "the sandbox's layer differs from its measure",
+        ));
     }
 
     match read_frame::<copy::Response>(stream).await? {

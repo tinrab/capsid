@@ -97,7 +97,7 @@ run *args:
 test-run-io *args:
     {{ python }} scripts/test_run_io.py "$@"
 
-# Call Python functions in real sandboxes through the SDK; --packages builds a pip template and needs root.
+# Call Python functions in real sandboxes through the SDK; --packages commits an image with pip packages and needs root.
 [positional-arguments]
 test-functions *args:
     {{ python }} scripts/test_functions.py "$@"
@@ -132,27 +132,27 @@ test-durables *args:
 test-scripts *args:
     {{ python }} scripts/test_scripts.py "$@"
 
-# Exercise sealed Python environments and independent local filesystem clones.
+# Commit a Python environment from a sandbox and run independent local clones of the image.
 [positional-arguments]
-test-templates *args:
-    {{ python }} scripts/test_templates.py "$@"
+test-image-clones *args:
+    {{ python }} scripts/test_image_clones.py "$@"
 
-# Execute queued finite jobs from a saved local template with two application guests.
+# Execute queued finite jobs from a committed Python image with two application guests.
 [positional-arguments]
-test-template-jobs *args:
-    {{ python }} scripts/test_template_jobs.py "$@"
+test-image-jobs *args:
+    {{ python }} scripts/test_image_jobs.py "$@"
 
-# Exercise prepared service replicas, queue retirement, updates, and rollback locally.
+# Serve replicas of committed Python images through queue retirement, updates, and rollback.
 [positional-arguments]
-test-template-services *args:
-    {{ python }} scripts/test_template_services.py "$@"
+test-image-services *args:
+    {{ python }} scripts/test_image_services.py "$@"
 
 # Exercise queue-only zero activation and final-worker retirement on the local host.
 [positional-arguments]
 test-queue-scale-zero *args:
     {{ python }} scripts/test_queue_scale_zero.py "$@"
 
-# Wake and drain a local prepared HTTP API with bounded request admission.
+# Wake and drain a local HTTP API from a committed image with bounded request admission.
 [positional-arguments]
 test-http-activation *args:
     {{ python }} scripts/test_http_activation.py "$@"
@@ -319,6 +319,11 @@ test-secrets *args:
 [positional-arguments]
 test-credentials *args:
     {{ python }} scripts/test_credentials.py "$@"
+
+# Commit a running sandbox's changes as an image, run it, export it, and push it to a registry.
+[positional-arguments]
+test-commit *args:
+    {{ python }} scripts/test_commit.py "$@"
 
 # Plan deploys on two workers: placement, refusals per worker, --expect, and why a replica waits.
 [positional-arguments]

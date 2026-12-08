@@ -12,7 +12,7 @@ pub mod selection;
 mod testing;
 mod transport;
 
-pub use commit::{Layer, Process, extend};
+pub use commit::{Layer, Process, Published, extend, published};
 pub use error::{Error, Limit, Result};
 pub use layout::VerifiedImage;
 pub use limits::{

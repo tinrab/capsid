@@ -19,6 +19,7 @@ from acceptance_process import process, wait_until
 from acceptance_report import Report
 from cli_session import CliSession
 from cluster_fixture import join, start_worker
+from committed_image import commit
 from node_observer import NodeObserver
 from service_programs import SERVER
 
@@ -396,13 +397,18 @@ def main():
 
         # A drain moves a durable sandbox with its volume; the sandbox follows
         # its new instance and volume, and the next request reaches it there.
+        # A class has no entrypoint of its own, so it runs an image committed
+        # from a sandbox whose command is busybox rather than the base's echo.
         direct("source")
+        session.wait(
+            lambda: session.inspect("source")["observed"]["kind"] == "running", 120
+        )
+        commit(session, "source", "busybox")
         session.command("stop", "source", timeout=120)
-        session.json("template", "create", "busybox", "--from", "source", timeout=300)
         session.command("rm", "source", timeout=120)
         rooms = root / "rooms.toml"
         rooms.write_text(
-            'name = "rooms"\ntemplate = "busybox"\nport = 8080\nidle_ms = 600000\n'
+            'name = "rooms"\nimage = "busybox"\nport = 8080\nidle_ms = 600000\n'
             f'node = "{nodes[0]}"\negress = "none"\n'
             'argv = ["/bin/busybox", "sleep", "3600"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"

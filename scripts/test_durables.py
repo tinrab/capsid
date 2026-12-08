@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Durable sandboxes in real Firecracker guests, driven through the CLI.
 
-The suite builds a Python template, creates the counter class from
+The suite pulls a Python image, creates the counter class from
 `examples/durable/counter.toml` with a short idle time, and checks that each
 key keeps its own state on its own volume, that an idle sandbox stops and the
 next request starts it with its state, that a class update replaces a stopped
@@ -63,6 +63,9 @@ def main():
     def definition(name, *, greeting=None, resume=False):
         text = EXAMPLE.read_text()
         text = text.replace("idle_ms = 30000", f"idle_ms = {IDLE_MS}")
+        text = text.replace(
+            'image = "docker.io/library/python:3.13-slim"', f'image = "{args.image}"'
+        )
         extra = "ready_timeout_ms = 180000\n"
         if greeting:
             extra += f'environment = {{ GREETING = "{greeting}" }}\n'
@@ -104,33 +107,6 @@ def main():
         session.start()
         session.command("pull", args.image, timeout=900)
         session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "python-base",
-            "--writable-mib",
-            256,
-            "--egress",
-            "none",
-            args.image,
-            "--pull",
-            "never",
-            "--",
-            "sleep",
-            "infinity",
-            timeout=180,
-        )
-        session.command("stop", "python-base", timeout=120)
-        session.json(
-            "template", "create", "python", "--from", "python-base", timeout=180
-        )
-        session.wait(
-            lambda: (
-                kind(session.json("template", "inspect", "python")["state"]) == "ready"
-            ),
-            timeout=120,
-        )
 
         created = session.json("durable", "class", "create", definition("counter.toml"))
         check("a class is created from the example", created["revision"] == 1)
@@ -308,7 +284,6 @@ def main():
         session.json("durable", "rm", "resume/room-1")
         session.wait(lambda: session.json("durable", "ls", "resume") == [], timeout=180)
         session.json("durable", "class", "rm", "resume")
-        session.command("rm", "python-base", timeout=60)
         session.wait(lambda: session.json("ps") == [], timeout=120)
         session.wait(lambda: terminal(root), timeout=60)
         check("no instance or volume outlives its sandbox", volumes() == {})

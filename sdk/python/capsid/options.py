@@ -40,9 +40,8 @@ MAX_POOL = 16
 CLAIM_WAIT_SECONDS = 20
 LEASE_SECONDS = 3600
 STOP_TIMEOUT = 60
-# A package build on a worker runs pip there; the daemon's `run` waits as long.
+# Each step of a package build: booting the builder, pip, and the commit.
 BUILD_TIMEOUT = 420
-BUILD_INTERVAL = 1
 PIP_INSTALL = [
     "python3",
     "-m",
@@ -93,11 +92,11 @@ class Options:
         return self.image, self.packages
 
 
-def _template_name(options):
+def _environment_name(options):
     import hashlib
 
     # Named by what it holds, so a second run and a call from inside an
-    # endpoint find the same template.
+    # endpoint find the same image.
     key = json.dumps([options.image, PYTHON, list(options.packages)])
     return "py-" + hashlib.sha256(key.encode()).hexdigest()[:16]
 

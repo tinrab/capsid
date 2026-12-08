@@ -5,16 +5,18 @@ use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
-    PreparationId, ProjectId, RequestId, TransferId,
+    PreparationId, ProjectId, RegistryReference, RequestId, TransferId,
     access::{Action, Object, ObjectKind, Verb},
     image::{
-        CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation,
+        CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, State,
         prune::{PruneOperation, PruneRequest},
         pull::{PullOperation, PullRequest},
     },
     project,
 };
+use capsid_preparation::pull::registry_login;
 use capsid_protocol::ContentDigest;
+use capsid_registry::{Credentials, RegistryClient};
 use capsid_store::Scope;
 
 use crate::tokens::Caller;
@@ -216,5 +218,59 @@ impl Request for GetPreparation {
             return Err(Error::not_found("image preparation not found"));
         }
         context.images.find(self.id)
+    }
+}
+
+// The source archive of a ready image the project sees by name, which an
+// export sends and a push uploads.
+pub(crate) struct Archive {
+    pub name: String,
+
+    pub push: Option<RegistryReference>,
+}
+
+pub(crate) struct ArchiveSource {
+    pub archive: ObjectSpec,
+
+    pub reference: Option<String>,
+
+    pub manifest: ContentDigest,
+
+    pub registry: Option<(RegistryClient, Option<Credentials>)>,
+}
+
+impl Request for Archive {
+    type Reply = ArchiveSource;
+
+    fn run(self, context: Context<'_>) -> Result<ArchiveSource> {
+        let project = context.store.project();
+        let lineage = context.store.lineage(project)?;
+        let preparation = context.images.inspection(&lineage, &self.name)?.entry.preparation;
+        let State::Ready { image, .. } = &preparation.state else {
+            return Err(Error::conflict("the image is not ready"));
+        };
+        let digest = preparation.request.archive.clone();
+        let Some(metadata) = fs::metadata(context.root.artifact(&digest)).ignore_not_found()?
+        else {
+            return Err(Error::conflict(
+                "the cache no longer holds the image's source archive; pull or import it again",
+            ));
+        };
+        let registry = match &self.push {
+            Some(reference) => Some((
+                context.pulls.client(),
+                registry_login(context.store, context.keyring, project, reference)?,
+            )),
+            None => None,
+        };
+        Ok(ArchiveSource {
+            archive: ObjectSpec {
+                digest,
+                bytes: metadata.len(),
+            },
+            reference: preparation.request.reference.clone(),
+            manifest: image.manifest.clone(),
+            registry,
+        })
     }
 }

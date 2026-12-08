@@ -9,8 +9,8 @@ stops, the service is gone when the block exits, `app.deploy()` leaves it
 running after the script ends, `App.lookup` finds its URL from another
 process, and a redeploy with changed code serves the new code at the same URL.
 `--packages` instead has the endpoint call a function with pip packages, whose
-child job starts from the app's package template; building it needs public
-egress, so run it in the test VM.
+child job starts from the image the app commits with those packages; building
+it needs public egress, so run it in the test VM.
 """
 
 import json
@@ -279,7 +279,7 @@ def main():
             ran = script("packaged", PACKAGED)
             report["packaged"] = ran
             check(
-                "an endpoint calls a function with packages as a child from its template",
+                "an endpoint calls a function with packages as a child from its committed image",
                 ran["packaged"]["version"] == "1.17.0"
                 and ran["packaged"]["instance"] not in ran["replicas"],
             )

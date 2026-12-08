@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Wake prepared local workers from zero and retire them with application idle proofs."""
+"""Wake local workers of a committed Python image from zero and retire them with
+application idle proofs."""
 
 import copy
 import json
@@ -10,17 +11,25 @@ import uuid
 from pathlib import Path
 
 import scratch
-from acceptance_arguments import PYTHON, suite_parser
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import process, terminal, terminate_owned
 from acceptance_report import Report
 from cli_session import CliSession
+from committed_image import (
+    WHEEL_SHA256,
+    Fixture,
+    ResourceLimits,
+    commit,
+    image_disk,
+    import_python,
+    write_definition,
+)
 from guest_images import digest
 from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 from prepared_queue import SERVER, TASK, Coordinator, PreparedQueue, definition
 from registry_fixture import RegistryFixture
-from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits, write_definition
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -51,9 +60,13 @@ class Queue(PreparedQueue):
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+        __doc__,
+        "capsid",
+        "assets",
+        "wheel",
+        "diagnostic-unjailed",
+        python_layout=PYTHON_LAYOUT,
     )
-    parser.add_argument("--image", default="docker.io/library/python:3.13-alpine")
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
@@ -92,7 +105,7 @@ def main():
         helper_sha256={
             name: digest(REPO / "scripts" / name)
             for name in (
-                "template_fixture.py",
+                "committed_image.py",
                 "prepared_queue.py",
                 "cli_session.py",
                 "node_observer.py",
@@ -199,70 +212,20 @@ def main():
 
     try:
         session.start()
-        if args.prepared:
-            selection = ["--prepared", args.prepared.resolve()]
-        else:
-            session.command("--json", "pull", args.image, timeout=300)
-            session.wait(lambda: terminal(root, ["preparations"]), timeout=45)
-            selection = [args.image, "--pull", "never"]
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "source",
-            "--memory-mib",
-            "512",
-            "--writable-mib",
-            "128",
-            "--egress",
-            "none",
-            "--env",
-            "SOURCE_TOKEN=not-inherited",
-            *selection,
-            "--",
-            "/bin/sh",
-            "-c",
-            "while :; do sleep 1; done",
-            timeout=150,
-        )
-        source = lab.running("source")
-        lab.exec(source, "/bin/mkdir", "-p", "/work")
+        import_python(session, args.python_layout)
         project = root / "project"
         project.mkdir()
         for name, text in (("server.py", SERVER), ("task.py", TASK), ("version", "v1")):
             (project / name).write_text(text)
-        session.command("cp", project, f"{source['id']}:/work/project")
-        session.command(
-            "cp", args.wheel.resolve(), f"{source['id']}:/tmp/{args.wheel.name}"
-        )
-        lab.exec(
-            source,
-            "/usr/local/bin/python3",
-            "-m",
-            "pip",
-            "install",
-            "--no-index",
-            "--no-deps",
-            "--no-cache-dir",
-            "--target",
-            "/work/deps",
-            f"/tmp/{args.wheel.name}",
-        )
-        session.command("stop", source["id"], timeout=40)
-        template = session.json(
-            "template",
-            "create",
-            "python",
-            "--from",
-            source["id"],
-            timeout=180,
-        )
-        report["template"] = template
-        sealed = root / "templates" / template["id"] / "private.ext4"
-        sealed_digest = digest(sealed)
-        session.command("rm", source["id"], timeout=60)
+        source = lab.python_source(project, args.wheel)
+        committed = commit(session, source["id"], "python")
+        report["committed"] = committed
+        image = committed["state"]["image"]["id"]
+        disk = image_disk(root, image)
+        disk_digest = digest(disk)
+        lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
-        check("prepared template source is removed before the queue workflow")
+        check("the committed image's source is removed before the queue workflow")
         spec = definition(port, "python")
         spec["replicas"] = 0
         spec["autoscale"]["min_replicas"] = 0
@@ -354,8 +317,8 @@ def main():
         first_targets = queue.ready(scaled)
         report["scaled"] = scaled
         check(
-            "queued demand activates one worker and scales to two from the pinned template",
-            scaled["source"]["state"]["template"] == template["id"]
+            "queued demand activates one worker and scales to two from the pinned image",
+            scaled["source"]["state"]["resolved"]["image"] == image
             and any(
                 d["previous_replicas"] == 0 and d["desired_replicas"] == 1
                 for d in queue.decisions.values()
@@ -435,18 +398,7 @@ def main():
             current["autoscale"]["queue"]["observation"]["received_at"] == receipt
             and current["autoscale"]["progress"]["kind"] == "blocked",
         )
-        session.command("--json", "template", "rm", template["id"])
         session.command("--json", "image", "prune", "--all", timeout=120)
-        lab.request(
-            "POST",
-            "/v1/workloads",
-            {
-                "request_id": str(uuid.uuid4()),
-                "spec": {**spec, "name": "rejected-consumer"},
-            },
-            expected=(409, 422),
-        )
-        report["sleeping_template_owners"] = lab.template(template["id"])
         second_started = time.monotonic()
         second = wait(
             lambda value: (
@@ -462,9 +414,9 @@ def main():
         report["second_ready"] = second
         queue.acknowledge(final, "acknowledge_idle", expected=1)
         check(
-            "a second batch wakes a fresh worker from the updated revision despite deletion intent and pruning",
+            "a second batch wakes a fresh worker from the updated revision despite cache pruning",
             second["workload"]["revision"] == updated_revision
-            and second["source"]["state"]["template"] == template["id"]
+            and second["source"]["state"]["resolved"]["image"] == image
             and second_instance not in {target["instance"] for target in first_targets}
             and second_result["count"] == 1,
         )
@@ -512,8 +464,10 @@ def main():
         )
         if args.faults:
             capacity.touch()
-        report["sealed_digest_after"] = digest(sealed)
-        assert report["sealed_digest_after"] == sealed_digest
+        check(
+            "worker tasks leave the committed image's disk unchanged",
+            digest(disk) == disk_digest,
+        )
         session.command("--json", "workload", "autoscale", "resume", "workers")
         queue.replace()
         if args.faults:
@@ -548,22 +502,13 @@ def main():
             queue.last_report,
             expected=409,
         )
-        session.wait(
-            lambda: lab.template(template["id"])["state"]["kind"] == "deleted",
-            timeout=45,
-        )
-        check(
-            "workload removal rejects later reports and releases sleeping revision references",
-            not sealed.parent.exists(),
-        )
-        report["sealed_digest_before"] = sealed_digest
+        check("workload removal rejects later reports")
         report["wake_timing_note"] = (
             "First-batch timings include controlled task holds and optional injected capacity wait. Second-batch timings start when fresh demand reporting resumes."
         )
 
         # Exercise deferred image acquisition and later pinned activation separately.
         image_spec = copy.deepcopy(spec)
-        image_spec.pop("template")
         image_spec["image"] = f"{registry.authority}/test/app:latest"
         image_spec["published_ports"] = []
         image_spec["entrypoint"] = "/bin/sh"
@@ -594,7 +539,7 @@ def main():
         wait(lambda value: len(image_queue.active) == 1, coordinator=image_queue)
         image_second = image_queue.inspect()
         check(
-            "ordinary image workers acquire lazily, sleep, and wake from their retained image pin",
+            "registry image workers acquire lazily, sleep, and wake from their retained image pin",
             image_second["source"] == pinned_image
             and image_second["replicas"][0]["instance"]["id"]
             != image_ready["replicas"][0]["instance"]["id"],
@@ -622,9 +567,6 @@ def main():
                     lambda: not lab.request("GET", "/v1/workloads"), timeout=60
                 )
                 capacity.unlink(missing_ok=True)
-                for value in session.json("template", "ls"):
-                    if value["deletion_request"] is None:
-                        session.command("--json", "template", "rm", value["id"])
                 for instance in session.json("ps"):
                     if instance["observed"]["kind"] != "removed":
                         session.command("stop", instance["id"], timeout=45)

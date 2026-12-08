@@ -30,6 +30,7 @@ mod projects;
 mod rates;
 mod registry_logins;
 mod relocations;
+mod scratch;
 mod scripts;
 mod secrets;
 mod server;

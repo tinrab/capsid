@@ -109,6 +109,7 @@ impl<W: Write> Layer<W> {
         for entry in fs::read_dir(directory)? {
             names.push(entry?.file_name());
         }
+
         names.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
         for name in names {
             let path = directory.join(&name);
@@ -163,6 +164,7 @@ impl<W: Write> Layer<W> {
                     entry.link = Some(&first);
                     return self.entry(entry, None);
                 }
+
                 self.links.insert(key, relative.clone());
             }
 
@@ -213,17 +215,21 @@ impl<W: Write> Layer<W> {
         if entry.path.len() > NAME_BYTES {
             records.push((b"path".to_vec(), entry.path.to_vec()));
         }
+
         if let Some(link) = entry.link
             && link.len() > NAME_BYTES
         {
             records.push((b"linkpath".to_vec(), link.to_vec()));
         }
+
         if uid > OCTAL_ID_MAX {
             records.push((b"uid".to_vec(), uid.to_string().into_bytes()));
         }
+
         if gid > OCTAL_ID_MAX {
             records.push((b"gid".to_vec(), gid.to_string().into_bytes()));
         }
+
         for (name, value) in entry.attributes {
             let mut key = b"SCHILY.xattr.".to_vec();
             key.extend_from_slice(&name);
@@ -237,19 +243,23 @@ impl<W: Write> Layer<W> {
         if let Some(link) = entry.link {
             truncate_into(&mut ustar.linkname, link);
         }
+
         header.set_cksum();
 
         if !records.is_empty() {
             self.extended(entry.path, &records)?;
         }
+
         self.emit(header.as_bytes())?;
         if let Some(mut file) = data {
             let copied = io::copy(&mut (&mut file).take(entry.size), &mut Counted(self))?;
             if copied != entry.size {
                 return Err(Error::Conflict("a file changed size while it was committed"));
             }
+
             self.pad()?;
         }
+
         self.entries += 1;
         Ok(())
     }
@@ -349,6 +359,7 @@ fn attributes(path: &Path) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
             kept_attributes.push((name.as_bytes().to_vec(), value));
         }
     }
+
     kept_attributes.sort();
     Ok(kept_attributes)
 }

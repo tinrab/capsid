@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Prepare Python once, seal its filesystem, and run independent local clones."""
+"""Prepare Python once in a sandbox, commit it as an image, and run independent
+local clones of that image."""
 
 import concurrent.futures
 import json
@@ -10,14 +11,21 @@ import uuid
 from pathlib import Path
 
 import scratch
-from acceptance_arguments import PYTHON, suite_parser
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_process import attempt_terminal, terminal, terminate_owned
 from acceptance_report import Report
 from cli_session import CliSession
+from committed_image import (
+    WHEEL_SHA256,
+    Fixture,
+    ResourceLimits,
+    commit,
+    image_disk,
+    import_python,
+)
 from guest_images import digest
 from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -44,9 +52,13 @@ print(json.dumps({'dependency': six.__version__, 'result': sum(six.moves.range(1
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+        __doc__,
+        "capsid",
+        "assets",
+        "wheel",
+        "diagnostic-unjailed",
+        python_layout=PYTHON_LAYOUT,
     )
-    parser.add_argument("--image", default="docker.io/library/python:3.13-alpine")
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
@@ -68,8 +80,6 @@ def main():
     fixture = Fixture(session)
     checks = []
     timings = []
-    capture_request = str(uuid.uuid4())
-    capture_flag = root / "faults/template_published"
     capacity_flag = root / "faults/run_capacity"
     report = Report(
         output,
@@ -90,76 +100,25 @@ def main():
     try:
         session.start()
         started = time.monotonic()
-        if args.prepared is None:
-            session.command("--json", "pull", args.image, timeout=300)
-            session.wait(lambda: terminal(root, ["preparations"]), timeout=30)
-            source_selection = [args.image, "--pull", "never"]
-        else:
-            source_selection = ["--prepared", args.prepared.resolve()]
+        import_python(session, args.python_layout)
         report["image_acquisition_seconds"] = time.monotonic() - started
         started = time.monotonic()
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "source",
-            "--memory-mib",
-            "512",
-            "--writable-mib",
-            "128",
-            "--egress",
-            "none",
-            "--env",
-            "SOURCE_TOKEN=not-inherited",
-            *source_selection,
-            "--",
-            "/bin/sh",
-            "-c",
-            "while :; do sleep 1; done",
-            timeout=180,
-        )
-        source = session.inspect("source")
-        source = fixture.running(source["id"])
+        source = fixture.start_source()
         fixture.exec(
             source,
             "/bin/sh",
             "-c",
             "test -f /usr/local/bin/pip3 && /usr/local/bin/python3 -c 'print(1)'",
         )
-        timings.append(fixture.timing(source, "ordinary cached image", started))
-        image = source["spec"]["image"]
-        report["prepared_image"] = image
-        report["prepared_manifest"] = str(
-            root / "images" / image.removeprefix("sha256:") / "prepared.json"
-        )
-        check("ordinary cached Python sandbox executes a first command")
+        timings.append(fixture.timing(source, "imported base image", started))
+        check("a sandbox of the imported Python image executes a first command")
 
         project = root / "project"
         project.mkdir()
         (project / "task.py").write_text(TASK)
         (project / "data").write_text("prepared once")
-        session.command("exec", source["id"], "--", "/bin/mkdir", "-p", "/work")
-        session.command("cp", project, f"{source['id']}:/work/project", timeout=60)
-        session.command(
-            "cp",
-            args.wheel.resolve(),
-            f"{source['id']}:/tmp/{args.wheel.name}",
-            timeout=60,
-        )
         installation_started = time.monotonic()
-        fixture.exec(
-            source,
-            "/usr/local/bin/python3",
-            "-m",
-            "pip",
-            "install",
-            "--no-index",
-            "--no-deps",
-            "--no-cache-dir",
-            "--target",
-            "/work/deps",
-            f"/tmp/{args.wheel.name}",
-        )
+        fixture.install(source, project, args.wheel)
         report["dependency_installation_seconds"] = (
             time.monotonic() - installation_started
         )
@@ -169,106 +128,33 @@ def main():
             "-c",
             "import os,pathlib; p=pathlib.Path('/work/project'); os.chmod(p/'data',0o640); os.chown(p/'data',123,456); os.link(p/'data',p/'hard'); os.symlink('data',p/'link'); pathlib.Path('/usr/local/bin/pip3').unlink(); pathlib.Path('/etc/machine-id').write_text('SOURCE-MACHINE-ID'); assert len(list(pathlib.Path('/proc/1/root/run/data/.capsid-copy/journal').iterdir())) >= 1",
         )
-        fixture.request(
-            "POST",
-            "/v1/templates",
-            {"request_id": capture_request, "instance": source["id"], "name": "python"},
-            expected=409,
+        commit_started = time.monotonic()
+        committed = commit(session, source["id"], "python")
+        report["commit_seconds"] = time.monotonic() - commit_started
+        report["committed"] = committed
+        image = committed["state"]["image"]["id"]
+        report["prepared_image"] = image
+        check(
+            "the source keeps running in the same attempt after its commit",
+            fixture.running(source["id"])["attempt"] == source["attempt"],
         )
-        check("a running source is rejected before accepting capture")
-        session.command("stop", source["id"], timeout=40)
-        if args.faults:
-            capture_flag.parent.mkdir(mode=0o700, exist_ok=True)
-            capture_flag.touch()
-        capture_started = time.monotonic()
-
-        def capture():
-            value = fixture.request(
-                "POST",
-                "/v1/templates",
-                {
-                    "request_id": capture_request,
-                    "instance": source["id"],
-                    "name": "python",
-                },
-                expected=(200, 503),
-            )
-            if value.get("category") == "busy":
-                report["capture_wait"] = value["error"]
-                return None
-            return value
-
-        if args.faults:
-            accepted = session.wait(capture, timeout=30)
-        else:
-            result = session.execute(
-                "--json",
-                "template",
-                "create",
-                "python",
-                "--from",
-                source["id"],
-                "--request-id",
-                capture_request,
-                timeout=180,
-            )
-            accepted = json.loads(result.stdout)
-            report["capture_wait"] = result.stderr
-            check(
-                "the synchronous CLI waits for stopped-source cleanup and ready publication",
-                accepted["state"]["kind"] == "ready",
-            )
-        template = accepted["id"]
-        if args.faults:
-            session.wait(
-                lambda: capture_flag.with_suffix(".reached").exists(), timeout=30
-            )
-            sealed = root / "templates" / template / "private.ext4"
-            inode = sealed.stat().st_ino
-            session.execute("start", source["id"], expected=1)
-            check("accepted capture fences source restart while its disk lease is held")
+        check(
+            "the committed image keeps none of the source's environment values",
+            "not-inherited" not in json.dumps(committed),
+        )
         session.crash_daemon()
         session.start()
-        capture_flag.unlink(missing_ok=True)
-        captured = session.wait(
-            lambda: (
-                fixture.template(template)
-                if fixture.template(template)["state"]["kind"] == "ready"
-                else None
-            ),
-            timeout=60,
-        )
-        report["template"] = captured
-        report["template_capture_seconds"] = time.monotonic() - capture_started
-        if args.faults:
-            check(
-                "publication recovery adopts the same synced template disk",
-                sealed.stat().st_ino == inode,
-            )
-        replay = session.json(
-            "template",
-            "create",
-            "python",
-            "--from",
-            source["id"],
-            "--request-id",
-            capture_request,
-        )
         check(
-            "capture recovery and idempotent replay preserve the selected template",
-            replay["id"] == template
-            and captured["source_attempt"] == source["attempt"],
+            "the committed image survives a daemon restart",
+            "python" in {entry["name"] for entry in session.json("image", "ls")},
         )
+        fixture.remove(source)
+        session.command("--json", "image", "prune", timeout=90)
+        disk = image_disk(root, image)
+        disk_digest = digest(disk)
         check(
-            "template metadata excludes source environment overrides",
-            "not-inherited" not in json.dumps(captured),
-        )
-        session.command("rm", source["id"], timeout=45)
-        session.command("--json", "image", "prune", "--all", timeout=90)
-        sealed_digest = digest(root / "templates" / template / "private.ext4")
-        check(
-            "template remains ready after source removal and cache pruning",
-            fixture.template(template)["state"]["kind"] == "ready",
+            "the committed image remains after source removal and cache pruning",
+            "python" in {entry["name"] for entry in session.json("image", "ls")},
         )
 
         first_request = str(uuid.uuid4())
@@ -279,9 +165,7 @@ def main():
         first = fixture.created(first_request)
         first = fixture.running(first["id"])
         fixture.exec(first, "/usr/local/bin/python3", "-c", "print(1)")
-        timings.append(
-            fixture.timing(first, "filesystem template first clone", started)
-        )
+        timings.append(fixture.timing(first, "committed image first clone", started))
         started = time.monotonic()
         session.command(
             *fixture.clone_arguments("clone-b", "python", str(uuid.uuid4()))
@@ -289,12 +173,10 @@ def main():
         second = session.inspect("clone-b")
         second = fixture.running(second["id"])
         fixture.exec(second, "/usr/local/bin/python3", "-c", "print(1)")
-        timings.append(
-            fixture.timing(second, "filesystem template second clone", started)
-        )
+        timings.append(fixture.timing(second, "committed image second clone", started))
         check(
-            "accepted clone survives daemon restart with its frozen template",
-            first["creation_input"]["run"]["template"] == "python"
+            "an accepted clone survives daemon restart with the committed image",
+            first["creation_input"]["run"]["image"] == "python"
             and first["spec"]["image"] == image,
         )
 
@@ -331,7 +213,7 @@ def main():
             and all(value["machine_id"] != "SOURCE-MACHINE-ID" for value in results),
         )
         check(
-            "filesystem metadata, source deletions, and fresh management state survive cloning",
+            "filesystem metadata, source deletions, and fresh management state survive the commit",
             all(value["content"] == "prepared once" for value in results),
         )
         fixture.exec(
@@ -341,10 +223,10 @@ def main():
             "from pathlib import Path; Path('/work/project/data').write_text('private change'); Path('/work/project/task.py').unlink()",
         )
         check(
-            "clone changes leave the sibling and sealed template unchanged",
+            "clone changes leave the sibling and the image's disk unchanged",
             fixture.exec(second, "/bin/cat", "/work/project/data").strip()
             == "prepared once"
-            and digest(root / "templates" / template / "private.ext4") == sealed_digest,
+            and digest(disk) == disk_digest,
         )
         previous_attempt = first["attempt"]
         session.command("stop", first["id"], timeout=40)
@@ -375,8 +257,8 @@ def main():
             },
         )
 
-        pending_request = None
         if args.faults:
+            capacity_flag.parent.mkdir(mode=0o700, exist_ok=True)
             capacity_flag.touch()
             pending_request = str(uuid.uuid4())
             fixture.accept_clone("waiting", "python", pending_request)
@@ -390,30 +272,11 @@ def main():
             attempts = sorted(path.name for path in (root / "attempts").iterdir())
             time.sleep(1)
             check(
-                "capacity pressure leaves one pinned pending request without new attempts",
+                "capacity pressure leaves one pending request without new attempts",
                 attempts == sorted(path.name for path in (root / "attempts").iterdir()),
             )
             fixture.accept_clone("conflicting", "python", pending_request, expected=409)
             check("a pending run rejects a conflicting request replay")
-        deleting = session.json("template", "rm", template)
-        check(
-            "deletion blocks new consumers while retaining accepted consumers",
-            deleting["state"]["kind"] == "deleting" and len(deleting["consumers"]) >= 2,
-        )
-        rejected = fixture.accept_clone(
-            "rejected", "python", str(uuid.uuid4()), expected=409
-        )
-        assert "error" in json.dumps(rejected).lower() or rejected
-        session.crash_daemon()
-        session.start()
-        check(
-            "deletion intent and consumer references survive daemon restart",
-            fixture.template(template)["state"]["kind"] == "deleting"
-            and len(fixture.template(template)["consumers"]) >= 2,
-        )
-        session.command("stop", second["id"], timeout=40)
-        session.command("rm", second["id"], timeout=40)
-        if pending_request:
             capacity_flag.unlink()
             third = fixture.running(fixture.created(pending_request)["id"])
             fixture.exec(
@@ -422,55 +285,22 @@ def main():
                 "-c",
                 "import sys; sys.path.insert(0,'/work/deps'); import six; assert six.__version__ == '1.17.0'",
             )
-            check(
-                "accepted pending clone boots after deletion intent once capacity returns"
-            )
-            session.command("stop", third["id"], timeout=40)
-            session.command("rm", third["id"], timeout=40)
-        session.command("stop", first["id"], timeout=40)
-        session.command("rm", first["id"], timeout=40)
-        session.wait(
-            lambda: fixture.template(template)["state"]["kind"] == "deleted", timeout=30
-        )
-        replay = session.json(
-            "template",
-            "create",
-            "python",
-            "--from",
-            source["id"],
-            "--request-id",
-            capture_request,
-            "--detach",
-        )
+            check("an accepted pending clone boots once capacity returns")
+            fixture.remove(third)
         session.command(*fixture.clone_arguments("clone-a", "python", first_request))
-        old = fixture.run_status(first_request)
         check(
-            "deleted-source and deleted-template retries do not recreate resources",
-            replay["id"] == template
-            and replay["state"]["kind"] == "deleted"
-            and old["instance"]["id"] == first["id"]
-            and not (root / "templates" / template).exists(),
+            "a replayed run request returns the original clone",
+            fixture.run_status(first_request)["instance"]["id"] == first["id"],
         )
+        fixture.remove(second)
+        fixture.remove(first)
         session.wait(lambda: terminal(root), timeout=40)
         check("VMM count and free storage remain within local limits", limits.valid())
         report.succeed()
     finally:
-        capture_flag.unlink(missing_ok=True)
         capacity_flag.unlink(missing_ok=True)
         if session.daemon is not None and session.daemon.poll() is None:
             try:
-                for value in session.json("template", "ls"):
-                    if value["deletion_request"] is None:
-                        session.command("--json", "template", "rm", value["id"])
-                session.wait(
-                    lambda: (
-                        not any(
-                            value["state"]["kind"] == "creating"
-                            for value in session.json("template", "ls")
-                        )
-                    ),
-                    timeout=30,
-                )
                 for instance in session.json("ps"):
                     if instance["observed"]["kind"] == "removed":
                         continue

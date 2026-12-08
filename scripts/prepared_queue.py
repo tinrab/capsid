@@ -1,5 +1,5 @@
 """A host-side task queue that dispatches work to autoscaled workers through exec,
-and the prepared Python service the template queue suites scale with it."""
+and the prepared Python service the committed image queue suites scale with it."""
 
 import base64
 import json
@@ -53,11 +53,11 @@ print(identity, flush=True)
 """
 
 
-def definition(port, template="python-v1", *, fail_ready=False):
+def definition(port, image="python-v1", *, fail_ready=False):
     return {
         "name": "workers",
         "kind": "service",
-        "template": template,
+        "image": image,
         "replicas": 1,
         "egress": "none",
         "restart": "never",

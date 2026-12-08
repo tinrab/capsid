@@ -247,7 +247,7 @@ def main():
             len(boots) == 2 and original_boot in boots,
         )
         check(
-            "automatic scaling preserves template revision and image",
+            "automatic scaling preserves the revision and image",
             two["workload"]["revision"] == original_revision
             and len({entry["instance"]["spec"]["image"] for entry in two["replicas"]})
             == 1,

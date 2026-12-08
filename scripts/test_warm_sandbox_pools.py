@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Claim disposable prepared Python sandboxes with bounded local warm capacity."""
+"""Claim disposable sandboxes of a committed Python image with bounded local warm
+capacity."""
 
 import concurrent.futures
 import json
@@ -12,14 +13,21 @@ import uuid
 from pathlib import Path
 
 import scratch
-from acceptance_arguments import PYTHON, suite_parser
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_process import process, terminal, terminate_owned, wait_until
 from acceptance_report import Report
 from cli_session import CliSession
+from committed_image import (
+    WHEEL_SHA256,
+    Fixture,
+    ResourceLimits,
+    commit,
+    image_disk,
+    import_python,
+)
 from guest_images import digest
 from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits
 
 REPO = Path(__file__).resolve().parent.parent
 IDLE = """import os, pathlib, sys, time
@@ -52,7 +60,12 @@ print(json.dumps(result))
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+        __doc__,
+        "capsid",
+        "assets",
+        "wheel",
+        "diagnostic-unjailed",
+        python_layout=PYTHON_LAYOUT,
     )
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
@@ -84,13 +97,12 @@ def main():
         timings=timings,
         faults=args.faults,
         assets_sha256=digest(args.assets),
-        prepared_sha256=digest(args.prepared),
         dependency_sha256=digest(args.wheel),
         native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
         helper_sha256={
             name: digest(REPO / "scripts" / name)
             for name in (
-                "template_fixture.py",
+                "committed_image.py",
                 "cli_session.py",
                 "node_observer.py",
                 "acceptance_process.py",
@@ -184,9 +196,9 @@ def main():
         )
         return value, result
 
-    def write_pool(template, path):
+    def write_pool(image, path):
         path.write_text(f"""name = "agents"
-template = {json.dumps(template)}
+image = {json.dumps(image)}
 ready = 1
 max_total = 2
 lease_ms = 90000
@@ -204,69 +216,21 @@ path = "/tmp/pool-ready"
 
     try:
         session.start()
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "source",
-            "--memory-mib",
-            "512",
-            "--writable-mib",
-            "128",
-            "--egress",
-            "none",
-            "--env",
-            "SOURCE_TOKEN=not-inherited",
-            "--prepared",
-            args.prepared.resolve(),
-            "--",
-            "/bin/sh",
-            "-c",
-            "while :; do sleep 1; done",
-            timeout=180,
-        )
-        source = lab.running("source")
-        lab.exec(source, "/bin/mkdir", "-p", "/work")
+        import_python(session, args.python_layout)
         project = root / "project"
         project.mkdir()
         (project / "idle.py").write_text(IDLE)
         (project / "task.py").write_text(TASK)
-        session.command("cp", project, f"{source['id']}:/work/project")
-        session.command(
-            "cp", args.wheel.resolve(), f"{source['id']}:/tmp/{args.wheel.name}"
-        )
-        lab.exec(
-            source,
-            "/usr/local/bin/python3",
-            "-m",
-            "pip",
-            "install",
-            "--no-index",
-            "--no-deps",
-            "--no-cache-dir",
-            "--target",
-            "/work/deps",
-            f"/tmp/{args.wheel.name}",
-        )
-        session.command("stop", source["id"], timeout=40)
-        templates = [
-            session.json(
-                "template",
-                "create",
-                name,
-                "--from",
-                source["id"],
-                timeout=180,
-            )
-            for name in ("python", "python-next")
-        ]
-        session.command("rm", source["id"], timeout=60)
+        source = lab.python_source(project, args.wheel)
+        committed = commit(session, source["id"], "python")
+        report["committed"] = committed
+        image = committed["state"]["image"]["id"]
+        disk = image_disk(root, image)
+        lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
-        report["templates"] = templates
-        sealed = root / "templates" / templates[0]["id"] / "private.ext4"
-        report["sealed_digest_before"] = digest(sealed)
+        report["image_disk_before"] = digest(disk)
         check(
-            "prepared template sources are removed before any pool or cold comparison starts"
+            "the committed image's source is removed before any pool or cold comparison starts"
         )
 
         started = time.monotonic()
@@ -447,15 +411,12 @@ path = "/tmp/pool-ready"
         settled(0, total=0)
         check("pause preserves leased execution and blocks claims and replenishment")
 
-        session.command("--json", "template", "rm", "python")
-        owner = lab.template(templates[0]["id"])
-        assert owner["pool_consumers"] == [pool_id]
-        session.command("--json", "image", "prune", "--all", timeout=90)
+        session.command("--json", "image", "prune", timeout=90)
         session.command("pool", "resume", "agents")
         report["retained_source_ready"] = settled(1, total=1)
         check(
-            "an empty pool retains a deleting template and replenishes after image pruning",
-            report["retained_source_ready"]["pool"]["template"] == templates[0]["id"],
+            "an empty pool replenishes from its pinned image after cache pruning",
+            report["retained_source_ready"]["pool"]["sandbox"]["image"] == image,
         )
 
         expiry_request = claim_input(lease_ms=10000)
@@ -622,10 +583,10 @@ path = "/tmp/pool-ready"
         )
         task(recovered, "recovered-caller")
 
-        report["sealed_digest_after"] = digest(sealed)
+        report["image_disk_after"] = digest(disk)
         check(
-            "task data never enters the immutable template or a later caller sandbox",
-            report["sealed_digest_before"] == report["sealed_digest_after"],
+            "task data never enters the committed image or a later caller sandbox",
+            report["image_disk_before"] == report["image_disk_after"],
         )
         session.command("pool", "rm", "agents")
         removing = lab.request("GET", f"/v1/pools/{pool_id}")
@@ -643,13 +604,8 @@ path = "/tmp/pool-ready"
             ),
             timeout=40,
         )
-        session.wait(
-            lambda: lab.template(templates[0]["id"])["state"]["kind"] == "deleted",
-            timeout=40,
-        )
-        assert not sealed.parent.exists()
 
-        write_pool("python-next", definition)
+        write_pool("python", definition)
         replacement = session.json("pool", "create", definition)
         replacement_id = replacement["pool"]["id"]
         old_create = lab.request(
@@ -722,15 +678,8 @@ path = "/tmp/pool-ready"
                 ),
                 timeout=40,
             )
-        session.command("--json", "template", "rm", "python-next")
-        session.wait(
-            lambda: lab.template(templates[1]["id"])["state"]["kind"] == "deleted",
-            timeout=40,
-        )
         session.wait(lambda: terminal(root), timeout=40)
-        check(
-            "pool removal collects all VMMs, private disks, waiters, names, and template references"
-        )
+        check("pool removal collects all VMMs, private disks, waiters, and names")
         assert limits.valid()
         report.succeed()
     except (AssertionError, RuntimeError, OSError, TimeoutError) as error:

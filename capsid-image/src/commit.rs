@@ -80,6 +80,7 @@ pub fn extend(
             config.cmd = Some(process.argv.to_vec());
         }
     }
+
     config.working_dir = Some(process.working_directory.to_owned());
     config.user = Some(process.user.to_owned());
     config.stop_signal = Some(process.stop_signal.clone());
@@ -92,6 +93,7 @@ pub fn extend(
             existing.media_type = MediaType::ImageLayerGzip;
         }
     }
+
     base.layers.push(Descriptor::new(
         MediaType::ImageLayer,
         diff_id,
@@ -104,6 +106,44 @@ pub fn extend(
         fs::write(layout.root.join(name), bytes)?;
     }
     Ok(committed)
+}
+
+// The manifest an image is pushed as, and the blobs it names: its
+// configuration and layers.
+pub struct Published {
+    pub manifest: Vec<u8>,
+
+    pub media_type: MediaType,
+
+    pub blobs: Vec<(ContentDigest, u64)>,
+}
+
+// Selects the image `manifest` names in the OCI layout at `root`, as
+// `extend` does, for a push.
+pub fn published(
+    root: &Path,
+    reference: Option<&str>,
+    manifest: &ContentDigest,
+) -> Result<Published> {
+    let layout = Layout::open(root)?;
+    let descriptor = selection::select(&layout, &layout.roots(reference)?)?;
+    if ContentDigest::try_from(&descriptor.digest)? != *manifest {
+        return Err(invalid(
+            "the source archive no longer selects the image's manifest",
+        ));
+    }
+
+    let bytes = fs::read(blob_path(&layout.root, manifest))?;
+    let decoded: ImageManifest = selection::decode(&layout, &descriptor)?;
+    let mut blobs = Vec::new();
+    for blob in std::iter::once(&decoded.config).chain(&decoded.layers) {
+        blobs.push((ContentDigest::try_from(&blob.digest)?, blob.size.get()));
+    }
+    Ok(Published {
+        manifest: bytes,
+        media_type: descriptor.media_type,
+        blobs,
+    })
 }
 
 fn write_blob(root: &Path, bytes: &[u8]) -> Result<(Digest, DescriptorSize)> {

@@ -13,9 +13,9 @@ from capsid.options import (
     PYTHON,
     RUNNER,
     STOP_TIMEOUT,
+    _environment_name,
     _free_port,
     _published_url,
-    _template_name,
     _workload_stem,
 )
 
@@ -92,11 +92,6 @@ class Endpoint:
         from capsid import bundle
 
         app, options = self.app, self.options
-        source = app._source(options)
-        if source[0] == "--template":
-            source_line = f"template = {json.dumps(source[1])}"
-        else:
-            source_line = f"image = {json.dumps(source[0])}"
         _, reference = bundle.reference(self.function)
         environment = {
             **options.environment,
@@ -110,7 +105,7 @@ class Endpoint:
         lines = [
             f"name = {json.dumps(self.workload)}",
             'kind = "service"',
-            source_line,
+            f"image = {json.dumps(app._source(options)[0])}",
             f"replicas = {self.replicas}",
             f"egress = {json.dumps(options.egress)}",
             f"argv = {json.dumps(RUNNER)}",
@@ -132,15 +127,15 @@ class Endpoint:
         ]
         functions = [function.options for function in app.functions.values()]
         if self.children and functions:
-            images = sorted({f.image for f in functions if not f.packages})
-            templates = sorted({_template_name(f) for f in functions if f.packages})
+            images = sorted(
+                {_environment_name(f) if f.packages else f.image for f in functions}
+            )
             lines += [
                 "[children]",
                 f"max = {self.children}",
                 f"vcpus = {self.children * max(f.cpus for f in functions)}",
                 f"memory_mib = {self.children * max(f.memory_mib for f in functions)}",
                 f"images = {json.dumps(images)}",
-                f"templates = {json.dumps(templates)}",
             ]
         if app.cluster:
             # The controller publishes the port and routes to replicas on

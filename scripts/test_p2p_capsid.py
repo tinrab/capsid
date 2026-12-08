@@ -22,11 +22,11 @@ from acceptance_network import command, host_namespace, namespaced
 from acceptance_process import process, resources, terminal, terminate_owned
 from acceptance_report import Report
 from cli_session import CliSession, UnixHTTP
+from committed_image import ResourceLimits
 from guest_images import digest
 from node_observer import NodeObserver
 from p2p_operations import PeerCopy, PrivateService, stopped_copy, wait
 from service_programs import PROGRAM
-from template_fixture import ResourceLimits
 
 REPO = Path(__file__).resolve().parent.parent
 

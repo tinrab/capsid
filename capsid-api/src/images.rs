@@ -1,32 +1,39 @@
-use std::{sync::Arc, time::Duration};
+use std::{fs::File, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::Path,
-    http::{HeaderMap, header},
+    http::{HeaderMap, HeaderValue, header},
+    response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use capsid_artifact::{Upload, WriterKind, image};
 use capsid_error::{Error, Result};
-use capsid_image::MAX_SOURCE_BYTES;
+use capsid_host::StateLayout;
+use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, blob_path, published, unpack_transport};
 use capsid_model::{
     PreparationId, ProjectId, RequestId, TransferId,
-    api::{ShareRequest, route},
+    api::{ARCHIVE_DIGEST_HEADER, ShareRequest, route},
     image::{
-        CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation,
+        CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, PushReceipt,
+        PushRequest,
         prune::{PruneOperation, PruneRequest},
         pull::{PullOperation, PullRequest},
     },
 };
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
+use tokio_util::io::ReaderStream;
 
 use crate::{
     ApiState,
     control::{images as control, instances::ReserveUpload},
+    scratch::Scratch,
     sessions::Permit,
 };
+
+const LAYOUT_DIRECTORY: &str = "layout";
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -113,6 +120,77 @@ pub(crate) async fn stage(
         Ok((upload, permit))
     })
     .await?
+}
+
+// Sends an image's source archive, an OCI layout tar, as the body.
+pub(crate) async fn export_archive(state: ApiState, Path(name): Path<String>) -> Result<Response> {
+    let source = state.call(control::Archive { name, push: None }).await?;
+    // An open file keeps its bytes even if the cache prunes the archive.
+    let file = tokio::fs::File::open(state.root.artifact(&source.archive.digest)).await?;
+    let digest = HeaderValue::from_str(&source.archive.digest.to_string())
+        .map_err(|error| Error::internal("invalid archive digest header").with_source(error))?;
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/x-tar"),
+            ),
+            (header::CONTENT_LENGTH, HeaderValue::from(source.archive.bytes)),
+            (header::HeaderName::from_static(ARCHIVE_DIGEST_HEADER), digest),
+        ],
+        Body::from_stream(ReaderStream::new(file)),
+    )
+        .into_response())
+}
+
+// Uploads an image's configuration and layers, then its manifest under the
+// reference's tag.
+pub(crate) async fn push_image(
+    state: ApiState,
+    Json(request): Json<PushRequest>,
+) -> Result<Json<PushReceipt>> {
+    if request.reference.digest().is_some() {
+        return Err(Error::invalid("push an image to a tag, not a digest"));
+    }
+
+    let _permit = state.session(&state.uploads, "image push")?;
+    let source = state
+        .call(control::Archive {
+            name: request.name,
+            push: Some(request.reference.clone()),
+        })
+        .await?;
+    let (client, credentials) = source
+        .registry
+        .ok_or_else(|| Error::internal("a push source has no registry client"))?;
+    let scratch = Scratch::create(
+        &state.root,
+        &format!("push-{}", source.archive.digest.hex()),
+    )?;
+    let layout = scratch.path().join(LAYOUT_DIRECTORY);
+    let archive = state.root.artifact(&source.archive.digest);
+    let (reference, manifest) = (source.reference, source.manifest);
+    let unpacked = layout.clone();
+    let image = tokio::task::spawn_blocking(move || -> Result<_> {
+        unpack_transport(File::open(archive)?, &unpacked, &ImageLimits::default())?;
+        Ok(published(&unpacked, reference.as_deref(), &manifest)?)
+    })
+    .await??;
+
+    let mut session = client.push_session(request.reference.clone(), credentials.as_ref())?;
+    for (digest, size) in &image.blobs {
+        session
+            .push_blob(digest, &blob_path(&layout, digest), *size)
+            .await?;
+    }
+
+    let manifest = session
+        .push_manifest(&image.manifest, &image.media_type)
+        .await?;
+    Ok(Json(PushReceipt {
+        reference: request.reference,
+        manifest,
+    }))
 }
 
 pub(crate) async fn share_image(
@@ -252,6 +330,8 @@ pub(crate) async fn import(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::IMAGE_IMPORTS, post(import_image))
+        .route(route::IMAGE_ARCHIVE, get(export_archive))
+        .route(route::IMAGE_PUSHES, post(push_image))
         .route(route::IMAGE_CATALOG, get(image_list))
         .route(route::IMAGE, get(image_inspect))
         .route(route::IMAGE_SHARES, post(share_image))

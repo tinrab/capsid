@@ -29,9 +29,7 @@ def details(events, kind):
 
 
 def main():
-    parser = suite_parser(
-        __doc__, "capsid", "assets", "prepared", "diagnostic-unjailed"
-    )
+    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
         return block(reason)
@@ -55,7 +53,7 @@ def main():
 
     def write(replicas, release):
         manifest.write_text(
-            'name = "web"\nkind = "service"\ntemplate = "base"\negress = "none"\n'
+            'name = "web"\nkind = "service"\nimage = "base"\negress = "none"\n'
             f"replicas = {replicas}\n"
             'argv = ["/bin/sh", "-c", "touch /ready; sleep 3600"]\n'
             'readiness = { kind = "file", path = "/ready" }\n'
@@ -68,26 +66,7 @@ def main():
 
     try:
         session.start()
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "base",
-            "--prepared",
-            args.prepared,
-            "--memory-mib",
-            128,
-            "--writable-mib",
-            64,
-            "--",
-            "/bin/sh",
-            "-c",
-            "sleep 600",
-            timeout=300,
-        )
-        session.command("stop", "base", timeout=120)
-        session.json("template", "create", "base", "--from", "base", timeout=300)
-        session.command("rm", "base", timeout=120)
+        session.command("image", "import", args.layout, "--name", "base", timeout=300)
 
         followed = (output / "follow.jsonl").open("w")
         follower = subprocess.Popen(

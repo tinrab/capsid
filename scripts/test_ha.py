@@ -5,7 +5,8 @@ One enrolled worker runs every workload. Each fault case pauses the leader at
 a named seam, kills it, and checks that a new leader finishes the work without
 a duplicate launch or lost cleanup, and that the worker follows it. The killed
 controller then restarts as a follower. A bundle that no workload names yet
-and a template captured on the worker run on the worker from the next leader.
+runs on the worker from the next leader, and so does a durable sandbox of an
+image committed from a sandbox on the worker.
 Requires a fault-injection build.
 """
 
@@ -24,10 +25,10 @@ from acceptance_process import process, remember
 from acceptance_report import Report
 from cli_session import CliSession
 from cluster_fixture import free_endpoint, join, start_worker
+from committed_image import commit
 from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
 
-REPO = Path(__file__).resolve().parent.parent
 COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
 LOOP = "while :; do sleep 1; done"
 WEB = (
@@ -47,14 +48,14 @@ def listening(endpoint):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
         return block(reason)
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="capsid-ha-", default_dir="/var/tmp"))
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
+    registry = RegistryFixture(args.layout)
     # Only the first controller has a seal file; the others unseal from it.
     seal = root / "seal.key"
     subprocess.run(
@@ -440,9 +441,50 @@ def main():
         checked("cleanup_survives_leader_loss_and_finishes_on_the_new_leader")
         checked("worker_follows_each_new_leader_with_a_new_session_epoch")
 
-        # A template captured on the worker and a bundle that no workload
-        # names yet run on the worker from whichever controller leads next.
+        # A bundle that no workload names yet runs on the worker from whichever
+        # controller leads next.
         current = leader()
+        content = root / "bundle"
+        content.mkdir()
+        (content / "value").write_text("bundled\n")
+        pushed = current.json("bundle", "push", content)["id"]
+        mount = f'[[bundles]]\nbundle = "{pushed}"\ntarget = "/tmp/bundle"\n'
+
+        held = [controller for controller in controllers if controller is not current]
+        current.wait(
+            lambda: all(
+                (controller.root / "bundles" / pushed.split(":", 1)[-1]).is_file()
+                for controller in held
+            ),
+            180,
+        )
+        old = current
+        old.crash_daemon()
+        current = leader(excluding=old)
+        current.command(
+            "deploy",
+            definition("artifacts-after", "cat /tmp/bundle/value", tables=mount),
+            timeout=300,
+        )
+        result = current.json("workload", "wait", "artifacts-after", timeout=300)
+        remember(execution, identities, ("attempts",))
+        assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
+        logs = current.command(
+            "logs", inspect(current, "artifacts-after")["instance"]["id"]
+        )
+        assert logs.split() == ["bundled"], logs
+        rejoin(old, current)
+        checked("an_unnamed_bundle_runs_from_the_new_leader")
+
+        # A durable sandbox activated before the leader dies is the one the
+        # next leader reaches, and the next leader stops it when it goes idle.
+        # A class has no entrypoint, so its image is committed from a sandbox
+        # whose command is the shell rather than the base image's echo. A
+        # commit extends a source archive in the leader's own cache, which an
+        # import puts there.
+        current.command(
+            "image", "import", args.layout.resolve(), "--name", "base", timeout=300
+        )
         current.command(
             "run",
             "-d",
@@ -460,10 +502,10 @@ def main():
             "none",
             "--entrypoint",
             "/bin/sh",
-            image,
+            "base",
             "--",
             "-c",
-            "echo prepared > /prepared; sleep 600",
+            "sleep 600",
             timeout=300,
         )
         current.wait(
@@ -473,61 +515,12 @@ def main():
             ),
             120,
         )
+        commit(current, "source", "prepared")
         current.command("stop", "source", timeout=120)
-        template = current.json(
-            "template", "create", "prepared", "--from", "source", timeout=300
-        )
         current.command("rm", "source", timeout=120)
-        content = root / "bundle"
-        content.mkdir()
-        (content / "value").write_text("bundled\n")
-        pushed = current.json("bundle", "push", content)["id"]
-        mount = f'[[bundles]]\nbundle = "{pushed}"\ntarget = "/tmp/bundle"\n'
-
-        def artifacts(name, command):
-            path = definition(name, command, tables=mount)
-            text = path.read_text().replace(
-                f'image = "{image}"', 'template = "prepared"'
-            )
-            path.write_text(text)
-            return path
-
-        reader = "cat /prepared /tmp/bundle/value"
-        held = [controller for controller in controllers if controller is not current]
-        current.wait(
-            lambda: all(
-                (controller.root / "bundles" / pushed.split(":", 1)[-1]).is_file()
-                and any(
-                    (path / "manifest.json").is_file()
-                    for path in (controller.root / "templates").glob(
-                        f"{template['id']}*"
-                    )
-                )
-                for controller in held
-            ),
-            180,
-        )
-        old = current
-        old.crash_daemon()
-        current = leader(excluding=old)
-        current.command("deploy", artifacts("artifacts-after", reader), timeout=300)
-        result = current.json("workload", "wait", "artifacts-after", timeout=300)
-        remember(execution, identities, ("attempts",))
-        assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
-        logs = current.command(
-            "logs", inspect(current, "artifacts-after")["instance"]["id"]
-        )
-        assert logs.split() == ["prepared", "bundled"], logs
-        rejoin(old, current)
-        checked(
-            "an_unnamed_bundle_and_a_template_captured_on_the_worker_run_from_the_new_leader"
-        )
-
-        # A durable sandbox activated before the leader dies is the one the
-        # next leader reaches, and the next leader stops it when it goes idle.
         rooms = root / "rooms.toml"
         rooms.write_text(
-            'name = "rooms"\ntemplate = "prepared"\nport = 8080\nidle_ms = 15000\n'
+            'name = "rooms"\nimage = "prepared"\nport = 8080\nidle_ms = 15000\n'
             f'node = "{node}"\negress = "none"\n'
             'argv = ["/bin/sh", "-c", "sleep 600"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"

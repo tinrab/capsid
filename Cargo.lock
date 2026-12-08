@@ -706,6 +706,7 @@ dependencies = [
  "capsid-preparation",
  "capsid-protocol",
  "capsid-proxy",
+ "capsid-registry",
  "capsid-relocation",
  "capsid-runtime",
  "capsid-store",
@@ -1617,8 +1618,10 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "url",
  "zeroize",
 ]

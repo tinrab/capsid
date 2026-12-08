@@ -139,12 +139,12 @@ def fake(argv):
     command, rest = argv[0], argv[1:]
     if command == "bundle" and rest[0] == "push":
         return push(state, Path(rest[1]))
-    if command == "template" and rest[0] == "ls":
-        print(json.dumps(templates(state)))
+    if command == "image" and rest[0] == "ls":
+        print(json.dumps(images(state)))
         return 0
-    if command == "template" and rest[0] == "create":
-        names = templates(state) + [{"name": rest[1]}]
-        (state / "templates.json").write_text(json.dumps(names))
+    if command == "commit":
+        names = images(state) + [{"name": rest[1]}]
+        (state / "images.json").write_text(json.dumps(names))
         return 0
     if command == "run":
         return run(state, rest)
@@ -168,8 +168,8 @@ def fake(argv):
     return 2
 
 
-def templates(state):
-    path = state / "templates.json"
+def images(state):
+    path = state / "images.json"
     return json.loads(path.read_text()) if path.exists() else []
 
 
@@ -283,6 +283,9 @@ def exec_(state, argv):
     values, named = parse(argv[:split])
     command = argv[split + 1 :]
     instance = argv[0]
+    # A package install in a sandbox that the SDK then commits.
+    if "--workdir" not in named:
+        return 0
     assert (state / "members" / instance).exists(), instance
     directory = state / "runs" / instance
     directory.mkdir(parents=True)
@@ -440,9 +443,10 @@ class Sdk(unittest.TestCase):
         self.assertEqual(len(released), 2)
         self.assertIn(["pool", "create"], [call[:2] for call in calls])
         self.assertIn(["pool", "rm"], [call[:2] for call in calls])
-        self.assertEqual(
-            sum(1 for call in calls if call[:2] == ["template", "create"]), 1
-        )
+        # Without packages a pool runs the function's image; nothing is committed.
+        self.assertNotIn("commit", commands)
+        [pool] = (self.state / "pools").iterdir()
+        self.assertEqual(json.loads(pool.read_text())["image"], options.DEFAULT_IMAGE)
 
     def test_a_busy_pool_falls_back_to_a_cold_run(self):
         os.environ["FAKE_POOL_BUSY"] = "1"
@@ -457,7 +461,6 @@ class Sdk(unittest.TestCase):
             if call[0] == "run" and "CAPSID_FUNCTION=tasks:add" in call
         ]
         self.assertEqual(len(cold), 1)
-        self.assertNotIn("--template", cold[0])
         self.assertIn(options.DEFAULT_IMAGE, cold[0])
 
     def test_calls_outside_app_run_are_refused(self):
@@ -474,7 +477,7 @@ class Sdk(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.function(warm=1)(len)
 
-    def test_a_cluster_member_is_a_job_that_starts_from_its_package_template(self):
+    def test_a_cluster_member_is_a_job_that_starts_from_its_package_image(self):
         import tomllib
 
         definitions = []
@@ -493,14 +496,13 @@ class Sdk(unittest.TestCase):
             cli=Recorder(),
         )
         declared = app.function(retries=2, timeout=30)(len)
-        app._templates[declared.options.source] = "py-0123456789abcdef"
+        app._images[declared.options.source] = "py-0123456789abcdef"
         group = function._Group(declared, 4)
         code = "sha256:" + "a" * 64
         group.submit([f"{code}:/srv/capsid"], {"CAPSID_FUNCTION": "tasks:size"})
         [definition] = definitions
         self.assertEqual(definition["kind"], "job")
-        self.assertEqual(definition["template"], "py-0123456789abcdef")
-        self.assertNotIn("image", definition)
+        self.assertEqual(definition["image"], "py-0123456789abcdef")
         self.assertEqual(definition["argv"], options.RUNNER)
         self.assertEqual(
             definition["bundles"], [{"bundle": code, "target": "/srv/capsid"}]
@@ -529,21 +531,22 @@ class Sdk(unittest.TestCase):
         self.assertFalse((stored / ".venv").exists())
         self.assertFalse((stored / "data.bin").exists())
 
-    def test_packages_build_one_template_per_image_and_package_list(self):
+    def test_packages_commit_one_image_per_base_image_and_package_list(self):
         packages = self.module("packages", PACKAGES)
         with packages.app.run():
             self.assertEqual(packages.version.remote(), "installed")
         with packages.app.run():
             self.assertEqual(packages.version.remote(), "installed")
         calls = self.calls()
-        creates = [call for call in calls if call[:2] == ["template", "create"]]
-        self.assertEqual(len(creates), 1)
+        commits = [call for call in calls if call[0] == "commit"]
+        self.assertEqual(len(commits), 1)
         install = next(call for call in calls if "pip" in call)
+        self.assertEqual(install[:2], ["exec", commits[0][1]])
         self.assertEqual(install[-2:], ["pkg-a==1", "pkg-b==2"])
-        runs = [call for call in calls if call[0] == "run" and "pip" not in call]
-        self.assertTrue(
-            all(call[3:5] == ["--template", creates[0][2]] for call in runs)
-        )
+        # The builder runs detached; each call is a cold run of the committed image.
+        runs = [call for call in calls if call[0] == "run" and "-d" not in call]
+        self.assertEqual(len(runs), 2)
+        self.assertTrue(all(call[3] == commits[0][2] for call in runs))
 
     def test_a_script_exchanges_its_own_classes_with_remote_calls(self):
         script = self.project / "script.py"

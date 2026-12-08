@@ -1,6 +1,6 @@
 [package]
 name = "capsid-registry"
-description = "A read-only OCI registry client for Capsid, anonymous or with credentials."
+description = "An OCI registry client for Capsid that pulls and pushes images, anonymous or with credentials."
 version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
@@ -25,11 +25,13 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "time"] }
+tokio-util = { workspace = true, features = ["io"] }
 url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 clap.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync"] }
 
 [lints]

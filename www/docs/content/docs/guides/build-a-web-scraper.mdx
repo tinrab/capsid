@@ -59,7 +59,7 @@ python3 scraper.py
 
 What each part does:
 
-- `packages` are installed with pip into a template the first time you run the app, so later calls start with them in place.
+- `packages` are installed with pip into an image that the app commits the first time it runs, so later calls start with them in place.
 - `egress="public"` lets the function reach the internet.
   Private address ranges, loopback, and link-local addresses stay blocked, so a URL such as `http://10.0.0.5/admin` or `http://169.254.169.254/` fails.
 - `timeout=60` stops a call that runs longer than 60 seconds, and `retries=1` runs a failed call once more in a new VM.

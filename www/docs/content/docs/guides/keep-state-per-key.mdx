@@ -9,26 +9,21 @@ The sandbox keeps its files on its own volume, stops after a quiet period, and b
 
 This guide builds a counter that keeps one count per room.
 
-## Make a template
+## Pull the image
 
-A class starts its sandboxes from a template.
-Capture one from a stopped Python instance:
+A class starts its sandboxes from an image of the project:
 
 ```sh
 capsid pull docker.io/library/python:3.13-slim
-capsid run -d --name python-base --writable-mib 256 --egress none \
-    docker.io/library/python:3.13-slim -- sleep infinity
-capsid stop python-base
-capsid template create python --from python-base
 ```
 
-The class must ask for the same `writable_mib` as the template, 256 here.
+An image with your own packages installed works the same way; [`capsid commit`](/docs/guides/run-untrusted-code#install-packages-without-giving-the-code-network-access) makes one from a sandbox.
 
 ## Write the class
 
 ```toml title="counter.toml"
 name = "counter"
-template = "python"
+image = "docker.io/library/python:3.13-slim"
 port = 8080
 idle_ms = 30000
 egress = "none"

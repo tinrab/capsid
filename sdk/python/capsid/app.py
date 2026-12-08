@@ -1,4 +1,4 @@
-"""Remote Python functions over Capsid runs, templates, pools, and bundles.
+"""Remote Python functions over Capsid runs, committed images, pools, and bundles.
 
     import capsid
 
@@ -13,9 +13,9 @@
         with app.run():
             print(norm.remote([3, 4]))
 
-Each call gets a fresh sandbox: a new run from the function's image, or from a
-template that holds its packages, with the caller's code delivered as a
-bundle. With `warm=N`, `app.run()` keeps N sandboxes booted in a pool, and a
+Each call gets a fresh sandbox: a new run from the function's image, or from
+an image committed with its packages installed, with the caller's code
+delivered as a bundle. With `warm=N`, `app.run()` keeps N sandboxes booted in a pool, and a
 call claims one, runs in it, and releases it for destruction.
 
 With `cluster=True`, calls run as members of job groups that the controller
@@ -25,7 +25,6 @@ places on its workers.
 import contextlib
 import json
 import threading
-import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
@@ -35,7 +34,6 @@ from capsid.endpoint import Endpoint
 from capsid.function import Function, _Group
 from capsid.host import Cli, CliError
 from capsid.options import (
-    BUILD_INTERVAL,
     BUILD_TIMEOUT,
     DEFAULT_IMAGE,
     IDLE,
@@ -45,9 +43,9 @@ from capsid.options import (
     PIP_INSTALL,
     STOP_TIMEOUT,
     Options,
+    _environment_name,
     _name,
     _published_url,
-    _template_name,
     _workload_stem,
 )
 from capsid.remote import RemoteError
@@ -79,7 +77,8 @@ class App:
         self.functions: dict[str, Function] = {}
         self.endpoints: dict[str, Endpoint] = {}
         self._code: str | None = None
-        self._templates: dict[tuple[str, tuple[str, ...]], str] = {}
+        # The committed image that holds each source's packages.
+        self._images: dict[tuple[str, tuple[str, ...]], str] = {}
         self._pools: dict[str, str] = {}
         self._removals: list[threading.Thread] = []
         self._groups: list[_Group] = []
@@ -105,8 +104,8 @@ class App:
         """Declare a remote function.
 
         `image` replaces the app's image, and `packages` add to the app's.
-        Packages are installed with pip into a template built once per image
-        and package list. `retries` reruns a failed call in a new sandbox, and
+        Packages are installed with pip into an image committed once per
+        image, Python version, and package list. `retries` reruns a failed call in a new sandbox, and
         `timeout` (seconds) stops a call that runs longer. `secrets` maps
         environment names to secrets of the project, by name (`NAME`, or
         `NAME@REVISION` to keep one revision).
@@ -249,12 +248,12 @@ class App:
             self._code = self._push(lambda target: bundle.stage(root, target))
         for item in declared:
             options = item.options
-            if options.packages and options.source not in self._templates:
-                self._templates[options.source] = self._template(options)
+            if options.packages and options.source not in self._images:
+                self._images[options.source] = self._environment(options)
 
     @contextlib.contextmanager
     def run(self) -> Iterator["App"]:
-        """Push the code, build templates, deploy endpoints, fill warm pools, and allow remote calls."""
+        """Push the code, build package images, deploy endpoints, fill warm pools, and allow remote calls."""
         from capsid import bundle
 
         items: list[Function | Endpoint] = [
@@ -273,16 +272,14 @@ class App:
                 self._code = self._push(lambda target: bundle.stage(root, target))
             for declared in self.functions.values():
                 options = declared.options
-                if (
-                    options.packages or options.warm
-                ) and options.source not in self._templates:
-                    self._templates[options.source] = self._template(options)
+                if options.packages and options.source not in self._images:
+                    self._images[options.source] = self._environment(options)
                 if options.warm:
                     self._pools[declared.__qualname__] = self._pool(declared)
             for endpoint in self.endpoints.values():
                 options = endpoint.options
-                if options.packages and options.source not in self._templates:
-                    self._templates[options.source] = self._template(options)
+                if options.packages and options.source not in self._images:
+                    self._images[options.source] = self._environment(options)
                 endpoint._deploy()
             yield self
         finally:
@@ -298,7 +295,7 @@ class App:
                     self.cli.output("pool", "rm", pool, timeout=STOP_TIMEOUT)
             self._removals = []
             self._code = None
-            self._templates = {}
+            self._images = {}
             self._pools = {}
 
     def _push(self, stage):
@@ -309,64 +306,63 @@ class App:
             return self.cli.json("bundle", "push", directory)["id"]
 
     def _source(self, options):
-        # Without packages the template exists only to back a warm pool, and
-        # a cold call starts faster from the image.
-        if options.packages and options.source in self._templates:
-            return ["--template", self._templates[options.source]]
-        return [options.image]
+        return [self._images.get(options.source, options.image)]
 
-    def _template(self, options):
-        name = _template_name(options)
-        if not self._has_template(name):
+    def _environment(self, options):
+        name = _environment_name(options)
+        if not self._has_image(name):
             self._build(name, options)
         return name
 
-    def _has_template(self, name):
-        return any(
-            template["name"] == name for template in self.cli.json("template", "ls")
-        )
+    def _has_image(self, name):
+        return any(entry["name"] == name for entry in self.cli.json("image", "ls"))
 
+    # Installs the packages in a sandbox of the function's image and commits
+    # the sandbox as the image the function's calls start from.
     def _build(self, name, options):
         builder = f"{name}-build-{uuid.uuid4().hex[:8]}"
-        if options.packages:
-            egress = "public"
-            command = [*PIP_INSTALL, *options.packages]
-        else:
-            egress, command = "none", ["python3", "-c", "pass"]
-        # A cluster app's template is built on one of its workers, since the
+        # A cluster app's image is built on one of its workers, since the
         # controllers of a cluster may run nothing themselves.
-        placement = ["-d", "--node", self._builder_node(egress)] if self.cluster else []
+        placement = ["--node", self._builder_node()] if self.cluster else []
         try:
             self.cli.output(
                 "run",
+                "-d",
                 *placement,
                 "--name",
                 builder,
                 options.image,
                 "--egress",
-                egress,
+                "public",
                 "--memory-mib",
                 max(options.memory_mib, 1024),
                 "--writable-mib",
                 options.writable_mib,
                 "--",
-                *command,
+                *IDLE,
+                timeout=BUILD_TIMEOUT,
             )
-            if self.cluster:
-                self._finish_build(builder)
-            self.cli.output("template", "create", name, "--from", builder)
+            self.cli.output(
+                "exec",
+                builder,
+                "--",
+                *PIP_INSTALL,
+                *options.packages,
+                timeout=BUILD_TIMEOUT,
+            )
+            self.cli.output("commit", builder, name, timeout=BUILD_TIMEOUT)
         except CliError as error:
-            # Another process may have built the same template meanwhile.
-            if not self._has_template(name):
+            # Another process may have built the same image meanwhile.
+            if not self._has_image(name):
                 raise RemoteError(
-                    "capsid.TemplateBuild",
+                    "capsid.ImageBuild",
                     f"preparing {options.image} with {list(options.packages)} failed: {error}",
                 ) from error
         finally:
             with contextlib.suppress(CliError):
-                self.cli.output("rm", builder)
+                self.cli.output("rm", "-f", builder, timeout=STOP_TIMEOUT)
 
-    def _builder_node(self, egress):
+    def _builder_node(self):
         for node in self.cli.json("cluster", "nodes"):
             scheduling = (node.get("report") or {}).get("scheduling") or {}
             labels = scheduling.get("labels") or {}
@@ -375,37 +371,13 @@ class App:
                 and node["availability"] == "online"
                 and not node.get("draining")
                 and all(labels.get(k) == v for k, v in self.labels.items())
-                and (egress == "none" or scheduling.get("public_egress"))
+                and scheduling.get("public_egress")
             ):
                 return node["id"]
         raise RemoteError(
-            "capsid.TemplateBuild",
-            f"no online worker with labels {self.labels} can build a template",
+            "capsid.ImageBuild",
+            f"no online worker with labels {self.labels} and public egress can install packages",
         )
-
-    def _finish_build(self, builder):
-        deadline = time.monotonic() + BUILD_TIMEOUT
-        while True:
-            observed = self.cli.json("inspect", builder)["observed"]
-            if observed["kind"] == "failed":
-                raise RemoteError(
-                    "capsid.TemplateBuild",
-                    f"template build {builder} failed: {observed}",
-                )
-            if observed["kind"] == "stopped" and observed.get("outcome") is not None:
-                if observed["outcome"] != {"kind": "code", "value": 0}:
-                    raise RemoteError(
-                        "capsid.TemplateBuild",
-                        f"template build {builder} exited with {observed['outcome']}",
-                    )
-                break
-            if time.monotonic() > deadline:
-                raise RemoteError(
-                    "capsid.TemplateBuild", f"template build {builder} did not finish"
-                )
-            time.sleep(BUILD_INTERVAL)
-        # The capture takes only a source that was stopped on purpose.
-        self.cli.output("stop", builder, timeout=STOP_TIMEOUT)
 
     def _pool(self, declared):
         options = declared.options
@@ -414,7 +386,7 @@ class App:
         definition = "\n".join(
             [
                 f"name = {json.dumps(name)}",
-                f"template = {json.dumps(self._templates[options.source])}",
+                f"image = {json.dumps(self._source(options)[0])}",
                 f"ready = {options.warm}",
                 f"max_total = {min(MAX_POOL, 2 * options.warm)}",
                 f"lease_ms = {LEASE_SECONDS * 1000}",

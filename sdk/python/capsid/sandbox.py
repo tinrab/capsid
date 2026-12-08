@@ -26,6 +26,9 @@ STOP_TIMEOUT = 60
 
 CHECKPOINT_TIMEOUT = 300
 
+# The CLI waits for the sandbox's layer, then for the image build.
+COMMIT_TIMEOUT = 2400
+
 EXPORT_TIMEOUT = 660
 # Matches the CLI's wait for a move, plus the time the command takes to start.
 MOVE_TIMEOUT = 660
@@ -188,9 +191,8 @@ class Sandbox:
     @classmethod
     def create(
         cls,
-        image: str | None = None,
+        image: str,
         *,
-        template: str | None = None,
         name: str | None = None,
         cpus: int = 1,
         memory_mib: int = 512,
@@ -204,29 +206,17 @@ class Sandbox:
         lifetime: float | None = None,
         cli: Cli | None = None,
     ) -> Self:
-        """Start a sandbox from an image or a filesystem template and wait until it runs.
+        """Start a sandbox from an image and wait until it runs.
 
         `secrets` maps environment names, and `secret_files` file names under
         /run/capsid/secrets, to secrets of the project by name (`NAME`, or
         `NAME@REVISION` to keep one revision). `lifetime` (seconds) stops the
         sandbox even if this process dies; `node` places it on a cluster worker.
         """
-        if (image is None) == (template is None):
-            raise ValueError("pass exactly one of image= or template=")
         cli = cli or Cli()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
         command: list[object] = ["run", "-d", "--name", name]
-        if image is not None:
-            command += [
-                "--entrypoint",
-                "/bin/sh",
-                "--pull",
-                "missing",
-                "--cpus",
-                cpus,
-            ]
-        else:
-            command += ["--template", template, "--cpus", cpus]
+        command += ["--entrypoint", "/bin/sh", "--pull", "missing", "--cpus", cpus]
         command += ["--memory-mib", memory_mib, "--writable-mib", writable_mib]
         command += ["--egress", egress]
         for key, value in (env or {}).items():
@@ -241,10 +231,7 @@ class Sandbox:
             command += ["--node", node]
         if lifetime is not None:
             command += ["--lifetime-seconds", max(1, int(lifetime))]
-        if image is not None:
-            command += [image, "--", "-c", IDLE]
-        else:
-            command += ["--", "/bin/sh", "-c", IDLE]
+        command += [image, "--", "-c", IDLE]
         cli.output(*command, timeout=START_TIMEOUT)
         sandbox = cls(cli, name, workdir)
         sandbox._wait_running()
@@ -350,6 +337,16 @@ class Sandbox:
     def download(self, remote: str, local: str | os.PathLike[str]) -> None:
         """Copy a file or directory out of the sandbox to a local path that does not exist yet."""
         self.cli.output("cp", f"{self.name}:{self._path(remote)}", local)
+
+    def commit(self, name: str) -> str:
+        """Save the sandbox's file changes as an image named `name`, and return the name.
+
+        The sandbox pauses while its changes are read, then carries on. The
+        image runs the sandbox's command and keeps its base image's
+        environment; the build that prepares it runs before this returns.
+        """
+        self.cli.output("commit", self.name, name, timeout=COMMIT_TIMEOUT)
+        return name
 
     def checkpoint(self, name: str | None = None, *, resume: bool = True) -> Checkpoint:
         """Capture the running sandbox's memory, processes, and files as a `Checkpoint`.

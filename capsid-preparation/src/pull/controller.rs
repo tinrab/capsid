@@ -97,6 +97,10 @@ impl Puller {
         })
     }
 
+    pub fn client(&self) -> RegistryClient {
+        self.client.clone()
+    }
+
     pub fn reservations(&self) -> Reservations {
         Reservations {
             memory_mib: ACQUISITION_RESERVATION.memory_mib * self.work.len() as u64,

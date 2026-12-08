@@ -21,6 +21,7 @@ REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "fixtures"
 PYTHON = [sys.executable]
 POSTGRES = "docker.io/library/postgres@sha256:aa90e97ee862e558111d34cfb8b2c4bec768c2b039fb791341686928560263b3"
+PYTHON_IMAGE = "docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
 WHEEL = "six==1.17.0"
 WHEEL_NAME = "six-1.17.0-py2.py3-none-any.whl"
 WHEEL_SHA256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
@@ -78,7 +79,7 @@ def replace(output, build):
     staging.rename(output)
 
 
-def fixtures(capsid):
+def fixtures():
     agent = digest(
         build_guest_packages(REPO, ["capsid-agent", "capsid-builder"]) / "capsid-agent"
     )
@@ -105,6 +106,29 @@ def fixtures(capsid):
             FIXTURES / "oci" / mode,
             lambda: {"script": script("build_oci_fixture.py"), "mode": mode},
             build,
+        )
+
+    def fetched(name, reference):
+        return Fixture(
+            name,
+            FIXTURES / "oci" / name,
+            lambda: {"reference": reference},
+            lambda staging: run(
+                [
+                    "cargo",
+                    "run",
+                    "--quiet",
+                    "--locked",
+                    "-p",
+                    "capsid-registry",
+                    "--example",
+                    "fetch",
+                    "--",
+                    reference,
+                    "--layout",
+                    staging,
+                ]
+            ),
         )
 
     def workspace(name, *flags):
@@ -198,48 +222,8 @@ def fixtures(capsid):
         oci("hello"),
         oci("identity"),
         oci("private-network"),
-        Fixture(
-            "postgres",
-            FIXTURES / "oci/postgres",
-            lambda: {"reference": POSTGRES},
-            lambda staging: run(
-                [
-                    "cargo",
-                    "run",
-                    "--quiet",
-                    "--locked",
-                    "-p",
-                    "capsid-registry",
-                    "--example",
-                    "fetch",
-                    "--",
-                    POSTGRES,
-                    "--layout",
-                    staging,
-                ]
-            ),
-        ),
-        Fixture(
-            "python",
-            FIXTURES / "python",
-            lambda: {
-                "script": script("build_python_fixture.py"),
-                "builder": digest(builder),
-            },
-            lambda staging: run(
-                [
-                    *PYTHON,
-                    "scripts/build_python_fixture.py",
-                    "--capsid",
-                    capsid,
-                    "--assets",
-                    builder,
-                    "--output",
-                    staging,
-                    "--diagnostic-unjailed",
-                ]
-            ),
-        ),
+        fetched("postgres", POSTGRES),
+        fetched("python", PYTHON_IMAGE),
         workspace("workspace", "--agent-mounts", "--builder-assets", builder),
         workspace("workspace-sshfs"),
         image("ledger", "ledgers"),
@@ -256,7 +240,6 @@ def fixtures(capsid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--force", action="append", default=[], help="rebuild this fixture by name"
     )
@@ -264,9 +247,7 @@ def main():
     args = parser.parse_args()
     if not os.environ.get("CAPSID_GUEST_BUSYBOX"):
         parser.error("enter nix develop to select the pinned guest tools")
-    if not args.capsid.is_file():
-        parser.error(f"{args.capsid} is missing; run just build first")
-    every = fixtures(args.capsid.resolve())
+    every = fixtures()
     names = {fixture.name for fixture in every}
     if args.list:
         print("\n".join(sorted(names)))

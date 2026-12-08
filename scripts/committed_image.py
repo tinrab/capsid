@@ -1,5 +1,6 @@
-"""Shared pieces of the template suites: the pinned wheel, a host resource watch,
-and the run requests and CLI arguments that start template clones."""
+"""Shared pieces of the suites that run Python sandboxes from a committed image:
+the pinned wheel, the base image import, the commit step, a host resource watch,
+and the run requests and CLI arguments that start clones of a committed image."""
 
 import json
 import shutil
@@ -11,6 +12,26 @@ from guest_images import STATE_RECORD_VERSION
 
 REPO = Path(__file__).resolve().parent.parent
 WHEEL_SHA256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
+# The name the Python layout is imported under; commits extend it.
+PYTHON_BASE = "python-base"
+IDLE = ["/bin/sh", "-c", "while :; do sleep 1; done"]
+# A commit pauses the sandbox, writes its layer, and prepares the image in the
+# builder VM.
+COMMIT_TIMEOUT = 900
+
+
+def import_python(session, layout):
+    """Import the Python layout as `PYTHON_BASE`, the image sources start from."""
+    session.command(
+        "image", "import", layout.resolve(), "--name", PYTHON_BASE, timeout=600
+    )
+
+
+def commit(session, sandbox, name):
+    """Commit a running sandbox as the image `name` and return its preparation."""
+    preparation = session.json("commit", sandbox, name, timeout=COMMIT_TIMEOUT)
+    assert preparation["state"]["kind"] == "ready", preparation
+    return preparation
 
 
 class ResourceLimits:
@@ -69,13 +90,10 @@ class Fixture:
     def request(self, method, path, body=None, expected=200):
         return self.session.request(method, path, body, expected)
 
-    def template(self, target):
-        return self.request("GET", f"/v1/templates/{target}")
-
     def run_status(self, request):
         return self.request("GET", f"/v1/runs/{request}")
 
-    def accept_clone(self, name, target, request, expected=200):
+    def accept_clone(self, name, image, request, expected=200):
         return self.request(
             "POST",
             "/v1/runs",
@@ -83,7 +101,7 @@ class Fixture:
                 "request_id": request,
                 "run": {
                     "name": name,
-                    "template": target,
+                    "image": image,
                     "environment": {"FRESH": name},
                     "egress": "none",
                     "resources": {"vcpus": 1, "memory_mib": 512, "writable_mib": 128},
@@ -112,6 +130,61 @@ class Fixture:
 
         return self.session.wait(ready, timeout=45)
 
+    def start_source(self, name="source"):
+        """Start an idle sandbox from `PYTHON_BASE` with an environment value a
+        commit must not keep. Returns the running instance."""
+        self.session.command(
+            "run",
+            "-d",
+            "--name",
+            name,
+            "--memory-mib",
+            "512",
+            "--writable-mib",
+            "128",
+            "--egress",
+            "none",
+            "--env",
+            "SOURCE_TOKEN=not-inherited",
+            PYTHON_BASE,
+            "--",
+            *IDLE,
+            timeout=180,
+        )
+        return self.running(name)
+
+    def install(self, source, project, wheel):
+        """Copy `project` to /work/project and install the pinned wheel into
+        /work/deps."""
+        self.exec(source, "/bin/mkdir", "-p", "/work")
+        self.session.command("cp", project, f"{source['id']}:/work/project", timeout=60)
+        self.session.command(
+            "cp", wheel.resolve(), f"{source['id']}:/tmp/{wheel.name}", timeout=60
+        )
+        self.exec(
+            source,
+            "/usr/local/bin/python3",
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--no-deps",
+            "--no-cache-dir",
+            "--target",
+            "/work/deps",
+            f"/tmp/{wheel.name}",
+        )
+        self.exec(source, "/bin/rm", f"/tmp/{wheel.name}")
+
+    def python_source(self, project, wheel, name="source"):
+        source = self.start_source(name)
+        self.install(source, project, wheel)
+        return source
+
+    def remove(self, instance):
+        self.session.command("stop", instance["id"], timeout=40)
+        self.session.command("rm", instance["id"], timeout=60)
+
     def exec(self, instance, *argv):
         return self.session.command(
             "exec",
@@ -124,14 +197,12 @@ class Fixture:
         )
 
     @staticmethod
-    def clone_arguments(name, target, request):
+    def clone_arguments(name, image, request):
         return [
             "run",
             "-d",
             "--name",
             name,
-            "--template",
-            target,
             "--request-id",
             request,
             "--memory-mib",
@@ -142,6 +213,7 @@ class Fixture:
             "none",
             "--env",
             f"FRESH={name}",
+            image,
         ]
 
     def timing(self, instance, label, started):
@@ -171,6 +243,13 @@ class Fixture:
             "vmm_to_management_ready_ms": values[3] - values[2],
             "timeline": timeline,
         }
+
+
+def image_disk(root, image):
+    """The application disk of a prepared image, which no sandbox writes to."""
+    directory = root / "images" / image.removeprefix("sha256:")
+    manifest = json.loads((directory / "prepared.json").read_text())
+    return directory / manifest["application"]["path"]
 
 
 def write_definition(root, spec):

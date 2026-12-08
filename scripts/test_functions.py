@@ -3,10 +3,10 @@
 
 A project script imports the SDK, makes remote calls through a disposable
 daemon, and prints what it saw as JSON; this suite checks that output and that
-no sandbox outlives its call. `--packages` also builds a pip template, which
-needs public egress and so root; run it in the test VM. `--cluster` makes the
-daemon a controller with two workers and places calls on them through job
-groups; with `--packages` too, a worker builds the template.
+no sandbox outlives its call. `--packages` also commits an image with pip
+packages installed, which needs public egress and so root; run it in the test
+VM. `--cluster` makes the daemon a controller with two workers and places calls
+on them through job groups; with `--packages` too, a worker builds the image.
 """
 
 import hashlib
@@ -24,6 +24,7 @@ from acceptance_process import terminal
 from acceptance_report import Report
 from cli_session import CliSession
 from cluster_fixture import start_cluster
+from committed_image import commit
 from host_prerequisites import block, prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
@@ -257,8 +258,8 @@ if __name__ == "__main__":
 """
 
 
-def cluster_templates(session, root, output, image, check, report):
-    """Run job group members from a template captured on the controller."""
+def cluster_commit(session, root, output, image, check, report):
+    """Run job group members from an image committed on the controller."""
     session.command(
         "run",
         "-d",
@@ -279,23 +280,38 @@ def cluster_templates(session, root, output, image, check, report):
         "echo prepared > /root/state; sleep 600",
         timeout=180,
     )
+    session.wait(
+        lambda: session.inspect("source")["observed"]["kind"] == "running", 120
+    )
+    # The source writes its state as it starts; commit once it has.
+    session.wait(
+        lambda: (
+            session.execute(
+                "exec", "source", "--", "test", "-s", "/root/state", expected=None
+            ).returncode
+            == 0
+        ),
+        60,
+    )
+    committed = commit(session, "source", "prepared")
+    prepared = committed["state"]["image"]["id"].removeprefix("sha256:")
     session.command("stop", "source", timeout=120)
-    session.json("template", "create", "prepared", "--from", "source", timeout=180)
-    session.json("job-group", "create", "templated", "--concurrency", 1)
-    names = [f"templated-{index}" for index in range(4)]
+    session.command("rm", "source", timeout=120)
+    session.json("job-group", "create", "committed", "--concurrency", 1)
+    names = [f"committed-{index}" for index in range(4)]
     for name in names:
         path = output / f"{name}.toml"
         path.write_text(
-            f'name="{name}"\nkind="job"\ntemplate="prepared"\negress="none"\n'
+            f'name="{name}"\nkind="job"\nimage="prepared"\negress="none"\n'
             'argv=["sh","-c","cat /root/state"]\n'
             "[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=256\n"
             '[placement]\nmode="cluster"\n[placement.labels]\npool="functions"\n'
             '[job]\nretry="never"\nmax_attempts=1\n'
         )
-        session.json("job-group", "submit", "templated", path)
+        session.json("job-group", "submit", "committed", path)
 
     def members():
-        inspection = session.json("job-group", "inspect", "templated")
+        inspection = session.json("job-group", "inspect", "committed")
         return {member["name"]: member for member in inspection["members"]}
 
     session.wait(
@@ -309,36 +325,32 @@ def cluster_templates(session, root, output, image, check, report):
         600,
     )
     finished = members()
-    report["templated"] = finished
+    report["committed"] = finished
     outputs = [
         session.command("logs", finished[name]["instance"], timeout=60).strip()
         for name in names
     ]
     check(
-        "workers run members from a template captured on the controller",
+        "workers run members from an image committed on the controller",
         outputs == ["prepared"] * len(names),
     )
-    fetched = [
-        path
-        for path in root.glob("worker*/templates/*")
-        if (path / "fetched").is_file()
-    ]
-    check("each worker that ran a member fetched the template once", len(fetched) >= 1)
+    fetched = list(root.glob(f"worker*/images/{prepared}/prepared.json"))
+    check("a worker that ran a member fetched the committed image", len(fetched) >= 1)
     restored = [
         json.loads(path.read_text()).get("snapshot", {}).get("kind")
         for path in root.glob("worker*/attempts/*/startup.json")
     ]
     report["worker_snapshots"] = restored
-    check("a worker restores the template's boot snapshot", "restored" in restored)
-    session.json("job-group", "rm", "templated")
+    check(
+        "a worker restores the committed image's boot snapshot", "restored" in restored
+    )
+    session.json("job-group", "rm", "committed")
     worker = finished[names[0]]["worker"]
     session.command(
         "run",
         "-d",
         "--name",
         "targeted",
-        "--template",
-        "prepared",
         "--node",
         worker,
         "--memory-mib",
@@ -347,6 +359,7 @@ def cluster_templates(session, root, output, image, check, report):
         256,
         "--egress",
         "none",
+        "prepared",
         "--",
         "sh",
         "-c",
@@ -357,7 +370,7 @@ def cluster_templates(session, root, output, image, check, report):
         lambda: session.inspect("targeted")["observed"]["kind"] == "stopped", 300
     )
     check(
-        "a run with a template starts on the node it targets",
+        "a run of a committed image starts on the node it targets",
         session.command("logs", "targeted", timeout=60).strip() == "prepared"
         and session.inspect("targeted")["worker"] == worker,
     )
@@ -422,13 +435,13 @@ def main():
                 seen, _ = project(True)
                 report["seen"] = seen
                 check(
-                    "a cluster app installs pip packages into a template built on a worker",
+                    "a cluster app installs pip packages into an image committed on a worker",
                     seen["packaged"]["version"] == "1.17.0",
                 )
-                templates = session.json("template", "ls")
+                images = session.json("image", "ls")
                 check(
-                    "the package template is kept on the controller",
-                    any(t["name"].startswith("py-") for t in templates),
+                    "the package image is kept on the controller",
+                    any(entry["name"].startswith("py-") for entry in images),
                 )
                 report.succeed()
                 return 0
@@ -469,7 +482,7 @@ def main():
             )
             session.wait(lambda: session.json("job-group", "ls") == [], 120)
             check("no job group outlives app.run()")
-            cluster_templates(session, root, output, args.image, check, report)
+            cluster_commit(session, root, output, args.image, check, report)
             report.succeed()
             return 0
         (root / "project").mkdir()
@@ -480,15 +493,15 @@ def main():
             seen, _ = project(True)
             report["seen"] = seen
             check(
-                "pip packages are installed into a reusable template",
+                "pip packages are installed into a reusable committed image",
                 seen["packaged"] == "1.17.0",
             )
-            # The warm pool has a template of its own, so find the packaged
-            # function's by the name the SDK derives from its source.
+            # The SDK names the image by the function's image, Python version,
+            # and packages.
             key = json.dumps([args.image, PYTHON, ["six==1.17.0"]])
             packaged = "py-" + hashlib.sha256(key.encode()).hexdigest()[:16]
-            templates = [t["name"] for t in session.json("template", "ls")]
-            check("the package template is kept", packaged in templates)
+            images = [entry["name"] for entry in session.json("image", "ls")]
+            check("the package image is kept", packaged in images)
         else:
             seen, stdout = project(False)
             report["seen"] = seen

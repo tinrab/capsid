@@ -38,7 +38,6 @@ def boot_argument(attempt, *, network="isolated", tcp_ports=()):
         "attempt": attempt,
         "platform": "vm",
         "purpose": "application",
-        "fresh_template": False,
         "network": network,
         "tcp_ports": list(tcp_ports),
     }

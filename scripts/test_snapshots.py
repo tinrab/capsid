@@ -20,6 +20,7 @@ from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_report import Report
 from cli_session import CliSession
+from committed_image import commit
 from host_prerequisites import block, prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
@@ -32,13 +33,9 @@ PROBE = (
     "machine = '/etc/machine-id';"
     "print(json.dumps({'random': os.urandom(8).hex(), 'time': time.time(),"
     " 'mark': os.environ.get('MARK', ''),"
+    " 'state': open('/root/state').read().strip() if os.path.exists('/root/state') else '',"
     " 'machine': open(machine).read().strip() if os.path.exists(machine) else ''}))"
 )
-
-
-def state(record):
-    value = record["state"]
-    return value.get("kind") if isinstance(value, dict) else value
 
 
 def main():
@@ -98,6 +95,7 @@ def main():
             "clock_skew": abs(host_time - probe["time"]),
             "mark": probe["mark"],
             "machine": probe["machine"],
+            "state": probe["state"],
             "timeline": timeline,
         }
         report["runs"][name] = seen
@@ -176,22 +174,33 @@ def main():
             "echo prepared > /root/state; sleep 600",
             timeout=180,
         )
-        session.command("stop", "source", timeout=120)
-        session.json("template", "create", "prepared", "--from", "source", timeout=180)
         session.wait(
-            lambda: state(session.json("template", "inspect", "prepared")) == "ready",
-            120,
+            lambda: session.inspect("source")["observed"]["kind"] == "running", 120
         )
-        template = ["--template", "prepared"]
-        cold = run("template-cold", source=template)
-        warm = run("template-warm", source=template)
+        # The source writes its state as it starts; commit once it has.
+        session.wait(
+            lambda: (
+                session.execute(
+                    "exec", "source", "--", "test", "-s", "/root/state", expected=None
+                ).returncode
+                == 0
+            ),
+            60,
+        )
+        commit(session, "source", "prepared")
+        session.command("stop", "source", timeout=120)
+        cold = run("committed-cold", source=["prepared"])
+        warm = run("committed-warm", source=["prepared"])
         check(
-            "a template's first start captures it and the next restores it",
+            "a committed image's first start captures it and the next restores it",
             kind(cold) == "captured" and kind(warm) == "restored",
         )
         check(
-            "template clones get their own machine identity",
-            cold["machine"] and warm["machine"] and cold["machine"] != warm["machine"],
+            "sandboxes of a committed image see its files and get their own machine identity",
+            cold["state"] == warm["state"] == "prepared"
+            and cold["machine"]
+            and warm["machine"]
+            and cold["machine"] != warm["machine"],
         )
         report["restore_seconds"] = [
             seen["seconds"]

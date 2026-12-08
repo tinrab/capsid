@@ -31,6 +31,30 @@ capsid image import --name app app.tar
 capsid run -d --name app -p 8000:8000 app
 ```
 
+## Save a sandbox as an image
+
+`capsid commit` saves what a running Firecracker sandbox changed as a new image, as `docker commit` does for a container:
+
+```sh
+capsid run -d --name base --egress public docker.io/library/python:3.13-slim -- sleep infinity
+capsid exec base -- pip install requests
+capsid commit base py-requests
+capsid run --rm py-requests -- python3 -c "import requests"
+```
+
+The sandbox pauses while its agent reads the changed files, then carries on.
+The new image runs the sandbox's command, working directory, and user by default, and keeps the base image's environment, so values passed with `-e` or as secrets stay out of it.
+Commit takes a running sandbox, and the cache must still hold its base image's source: pull or import the base again if the cache pruned it.
+
+The image's source is an OCI layout archive.
+Write it to a file, which `docker load` and `capsid image import` read, or push it to a registry with the project's login there:
+
+```sh
+capsid image export py-requests py-requests.tar
+capsid registry login registry.example.com --username ci --secret registry
+capsid image push py-requests registry.example.com/team/py-requests:1
+```
+
 ## From docker run to capsid run
 
 Most flags carry over:
@@ -46,6 +70,9 @@ Most flags carry over:
 | `--restart on-failure`                     | `--restart on_failure`                                |
 | `docker exec -it NAME sh`                  | `capsid exec -it NAME -- sh`                          |
 | `docker cp`, `logs -f`, `ps`, `stop`, `rm` | same                                                  |
+| `docker commit NAME IMAGE`                 | `capsid commit NAME IMAGE`                            |
+| `docker save IMAGE -o file.tar`            | `capsid image export IMAGE file.tar`                  |
+| `docker push IMAGE`                        | `capsid image push IMAGE REFERENCE`                   |
 
 A few defaults differ:
 

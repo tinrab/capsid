@@ -73,19 +73,23 @@ Other useful calls:
 
 ## Install packages without giving the code network access
 
-Install dependencies once in a sandbox that may reach the internet, save its files as a template, and start the untrusted sessions from that template with no network:
+Install dependencies once in a sandbox that may reach the internet, commit its files as an image, and start the untrusted sessions from that image with no network:
 
 ```sh
 capsid run -d --name base --egress public docker.io/library/python:3.13-slim -- sleep infinity
 capsid exec base -- pip install pandas==2.3.3
-capsid stop base
-capsid template create pandas --from base
+capsid commit base pandas
+capsid stop base && capsid rm base
 ```
 
 ```python
-with capsid.Sandbox.create(template="pandas", lifetime=600) as sandbox:
+with capsid.Sandbox.create("pandas", lifetime=600) as sandbox:
     ...
 ```
+
+`capsid commit` pauses the sandbox while it reads the files the sandbox changed, saves them as a layer on top of the sandbox's image, and prepares the result like any imported image.
+The image keeps the base image's environment, so values the sandbox got at launch, such as secrets, stay out of it.
+`Sandbox.commit("pandas")` does the same from Python.
 
 Public egress still blocks private address ranges, loopback, and link-local addresses, including the cloud metadata service at `169.254.169.254`.
 To allow only some hosts, use an [egress policy](/docs/guides/restrict-outbound-traffic).

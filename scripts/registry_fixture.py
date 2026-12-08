@@ -1,4 +1,8 @@
-"""Deterministic read-only OCI registry with token, redirect, and failure controls."""
+"""Deterministic OCI registry with token, redirect, and failure controls.
+
+It serves `test/app` from a layout and takes pushes to that repository, which
+need a token scoped for push.
+"""
 
 import base64
 import copy
@@ -33,6 +37,8 @@ class RegistryFixture:
         self.tokens = 0
         self.login = None
         self.manifest_gate = None
+        self.tags = {}
+        self.uploads = 0
         self.primary = self.add_layout(layout)
         self.other = self.add_layout(other_layout) if other_layout else self.primary
         self.selected = self.primary
@@ -122,7 +128,11 @@ class RegistryFixture:
                     state.tokens += 1
                     query = parse_qs(path.query)
                     if (
-                        query.get("scope") != ["repository:test/app:pull"]
+                        query.get("scope")
+                        not in (
+                            ["repository:test/app:pull"],
+                            ["repository:test/app:pull,push"],
+                        )
                         or self.headers.get("Accept") != "application/json"
                     ):
                         self.reply(400, b"incorrect token scope or accept")
@@ -159,6 +169,7 @@ class RegistryFixture:
                         "index": state.index,
                         "ambiguous": state.ambiguous,
                         "docker": state.docker,
+                        **state.tags,
                     }.get(selector, selector)
                     data = state.blobs.get(digest)
                     if data is None:
@@ -210,6 +221,72 @@ class RegistryFixture:
                     self.reply(200, data, {"Content-Type": "application/octet-stream"})
                     return
                 self.reply(404)
+
+            def authorized(self):
+                if self.headers.get("Authorization") == f"Bearer {TOKEN}":
+                    return True
+                self.reply(
+                    401,
+                    headers={
+                        "WWW-Authenticate": f'Bearer realm="{state.origin}/token",service="fixture"'
+                    },
+                )
+                return False
+
+            def body(self):
+                return self.rfile.read(int(self.headers.get("Content-Length", "0")))
+
+            def do_HEAD(self):
+                path = urlsplit(self.path).path
+                if not self.authorized():
+                    return
+                found = "/blobs/" in path and path.rsplit("/", 1)[1] in state.blobs
+                self.send_response(200 if found else 404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_POST(self):
+                path = urlsplit(self.path).path
+                if not self.authorized():
+                    return
+                if path != "/v2/test/app/blobs/uploads/":
+                    self.reply(404)
+                    return
+                state.uploads += 1
+                self.reply(
+                    202, headers={"Location": f"/uploads/{state.uploads}?state=fixture"}
+                )
+
+            def do_PUT(self):
+                path = urlsplit(self.path)
+                data = self.body()
+                if not self.authorized():
+                    return
+                if path.path.startswith("/uploads/"):
+                    query = parse_qs(path.query)
+                    [digest] = query["digest"]
+                    if query.get("state") != ["fixture"] or identity(data) != digest:
+                        self.reply(400, b"digest mismatch")
+                        return
+                    state.blobs[digest] = data
+                    self.reply(
+                        201, headers={"Location": f"/v2/test/app/blobs/{digest}"}
+                    )
+                    return
+                prefix = "/v2/test/app/manifests/"
+                if not path.path.startswith(prefix):
+                    self.reply(404)
+                    return
+                manifest = json.loads(data)
+                named = [manifest["config"], *manifest["layers"]]
+                if any(blob["digest"] not in state.blobs for blob in named):
+                    self.reply(400, b"manifest blob unknown")
+                    return
+                digest = identity(data)
+                state.blobs[digest] = data
+                state.manifests[digest] = self.headers.get("Content-Type")
+                state.tags[path.path.removeprefix(prefix)] = digest
+                self.reply(201, headers={"Docker-Content-Digest": digest})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True

@@ -14,7 +14,7 @@ LAYOUT = REPO / "fixtures/oci/hello"
 PRIVATE_LAYOUT = REPO / "fixtures/oci/private-network"
 POSTGRES_LAYOUT = REPO / "fixtures/oci/postgres"
 HELLO = REPO / "fixtures/hello/prepared.json"
-PYTHON = REPO / "fixtures/python/prepared.json"
+PYTHON_LAYOUT = REPO / "fixtures/oci/python"
 WORKSPACE = REPO / "fixtures/workspace/prepared.json"
 SSHFS = REPO / "fixtures/workspace-sshfs/prepared.json"
 WHEEL = REPO / "fixtures/wheels/six-1.17.0-py2.py3-none-any.whl"
@@ -36,7 +36,7 @@ def suite_parser(description, *names, **paths):
     """An argument parser with a required `--report-dir` and the named options.
 
     `names` select entries of `OPTIONS`; each keyword adds a path option with
-    that default, such as `prepared=PYTHON` for `--prepared`.
+    that default, such as `python_layout=PYTHON_LAYOUT` for `--python-layout`.
     """
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--report-dir", type=Path, required=True)

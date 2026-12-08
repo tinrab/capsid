@@ -22,6 +22,7 @@ from acceptance_arguments import suite_parser
 from acceptance_report import Report
 from cli_session import CliSession
 from cluster_fixture import enroll, free_endpoint
+from committed_image import commit
 from registry_fixture import RegistryFixture
 
 REPO = Path(__file__).resolve().parent.parent
@@ -76,7 +77,7 @@ def listening(endpoint):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "prepared", "assets")
+    parser = suite_parser(__doc__, "capsid", "prepared", "layout", "assets")
     args = parser.parse_args()
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -273,13 +274,40 @@ def main():
             "checkpoint", "fork", checkpoint, "--name", "taken", contains="not found"
         )
         alpha.command("stop", "source", timeout=120)
-        alpha.json("template", "create", "base", "--from", "source", timeout=300)
-        template = record_id(alpha.json("template", "inspect", "base"))
-        beta.refused("template", "inspect", "base", contains="not found")
-        beta.refused("template", "inspect", template, contains="not found")
+        # Pools and durable classes have no entrypoint of their own, so they
+        # run an image committed from a sandbox whose command is the shell
+        # rather than the imported image's echo.
+        alpha.command(
+            "image", "import", args.layout.resolve(), "--name", "shell", timeout=300
+        )
+        alpha.command(
+            "run",
+            "-d",
+            "--name",
+            "shell",
+            "--memory-mib",
+            128,
+            "--writable-mib",
+            64,
+            "--entrypoint",
+            "/bin/sh",
+            "shell",
+            "--",
+            "-c",
+            "sleep 3600",
+            timeout=300,
+        )
+        session.wait(
+            lambda: alpha.json("inspect", "shell")["observed"]["kind"] == "running",
+            120,
+        )
+        commit(alpha, "shell", "base")
+        alpha.command("stop", "shell", timeout=120)
+        alpha.command("rm", "shell", timeout=120)
+        beta.refused("image", "inspect", "base", contains="image is not imported")
         pool_file = root / "pool.toml"
         pool_file.write_text(
-            'name = "warm"\ntemplate = "base"\nready = 0\nmax_total = 1\n'
+            'name = "warm"\nimage = "base"\nready = 0\nmax_total = 1\n'
             'lease_ms = 90000\nmax_lease_ms = 120000\negress = "none"\n'
             'argv = ["/bin/sh", "-c", "sleep 3600"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
@@ -287,11 +315,11 @@ def main():
         pool = record_id(alpha.json("pool", "create", pool_file))
         beta.refused("pool", "inspect", "warm", contains="not found")
         beta.refused("pool", "inspect", pool, contains="not found")
-        # beta cannot build a pool on alpha's template either.
-        beta.refused("pool", "create", pool_file, contains="not found")
+        # beta cannot build a pool on alpha's image either.
+        beta.refused("pool", "create", pool_file, contains="not cached")
         durable_file = root / "durable.toml"
         durable_file.write_text(
-            'name = "rooms"\ntemplate = "base"\nport = 8080\negress = "none"\n'
+            'name = "rooms"\nimage = "base"\nport = 8080\negress = "none"\n'
             'argv = ["/bin/sh", "-c", "sleep 3600"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
         )
@@ -300,17 +328,16 @@ def main():
         beta.refused("durable", "class", "inspect", "rooms", contains="not found")
         beta.refused("durable", "inspect", "rooms/r1", contains="not found")
         beta.refused("durable", "activate", "rooms/r1", contains="not found")
-        beta.refused("durable", "class", "create", durable_file, contains="not found")
+        beta.refused("durable", "class", "create", durable_file, contains="not cached")
         job_file = root / "job.toml"
         job_file.write_text(
-            'name = "once"\nkind = "job"\ntemplate = "base"\negress = "none"\n'
+            'name = "once"\nkind = "job"\nimage = "base"\negress = "none"\n'
             'argv = ["/bin/sh", "-c", "exit 0"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
         )
         workload = alpha.json("deploy", job_file)["workload"]["id"]
         beta.refused("workload", "inspect", "once", contains="not found")
         beta.refused("workload", "inspect", workload, contains="not found")
-        beta.refused("deploy", job_file, contains="not found")
         checked("every_kind_of_record_is_not_found_from_another_project")
 
         session.wait(
@@ -648,7 +675,7 @@ def main():
         def service(version):
             path = root / "steady.toml"
             path.write_text(
-                'name = "steady"\nkind = "service"\ntemplate = "base"\n'
+                'name = "steady"\nkind = "service"\nimage = "base"\n'
                 'egress = "none"\nreplicas = 1\n'
                 'argv = ["/bin/sh", "-c", "sleep 3600"]\n'
                 f'[environment]\nVERSION = "{version}"\n'
@@ -895,14 +922,13 @@ def main():
     finally:
         try:
             if session.daemon is not None and session.daemon.poll() is None:
-                # Records that hold an instance or a template go first.
+                # Records that hold an instance go first.
                 present = {project["name"] for project in session.json("project", "ls")}
                 for project in ("alpha", "beta"):
                     if project not in present:
                         continue
 
-                    for kind in ("pool", "workload", "template", "checkpoint"):
-                        # Removing a template can remove its checkpoint first.
+                    for kind in ("pool", "workload", "checkpoint"):
                         for item in session.json("--project", project, kind, "ls"):
                             session.execute(
                                 "--project",

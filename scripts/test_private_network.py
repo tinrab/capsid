@@ -621,7 +621,7 @@ def lab(args):
         client = session.wait(declared, timeout=30)
         assert probe(client["id"], "query", "db:5432") == "capsid-private\n"
         assert probe("api", "http", "web:8080") == "capsid-private\n"
-        # Change the template to replace a replica through normal reconciliation.
+        # Change the service spec to replace a replica through normal reconciliation.
         manifest.write_text(definition.replace("memory_mib = 256", "memory_mib = 257"))
         cli("--json", "deploy", manifest)
         replacement_client = session.wait(

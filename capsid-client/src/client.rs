@@ -13,7 +13,7 @@ use capsid_model::{
     Category, InstanceId, NodeId, RequestId, SecretReference, TransferId,
     api::{self, SecretMetadata, route},
 };
-use capsid_protocol::{ContentDigest, copy};
+use capsid_protocol::{ContentDigest, Hasher, copy};
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -22,7 +22,7 @@ use hyper::{
     header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::net::UnixStream;
+use tokio::{io::AsyncWriteExt, net::UnixStream};
 use tokio_util::io::ReaderStream;
 
 use crate::{
@@ -41,8 +41,12 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
 const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 
-// A commit reads the sandbox's layer and packs the image before it answers.
+// A commit reads the sandbox's layer and packs the image before it answers,
+// and a push uploads every layer.
 const COMMIT_TIMEOUT: Duration = copy::LAYER_DEADLINE.saturating_add(Duration::from_secs(300));
+
+// How long an export's body may go without a chunk.
+const EXPORT_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
 enum Upgrade {
@@ -307,6 +311,72 @@ impl Client {
         Ok(digest)
     }
 
+    // Streams an image's source archive, an OCI layout tar, into a new file
+    // at `destination`, and returns its digest.
+    pub async fn export_image(&self, name: &str, destination: &Path) -> Result<ContentDigest> {
+        let partial = PathBuf::from(format!("{}.partial", destination.display()));
+        let result = self.receive_archive(name, &partial).await;
+        let digest = match result {
+            Ok(digest) => digest,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&partial).await;
+                return Err(error);
+            }
+        };
+        // A link fails rather than replace a file that is already there.
+        let linked = tokio::fs::hard_link(&partial, destination).await;
+        tokio::fs::remove_file(&partial).await?;
+        linked?;
+        Ok(digest)
+    }
+
+    async fn receive_archive(&self, name: &str, partial: &Path) -> Result<ContentDigest> {
+        let request = exchange::build(
+            self.request(Method::GET, &route::image_archive(name)),
+            Full::new(Bytes::new()),
+        )?;
+        let reply = with_deadline(CONTROL_TIMEOUT, "image export response", async {
+            self.exchange(request).await
+        })
+        .await??;
+        if !reply.status().is_success() {
+            return Err(reply.rejection().await);
+        }
+
+        let expected: ContentDigest = reply
+            .response
+            .headers()
+            .get(api::ARCHIVE_DIGEST_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| Error::internal("an image export has no archive digest"))?;
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(partial)
+            .await?;
+        let mut hasher = Hasher::default();
+        let mut body = reply.response.into_body();
+        while let Some(frame) =
+            with_deadline(EXPORT_STALL_TIMEOUT, "image export body", body.frame()).await?
+        {
+            let frame = frame
+                .map_err(|error| Error::internal("image export body failed").with_source(error))?;
+            if let Ok(data) = frame.into_data() {
+                hasher.update(&data);
+                file.write_all(&data).await?;
+            }
+        }
+
+        file.sync_all().await?;
+        if hasher.digest() != expected {
+            return Err(Error::conflict(
+                "the exported archive differs from its digest",
+            ));
+        }
+        Ok(expected)
+    }
+
     pub fn leader_notice(&self) -> LeaderNotice {
         self.leader.clone()
     }
@@ -393,8 +463,8 @@ impl Client {
         let image_transfer = method == Method::PUT && route::within(route::ARTIFACTS, path)
             || method == Method::POST && route::within(route::PREPARED_IMAGES, path);
         let commit = method == Method::POST
-            && route::within(route::INSTANCES, path)
-            && path.ends_with("/commit");
+            && (route::within(route::INSTANCES, path) && path.ends_with("/commit")
+                || path == route::IMAGE_PUSHES);
         let deadline = if commit {
             COMMIT_TIMEOUT
         } else if image_transfer {
