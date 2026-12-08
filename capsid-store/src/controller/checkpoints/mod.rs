@@ -2,7 +2,7 @@ use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, OperationKind,
-    OperationState, RequestId,
+    OperationState, RequestId, Runtime,
     access::Principal,
     checkpoint::{Checkpoint, CreateRequest, Export, RestoreSource, State},
     restart::{Origin, Phase},
@@ -185,9 +185,16 @@ pub(crate) fn check_standalone(connection: &Connection, instance: &Instance) -> 
     Ok(())
 }
 
-// A standalone sandbox in any state: no owner, shared workspaces, or private
-// network.
+// A standalone Firecracker sandbox in any state: no owner, shared
+// workspaces, or private network.
 pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instance) -> Result<()> {
+    if instance.spec.runtime != Runtime::Firecracker {
+        return Err(StoreError::conflict(format!(
+            "checkpoints and moves take a Firecracker sandbox; the {} runtime cannot save a process's memory",
+            instance.spec.runtime
+        )));
+    }
+
     if workloads::owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()

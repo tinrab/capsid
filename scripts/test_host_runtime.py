@@ -7,10 +7,11 @@ ordinary process of the daemon's user on the host's network: the guest agent
 is PID 1 of its own PID namespace, the process sees uid 0, and a published
 port is bound by the application itself. The runtime refuses what it cannot
 provide: egress policies, ports that differ on the two sides, and users other
-than root. Exec, stop, start, and removal work as in the other runtimes, and
-an instance keeps its files across a restart. `run --local` starts a daemon of
-its own, imports a layout, runs it in the foreground with its exit status, and
-leaves no daemon or instance behind.
+than root, and checkpoints. Readiness checks, logs, exec, `cp`, stop, start,
+removal, and jobs work as in the other runtimes, and an instance keeps its
+files across a restart. `run --local` starts a daemon of its own, imports a
+layout, runs it in the foreground with its exit status, and leaves no daemon
+or instance behind; a second run of the Python layout uses its interpreter.
 """
 
 import os
@@ -19,7 +20,7 @@ import subprocess
 from pathlib import Path
 
 import scratch
-from acceptance_arguments import suite_parser
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import fetch, unused_port
 from acceptance_report import Report
 from cli_session import CliSession
@@ -57,7 +58,14 @@ def processes():
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(
+        __doc__,
+        "capsid",
+        "assets",
+        "layout",
+        "diagnostic-unjailed",
+        python_layout=PYTHON_LAYOUT,
+    )
     args = parser.parse_args()
     if reason := user_namespaces():
         return block(reason)
@@ -202,14 +210,18 @@ def main():
             *host,
             "-p",
             f"{port}:{port}",
+            "--readiness-file",
+            "/www/index.html",
             "base",
             "--",
             "-c",
-            "mkdir -p /www; [ -f /www/index.html ] || echo first > /www/index.html; "
+            "echo serving; mkdir -p /www; "
+            "[ -f /www/index.html ] || echo first > /www/index.html; "
             f"exec /bin/busybox httpd -f -p {port} -h /www",
             timeout=120,
         )
-        assert session.wait(lambda: fetch(port) == b"first\n", 30)
+        assert fetch(port) == b"first\n"
+        assert "serving" in session.command(*dev, "logs", "web")
         servers = [
             pid
             for pid, argv in processes()
@@ -232,16 +244,41 @@ def main():
             "echo second > /www/index.html; echo ok",
         )
         assert exec_result.strip() == "ok", exec_result
+        copied = root / "copied.html"
+        session.command(*dev, "cp", "web:/www/index.html", copied)
+        assert copied.read_text() == "second\n"
+        copied.write_text("third\n")
+        session.command(*dev, "cp", copied, "web:/www/copy.html")
+        assert fetch(port, "/copy.html") == b"third\n"
+        session.refused(
+            *dev,
+            "checkpoint",
+            "create",
+            "web",
+            contains="checkpoints and moves take a Firecracker sandbox",
+        )
         session.command(*dev, "stop", "web", timeout=60)
         session.command(*dev, "start", "web", timeout=120)
         assert session.wait(lambda: fetch(port) == b"second\n", 30)
-        checked("exec_stop_and_start_keep_the_instance_files")
+        checked("logs_exec_cp_stop_and_start_work_and_keep_the_files")
 
         instance = session.json(*dev, "inspect", "web")["id"]
         session.command(*dev, "stop", "web", timeout=60)
         session.command(*dev, "rm", "web", timeout=60)
         session.wait(lambda: not (state / "instances" / instance).exists(), 30)
         checked("removal_deletes_the_unpacked_root")
+
+        job = root / "job.toml"
+        job.write_text(
+            'name = "once"\nkind = "job"\nimage = "base"\nruntime = "host"\n'
+            'egress = "public"\nentrypoint = "/bin/sh"\n'
+            'argv = ["-c", "echo job-ran; exit 0"]\n'
+        )
+        deployed = session.json(*dev, "deploy", job, timeout=300)
+        result = deployed["job_submission"]["state"]["result"]
+        assert result["outcome"] == {"kind": "code", "value": 0}, deployed
+        assert "job-ran" in session.command(*dev, "logs", deployed["instance"]["id"])
+        checked("a_job_runs_to_completion")
 
         session.stop_daemon()
         local = root / "l"
@@ -277,6 +314,32 @@ def main():
             "the local daemon is still running"
         )
         checked("run_local_runs_a_layout_and_leaves_nothing_running")
+
+        python = subprocess.run(
+            [
+                str(session.capsid),
+                "run",
+                "--local",
+                "--guest-assets",
+                str(args.assets.resolve()),
+                "--layout",
+                str(args.python_layout.resolve()),
+                "python",
+                "--",
+                "python3",
+                "-c",
+                "import sqlite3, sys; print('python', sys.version_info[0])",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env=environment,
+            check=False,
+        )
+        (output / "local-python.log").write_text(python.stdout + python.stderr)
+        assert python.returncode == 0, (python.returncode, python.stderr)
+        assert "python 3" in python.stdout, python.stdout
+        checked("run_local_runs_the_python_layout")
         report.succeed()
     finally:
         session.stop_daemon()
