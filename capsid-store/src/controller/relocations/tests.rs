@@ -32,6 +32,7 @@ fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<I
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     Ok(store.find_instance(instance.id)?)
@@ -244,6 +245,7 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
 

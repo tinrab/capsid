@@ -180,6 +180,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     store.observe_replica(

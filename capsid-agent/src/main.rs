@@ -8,6 +8,7 @@ mod forwarding;
 mod guest;
 mod identity;
 mod layer;
+mod lifecycle;
 mod pause;
 mod platform;
 mod probe;

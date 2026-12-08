@@ -240,6 +240,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     let instance = core.store.find_instance(created.instance.id)?;

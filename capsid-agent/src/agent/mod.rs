@@ -15,6 +15,7 @@ use capsid_protocol::{
     check,
     checkpoint::Status,
     identity::Delivery,
+    lifecycle::Phase,
     secrets,
     session::Options,
     workspace::RequiredMount,
@@ -33,7 +34,8 @@ use crate::{
     checks::Check,
     credentials::{Issued, Renewal, Secrets},
     identity::ApplicationRoot,
-    process::{LaunchContext, LogBuffer, Process, validate_command},
+    lifecycle::{Exit as SidecarExit, Init, Progress, Sidecars},
+    process::{LaunchContext, LogBuffer, Process, Sink, spawn, validate_command},
     sessions, volumes, workspaces,
 };
 
@@ -41,11 +43,23 @@ const MAX_REQUEST_ID_BYTES: usize = 128;
 
 const EXIT_RETENTION: Duration = Duration::from_secs(30);
 
-const LIVENESS_STOP_GRACE_MS: u64 = 10_000;
+// The name the pre-stop hook's output goes by in the log.
+const PRE_STOP: &str = "pre-stop";
 
 pub(crate) enum MainProcess {
     Ready,
+    // The launch is accepted, and init steps or sidecars hold the
+    // application back.
+    Starting {
+        argv: Vec<String>,
+        context: Box<LaunchContext>,
+        init: Init,
+        sidecars_started: bool,
+        phase: Phase,
+        message: String,
+    },
     Failed(String),
+    InitFailed(String),
     Started {
         process: Process,
         context: Box<LaunchContext>,
@@ -150,6 +164,8 @@ pub(crate) struct Agent {
     issued: Option<Issued>,
     attempt: AttemptId,
     main: MainProcess,
+    sidecars: Sidecars,
+    pre_stop: Option<Process>,
     execs: BTreeMap<String, RetainedExec>,
     sessions: BTreeMap<String, RetainedSession>,
     session_registry: sessions::Registry,
@@ -189,6 +205,8 @@ impl Agent {
             issued: None,
             attempt: boot.attempt,
             main: MainProcess::Ready,
+            sidecars: Sidecars::default(),
+            pre_stop: None,
             execs: BTreeMap::new(),
             sessions: BTreeMap::new(),
             session_registry: sessions::Registry::default(),
@@ -254,7 +272,7 @@ impl Agent {
     // Runs the application's checks, and stops an application that failed
     // its liveness check so that its restart policy replaces it.
     fn check_application(&mut self) -> Result<()> {
-        let failure = {
+        let (failure, grace_ms) = {
             let MainProcess::Started { process, context } = &self.main else {
                 return Ok(());
             };
@@ -288,7 +306,7 @@ impl Agent {
                 return Ok(());
             }
 
-            status.last_result
+            (status.last_result, context.settings.stop_grace_ms)
         };
         match failure {
             Some(result) => eprintln!("liveness check failed: {result}; stopping the application"),
@@ -296,7 +314,7 @@ impl Agent {
         }
 
         self.unhealthy = true;
-        self.stop(LIVENESS_STOP_GRACE_MS)?;
+        self.stop(grace_ms)?;
         Ok(())
     }
 
@@ -310,17 +328,31 @@ impl Agent {
         }
         match &self.main {
             MainProcess::Ready => GuestState::Ready,
+            MainProcess::Starting { phase, message, .. } => GuestState::Starting {
+                phase: *phase,
+                message: message.clone(),
+            },
             MainProcess::Failed(message) => GuestState::LaunchFailed {
                 message: message.clone(),
             },
+            MainProcess::InitFailed(message) => GuestState::InitFailed {
+                message: message.clone(),
+            },
             MainProcess::Started { process, .. } => match process.state() {
-                ExecState::Exited { outcome, .. } => GuestState::Exited { outcome },
+                // Sidecars that outlive the application during a stop keep
+                // the attempt running until they exit or the grace ends.
+                ExecState::Exited { outcome, .. } if !self.sidecars.running() => {
+                    GuestState::Exited { outcome }
+                }
                 _ => {
                     let readiness = self.readiness_status();
                     GuestState::Running {
                         pid: process.pid.as_raw() as u32,
                         application_ready: readiness.as_ref().is_some_and(|status| status.ready),
                         readiness,
+                        sidecars: self
+                            .sidecars
+                            .statuses(|check| check.status(&self.root).ready),
                     }
                 }
             },
@@ -336,7 +368,9 @@ impl Agent {
     fn is_terminal(&self) -> bool {
         matches!(
             self.state(),
-            GuestState::Exited { .. } | GuestState::LaunchFailed { .. }
+            GuestState::Exited { .. }
+                | GuestState::LaunchFailed { .. }
+                | GuestState::InitFailed { .. }
         )
     }
 
@@ -427,7 +461,11 @@ impl Agent {
             return Ok(false);
         }
 
+        let now = Instant::now();
         self.reap()?;
+        self.tick_sidecars(now);
+        self.advance_startup(now);
+        self.advance_stop()?;
         self.check_application()?;
         if let Some(mounts) = &mut self.workspaces {
             mounts.tick()?;
@@ -437,7 +475,6 @@ impl Agent {
             record.session.tick();
         }
 
-        let now = Instant::now();
         if self.stop_deadline.is_some_and(|deadline| now >= deadline) {
             // PID 1 and the caller are excluded by kill(-1). The PID-1 guard in
             // main prevents this operation from ever being used on the host.
@@ -488,17 +525,42 @@ impl Agent {
             }
         }
 
-        let unhealthy = self.unhealthy;
-        if let MainProcess::Started { process, .. } = &mut self.main
-            && process.pid == pid
-        {
-            process.outcome = Some(if unhealthy {
-                ExitOutcome::Unhealthy
-            } else {
-                outcome
-            });
-            let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+        if self.sidecars.exited(pid, outcome) {
             return;
+        }
+
+        if let Some(hook) = &mut self.pre_stop
+            && hook.pid == pid
+        {
+            hook.outcome = Some(outcome);
+            return;
+        }
+
+        let unhealthy = self.unhealthy;
+        match &mut self.main {
+            MainProcess::Starting { init, .. } => {
+                if init.exited(pid, outcome) {
+                    return;
+                }
+            }
+            MainProcess::Started { process, .. } if process.pid == pid => {
+                process.outcome = Some(if unhealthy {
+                    ExitOutcome::Unhealthy
+                } else {
+                    outcome
+                });
+                // In a stop, sidecars get the rest of the grace to finish,
+                // as a log shipper needs to send the application's last
+                // lines; otherwise the attempt is over.
+                if self.stop_deadline.is_some() && self.sidecars.running() {
+                    self.sidecars.stop(Signal::SIGTERM);
+                } else {
+                    self.sidecars.stop(Signal::SIGKILL);
+                    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+                }
+                return;
+            }
+            _ => {}
         }
 
         for record in self.execs.values_mut() {
@@ -525,22 +587,169 @@ impl Agent {
             return Err(Error::Conflict("exec requires a running application"));
         }
 
-        overrides.validate()?;
-        let mut env = context.env.clone();
-        env.extend(overrides.environment.clone());
-        validate_command(argv, &env)?;
-        let identity = match &overrides.user {
-            Some(user) => self.root.resolve(user)?,
-            None => context.identity.clone(),
-        };
-        let mut settings = context.settings.clone();
-        if let Some(directory) = &overrides.working_directory {
-            settings.working_directory = directory.clone();
-        }
-        Ok(LaunchContext {
-            identity,
-            settings,
-            env,
-        })
+        derive(&self.root, context, argv, overrides)
     }
+
+    // Starts the sidecars, readiness checks aside, and notes in the log each
+    // one that exited and when it starts again.
+    fn tick_sidecars(&mut self, now: Instant) {
+        let root = &self.root;
+        let logs = &self.logs;
+        let events = self.sidecars.tick(
+            now,
+            |check, context| {
+                check.tick(context);
+                check.status(root).ready
+            },
+            |sidecar, context| spawn(&sidecar.argv, context, Some(sink(logs, &sidecar.name))),
+        );
+        for (name, exit) in events {
+            if let SidecarExit::Restart(reason, delay) = exit {
+                sink(logs, &name).note(&format!(
+                    "{reason}; starting again in {} s",
+                    delay.as_secs()
+                ));
+            }
+        }
+    }
+
+    // Moves an accepted launch through its init steps and sidecars to the
+    // application.
+    fn advance_startup(&mut self, now: Instant) {
+        if self.stop_deadline.is_some() {
+            return;
+        }
+
+        let MainProcess::Starting {
+            context,
+            init,
+            sidecars_started,
+            phase,
+            message,
+            ..
+        } = &mut self.main
+        else {
+            return;
+        };
+        let root = &self.root;
+        let logs = &self.logs;
+        match init.advance(now, |step| {
+            let context = derive(root, context, &step.argv, &step.overrides())?;
+            spawn(&step.argv, &context, Some(sink(logs, &step.name)))
+        }) {
+            Progress::Running(progress) => {
+                *phase = Phase::Init;
+                *message = progress;
+                return;
+            }
+            Progress::Failed(failure) => {
+                sink(logs, "init").note(&failure);
+                self.main = MainProcess::InitFailed(failure);
+                let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+                return;
+            }
+            Progress::Done => {}
+        }
+
+        if !*sidecars_started {
+            *sidecars_started = true;
+            let started = context
+                .settings
+                .sidecars
+                .clone()
+                .into_iter()
+                .map(|sidecar| {
+                    let derived = derive(root, context, &sidecar.argv, &sidecar.overrides())?;
+                    Ok((sidecar, derived))
+                })
+                .collect::<Result<Vec<_>>>()
+                .and_then(|sidecars| {
+                    Sidecars::start(sidecars, now, |sidecar, context| {
+                        spawn(&sidecar.argv, context, Some(sink(logs, &sidecar.name)))
+                    })
+                });
+            match started {
+                Ok(sidecars) => self.sidecars = sidecars,
+                Err(error) => {
+                    self.main = MainProcess::Failed(capsid_guest::diagnostic(&error));
+                    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+                    return;
+                }
+            }
+        }
+
+        if let Some(name) = self.sidecars.waiting() {
+            if let MainProcess::Starting { phase, message, .. } = &mut self.main {
+                *phase = Phase::Sidecars;
+                *message = format!("sidecar {name} is not ready");
+            }
+            return;
+        }
+
+        let MainProcess::Starting { argv, context, .. } =
+            std::mem::replace(&mut self.main, MainProcess::Ready)
+        else {
+            return;
+        };
+        self.main = match self.start_main(&argv, *context) {
+            Ok(main) => main,
+            Err(error) => MainProcess::Failed(capsid_guest::diagnostic(&error)),
+        };
+    }
+
+    // Signals the application once its pre-stop hook is done.
+    fn advance_stop(&mut self) -> Result<()> {
+        let Some(outcome) = self.pre_stop.as_ref().and_then(|hook| hook.outcome) else {
+            return Ok(());
+        };
+        self.pre_stop = None;
+        if outcome != ExitOutcome::Code(0) {
+            sink(&self.logs, PRE_STOP).note(&format!("ended with {outcome}"));
+        }
+        self.signal_application()
+    }
+
+    fn signal_application(&self) -> Result<()> {
+        if let MainProcess::Started { process, context } = &self.main
+            && process.is_running()
+        {
+            let signal = Signal::try_from(context.settings.stop_signal.number())?;
+            let _ = nix::sys::signal::killpg(process.pid, signal);
+        }
+        Ok(())
+    }
+}
+
+fn sink(logs: &Arc<Mutex<LogBuffer>>, name: &str) -> Sink {
+    Sink {
+        buffer: Arc::clone(logs),
+        prefix: Some(name.to_owned()),
+    }
+}
+
+// The context of a command that runs beside the application: the
+// application's own, with what the command sets itself.
+fn derive(
+    root: &ApplicationRoot,
+    context: &LaunchContext,
+    argv: &[String],
+    overrides: &ExecOverrides,
+) -> Result<LaunchContext> {
+    overrides.validate()?;
+    let mut env = context.env.clone();
+    env.extend(overrides.environment.clone());
+    validate_command(argv, &env)?;
+    let identity = match &overrides.user {
+        Some(user) => root.resolve(user)?,
+        None => context.identity.clone(),
+    };
+    let mut settings = context.settings.clone();
+    if let Some(directory) = &overrides.working_directory {
+        settings.working_directory = directory.clone();
+    }
+    Ok(LaunchContext {
+        identity,
+        settings,
+        env,
+    })
 }

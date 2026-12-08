@@ -92,6 +92,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Resul
             ObservedState::Running {
                 application_ready: true,
                 readiness: None,
+                sidecars: Vec::new(),
             },
         )?;
         instances.push(created);
@@ -414,6 +415,7 @@ fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<I
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     Ok(store.find_instance(instance.id)?)

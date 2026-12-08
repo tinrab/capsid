@@ -65,6 +65,7 @@ fn running() -> ObservedState {
     ObservedState::Running {
         application_ready: true,
         readiness: None,
+        sidecars: Vec::new(),
     }
 }
 

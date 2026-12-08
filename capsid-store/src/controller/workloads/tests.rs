@@ -230,6 +230,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     Ok(store.find_instance(created.id)?)

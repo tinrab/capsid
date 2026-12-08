@@ -227,6 +227,7 @@ fn bound_workload(
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     Ok((store.find_workload("service")?, instance))

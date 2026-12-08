@@ -6,28 +6,28 @@ use std::{
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
+    lifecycle::{MAX_STOP_GRACE_MS, Phase},
     path,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
 };
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::Signal;
 
 use crate::{
     agent::{
-        AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, RetainedExec,
-        RetainedSession,
+        AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, PRE_STOP,
+        RetainedExec, RetainedSession, derive, sink,
     },
     checks::Check,
     credentials::{Issued, Renewal, Secrets},
     identity,
-    process::{LaunchContext, spawn, validate_command},
+    lifecycle::Init,
+    process::{LaunchContext, Sink, spawn, validate_command},
     sessions, volumes,
 };
 
 const MAX_EXECS: usize = 256;
-
-const MAX_STOP_GRACE: Duration = Duration::from_secs(30);
 
 const MAX_FREEZE: Duration = Duration::from_secs(60);
 
@@ -283,14 +283,17 @@ impl Agent {
                 launch: launch.clone(),
             })),
         };
-        self.main = match self.start_main(launch) {
+        self.main = match self.prepare(launch) {
             Ok(main) => main,
             Err(error) => MainProcess::Failed(error.report().to_string()),
         };
+        self.advance_startup(Instant::now());
         Ok(self.state_result())
     }
 
-    fn start_main(&mut self, launch: Launch) -> Result<MainProcess> {
+    // The application's context, with its credentials and secrets, before
+    // its init steps run.
+    fn prepare(&self, launch: Launch) -> Result<MainProcess> {
         let mut env = launch.env;
         if let Some(secrets) = &self.secrets {
             env.extend(secrets.environment());
@@ -310,13 +313,32 @@ impl Agent {
             env,
         };
         identity::remember_owner(&context.settings.user, &context.identity)?;
+        Ok(MainProcess::Starting {
+            argv: launch.argv,
+            init: Init::new(context.settings.init.clone()),
+            context: Box::new(context),
+            sidecars_started: false,
+            phase: Phase::Init,
+            message: String::new(),
+        })
+    }
+
+    pub(crate) fn start_main(
+        &mut self,
+        argv: &[String],
+        context: LaunchContext,
+    ) -> Result<MainProcess> {
         let readiness = context
             .settings
             .readiness
             .as_ref()
             .map(Check::start)
             .transpose()?;
-        let process = spawn(&launch.argv, &context, Some(Arc::clone(&self.logs)))?;
+        let logs = Sink {
+            buffer: Arc::clone(&self.logs),
+            prefix: None,
+        };
+        let process = spawn(argv, &context, Some(logs))?;
         if let Some(secrets) = &self.secrets {
             secrets.started(process.pid);
         }
@@ -477,19 +499,54 @@ impl Agent {
         })
     }
 
+    // Runs the pre-stop hook, then signals the application, and kills what
+    // is left once the grace is over.
     pub(crate) fn stop(&mut self, grace_ms: u64) -> Result<GuestResult> {
         if self.stop_deadline.is_some() {
             return Ok(GuestResult::Accepted);
         }
 
         self.stop_deadline =
-            Some(Instant::now() + Duration::from_millis(grace_ms).min(MAX_STOP_GRACE));
+            Some(Instant::now() + Duration::from_millis(grace_ms.min(MAX_STOP_GRACE_MS)));
         match &self.main {
-            MainProcess::Started { process, context } => {
-                if process.is_running() {
-                    let signal = Signal::try_from(context.settings.stop_signal.number())?;
-                    let _ = killpg(process.pid, signal);
+            MainProcess::Started { process, context } if process.is_running() => {
+                if context.settings.pre_stop.is_empty() {
+                    return self.signal_application().map(|()| GuestResult::Accepted);
                 }
+
+                let hook = derive(
+                    &self.root,
+                    context,
+                    &context.settings.pre_stop,
+                    &ExecOverrides::default(),
+                )
+                .and_then(|hook_context| {
+                    spawn(
+                        &context.settings.pre_stop,
+                        &hook_context,
+                        Some(sink(&self.logs, PRE_STOP)),
+                    )
+                });
+                match hook {
+                    Ok(hook) => self.pre_stop = Some(hook),
+                    Err(error) => {
+                        sink(&self.logs, PRE_STOP).note(&format!(
+                            "could not start: {}",
+                            capsid_guest::diagnostic(&error)
+                        ));
+                        self.signal_application()?;
+                    }
+                }
+            }
+            MainProcess::Started { .. } => {
+                self.sidecars.stop(Signal::SIGTERM);
+                self.exit = Exit::Acknowledged;
+            }
+            MainProcess::Starting { init, .. } => {
+                init.kill();
+                self.sidecars.stop(Signal::SIGKILL);
+                self.main = MainProcess::Ready;
+                self.exit = Exit::Acknowledged;
             }
             _ => self.exit = Exit::Acknowledged,
         }

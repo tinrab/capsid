@@ -365,6 +365,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     fixture.observe(ObservedState::Running {
         application_ready: true,
         readiness: None,
+        sidecars: Vec::new(),
     })?;
     fixture.poll(1000)?;
     let scope = Scope {

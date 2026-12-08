@@ -159,6 +159,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
             ObservedState::Running {
                 application_ready: true,
                 readiness: None,
+                sidecars: Vec::new(),
             },
         )?;
         store.observe_replica(

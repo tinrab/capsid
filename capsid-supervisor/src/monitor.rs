@@ -19,7 +19,11 @@ use capsid_model::{
     versions,
 };
 use capsid_network::NetworkLease;
-use capsid_protocol::{ErrorReport, GuestAction, GuestResult, GuestState, reason};
+use capsid_protocol::{
+    ErrorReport, GuestAction, GuestResult, GuestState,
+    lifecycle::{MAX_STOP_GRACE_MS, Phase},
+    reason,
+};
 use capsid_publication::TcpPorts;
 use capsid_runtime::{Channel, Exit, Process, firecracker::CHECKPOINT_STAGE, label};
 use capsid_transfer::MANIFEST;
@@ -35,9 +39,10 @@ pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(2);
 
-const MAX_STOP_GRACE: Duration = Duration::from_secs(30);
-
-const GUEST_STOP_GRACE: Duration = Duration::from_secs(1);
+// The guest kills its processes when the stop grace ends, and the supervisor
+// kills the runtime this long after, so that the guest can report how the
+// application ended.
+const STOP_MARGIN: Duration = Duration::from_secs(1);
 
 const TERMINAL_GRACE: Duration = Duration::from_secs(5);
 
@@ -88,6 +93,9 @@ pub(crate) struct Monitor<'a, 'b> {
     deadlines: Deadlines,
     stop_sent: bool,
     application_attempted: bool,
+    // The guest accepted the launch and runs its init steps or sidecars;
+    // the startup deadline no longer applies.
+    accepted: bool,
     launched: bool,
     workspace_capable: bool,
     // What the guest's launch waits for, and why.
@@ -129,6 +137,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             },
             stop_sent: false,
             application_attempted: config.restore.is_some(),
+            accepted: false,
             launched: false,
             workspace_capable: config.startup_workspaces.is_empty(),
             launch_blocked: None,
@@ -208,9 +217,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
             .lifetime
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
+            let grace = Duration::from_millis(self.attempt.config.spec.process.stop_grace_ms);
             self.deadlines
                 .stop
-                .get_or_insert_with(|| Instant::now() + STOP_GRACE);
+                .get_or_insert_with(|| Instant::now() + grace + STOP_MARGIN);
         }
 
         if self
@@ -225,9 +235,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return self.kill(ObservedState::Stopped { outcome });
         }
 
-        let limit = self.deadlines.min(lease_limit, self.launched);
-        if self.deadlines.stop.is_some() && !self.stop_sent {
-            let grace_ms = GUEST_STOP_GRACE.as_millis() as u64;
+        let started = self.launched || self.accepted;
+        let limit = self.deadlines.min(lease_limit, started);
+        if let Some(deadline) = self.deadlines.stop
+            && !self.stop_sent
+        {
+            let grace = deadline
+                .saturating_duration_since(Instant::now())
+                .saturating_sub(STOP_MARGIN);
+            let grace_ms = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX);
             self.stop_sent = self
                 .request(limit, label::STOP, GuestAction::Stop { grace_ms })
                 .is_ok();
@@ -240,7 +256,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Break(()));
         }
 
-        if !self.launched
+        if !started
             && Instant::now() >= self.deadlines.startup
             && self.deadlines.terminal.is_none()
         {
@@ -322,6 +338,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.observe(ObservedState::Running {
             application_ready: false,
             readiness: None,
+            sidecars: Vec::new(),
         });
         self.attempt.status.write()?;
         let state = self.attempt.state;
@@ -406,10 +423,14 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.publications.disable();
         let intent: StopIntent = capsid_host::read_json(&self.attempt.directory.stop())?;
         let elapsed = UnixMillis::now().duration_since(intent.requested_at);
-        let remaining = Duration::from_millis(intent.grace_ms)
-            .min(MAX_STOP_GRACE)
+        let remaining = Duration::from_millis(intent.grace_ms.min(MAX_STOP_GRACE_MS))
             .saturating_sub(elapsed);
-        self.deadlines.stop = Some(Instant::now() + remaining);
+        let margin = if intent.grace_ms == 0 {
+            Duration::ZERO
+        } else {
+            STOP_MARGIN
+        };
+        self.deadlines.stop = Some(Instant::now() + remaining + margin);
         Ok(())
     }
 
@@ -447,15 +468,18 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     "application boot unexpectedly entered management mode",
                 ));
             }
+            GuestState::Starting { phase, .. } => self.starting(phase),
             GuestState::Running {
                 application_ready,
                 readiness,
+                sidecars,
                 ..
             } => {
                 self.launched = true;
                 self.observe(ObservedState::Running {
                     application_ready,
                     readiness,
+                    sidecars,
                 });
             }
             GuestState::Exited { outcome } => {
@@ -473,8 +497,27 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     reason: reason::truncate(&message),
                 });
             }
+            GuestState::InitFailed { message } => {
+                return self.kill(ObservedState::Failed {
+                    category: None,
+                    stage: StartupStage::Init,
+                    reason: reason::truncate(&message),
+                });
+            }
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    fn starting(&mut self, phase: Phase) {
+        self.accepted = true;
+        self.launch_blocked = None;
+        self.observe(ObservedState::Pending {
+            stage: match phase {
+                Phase::Init => StartupStage::Init,
+                Phase::Sidecars => StartupStage::Sidecars,
+            },
+            reason: None,
+        });
     }
 
     fn guest_ready(&mut self) -> Result<ControlFlow<()>> {
@@ -558,6 +601,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     fn launch(&mut self, limit: Option<Instant>) -> Result<ControlFlow<()>> {
         if !self.application_attempted
             || self.launched
+            || self.accepted
             || !matches!(self.observed(), ObservedState::Pending { .. })
             || self.deadlines.stop.is_some()
         {
@@ -617,27 +661,11 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
             Ok(GuestResult::State {
                 state:
-                    GuestState::Running {
-                        application_ready,
-                        readiness,
-                        ..
-                    },
-            }) => {
-                self.launched = true;
-                self.observe(ObservedState::Running {
-                    application_ready,
-                    readiness,
-                });
-            }
-            Ok(GuestResult::State {
-                state: GuestState::LaunchFailed { message },
-            }) => {
-                return self.kill(ObservedState::Failed {
-                    category: None,
-                    stage: StartupStage::Application,
-                    reason: reason::truncate(&message),
-                });
-            }
+                    state @ (GuestState::Starting { .. }
+                    | GuestState::Running { .. }
+                    | GuestState::LaunchFailed { .. }
+                    | GuestState::InitFailed { .. }),
+            }) => return self.apply_guest_state(state),
             _ => {}
         }
         Ok(ControlFlow::Continue(()))

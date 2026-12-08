@@ -13,8 +13,6 @@ use capsid_network as network;
 use crate::Worker;
 
 // How long a supervisor waits for its guest to stop before ending it.
-const STOP_GRACE_MS: u64 = 1500;
-
 impl Worker {
     pub(crate) fn confirm_stopped(
         &mut self,
@@ -102,7 +100,7 @@ impl Worker {
                 &directory.stop(),
                 &StopIntent {
                     requested_at: UnixMillis::now(),
-                    grace_ms: STOP_GRACE_MS,
+                    grace_ms: instance.spec.process.stop_grace_ms,
                 },
             )?;
         }

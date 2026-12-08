@@ -443,6 +443,7 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     f.store.detach_workspace(

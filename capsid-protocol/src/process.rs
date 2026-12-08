@@ -2,7 +2,11 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, path::is_absolute};
+use crate::{
+    Error, Result,
+    lifecycle::{self, DEFAULT_STOP_GRACE_MS, InitStep, Sidecar},
+    path::is_absolute,
+};
 
 pub const MAX_ARGS: usize = 128;
 
@@ -354,6 +358,24 @@ pub struct ProcessSettings {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liveness: Option<Probe>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub init: Vec<InitStep>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidecars: Vec<Sidecar>,
+
+    // Runs before the stop signal, inside the stop grace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pre_stop: Vec<String>,
+
+    // From the start of a stop to the kill of every process that is left.
+    #[serde(default = "default_stop_grace")]
+    pub stop_grace_ms: u64,
+}
+
+fn default_stop_grace() -> u64 {
+    DEFAULT_STOP_GRACE_MS
 }
 
 impl Default for ProcessSettings {
@@ -364,6 +386,10 @@ impl Default for ProcessSettings {
             stop_signal: Signal::default(),
             readiness: None,
             liveness: None,
+            init: Vec::new(),
+            sidecars: Vec::new(),
+            pre_stop: Vec::new(),
+            stop_grace_ms: DEFAULT_STOP_GRACE_MS,
         }
     }
 }
@@ -379,7 +405,13 @@ impl ProcessSettings {
         if let Some(probe) = &self.liveness {
             probe.validate_liveness()?;
         }
-        Ok(())
+
+        lifecycle::validate(
+            &self.init,
+            &self.sidecars,
+            &self.pre_stop,
+            self.stop_grace_ms,
+        )
     }
 }
 

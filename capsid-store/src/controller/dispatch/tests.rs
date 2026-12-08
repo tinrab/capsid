@@ -231,6 +231,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         ObservedState::Running {
             application_ready: false,
             readiness: None,
+            sidecars: Vec::new(),
         },
         CleanupState::Pending,
     )?;
@@ -410,6 +411,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     let record = store.create_checkpoint(&CreateRequest {
@@ -438,6 +440,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
         CleanupState::Pending,
     )?;
@@ -491,6 +494,7 @@ fn test_a_fork_on_another_worker_sends_the_source_worker_an_export() -> Result {
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     let record = store.create_checkpoint(&CreateRequest {

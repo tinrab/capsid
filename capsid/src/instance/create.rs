@@ -27,6 +27,7 @@ use capsid_model::{
 use capsid_protocol::{
     ContentDigest, Probe, Signal,
     identity::{Delivery, TokenFile},
+    lifecycle::InitStep,
     secrets,
 };
 use clap::Args;
@@ -172,6 +173,20 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     lifetime_seconds: Option<u64>,
 
+    // A shell command that runs to completion before the application;
+    // repeat for several, which run in order.
+    #[arg(long = "init", value_name = "COMMAND")]
+    init: Vec<String>,
+
+    // A shell command that runs when the instance stops, before the stop
+    // signal.
+    #[arg(long, value_name = "COMMAND")]
+    pre_stop: Option<String>,
+
+    // How long a stop waits for the application to exit before it kills it.
+    #[arg(long)]
+    stop_grace_seconds: Option<u64>,
+
     // A token for AUDIENCE that the guest agent writes to
     // /run/capsid/identity/NAME.jwt and renews.
     #[arg(long = "identity-token", value_name = "NAME=AUDIENCE")]
@@ -244,6 +259,9 @@ struct Settings {
     readiness: Option<Probe>,
     restart: Policy,
     lifetime_ms: Option<u64>,
+    init: Vec<InitStep>,
+    pre_stop: Vec<String>,
+    stop_grace_ms: Option<u64>,
     workspaces: Vec<WorkspaceMountRequest>,
     mounts: Vec<VolumeMountRequest>,
     bundles: Vec<bundle::Mount>,
@@ -407,6 +425,23 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         lifetime_ms: args
             .lifetime_seconds
             .map(|seconds| seconds.saturating_mul(1000)),
+        init: args
+            .init
+            .into_iter()
+            .zip(1..)
+            .map(|(command, index)| InitStep {
+                name: format!("init-{index}"),
+                argv: shell(command),
+                environment: BTreeMap::new(),
+                user: None,
+                working_directory: None,
+                timeout_ms: None,
+            })
+            .collect(),
+        pre_stop: args.pre_stop.map(shell).unwrap_or_default(),
+        stop_grace_ms: args
+            .stop_grace_seconds
+            .map(|seconds| seconds.saturating_mul(1000)),
         workspaces: args.workspaces,
         mounts: args.mounts,
         bundles: args.bundles,
@@ -434,6 +469,10 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     })
 }
 
+fn shell(command: String) -> Vec<String> {
+    vec!["/bin/sh".to_owned(), "-c".to_owned(), command]
+}
+
 fn run_spec(
     settings: Settings,
     image: String,
@@ -458,6 +497,10 @@ fn run_spec(
             liveness: None,
             restart: settings.restart,
             lifetime_ms: settings.lifetime_ms,
+            init: settings.init,
+            sidecars: Vec::new(),
+            pre_stop: settings.pre_stop,
+            stop_grace_ms: settings.stop_grace_ms,
             workspaces: settings.workspaces,
             mounts: settings.mounts,
             bundles: settings.bundles,
@@ -511,6 +554,12 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
 
     if let Some(signal) = settings.stop_signal {
         process.stop_signal = signal;
+    }
+
+    process.init = settings.init;
+    process.pre_stop = settings.pre_stop;
+    if let Some(grace) = settings.stop_grace_ms {
+        process.stop_grace_ms = grace;
     }
 
     process.validate()?;

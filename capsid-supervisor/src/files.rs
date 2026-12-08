@@ -77,6 +77,7 @@ pub(crate) fn supervise(
                 attempt.status.observe(ObservedState::Running {
                     application_ready: false,
                     readiness: None,
+                    sidecars: Vec::new(),
                 });
                 attempt.status.write()?;
             } else if Instant::now() >= startup_deadline {

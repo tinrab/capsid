@@ -254,6 +254,7 @@ mod tests {
                 ObservedState::Running {
                     application_ready: true,
                     readiness: None,
+                    sidecars: Vec::new(),
                 },
             )?;
         }
@@ -298,6 +299,7 @@ mod tests {
                 ObservedState::Running {
                     application_ready: true,
                     readiness: None,
+                    sidecars: Vec::new(),
                 },
             )?;
         }

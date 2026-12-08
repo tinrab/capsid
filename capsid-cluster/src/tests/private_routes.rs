@@ -84,6 +84,7 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_only_their_ingress()
             ObservedState::Running {
                 readiness: None,
                 application_ready: true,
+                sidecars: Vec::new(),
             },
         )?;
     }

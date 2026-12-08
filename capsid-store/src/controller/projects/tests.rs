@@ -689,6 +689,7 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     let checkpoint = store.create_checkpoint(&checkpoint::CreateRequest {
@@ -723,6 +724,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     let ledger = store.create_ledger(

@@ -14,6 +14,7 @@ pub mod guest;
 pub mod identity;
 mod ids;
 pub mod image;
+pub mod lifecycle;
 mod names;
 pub mod network;
 pub mod path;
@@ -57,7 +58,7 @@ pub use process::{
 };
 pub use report::{ErrorReport, Report, truncate};
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 // Every guest request and response of every version starts with its version.
 // A peer reads it alone first, so it can name a mismatch instead of failing to

@@ -156,6 +156,7 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
     snapshot.observed = ObservedState::Running {
         application_ready: true,
         readiness: None,
+        sidecars: Vec::new(),
     };
     let mut store = open_store(&worker.root.controller_db())?;
     store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;

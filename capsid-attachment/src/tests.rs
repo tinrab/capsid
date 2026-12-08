@@ -406,6 +406,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     let target = Target {
@@ -462,6 +463,7 @@ fn test_attempt_checks_reject_an_attempt_of_another_instance() -> Result {
             ObservedState::Running {
                 application_ready: true,
                 readiness: None,
+                sidecars: Vec::new(),
             },
         )?;
         running.push(instance);

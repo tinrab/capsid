@@ -1,6 +1,6 @@
 use std::fmt;
 
-use capsid_protocol::{ExitOutcome, check, workspace::RequiredMount};
+use capsid_protocol::{ExitOutcome, check, lifecycle::SidecarStatus, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -31,6 +31,10 @@ pub enum StartupStage {
 
     Credentials,
 
+    Init,
+
+    Sidecars,
+
     Application,
 }
 
@@ -42,6 +46,8 @@ impl fmt::Display for StartupStage {
             Self::Boot => "guest boot",
             Self::Workspaces => "required workspace mounts",
             Self::Credentials => "credentials and secrets",
+            Self::Init => "init steps",
+            Self::Sidecars => "sidecar readiness",
             Self::Application => "application launch",
         })
     }
@@ -90,6 +96,9 @@ pub enum ObservedState {
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         readiness: Option<check::Status>,
+
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sidecars: Vec<SidecarStatus>,
     },
 
     Stopped {

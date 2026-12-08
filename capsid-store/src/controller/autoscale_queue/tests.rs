@@ -79,6 +79,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     store.observe_replica(

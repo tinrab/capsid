@@ -23,6 +23,7 @@ fn running(store: &mut ControllerStore, name: &str) -> capsid_database::Result<I
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     store.find_instance(instance.id)
@@ -77,6 +78,7 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     let second = store.create_checkpoint(&CreateRequest {
@@ -222,6 +224,7 @@ fn test_a_fork_on_another_worker_requests_one_export_that_the_source_finishes() 
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     let created = store.create_checkpoint(&CreateRequest {

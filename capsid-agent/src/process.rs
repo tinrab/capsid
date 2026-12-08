@@ -81,6 +81,68 @@ pub(crate) struct LogBuffer {
     end: u64,
 }
 
+// Where a process's output goes besides its own capture: the attempt's log,
+// with each line led by `[prefix] ` for a process other than the application.
+#[derive(Clone)]
+pub(crate) struct Sink {
+    pub buffer: Arc<Mutex<LogBuffer>>,
+    pub prefix: Option<String>,
+}
+
+impl Sink {
+    // Writes a line of the agent's own about the process.
+    pub(crate) fn note(&self, message: &str) {
+        let line = match &self.prefix {
+            Some(prefix) => format!("[{prefix}] {message}\n"),
+            None => format!("{message}\n"),
+        };
+        capsid_guest::lock(&self.buffer).append(line.as_bytes());
+    }
+}
+
+// Splits a prefixed process's output into whole lines, so that lines from
+// processes that write at once stay apart in the log.
+struct Lines {
+    prefix: Vec<u8>,
+    pending: Vec<u8>,
+}
+
+impl Lines {
+    fn new(prefix: &str) -> Self {
+        Self {
+            prefix: format!("[{prefix}] ").into_bytes(),
+            pending: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8], buffer: &Mutex<LogBuffer>) {
+        self.pending.extend_from_slice(bytes);
+        while let Some(end) = self
+            .pending
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .or((self.pending.len() >= MAX_LOG_CHUNK).then_some(MAX_LOG_CHUNK - 1))
+        {
+            let line: Vec<u8> = self.pending.drain(..=end).collect();
+            self.write(&line, buffer);
+        }
+    }
+
+    fn finish(&mut self, buffer: &Mutex<LogBuffer>) {
+        if !self.pending.is_empty() {
+            let mut line = std::mem::take(&mut self.pending);
+            line.push(b'\n');
+            self.write(&line, buffer);
+        }
+    }
+
+    fn write(&self, line: &[u8], buffer: &Mutex<LogBuffer>) {
+        let mut buffer = capsid_guest::lock(buffer);
+        buffer.append(&self.prefix);
+        buffer.append(line);
+    }
+}
+
 impl LogBuffer {
     fn append(&mut self, bytes: &[u8]) {
         for &byte in bytes {
@@ -181,7 +243,7 @@ pub(crate) fn validate_command(argv: &[String], env: &BTreeMap<String, String>) 
 pub(crate) fn spawn(
     argv: &[String],
     context: &LaunchContext,
-    logs: Option<Arc<Mutex<LogBuffer>>>,
+    logs: Option<Sink>,
 ) -> Result<Process> {
     let mut command = command(argv);
     command
@@ -218,10 +280,14 @@ fn capture(
     mut reader: impl Read + Send + 'static,
     stderr: bool,
     output: Arc<Mutex<Output>>,
-    logs: Option<Arc<Mutex<LogBuffer>>>,
+    logs: Option<Sink>,
 ) {
     thread::spawn(move || {
         let mut buffer = [0; CAPTURE_BUFFER_BYTES];
+        let mut lines = logs
+            .as_ref()
+            .and_then(|sink| sink.prefix.as_deref())
+            .map(Lines::new);
         loop {
             let bytes = match reader.read(&mut buffer) {
                 Ok(0) => break,
@@ -229,8 +295,11 @@ fn capture(
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            if let Some(logs) = &logs {
-                capsid_guest::lock(logs).append(bytes);
+            if let Some(sink) = &logs {
+                match &mut lines {
+                    Some(lines) => lines.push(bytes, &sink.buffer),
+                    None => capsid_guest::lock(&sink.buffer).append(bytes),
+                }
             }
 
             let mut output = capsid_guest::lock(&output);
@@ -244,6 +313,10 @@ fn capture(
                 .min(MAX_EXEC_OUTPUT.saturating_sub(target.len()));
             target.extend_from_slice(&bytes[..keep]);
             output.truncated |= keep < bytes.len();
+        }
+
+        if let (Some(lines), Some(sink)) = (&mut lines, &logs) {
+            lines.finish(&sink.buffer);
         }
 
         capsid_guest::lock(&output).drained += 1;

@@ -6,7 +6,10 @@ use std::{
 
 use capsid_protocol::{
     ContentDigest, ExecOverrides, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
-    identity::Delivery, image::ImageDefaults, secrets, validate_process_input,
+    identity::Delivery,
+    image::ImageDefaults,
+    lifecycle::{DEFAULT_STOP_GRACE_MS, InitStep, Sidecar},
+    secrets, validate_process_input,
 };
 use serde::{Deserialize, Serialize};
 
@@ -131,6 +134,19 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifetime_ms: Option<u64>,
 
+    // Commands that run to completion, in order, before the application.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub init: Vec<InitStep>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidecars: Vec<Sidecar>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pre_stop: Vec<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_grace_ms: Option<u64>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMountRequest>,
 
@@ -214,6 +230,10 @@ impl Launch {
             liveness: None,
             restart: Policy::default(),
             lifetime_ms: None,
+            init: Vec::new(),
+            sidecars: Vec::new(),
+            pre_stop: Vec::new(),
+            stop_grace_ms: None,
             workspaces: Vec::new(),
             mounts: Vec::new(),
             bundles: Vec::new(),
@@ -238,6 +258,30 @@ impl Launch {
             self.mounts.len(),
             self.workspaces.iter().map(|mount| mount.access),
         )
+    }
+
+    // The process settings of `defaults` with what the launch sets itself.
+    pub fn process(&self, defaults: ProcessSettings) -> ProcessSettings {
+        let mut process = defaults;
+        process.readiness = self.readiness.clone();
+        process.liveness = self.liveness.clone();
+        if let Some(value) = &self.user {
+            process.user.clone_from(value);
+        }
+
+        if let Some(value) = &self.working_directory {
+            process.working_directory.clone_from(value);
+        }
+
+        if let Some(signal) = self.stop_signal {
+            process.stop_signal = signal;
+        }
+
+        process.init.clone_from(&self.init);
+        process.sidecars.clone_from(&self.sidecars);
+        process.pre_stop.clone_from(&self.pre_stop);
+        process.stop_grace_ms = self.stop_grace_ms.unwrap_or(DEFAULT_STOP_GRACE_MS);
+        process
     }
 }
 
@@ -309,6 +353,7 @@ impl Validate for Launch {
             environment: Default::default(),
         }
         .validate()?;
+        self.process(ProcessSettings::default()).validate()?;
         Ok(())
     }
 }
@@ -348,21 +393,7 @@ impl RunSpec {
         defaults: &ImageDefaults,
     ) -> Result<InstanceSpec> {
         let launch = &self.launch;
-        let mut process = process_defaults(defaults)?;
-        process.readiness = launch.readiness.clone();
-        process.liveness = launch.liveness.clone();
-        if let Some(value) = &launch.user {
-            process.user.clone_from(value);
-        }
-
-        if let Some(value) = &launch.working_directory {
-            process.working_directory.clone_from(value);
-        }
-
-        if let Some(signal) = launch.stop_signal {
-            process.stop_signal = signal;
-        }
-
+        let process = launch.process(process_defaults(defaults)?);
         process.validate()?;
         validate_secrets(&launch.secrets, &launch.environment)?;
         let mut environment = defaults.environment.clone();
@@ -416,8 +447,7 @@ pub fn process_defaults(defaults: &ImageDefaults) -> Result<ProcessSettings> {
         user: defaults.user.clone(),
         working_directory: defaults.working_directory.clone(),
         stop_signal: defaults.stop_signal.parse()?,
-        readiness: None,
-        liveness: None,
+        ..ProcessSettings::default()
     };
     settings.validate()?;
     Ok(settings)

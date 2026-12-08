@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, ExecOverrides, ProcessSettings, Result, WorkspaceGrantId, check, checkpoint,
-    encoding, identity::Delivery, secrets, session, volume, workspace,
+    encoding, identity::Delivery, lifecycle::{Phase, SidecarStatus}, secrets, session, volume, workspace,
 };
 
 pub const MAX_EXEC_OUTPUT: usize = 4096;
@@ -157,6 +157,14 @@ pub enum GuestState {
 
     FilesReady,
 
+    // Init steps run, or sidecars are not ready yet; the message says which
+    // one the application waits for.
+    Starting {
+        phase: Phase,
+
+        message: String,
+    },
+
     Running {
         pid: u32,
 
@@ -164,9 +172,16 @@ pub enum GuestState {
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         readiness: Option<check::Status>,
+
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sidecars: Vec<SidecarStatus>,
     },
 
     LaunchFailed {
+        message: String,
+    },
+
+    InitFailed {
         message: String,
     },
 

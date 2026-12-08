@@ -245,6 +245,7 @@ fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_co
     let running = ObservedState::Running {
         application_ready: false,
         readiness: None,
+        sidecars: Vec::new(),
     };
     f.journal.observe_execution(id, attempt, running.clone())?;
     assert_eq!(f.journal.accept_execution(&f.delivery)?, receipt);

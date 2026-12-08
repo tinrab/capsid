@@ -316,7 +316,8 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
         original.attempt,
         ObservedState::Running {
             readiness: None,
-            application_ready: true
+            application_ready: true,
+            sidecars: Vec::new(),
         }
     )?);
     assert_eq!(
@@ -398,7 +399,8 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
         AttemptId::new(),
         ObservedState::Running {
             readiness: None,
-            application_ready: true
+            application_ready: true,
+            sidecars: Vec::new(),
         }
     )?);
     store.observe_instance(
@@ -411,7 +413,8 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
         instance.attempt,
         ObservedState::Running {
             readiness: None,
-            application_ready: true
+            application_ready: true,
+            sidecars: Vec::new(),
         }
     )?);
     assert_eq!(

@@ -53,6 +53,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
             ObservedState::Running {
                 application_ready: true,
                 readiness: None,
+                sidecars: Vec::new(),
             },
         )?;
         Ok(store.find_instance(instance.id)?)
@@ -162,6 +163,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
             ObservedState::Running {
                 readiness: None,
                 application_ready: true,
+                sidecars: Vec::new(),
             },
         )?;
         backends.push(backend);
@@ -258,6 +260,7 @@ fn test_inspection_names_a_caller_every_backend_refuses() -> Result {
             ObservedState::Running {
                 readiness: None,
                 application_ready: true,
+                sidecars: Vec::new(),
             },
         )?;
     }
@@ -359,6 +362,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
         ObservedState::Running {
             readiness: None,
             application_ready: false,
+            sidecars: Vec::new(),
         },
     )?;
     assert!(store.private_destination(&connect).is_err());
@@ -368,6 +372,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
         ObservedState::Running {
             readiness: None,
             application_ready: true,
+            sidecars: Vec::new(),
         },
     )?;
     assert_eq!(store.private_destination(&connect)?.instance.id, backend.id);
@@ -394,6 +399,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
         ObservedState::Running {
             readiness: None,
             application_ready: true,
+            sidecars: Vec::new(),
         },
     )?;
     connect.instance = outsider.id;
@@ -415,6 +421,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
         ObservedState::Running {
             application_ready: false,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     assert_eq!(
@@ -651,6 +658,7 @@ fn test_an_ordinal_name_reaches_only_the_replica_with_that_ordinal() -> Result {
             ObservedState::Running {
                 application_ready: true,
                 readiness: None,
+                sidecars: Vec::new(),
             },
         )?;
         store.observe_replica(

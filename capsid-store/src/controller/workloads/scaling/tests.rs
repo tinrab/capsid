@@ -43,6 +43,7 @@ fn bind(
         ObservedState::Running {
             application_ready: true,
             readiness: None,
+            sidecars: Vec::new(),
         },
     )?;
     store.observe_replica(
