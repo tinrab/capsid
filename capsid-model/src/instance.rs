@@ -145,12 +145,13 @@ impl fmt::Display for ObservedState {
                             "application is running; readiness threshold is not yet met",
                         )?,
                         Some(result) => write!(f, "application is running; {result}")?,
-                        None => f.write_str(
-                            "application is running; waiting for a readiness result",
-                        )?,
+                        None => {
+                            f.write_str("application is running; waiting for a readiness result")?
+                        }
                     },
                     (false, None) => f.write_str("application is running")?,
                 }
+
                 for sidecar in sidecars {
                     if !sidecar.running {
                         write!(f, "; sidecar {} is not running", sidecar.name)?;

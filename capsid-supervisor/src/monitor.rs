@@ -256,9 +256,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Break(()));
         }
 
-        if !started
-            && Instant::now() >= self.deadlines.startup
-            && self.deadlines.terminal.is_none()
+        if !started && Instant::now() >= self.deadlines.startup && self.deadlines.terminal.is_none()
         {
             return self.startup_expired();
         }
@@ -423,8 +421,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.publications.disable();
         let intent: StopIntent = capsid_host::read_json(&self.attempt.directory.stop())?;
         let elapsed = UnixMillis::now().duration_since(intent.requested_at);
-        let remaining = Duration::from_millis(intent.grace_ms.min(MAX_STOP_GRACE_MS))
-            .saturating_sub(elapsed);
+        let remaining =
+            Duration::from_millis(intent.grace_ms.min(MAX_STOP_GRACE_MS)).saturating_sub(elapsed);
         let margin = if intent.grace_ms == 0 {
             Duration::ZERO
         } else {

@@ -78,7 +78,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Guest programs
 
 - `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, atomic files, and the guest error type.
-- `capsid-agent`: the guest init and supervisor, PID 1 in every guest.
+- `capsid-agent`: the guest init and supervisor, PID 1 in every guest; it runs a launch's init steps, then its sidecars, then the application, and on stop the pre-stop hook before the signal.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
 - `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the Web APIs in `js/runtime.js`; it reads scripts through the guest API and is not a default member, since it links V8.

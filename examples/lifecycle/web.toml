@@ -1,0 +1,37 @@
+# A web service that creates its database schema before it starts, copies the
+# database aside every minute from a sidecar, and makes a last copy when it
+# stops, before the server gets its signal.
+#
+# capsid pull docker.io/library/python:3.13-slim
+# capsid deploy web.toml
+# capsid logs web
+name = "web"
+kind = "service"
+image = "docker.io/library/python:3.13-slim"
+replicas = 1
+egress = "none"
+argv = ["python3", "-m", "http.server", "8080", "--directory", "/srv"]
+pre_stop = ["/bin/sh", "-c", "cp /srv/app.db /srv/backup.db && echo copied"]
+stop_grace_ms = 10000
+
+[[init]]
+name = "migrate"
+argv = [
+    "python3",
+    "-c",
+    "import sqlite3; sqlite3.connect('/srv/app.db').execute('create table if not exists visits (at text)'); print('schema ready')",
+]
+timeout_ms = 60000
+
+[[sidecars]]
+name = "backup"
+argv = [
+    "/bin/sh",
+    "-c",
+    "touch /tmp/backing-up; while sleep 60; do cp /srv/app.db /srv/backup.db && echo copied; done",
+]
+readiness = { kind = "file", path = "/tmp/backing-up" }
+
+[resources]
+vcpus = 1
+memory_mib = 256

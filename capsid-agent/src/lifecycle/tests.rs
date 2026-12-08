@@ -75,16 +75,11 @@ fn test_init_steps_run_one_at_a_time_and_stop_at_the_first_failure() {
     let advance = |init: &mut Init, spawner: &mut Spawner| {
         init.advance(now, |step| spawner.spawn(&step.name))
     };
-    assert_eq!(
-        advance(&mut init, &mut spawner),
-        Progress::Running("init step first is running".to_owned())
-    );
+    assert_eq!(advance(&mut init, &mut spawner), Progress::Running);
     assert_eq!(spawner.started.len(), 1);
     assert!(init.exited(spawner.pid("first"), ExitOutcome::Code(0)));
-    assert_eq!(
-        advance(&mut init, &mut spawner),
-        Progress::Running("init step second is running".to_owned())
-    );
+    assert_eq!(advance(&mut init, &mut spawner), Progress::Running);
+    assert_eq!(spawner.started.len(), 2);
     assert!(init.exited(spawner.pid("second"), ExitOutcome::Code(3)));
     assert_eq!(
         advance(&mut init, &mut spawner),
@@ -100,10 +95,10 @@ fn test_an_init_step_fails_when_it_outlives_its_timeout_or_cannot_start() {
     let start = Instant::now();
     let mut spawner = Spawner::default();
     let mut init = Init::new(vec![step("slow", Some(1_000))]);
-    assert!(matches!(
+    assert_eq!(
         init.advance(start, |step| spawner.spawn(&step.name)),
-        Progress::Running(_)
-    ));
+        Progress::Running
+    );
     assert_eq!(
         init.advance(start + Duration::from_secs(2), |_| unreachable!()),
         Progress::Failed("init step slow timed out".to_owned())
@@ -124,7 +119,7 @@ fn test_sidecars_start_again_with_a_growing_backoff_until_the_attempt_stops() ->
     let mut sidecars = Sidecars::start(vec![sidecar("proxy")], start, |spec, _| {
         spawner.spawn(&spec.name)
     })?;
-    assert_eq!(sidecars.waiting(), None);
+    assert!(sidecars.ready());
     assert!(sidecars.running());
 
     let mut at = start;

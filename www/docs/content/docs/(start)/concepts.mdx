@@ -153,6 +153,43 @@ Those instances are service replicas in the same project or below it, or instanc
 The controller picks the worker that needs the fewest stopped, retires those replicas, which their workloads place again elsewhere or leave waiting, stops a preemptible sandbox, and records `preempted for` with the preempting instance's name in each one's events.
 It then holds that worker's room for the preempting replica for up to five minutes, so nothing else takes it while the others stop.
 
+## Lifecycle
+
+An instance runs one application, and its manifest can add commands around it.
+`[[init]]` steps run to completion, one at a time in order, before the application starts; they see the application's environment and secrets, and run as its user in its working directory unless they set their own.
+`[[sidecars]]` run beside the application for as long as the instance does.
+
+```toml
+pre_stop = ["/app/drain"]
+stop_grace_ms = 30000
+
+[[init]]
+name = "migrate"
+argv = ["/app/migrate", "--up"]
+timeout_ms = 120000
+
+[[sidecars]]
+name = "shipper"
+argv = ["/app/ship-logs"]
+readiness = { kind = "file", path = "/tmp/shipping" }
+```
+
+A step that exits with a nonzero status, or outlives its `timeout_ms`, fails the start at the `init` stage with the step's name in the reason, and the restart policy decides what comes next.
+Steps run again on every start, so they must be safe to repeat.
+
+The application starts once every sidecar with a readiness check has passed it.
+A sidecar that exits starts again after a delay that doubles from 1 second to 30 seconds and goes back to 1 second once it has run for a minute; its exits do not end the instance.
+`capsid inspect` shows each sidecar, whether it runs, and how often it started again.
+When the application exits on its own, the sidecars are killed with it.
+
+A stop, whether from `capsid stop`, an update, a scale-down, a drain, a move, a preemption, or an expired lifetime, runs the `pre_stop` command first, then sends the application its stop signal, then signals the sidecars once the application has exited.
+Whatever still runs when `stop_grace_ms` is over is killed.
+The grace is 2 seconds unless the manifest sets it, and at most 5 minutes.
+A liveness check that fails stops the application the same way.
+
+The log shows the output of init steps, sidecars, and the hook with each line led by the name in brackets, such as `[migrate]`, and the application's output as it is.
+`capsid run` takes `--init COMMAND`, which it may repeat, `--pre-stop COMMAND`, and `--stop-grace-seconds`, and runs each command with `/bin/sh -c`; sidecars need a manifest.
+
 ## Scripts
 
 A script is a set of JavaScript modules whose main module exports `fetch` and `scheduled` handlers, in the style of service workers.

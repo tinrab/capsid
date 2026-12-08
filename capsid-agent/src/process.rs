@@ -117,11 +117,11 @@ impl Lines {
 
     fn push(&mut self, bytes: &[u8], buffer: &Mutex<LogBuffer>) {
         self.pending.extend_from_slice(bytes);
-        while let Some(end) = self
+        while let Some(end) = self.pending.iter().position(|&byte| byte == b'\n').or((self
             .pending
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .or((self.pending.len() >= MAX_LOG_CHUNK).then_some(MAX_LOG_CHUNK - 1))
+            .len()
+            >= MAX_LOG_CHUNK)
+            .then_some(MAX_LOG_CHUNK - 1))
         {
             let line: Vec<u8> = self.pending.drain(..=end).collect();
             self.write(&line, buffer);

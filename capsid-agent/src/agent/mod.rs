@@ -56,7 +56,6 @@ pub(crate) enum MainProcess {
         init: Init,
         sidecars_started: bool,
         phase: Phase,
-        message: String,
     },
     Failed(String),
     InitFailed(String),
@@ -328,10 +327,7 @@ impl Agent {
         }
         match &self.main {
             MainProcess::Ready => GuestState::Ready,
-            MainProcess::Starting { phase, message, .. } => GuestState::Starting {
-                phase: *phase,
-                message: message.clone(),
-            },
+            MainProcess::Starting { phase, .. } => GuestState::Starting { phase: *phase },
             MainProcess::Failed(message) => GuestState::LaunchFailed {
                 message: message.clone(),
             },
@@ -625,7 +621,6 @@ impl Agent {
             init,
             sidecars_started,
             phase,
-            message,
             ..
         } = &mut self.main
         else {
@@ -637,9 +632,8 @@ impl Agent {
             let context = derive(root, context, &step.argv, &step.overrides())?;
             spawn(&step.argv, &context, Some(sink(logs, &step.name)))
         }) {
-            Progress::Running(progress) => {
+            Progress::Running => {
                 *phase = Phase::Init;
-                *message = progress;
                 return;
             }
             Progress::Failed(failure) => {
@@ -678,10 +672,9 @@ impl Agent {
             }
         }
 
-        if let Some(name) = self.sidecars.waiting() {
-            if let MainProcess::Starting { phase, message, .. } = &mut self.main {
+        if !self.sidecars.ready() {
+            if let MainProcess::Starting { phase, .. } = &mut self.main {
                 *phase = Phase::Sidecars;
-                *message = format!("sidecar {name} is not ready");
             }
             return;
         }

@@ -319,7 +319,6 @@ impl Agent {
             context: Box::new(context),
             sidecars_started: false,
             phase: Phase::Init,
-            message: String::new(),
         })
     }
 

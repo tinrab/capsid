@@ -28,7 +28,7 @@ const STABLE_RUN: Duration = Duration::from_secs(60);
 // Where the init steps are.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
-    Running(String),
+    Running,
 
     Done,
 
@@ -76,7 +76,7 @@ impl Init {
                         let _ = killpg(step.process.pid, Signal::SIGKILL);
                         return Progress::Failed(format!("init step {} timed out", step.name));
                     }
-                    None => return Progress::Running(format!("init step {} is running", step.name)),
+                    None => return Progress::Running,
                 }
             }
 
@@ -180,13 +180,9 @@ impl Sidecars {
         })
     }
 
-    // Whether every sidecar has passed its readiness check once, or the name
-    // of the first that has not.
-    pub(crate) fn waiting(&self) -> Option<&str> {
-        self.members
-            .iter()
-            .find(|member| !member.ready_once)
-            .map(|member| member.spec.name.as_str())
+    // Whether every sidecar has passed its readiness check once.
+    pub(crate) fn ready(&self) -> bool {
+        self.members.iter().all(|member| member.ready_once)
     }
 
     // Runs the readiness checks, which `check` ticks and reads, and starts
