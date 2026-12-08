@@ -134,20 +134,38 @@ impl fmt::Display for ObservedState {
                 Ok(())
             }
             Self::Running {
-                application_ready: true,
-                ..
-            } => f.write_str("application is ready"),
-            Self::Running {
-                readiness: Some(status),
-                ..
-            } => match &status.last_result {
-                Some(check::CheckResult::Success) => {
-                    f.write_str("application is running; readiness threshold is not yet met")
+                application_ready,
+                readiness,
+                sidecars,
+            } => {
+                match (application_ready, readiness) {
+                    (true, _) => f.write_str("application is ready")?,
+                    (false, Some(status)) => match &status.last_result {
+                        Some(check::CheckResult::Success) => f.write_str(
+                            "application is running; readiness threshold is not yet met",
+                        )?,
+                        Some(result) => write!(f, "application is running; {result}")?,
+                        None => f.write_str(
+                            "application is running; waiting for a readiness result",
+                        )?,
+                    },
+                    (false, None) => f.write_str("application is running")?,
                 }
-                Some(result) => write!(f, "application is running; {result}"),
-                None => f.write_str("application is running; waiting for a readiness result"),
-            },
-            Self::Running { .. } => f.write_str("application is running"),
+                for sidecar in sidecars {
+                    if !sidecar.running {
+                        write!(f, "; sidecar {} is not running", sidecar.name)?;
+                    }
+
+                    if sidecar.restarts > 0 {
+                        write!(
+                            f,
+                            "; sidecar {} restarted {} times",
+                            sidecar.name, sidecar.restarts
+                        )?;
+                    }
+                }
+                Ok(())
+            }
             Self::Stopped {
                 outcome: Some(ExitOutcome::Code(code)),
             } => write!(f, "application exited with status {code}"),

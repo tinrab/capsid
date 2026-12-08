@@ -498,6 +498,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 });
             }
             GuestState::InitFailed { message } => {
+                // The failed step's output says why, so it is kept.
+                self.collect_logs(None)?;
+                self.persist()?;
                 return self.kill(ObservedState::Failed {
                     category: None,
                     stage: StartupStage::Init,

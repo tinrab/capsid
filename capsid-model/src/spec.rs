@@ -685,4 +685,37 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn test_lifecycle_settings_reach_the_process_with_the_default_grace() -> Result {
+        let spec: RunSpec = serde_json::from_value(serde_json::json!({
+            "name": "web", "image": "alpine",
+            "init": [{"name": "migrate", "argv": ["/app/migrate"], "timeout_ms": 60000}],
+            "sidecars": [{"name": "shipper", "argv": ["/app/ship"],
+                          "readiness": {"kind": "file", "path": "/tmp/shipping"}}],
+            "pre_stop": ["/app/drain"]
+        }))?;
+        assert!(spec.validate().is_ok());
+        let defaults = ImageDefaults {
+            entrypoint: Vec::new(),
+            command: vec!["/app/serve".to_owned()],
+            environment: BTreeMap::new(),
+            working_directory: "/".to_owned(),
+            user: "0".to_owned(),
+            stop_signal: "SIGTERM".to_owned(),
+        };
+        let resolved = spec.resolve(&ContentDigest::of(b"image"), &defaults)?;
+        assert_eq!(resolved.process.init, spec.launch.init);
+        assert_eq!(resolved.process.sidecars, spec.launch.sidecars);
+        assert_eq!(resolved.process.pre_stop, ["/app/drain"]);
+        assert_eq!(resolved.process.stop_grace_ms, DEFAULT_STOP_GRACE_MS);
+
+        let mut long = spec.clone();
+        long.launch.stop_grace_ms = Some(600_000);
+        assert!(long.validate().is_err());
+        let mut clash = spec;
+        clash.launch.sidecars[0].name = "migrate".to_owned();
+        assert!(clash.validate().is_err());
+        Ok(())
+    }
 }

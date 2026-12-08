@@ -177,6 +177,11 @@ test-updates *args:
 test-rollouts *args:
     {{ python }} scripts/test_rollouts.py "$@"
 
+# Init steps, sidecars, the pre-stop hook, and the stop grace.
+[positional-arguments]
+test-lifecycle *args:
+    {{ python }} scripts/test_lifecycle.py "$@"
+
 # Per-replica volumes, ordered starts, scale-down and updates from the highest ordinal, and adoption.
 [positional-arguments]
 test-stateful *args:
