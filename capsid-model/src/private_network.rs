@@ -12,6 +12,8 @@ use crate::{
 
 pub const MAX_PORTS: usize = 16;
 
+pub const MAX_CALLERS: usize = 16;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct DnsLabel(String);
@@ -189,7 +191,7 @@ impl Attachment {
     pub fn validate(&self) -> Result<()> {
         if self.provide.len() > MAX_PORTS
             || self.allow.len() > MAX_PORTS
-            || self.callers.len() > MAX_PORTS
+            || self.callers.len() > MAX_CALLERS
         {
             return Err(Error::invalid(
                 "private attachment exceeds 16 provided ports, access rules, or callers",
@@ -312,7 +314,7 @@ pub enum Denial {
     NotACaller,
 
     // Every ready backend has broader egress than this caller.
-    BroaderBackend,
+    BroaderEgress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -540,7 +542,7 @@ mod tests {
             network: id,
             provide: vec![],
             allow: vec![],
-            callers: Vec::new(),
+            callers: vec![],
         };
         network.validate_attachment(&attachment)?;
         assert!(attachment.allow.is_empty());

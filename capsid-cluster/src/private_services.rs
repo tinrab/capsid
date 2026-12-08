@@ -95,7 +95,7 @@ impl RouteTable {
 }
 
 // What a caller's worker asks of a backend's worker for one connection.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Call {
     source: ConnectRequest,
@@ -268,7 +268,6 @@ where
     let route = table
         .routes
         .serve(call.backend, call.attempt, call.service, call.source.port)
-        .cloned()
         .ok_or_else(|| Error::denied("this worker's private routes have no such ready backend"))?;
     let caller = Endpoint {
         instance: call.source.instance,

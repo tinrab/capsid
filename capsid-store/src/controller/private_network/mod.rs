@@ -95,7 +95,7 @@ impl Named for Network {
 struct PrivateRole {
     may_call: bool,
     may_serve: bool,
-    // The workload whose replica the instance is, which callers rules name.
+    // The workload the instance is a replica of, for callers rules.
     workload: Option<String>,
 }
 
@@ -149,7 +149,7 @@ enum Refusal {
 impl Refusal {
     fn denial(self) -> Denial {
         match self {
-            Self::BroaderEgress => Denial::BroaderBackend,
+            Self::BroaderEgress => Denial::BroaderEgress,
             Self::NotACaller => Denial::NotACaller,
         }
     }
@@ -213,6 +213,24 @@ impl Party {
             node: self.instance.worker?,
         })
     }
+}
+
+// The backends that admit `caller`, and why the first of the others refused it.
+fn admitted<'a>(
+    caller: &Party,
+    backends: impl Iterator<Item = &'a Party>,
+) -> (Vec<&'a Party>, Option<Refusal>) {
+    let mut refusal = None;
+    let mut admitted = Vec::new();
+    for backend in backends {
+        match backend.refusal(caller) {
+            Some(reason) => {
+                refusal.get_or_insert(reason);
+            }
+            None => admitted.push(backend),
+        }
+    }
+    (admitted, refusal)
 }
 
 impl ControllerStore {
@@ -303,24 +321,17 @@ impl ControllerStore {
                     .allow
                     .iter()
                     .map(|destination| {
-                        let mut refusal = None;
-                        let ready_backends: Vec<_> = parties
-                            .iter()
-                            .filter(|backend| {
+                        let (backends, refusal) = admitted(
+                            member,
+                            parties.iter().filter(|backend| {
                                 backend.instance.worker.is_some()
                                     == member.instance.worker.is_some()
                                     && backend.serving()
                                     && backend.provides(network.id, destination)
-                            })
-                            .filter(|backend| match backend.refusal(member) {
-                                Some(reason) => {
-                                    refusal.get_or_insert(reason);
-                                    false
-                                }
-                                None => true,
-                            })
-                            .map(|backend| backend.instance.id)
-                            .collect();
+                            }),
+                        );
+                        let ready_backends: Vec<_> =
+                            backends.iter().map(|backend| backend.instance.id).collect();
                         let denial = if !active {
                             Some(Denial::CallerInactive)
                         } else if ready_backends.is_empty() {
@@ -392,33 +403,24 @@ impl ControllerStore {
             ));
         }
 
-        let mut refusal = None;
-        let mut targets = Vec::new();
-        for backend in self.parties()? {
-            if backend.instance.worker.is_some()
-                || !backend.serving()
-                || !backend.provides(network.id, &binding)
-            {
-                continue;
-            }
-
-            match backend.refusal(&caller) {
-                Some(reason) => {
-                    refusal.get_or_insert(reason);
-                }
-                None => targets.push(backend.instance),
-            }
-        }
-
-        shuffle(&mut targets);
-        match (targets.into_iter().next(), refusal) {
-            (Some(instance), _) => Ok(Backend {
+        let parties = self.parties()?;
+        let (mut backends, refusal) = admitted(
+            &caller,
+            parties.iter().filter(|backend| {
+                backend.instance.worker.is_none()
+                    && backend.serving()
+                    && backend.provides(network.id, &binding)
+            }),
+        );
+        shuffle(&mut backends);
+        match (backends.first(), refusal) {
+            (Some(backend), _) => Ok(Backend {
                 service: service.id,
-                instance,
+                instance: backend.instance.clone(),
             }),
             (None, Some(reason)) => Err(reason.error()),
             (None, None) => Err(StoreError::conflict(
-                "private service has no ready backend on a reachable worker",
+                "private service has no ready backend on this host",
             )),
         }
     }

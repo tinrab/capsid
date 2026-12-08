@@ -313,7 +313,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
         network: NetworkId::new(),
         provide: vec![],
         allow: vec![],
-        callers: Vec::new(),
+        callers: vec![],
     });
     let mut worker = candidate(2);
     {

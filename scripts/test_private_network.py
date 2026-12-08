@@ -86,6 +86,14 @@ def lab(args):
             "exec", name, "--", "/app/private-network", mode, address, expected=expected
         )
 
+    # Whether the backend at ADDRESS answers NAME with any HTTP response; the
+    # gate below has no database, so it answers 503.
+    def answered(name, address):
+        result = session.execute(
+            "exec", name, "--", "/app/private-network", "http", address, expected=None
+        )
+        return "HTTP/1.1 " in result.stdout + result.stderr
+
     def fetch_api(port):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         try:
@@ -389,22 +397,8 @@ def lab(args):
                 "/bin/sleep",
                 argv=("3600",),
             )
-
-        # The gate has no database, so any answer it gives is a 503.
-        def answered(name):
-            result = session.execute(
-                "exec",
-                name,
-                "--",
-                "/app/private-network",
-                "http",
-                "gate:8080",
-                expected=None,
-            )
-            return "HTTP/1.1 " in result.stdout + result.stderr
-
-        assert answered("allowed")
-        assert not answered("refused")
+        assert answered("allowed", "gate:8080")
+        assert not answered("refused", "gate:8080")
         members = session.json("network", "inspect", "rules")["members"]
         refused = next(m for m in members if m["name"] == "refused")
         assert refused["connections"][0]["denial"] == "not_a_caller", refused

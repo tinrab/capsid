@@ -374,12 +374,19 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
             limits: Default::default(),
         })?,
     )?;
-    let parent = parent(&mut store, Some(budget()))?;
+    // Firecracker has no GPUs, so the parent runs where the project allows them
+    // to be asked for, and the project's policy is what refuses.
+    let parent = parent_on(
+        &mut store,
+        Some(budget()),
+        Runtime::Docker,
+        Isolation::Gvisor,
+    )?;
     let mut gpu = child("gpu")?;
     gpu.template.launch.resources.gpus = 1;
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), gpu),
-        Err(StoreError::Denied(_))
+        Err(StoreError::Denied(message)) if message.contains("does not allow GPUs")
     ));
     Ok(())
 }

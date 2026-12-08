@@ -129,22 +129,15 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let source_node = NodeId::new();
     let destination_node = NodeId::new();
-    let make = |name: &str,
-                provide: Vec<&str>,
-                allow: Vec<&str>,
-                callers: Vec<&str>|
-     -> Result<InstanceSpec, serde_json::Error> {
-        serde_json::from_value(serde_json::json!({
-            "name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["app"],"environment":{},
-            "resources":capsid_model::Resources::default(),
-            "private_network":{"network":network.id,"provide":provide,"allow":allow,"callers":callers}
-        }))
-    };
     let source = store
         .create_instance(
             NewInstance::new(
                 RequestId::new(),
-                make("source", vec![], vec!["db:5432"], vec![])?,
+                attached(
+                    network.id,
+                    "source",
+                    serde_json::json!({"allow":["db:5432"]}),
+                )?,
             )
             .on(source_node),
         )?
@@ -155,13 +148,11 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
         ("listed", vec!["instance/source"]),
         ("closed", vec!["workload/web"]),
     ] {
+        let attachment = serde_json::json!({"provide":["db:5432"],"callers":callers});
         let backend = store
             .create_instance(
-                NewInstance::new(
-                    RequestId::new(),
-                    make(name, vec!["db:5432"], vec![], callers)?,
-                )
-                .on(destination_node),
+                NewInstance::new(RequestId::new(), attached(network.id, name, attachment)?)
+                    .on(destination_node),
             )?
             .instance;
         store.observe_instance(
@@ -192,13 +183,13 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     assert!(routes.serves.is_empty());
     let call = routes.call(&request).ok_or("missing the caller's route")?;
     assert_eq!(call.service, network.services[0].id);
-    assert_eq!(
-        call.backends,
-        vec![
-            endpoint(&backends[0], destination_node),
-            endpoint(&backends[1], destination_node)
-        ]
-    );
+    // Routes list backends by instance ID.
+    let mut admitted = vec![
+        endpoint(&backends[0], destination_node),
+        endpoint(&backends[1], destination_node),
+    ];
+    admitted.sort();
+    assert_eq!(call.backends, admitted);
 
     let routes = store.private_routes(destination_node)?;
     assert!(routes.calls.is_empty());
@@ -220,7 +211,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
         .ok_or("missing the caller")?;
     assert_eq!(
         member.connections[0].ready_backends,
-        vec![backends[0].id, backends[1].id]
+        admitted.iter().map(|e| e.instance).collect::<Vec<_>>()
     );
 
     store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
@@ -239,26 +230,21 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
 fn test_inspection_names_a_caller_every_backend_refuses() -> Result {
     let mut store = testing::store()?;
     let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
-    let make = |name: &str,
-                attachment: serde_json::Value|
-     -> Result<InstanceSpec, serde_json::Error> {
-        let mut attachment = attachment;
-        attachment["network"] = serde_json::json!(network.id);
-        serde_json::from_value(serde_json::json!({
-            "name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["app"],"environment":{},
-            "resources":capsid_model::Resources::default(),"private_network":attachment
-        }))
-    };
     let caller = store
         .create_instance(NewInstance::new(
             RequestId::new(),
-            make("caller", serde_json::json!({"allow":["db:5432"]}))?,
+            attached(
+                network.id,
+                "caller",
+                serde_json::json!({"allow":["db:5432"]}),
+            )?,
         ))?
         .instance;
     let backend = store
         .create_instance(NewInstance::new(
             RequestId::new(),
-            make(
+            attached(
+                network.id,
                 "backend",
                 serde_json::json!({"provide":["db:5432"],"callers":["workload/web"]}),
             )?,
@@ -297,6 +283,20 @@ fn test_inspection_names_a_caller_every_backend_refuses() -> Result {
         Some(Denial::NotACaller)
     ));
     Ok(())
+}
+
+// An instance spec named `name` with `attachment`, a private network
+// attachment without its network, on `network`.
+fn attached(
+    network: NetworkId,
+    name: &str,
+    mut attachment: serde_json::Value,
+) -> Result<InstanceSpec, serde_json::Error> {
+    attachment["network"] = serde_json::json!(network);
+    serde_json::from_value(serde_json::json!({
+        "name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["app"],"environment":{},
+        "resources":capsid_model::Resources::default(),"private_network":attachment
+    }))
 }
 
 fn spec() -> Result<NetworkSpec> {
@@ -553,7 +553,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             network: network.id,
             provide: vec!["db:5433".parse()?],
             allow: vec![],
-            callers: Vec::new(),
+            callers: vec![],
         }),
         secrets: Default::default(),
         ledgers: Default::default(),

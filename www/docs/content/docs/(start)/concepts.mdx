@@ -108,12 +108,13 @@ A manifest declares the same in its `[private_network]` table, with `network`, `
 A backend can also name its callers: `--allow-caller workload/web` admits the replicas of the workload `web`, and `--allow-caller instance/worker` the instance named `worker`.
 A backend that names none admits every caller that allows its service.
 A caller may connect only to backends whose egress its own egress covers, so a connection never gives an instance a way out it did not have.
-A stopped instance neither calls nor serves, a backend serves once it is ready, and of a workload's replicas only the promoted one serves while a rollout's candidate may only call.
+A stopped instance neither calls nor serves, and a backend serves once it is ready.
+During a rollout, the workload's promoted replica serves, and the candidate may only call.
 
 In a cluster, the controller compiles for each worker the routes of the instances on it: which backends each caller there may reach, and which callers each backend there admits.
-A worker receives its routes on its poll of the controller, only when they changed, and both workers of a connection check it against their own copy.
+A worker receives its routes on its poll of the controller, only when they changed, and both workers of a connection check it against their own routes.
 New connections therefore keep working while no controller answers, and a change reaches each worker at its next poll, within a fraction of a second.
-The caller's worker tries the backends in a random order and moves to the next when one is stopped or does not answer.
+The caller's worker tries the backends starting from a random one, and moves to the next when one refuses or does not answer.
 `capsid network inspect app` lists each member with the backends it may reach now, or why it may reach none.
 
 ## Projects
