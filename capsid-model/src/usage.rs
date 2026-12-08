@@ -32,7 +32,7 @@ named_enum! {
         InstanceSeconds = "instance_seconds",
         // Volumes and instance writable disks, whether or not anything runs.
         DiskMibSeconds = "disk_mib_seconds",
-        // Backups, checkpoints, and templates.
+        // Backups and checkpoints.
         SnapshotMibSeconds = "snapshot_mib_seconds",
         // Invocations of a project's scripts and the CPU time they used, as
         // the script hosts report them.

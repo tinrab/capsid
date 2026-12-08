@@ -3,12 +3,7 @@ use std::path::Path;
 use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_image_catalog::ImageCatalog;
-use capsid_model::{
-    InstanceSpec, ObservedState, OperationKind, PreparationId, ProjectId, Runtime,
-    checkpoint::Artifact,
-    template::{self, CreateRequest, Manifest},
-    versions,
-};
+use capsid_model::{InstanceSpec, PreparationId, ProjectId, Runtime};
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::ContentDigest;
 use capsid_store::testing::{Result, valid_name};
@@ -162,7 +157,7 @@ fn test_queued_image_run_for_an_offline_target_stays_pending() -> Result {
 }
 
 #[test]
-fn test_template_capacity_wait_survives_restart_without_allocating_attempts() -> Result {
+fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
     let mut core = capsid_controller::testing::core(&root)?;
@@ -171,52 +166,16 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     prepared_metadata(&root, &spec.image)?;
-    let source = core
-        .store
-        .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
-        .instance;
-    core.store
-        .request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
-    core.store.observe_instance(
-        source.id,
-        source.attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
-    let captured = core.store.create_template(
-        &CreateRequest {
-            request_id: RequestId::new(),
-            instance: "source".into(),
-            name: Some("python".into()),
-        },
-        128 * 1024 * 1024,
-    )?;
-    let mut ready = captured.clone();
-    ready.state = template::State::Ready;
-    let artifact = Artifact {
-        size_bytes: 1,
-        digest: capsid_store::testing::image_id('b'),
-    };
-    ready.manifest = Some(Manifest {
-        version: versions::STATE_RECORD,
-        id: captured.id,
-        image: spec.image.clone(),
-        private_disk: artifact.clone(),
-        kernel: artifact.clone(),
-        runtime: artifact.clone(),
-        application: artifact,
-    });
-    core.store.observe_template(&captured, &ready)?;
     let request = RequestId::new();
     let run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"clone", "template":"python",
+        "name":"clone", "image":"python",
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     spec.name = valid_name("clone");
     core.store.begin_run(
         request,
         run.clone(),
-        RunSource::Template {
-            template: captured.id,
+        RunSource::Resolved {
             manifest: ContentDigest::read(b"manifest".as_slice())?,
             spec: Box::new(spec),
         },
@@ -240,11 +199,9 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
             ..
         }
     ));
-    assert!(
-        matches!(intent.source, RunSource::Template { template, .. } if template == captured.id)
-    );
+    assert!(matches!(intent.source, RunSource::Resolved { .. }));
     assert!(core.store.get_creation(request)?.is_none());
-    assert_eq!(core.store.list_instances()?.len(), 1);
+    assert!(core.store.list_instances()?.is_empty());
     assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
     let mut conflicting = run;
     conflicting.name = valid_name("other");

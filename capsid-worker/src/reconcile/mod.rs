@@ -20,7 +20,6 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::{ErrorReport, reason};
-use capsid_template::transfer;
 
 use crate::{IntentStore, Worker};
 
@@ -396,16 +395,6 @@ impl Worker {
                 .bundles
                 .iter()
                 .any(|mount| !self.root.bundle(&mount.bundle).is_file())
-            {
-                return Ok(());
-            }
-
-            // It fetches the template disk that the instance starts from too.
-            if instance
-                .spec
-                .template
-                .as_ref()
-                .is_some_and(|disk| !transfer::present(&self.root, disk.id))
             {
                 return Ok(());
             }

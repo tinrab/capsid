@@ -8,7 +8,7 @@ use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
     events, identity, image, instance, issuer, job_group, keyring, ledger, node, output, peer,
     pool, private_network, profile, project, proxy, recovery, registry, script, secret, service,
-    ssh, template, token, usage, volume, workload, workspace,
+    ssh, token, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -71,9 +71,6 @@ pub(crate) enum Commands {
 
     #[command(subcommand)]
     JobGroup(job_group::Command),
-
-    #[command(subcommand)]
-    Template(template::Command),
 
     #[command(subcommand)]
     Pool(pool::Command),
@@ -224,7 +221,6 @@ impl Commands {
             | Self::Checkpoint(_)
             | Self::Workload(_)
             | Self::JobGroup(_)
-            | Self::Template(_)
             | Self::Pool(_)
             | Self::Durable(_)
             | Self::Script(_)
@@ -401,7 +397,6 @@ mod tests {
                 "instance.read",
             ],
             &["image", "share", "base", "--with", "cluster"],
-            &["template", "share", "python", "--with", "private"],
             &["usage", "--by", "child"],
         ] {
             Cli::try_parse_from(["capsid"].iter().chain(args))?;

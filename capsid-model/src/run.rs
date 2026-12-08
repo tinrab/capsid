@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     InstanceId, InstanceSpec, NodeId, PreparationId, ProjectId, RegistryReference, RequestId,
-    RunSpec, TemplateId, VolumeMount, WorkspaceMount, api::Creation, placement::Blocked,
+    RunSpec, VolumeMount, WorkspaceMount, api::Creation, placement::Blocked,
 };
 
 // Larger outputs belong in a volume or a ledger.
@@ -14,9 +14,9 @@ pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunSource {
-    Template {
-        template: TemplateId,
-
+    // A spec resolved when its owner, a pool or a durable class, was created;
+    // the run starts it without acquiring an image.
+    Resolved {
         manifest: ContentDigest,
 
         spec: Box<InstanceSpec>,

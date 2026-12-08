@@ -13,8 +13,7 @@ use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId,
-    VolumeId,
+    AttemptId, BackupId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, VolumeId,
     cluster::{Role, WorkerSession},
     execution::{Delivery, Observation, Receipt},
     private_network::Network,
@@ -84,7 +83,6 @@ pub(crate) struct Image {
 pub(crate) enum Artifact {
     Image(Asset),
     Bundle(BundleChunk),
-    Template(TemplateChunk),
     Checkpoint(CheckpointChunk),
     Volume(VolumeChunk),
 }
@@ -119,24 +117,13 @@ pub(crate) struct Upload {
 }
 
 // What a worker uploads: a checkpoint the controllers asked to export, or a
-// template it captured.
+// volume or backup it moves.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Subject {
     Checkpoint { id: CheckpointId },
-    Template { id: TemplateId },
     Volume { id: VolumeId },
     Backup { id: BackupId },
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TemplateChunk {
-    pub session: WorkerSession,
-    pub instance: InstanceId,
-    pub template: TemplateId,
-    pub part: Part,
-    pub offset: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -212,7 +199,6 @@ impl WorkerCall for Artifact {
         match self {
             Self::Image(request) => chunks::asset(worker, &request),
             Self::Bundle(request) => chunks::bundle(worker, &request),
-            Self::Template(request) => chunks::template(worker, &request),
             Self::Checkpoint(request) => chunks::checkpoint(worker, &request),
             Self::Volume(request) => chunks::volume(worker, &request),
         }

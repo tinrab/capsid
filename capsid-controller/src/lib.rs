@@ -10,16 +10,21 @@ use std::{
     time::Instant,
 };
 
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    Instance,
+    Instance, InstanceSpec, PullPolicy, RequestId, RunSpec,
     time::{BootTime, UnixMillis},
 };
 use capsid_placement::reservation::Reservations;
-use capsid_preparation::{self as preparation, pruning::Pruner, pull::Puller};
+use capsid_preparation::{
+    self as preparation,
+    acquisition::{self, Selection},
+    pruning::Pruner,
+    pull::Puller,
+};
+use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
-use capsid_template::files;
 use capsid_volume as volume;
 use capsid_worker::{Worker, management};
 
@@ -80,19 +85,40 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
-    // Returns the helper reservations: file management, volume provisioning, and template files.
+    // Returns the helper reservations: file management and volume provisioning.
     pub fn refresh_admission(&mut self) -> Result<Reservations> {
         // An unreadable owner must never leave a previously smaller budget usable.
         self.worker.reserve_auxiliary(None);
         self.worker.reserve_acquisitions(self.pulls.reservations());
-        let helpers = self.management.reservations()?
-            + volume::reservations(self.root, self.store)?
-            + files::reservations(self.root, self.store)?;
+        let helpers =
+            self.management.reservations()? + volume::reservations(self.root, self.store)?;
         let resources = self.images.reservations()? + helpers;
         self.worker
             .reserve_publications(self.store.publication_memory_mib()?);
         self.worker.reserve_auxiliary(Some(resources));
         Ok(helpers)
+    }
+
+    // Resolves a run whose image is already prepared, as a pool's or a durable
+    // class's is, to the manifest it was selected with and its instance spec.
+    pub fn resolve_prepared(&self, run: &RunSpec) -> Result<(ContentDigest, InstanceSpec)> {
+        let lineage = self.store.lineage(self.store.project())?;
+        match acquisition::select(
+            self.images,
+            &lineage,
+            &run.launch.image,
+            run.launch.runtime,
+            PullPolicy::Never,
+            RequestId::new(),
+        )? {
+            Selection::Ready { image, .. } => Ok((
+                image.manifest.clone(),
+                run.resolve(&image.id, &image.defaults)?,
+            )),
+            Selection::Pending(_) => Err(Error::conflict(
+                "the image is still being prepared; retry once its preparation is ready",
+            )),
+        }
     }
 
     // Whether the instance's current attempt has stopped, on this host or on its worker.

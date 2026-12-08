@@ -60,8 +60,6 @@ pub const CHECKPOINTS: &str = "/v1/checkpoints";
 
 pub const RELOCATIONS: &str = "/v1/relocations";
 
-pub const TEMPLATES: &str = "/v1/templates";
-
 pub const POOLS: &str = "/v1/pools";
 
 pub const DURABLE_CLASSES: &str = "/v1/durable-classes";
@@ -229,10 +227,6 @@ routes! {
     CHECKPOINT_EXPORT, checkpoint_export = "/v1/checkpoints/{target}/export" (target);
 
     RELOCATION, relocation = "/v1/relocations/{id}" (id);
-
-    TEMPLATE, template = "/v1/templates/{target}" (target);
-    TEMPLATE_REMOVE, template_remove = "/v1/templates/{target}/remove" (target);
-    TEMPLATE_SHARE, template_share = "/v1/templates/{target}/share" (target);
 
     POOL, pool = "/v1/pools/{target}" (target);
     POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);

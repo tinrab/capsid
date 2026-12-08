@@ -710,7 +710,6 @@ dependencies = [
  "capsid-runtime",
  "capsid-store",
  "capsid-supervisor",
- "capsid-template",
  "capsid-volume",
  "capsid-worker",
  "capsid-worker-journal",
@@ -908,7 +907,6 @@ dependencies = [
  "capsid-runtime",
  "capsid-store",
  "capsid-supervisor",
- "capsid-template",
  "capsid-transfer",
  "capsid-volume",
  "capsid-worker",
@@ -990,7 +988,6 @@ dependencies = [
  "capsid-protocol",
  "capsid-runtime",
  "capsid-store",
- "capsid-template",
  "capsid-volume",
  "capsid-worker",
  "tokio",
@@ -1357,7 +1354,6 @@ dependencies = [
  "capsid-preparation",
  "capsid-protocol",
  "capsid-store",
- "capsid-template",
  "capsid-worker",
  "serde_json",
  "tempfile",
@@ -1652,7 +1648,6 @@ dependencies = [
  "capsid-placement",
  "capsid-protocol",
  "capsid-store",
- "capsid-template",
  "capsid-transfer",
  "capsid-volume",
  "capsid-worker-journal",
@@ -1722,7 +1717,6 @@ dependencies = [
  "capsid-runtime",
  "capsid-store",
  "capsid-task",
- "capsid-template",
  "capsid-transfer",
  "capsid-volume",
  "rustix 1.1.5",
@@ -1737,27 +1731,6 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-model",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "capsid-template"
-version = "0.1.0-alpha.2"
-dependencies = [
- "capsid-artifact",
- "capsid-disk",
- "capsid-error",
- "capsid-fault",
- "capsid-host",
- "capsid-model",
- "capsid-placement",
- "capsid-protocol",
- "capsid-runtime",
- "capsid-store",
- "capsid-transfer",
- "rustix 1.1.5",
- "serde_json",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -1826,7 +1799,6 @@ dependencies = [
  "capsid-runtime",
  "capsid-store",
  "capsid-task",
- "capsid-template",
  "capsid-volume",
  "capsid-worker-journal",
  "rusqlite",
@@ -1877,7 +1849,6 @@ dependencies = [
  "capsid-publication",
  "capsid-store",
  "capsid-task",
- "capsid-template",
  "serde_json",
  "tempfile",
  "uuid",

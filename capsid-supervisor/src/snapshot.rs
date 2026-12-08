@@ -11,7 +11,7 @@ use capsid_checkpoint::{compatibility, guest};
 use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
-    AttemptId, MIB, RuntimeMode, TemplateId, checkpoint::Compatibility, mib, time::BootId, versions,
+    AttemptId, MIB, RuntimeMode, checkpoint::Compatibility, mib, time::BootId, versions,
 };
 use capsid_protocol::{
     CheckpointId, ContentDigest,
@@ -56,7 +56,6 @@ struct Key<'a> {
     vcpus: u8,
     memory_mib: u32,
     writable_mib: u32,
-    template: Option<TemplateId>,
     network: Network,
     tcp_ports: Vec<u16>,
 }
@@ -131,12 +130,8 @@ fn directory(state: &Path, key: &ContentDigest) -> PathBuf {
 pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Option<Plan>> {
     let launch = config.launch();
     let spec = &config.spec;
-    let template = match launch.disk {
-        DiskSource::Empty => None,
-        DiskSource::Template => config.spec.template.as_ref().map(|disk| disk.id),
-        DiskSource::Existing | DiskSource::Checkpoint => return Ok(None),
-    };
-    if !matches!(config.runtime, RuntimeConfig::Firecracker(_))
+    if launch.disk != DiskSource::Empty
+        || !matches!(config.runtime, RuntimeConfig::Firecracker(_))
         || !matches!(config.purpose, Purpose::Application)
         || !spec.mounts.is_empty()
         || !spec.workspaces.is_empty()
@@ -158,7 +153,6 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
         vcpus: spec.resources.vcpus,
         memory_mib: spec.resources.memory_mib,
         writable_mib: spec.resources.writable_mib,
-        template,
         network: launch.network,
         tcp_ports: spec
             .tcp_ports()?

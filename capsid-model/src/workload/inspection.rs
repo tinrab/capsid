@@ -2,7 +2,7 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Instance, InstanceSpec, RequestId, RevisionId, TemplateId, autoscale,
+    Instance, InstanceSpec, RequestId, RevisionId, autoscale,
     job::Run,
     publication::Publication,
     run::{RunSource, RunStage},
@@ -40,9 +40,6 @@ pub enum AcquisitionState {
     },
 
     Ready {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        template: Option<TemplateId>,
-
         manifest: ContentDigest,
 
         resolved: Box<InstanceSpec>,

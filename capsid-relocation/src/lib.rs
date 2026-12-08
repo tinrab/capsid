@@ -1,7 +1,6 @@
 pub mod capture;
 mod moves;
 pub mod restart;
-pub mod template;
 mod volumes;
 
 use capsid_controller::Context;

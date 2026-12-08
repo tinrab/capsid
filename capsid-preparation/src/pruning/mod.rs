@@ -15,11 +15,12 @@ use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
 use capsid_image_catalog::PruneJournal;
 use capsid_model::{
     AttemptId, PreparationId, RequestId,
+    durable::ClassState,
     image::{
         ConversionKey, PreparedRecord,
         prune::{PruneOperation, PruneRequest, Stage, State},
     },
-    template,
+    pool,
 };
 use capsid_protocol::{ContentDigest, read_bounded, reason};
 use capsid_runtime::docker;
@@ -258,9 +259,17 @@ impl Pruner {
 fn roots(root: &Path, store: &ControllerStore, images: &Controller, all: bool) -> Result<Roots> {
     let mut roots = Roots::default();
     images.protect(all, &mut roots)?;
-    for record in store.list_templates()? {
-        if record.state != template::State::Deleted {
-            roots.images.insert(record.image);
+    // Pools and durable classes start their sandboxes from images they never
+    // pull again.
+    for record in store.list_pools()? {
+        if record.state != pool::State::Removed {
+            roots.images.insert(record.sandbox.image);
+        }
+    }
+
+    for class in store.list_durable_classes()? {
+        if class.state != ClassState::Removed {
+            roots.images.insert(class.sandbox.image);
         }
     }
 

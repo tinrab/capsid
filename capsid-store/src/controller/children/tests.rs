@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use capsid_model::{
-    ChildBudget, Isolation, OperationKind, Runtime, Source, ledger::Binding, time::UnixMillis,
+    ChildBudget, Isolation, OperationKind, Runtime, ledger::Binding, time::UnixMillis,
 };
 
 use crate::{
@@ -21,7 +21,7 @@ fn spawn(
     spec: Spec,
 ) -> capsid_database::Result<Child> {
     let child = ChildDefinition::create(parent, spec)?;
-    store.spawn_child(parent, request, child, None, UnixMillis::now())
+    store.spawn_child(parent, request, child, UnixMillis::now())
 }
 
 fn denied(result: capsid_database::Result<Child>) -> bool {
@@ -65,7 +65,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
         Err(StoreError::QuotaExceeded(_))
     ));
     let mut image = child("image")?;
-    image.template.launch.source = Source::Image("other:1".into());
+    image.template.launch.image = "other:1".into();
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), image)));
     let mut wider = child("wider")?;
     wider.template.launch.egress = capsid_model::EgressPolicy::Public;
@@ -196,7 +196,6 @@ fn budget_of(vcpus: u16, memory_mib: u32) -> ChildBudget {
         vcpus,
         memory_mib,
         images: vec!["crawler:1".into()],
-        templates: Vec::new(),
     }
 }
 
@@ -329,7 +328,7 @@ fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
 }
 
 #[test]
-fn test_a_child_starts_only_from_a_template_its_parents_budget_names() -> Result {
+fn test_a_child_starts_only_from_an_image_its_parents_budget_names() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
@@ -341,15 +340,15 @@ fn test_a_child_starts_only_from_a_template_its_parents_budget_names() -> Result
     let parent = parent(
         &mut store,
         Some(ChildBudget {
-            templates: vec!["py-packages".into()],
+            images: vec!["py-packages".into()],
             ..budget()
         }),
     )?;
     let mut other = child("other")?;
-    other.template.launch.source = Source::Template("py-other".into());
+    other.template.launch.image = "py-other".into();
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), other)));
     let mut packaged = child("packaged")?;
-    packaged.template.launch.source = Source::Template("py-packages".into());
+    packaged.template.launch.image = "py-packages".into();
     assert!(!denied(spawn(
         &mut store,
         &parent,

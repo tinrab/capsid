@@ -35,7 +35,6 @@ mod secrets;
 mod server;
 mod sessions;
 mod tcp;
-mod templates;
 mod tls;
 mod tokens;
 mod transfers;

@@ -3,12 +3,9 @@ use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
     Valid,
-    checkpoint::Artifact,
     pool::{Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState},
     run::RunSource,
-    template::{CreateRequest, Manifest, State},
     time::UnixMillis,
-    versions,
 };
 
 use crate::{
@@ -32,46 +29,12 @@ impl Fixture {
             "name":"source","image":image_id('a'),"argv":["/bin/sleep","infinity"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
-        let source = store
-            .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
-            .instance;
-        store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
-        store.observe_instance(
-            source.id,
-            source.attempt,
-            ObservedState::Stopped { outcome: None },
-        )?;
-        let creating = store.create_template(
-            &CreateRequest {
-                request_id: RequestId::new(),
-                instance: source.id.to_string(),
-                name: Some("python".into()),
-            },
-            128 * 1024 * 1024,
-        )?;
-        let mut template = creating.clone();
-        let artifact = Artifact {
-            size_bytes: 32 * 1024 * 1024,
-            digest: image_id('b'),
-        };
-        template.state = State::Ready;
-        template.manifest = Some(Manifest {
-            version: versions::STATE_RECORD,
-            id: template.id,
-            image: template.image.clone(),
-            private_disk: artifact.clone(),
-            kernel: artifact.clone(),
-            runtime: artifact.clone(),
-            application: artifact,
-        });
-        store.observe_template(&creating, &template)?;
         let input: pool::Spec = serde_json::from_value(serde_json::json!({
-            "name":"agents","template":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+            "name":"agents","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         let pool = store.create_pool(
             RequestId::new(),
             Valid::create(input)?,
-            template.id,
             format!("sha256:{}", "c".repeat(64)).parse()?,
             spec,
         )?;
@@ -92,7 +55,7 @@ impl Fixture {
             .store
             .get_run_intent(member.run_request)?
             .ok_or("missing member intent")?;
-        let RunSource::Template { manifest, spec, .. } = intent.source else {
+        let RunSource::Resolved { manifest, spec } = intent.source else {
             return Err("wrong member source".into());
         };
         let instance = self
@@ -227,11 +190,8 @@ fn test_pool_retiring_and_leased_members_hold_the_total_capacity_limit() -> Resu
 }
 
 #[test]
-fn test_empty_pool_pins_a_deleting_template_and_replenishes_from_its_accepted_source() -> Result {
+fn test_a_member_launches_the_pools_pinned_spec_unchanged() -> Result {
     let mut fixture = Fixture::create()?;
-    fixture.store.remove_template("python", RequestId::new())?;
-    let inspection = fixture.store.inspect_template("python")?;
-    assert_eq!(inspection.pool_consumers, vec![fixture.pool.id]);
     let member = fixture
         .store
         .allocate_pool_member(fixture.pool.id, &capsid_host::boot_time()?)?
@@ -242,7 +202,7 @@ fn test_empty_pool_pins_a_deleting_template_and_replenishes_from_its_accepted_so
         .get_run_intent(member.run_request)?
         .ok_or("missing pinned launch")?;
     assert!(
-        matches!(intent.source,RunSource::Template { template,.. } if template == fixture.pool.template)
+        matches!(&intent.source, RunSource::Resolved { manifest, .. } if *manifest == fixture.pool.manifest)
     );
     let mut run = intent.run;
     run.launch

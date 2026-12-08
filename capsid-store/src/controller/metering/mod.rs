@@ -4,7 +4,6 @@ use capsid_database::{Result, records};
 use capsid_model::{
     Instance, MIB, ObservedState, ProjectId,
     checkpoint::{self, Checkpoint},
-    template::{self, Template},
     time::UnixMillis,
     usage::{
         Bucket, Export, Grouping, HOUR_MS, MAX_EXPORT_HOURS, Meter, Query, RETENTION_MS, Total,
@@ -55,8 +54,6 @@ const VOLUMES: &str = "SELECT record FROM volumes";
 const BACKUPS: &str = "SELECT record FROM volume_backups";
 
 const CHECKPOINTS: &str = "SELECT record FROM checkpoints";
-
-const TEMPLATES: &str = "SELECT record FROM templates";
 
 const BUCKETS: &str = "
     SELECT hour, project, meter, resource, name, milli FROM usage_buckets
@@ -167,26 +164,6 @@ fn measure(connection: &Connection) -> Result<Vec<Reading>> {
         }
     }
 
-    for template in records::list::<Template>(connection, TEMPLATES, [])? {
-        if !matches!(
-            template.state,
-            template::State::Deleted | template::State::Failed { .. }
-        ) && let Some(manifest) = &template.manifest
-        {
-            let id = template.id.to_string();
-            let name = template.name.clone().unwrap_or_else(|| id.clone());
-            let held = [(
-                Meter::SnapshotMibSeconds,
-                manifest.private_disk.size_bytes.div_ceil(MIB),
-            )];
-            read(
-                &mut readings,
-                template.project,
-                ("template", id, name),
-                &held,
-            );
-        }
-    }
     Ok(readings)
 }
 

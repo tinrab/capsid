@@ -42,8 +42,6 @@ pub enum Purpose {
 pub enum DiskSource {
     Empty,
 
-    Template,
-
     Existing,
 
     Checkpoint,
@@ -187,7 +185,6 @@ pub(crate) fn boot_config(launch: &LaunchSpec<'_>, platform: Platform) -> Result
             Purpose::Application => boot::Purpose::Application,
             Purpose::Files { .. } => boot::Purpose::Files,
         },
-        fresh_template: launch.disk == DiskSource::Template,
         network: launch.network,
         tcp_ports: launch
             .spec

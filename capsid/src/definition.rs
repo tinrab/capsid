@@ -33,14 +33,14 @@ mod tests {
     fn test_a_pool_definition_reads_from_toml_with_defaults() -> Result {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("pool.toml");
-        fs::write(&path, "name = \"builders\"\ntemplate = \"base\"\n")?;
+        fs::write(&path, "name = \"builders\"\nimage = \"base\"\n")?;
         let read: pool::Spec = read_definition(&path)?;
         assert_eq!(read.name, "builders");
-        assert_eq!(read.template, "base");
+        assert_eq!(read.image, "base");
         assert_eq!(read.max_total, 2);
         fs::write(
             &path,
-            "name = \"builders\"\ntemplate = \"base\"\nmax_total = 0\n",
+            "name = \"builders\"\nimage = \"base\"\nmax_total = 0\n",
         )?;
         assert!(read_definition::<pool::Spec>(&path).is_err());
         Ok(())

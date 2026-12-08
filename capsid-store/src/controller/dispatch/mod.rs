@@ -12,7 +12,6 @@ use capsid_model::{
     execution::{COLLECTION_BATCH, Command, MAX_COMMAND_BYTES, Observation, Receipt},
     logs::LogStream,
     management::Intent,
-    template::Template,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -25,7 +24,7 @@ use crate::{
     controller::{
         ControllerStore, checkpoints, failure,
         instances::{find_instance, update_instance},
-        management, retention, templates,
+        management, retention,
     },
 };
 
@@ -96,7 +95,6 @@ struct Extras<'a> {
     management: &'a [Intent],
     checkpoints: &'a [Checkpoint],
     restore: Option<&'a RestoreSource>,
-    templates: &'a [Template],
 }
 
 fn fingerprint(
@@ -121,11 +119,7 @@ fn fingerprint(
     ))?)
     .hex()
     .to_owned();
-    if extras.management.is_empty()
-        && extras.checkpoints.is_empty()
-        && extras.restore.is_none()
-        && extras.templates.is_empty()
-    {
+    if extras.management.is_empty() && extras.checkpoints.is_empty() && extras.restore.is_none() {
         Ok(base)
     } else {
         Ok(ContentDigest::of(&serde_json::to_vec(&(
@@ -133,7 +127,6 @@ fn fingerprint(
             extras.management,
             extras.checkpoints,
             extras.restore,
-            extras.templates,
         ))?)
         .hex()
         .to_owned())
@@ -518,11 +511,6 @@ fn next_command(
     let management = management::intents(tx, instance.id)?;
     let checkpoints = checkpoints::worker_work(tx, instance.id)?;
     let restore = checkpoints::restore_source(tx, instance.id, instance.attempt)?;
-    let templates = if instance.worker.is_some() {
-        templates::worker_work(tx, instance.id)?
-    } else {
-        Vec::new()
-    };
     let hash = fingerprint(
         &instance,
         &attempts,
@@ -531,7 +519,6 @@ fn next_command(
             management: &management,
             checkpoints: &checkpoints,
             restore: restore.as_ref(),
-            templates: &templates,
         },
     )?;
     if old.as_ref().is_some_and(|a| a.fingerprint == hash) {
@@ -564,7 +551,6 @@ fn next_command(
         management,
         checkpoints,
         restore,
-        templates,
         collect,
         protocol: versions::CLUSTER_PROTOCOL,
         sequence,

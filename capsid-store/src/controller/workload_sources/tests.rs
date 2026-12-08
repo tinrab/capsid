@@ -16,7 +16,6 @@ fn definition() -> Result<Spec, serde_json::Error> {
 
 fn ready(revision: &Revision) -> Result<AcquisitionState> {
     Ok(AcquisitionState::Ready {
-        template: None,
         manifest: capsid_protocol::ContentDigest::read(b"pinned manifest".as_slice())?,
         resolved: Box::new(testing::small_spec(revision.spec.run(revision.id).name)),
     })

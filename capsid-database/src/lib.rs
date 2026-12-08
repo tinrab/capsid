@@ -210,8 +210,6 @@ pub enum Resource {
 
     Attempt,
 
-    Template,
-
     Bundle,
 
     Volume,
@@ -272,7 +270,6 @@ impl fmt::Display for Resource {
         f.write_str(match self {
             Self::Instance => "instance",
             Self::Attempt => "attempt",
-            Self::Template => "template",
             Self::Bundle => "bundle",
             Self::Volume => "volume",
             Self::Backup => "volume backup",

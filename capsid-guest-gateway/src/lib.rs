@@ -252,7 +252,7 @@ pub fn execute(
         ));
     }
 
-    // A guest acts in its instance's project: the templates, receipts, and
+    // A guest acts in its instance's project: the images, receipts, and
     // records its calls name resolve there. Guest calls arrive unscoped, and
     // the worker's dispatch reuses the store, so the scope is put back.
     let previous = store.scope();

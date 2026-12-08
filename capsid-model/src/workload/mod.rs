@@ -96,6 +96,7 @@ pub enum FailoverPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Template {
     pub name: String,
 
@@ -485,15 +486,15 @@ mod tests {
     use crate::{Category, testing::Result};
 
     #[test]
-    fn test_template_workloads_accept_local_autoscaling_and_cluster_jobs() -> Result {
+    fn test_workloads_accept_local_autoscaling_and_cluster_jobs() -> Result {
         let spec: Spec = serde_json::from_value(serde_json::json!({
-            "name":"workers", "kind":"service", "template":"python", "egress":"none",
+            "name":"workers", "kind":"service", "image":"python", "egress":"none",
             "readiness":{"kind":"file", "path":"/tmp/ready"},
             "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}
         }))?;
         spec.validate()?;
         let mut job: Spec = serde_json::from_value(serde_json::json!({
-            "name":"batch", "kind":"job", "template":"python", "egress":"none", "replicas":1
+            "name":"batch", "kind":"job", "image":"python", "egress":"none", "replicas":1
         }))?;
         job.template.placement = Placement::Cluster {
             labels: Labels::default(),
@@ -503,11 +504,8 @@ mod tests {
     }
 
     #[test]
-    fn test_declarations_accept_one_source_and_reject_unknown_or_conflicting_fields() -> Result {
-        for source in [
-            serde_json::json!({"image":"cached"}),
-            serde_json::json!({"template":"python"}),
-        ] {
+    fn test_declarations_need_an_image_and_reject_unknown_fields() -> Result {
+        for source in [serde_json::json!({"image":"cached"})] {
             let mut value =
                 serde_json::json!({"name":"job","kind":"job","egress":"none","replicas":1});
             let fields = value.as_object_mut().ok_or_else(|| {
@@ -526,6 +524,7 @@ mod tests {
         for source in [
             serde_json::json!({}),
             serde_json::json!({"image":"cached","template":"python"}),
+            serde_json::json!({"template":"python"}),
         ] {
             let mut fields = source.as_object().cloned().unwrap_or_default();
             fields.insert("name".into(), serde_json::json!("job"));
@@ -570,12 +569,12 @@ mod tests {
     #[test]
     fn test_queue_zero_is_opt_in_and_connection_policies_keep_a_positive_minimum() -> Result {
         assert_eq!(autoscale::Policy::default().min_replicas, 1);
-        for source in ["image", "template"] {
+        {
             let mut value = serde_json::json!({
                 "name":"workers", "kind":"service", "replicas":0, "egress":"none",
                 "autoscale":{"min_replicas":0,"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":2000,"idle_timeout_ms":10000}}
             });
-            value[source] = "prepared".into();
+            value["image"] = "prepared".into();
             let mut spec: Spec = serde_json::from_value(value)?;
             spec.validate()?;
             let policy = spec.autoscale.as_mut().ok_or("missing policy")?;

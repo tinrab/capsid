@@ -4,7 +4,7 @@ mod members;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    PoolId, ProjectId, RequestId, TemplateId,
+    PoolId, ProjectId, RequestId,
     pool::{self, Pool, State},
 };
 use rusqlite::{Connection, params};
@@ -18,12 +18,6 @@ use crate::{
 
 pub use self::claims::PoolAccess;
 pub(crate) use self::{claims::access, members::launch_source};
-
-const TEMPLATE_CONSUMERS: &str = "
-    SELECT id FROM sandbox_pools
-    WHERE template = ?1 AND name IS NOT NULL
-        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
-    ORDER BY id";
 
 const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
 
@@ -110,18 +104,6 @@ fn previous(
         ));
     }
     Ok(None)
-}
-
-pub(crate) fn template_consumers(
-    connection: &Connection,
-    scope: Scope,
-    template: TemplateId,
-) -> Result<Vec<PoolId>> {
-    records::values(
-        connection,
-        TEMPLATE_CONSUMERS,
-        params![template, scope.glob()],
-    )
 }
 
 #[cfg(test)]

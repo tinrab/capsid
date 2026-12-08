@@ -332,7 +332,6 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     );
     let acquisition = store.request_revision_source(workload.revision)?;
     let state = AcquisitionState::Ready {
-        template: None,
         manifest: capsid_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
         resolved: Box::new(spec),
     };

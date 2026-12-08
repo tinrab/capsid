@@ -40,7 +40,6 @@ mod runtime;
 pub mod script;
 mod secrets;
 mod spec;
-pub mod template;
 #[cfg(test)]
 mod testing;
 pub mod time;
@@ -59,8 +58,8 @@ pub use capsid_protocol::{
     DurableClassId, DurableId, EgressGrantId, InstanceId, IssuerId, JobGroupId, JobRunId, LeaseId,
     LeaseToken, LedgerId, NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId,
     ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ScriptId,
-    ServiceId, TemplateId, TicketId, TokenId, TransferId, VolumeId, WorkloadId,
-    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    ServiceId, TicketId, TokenId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId,
+    WorkspaceGrantId, WorkspaceId,
 };
 pub use egress::{EgressPolicy, PolicyReference};
 pub use error::{Category, Error, Result};
@@ -77,7 +76,7 @@ pub use secrets::{
     SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings, validate_secrets,
 };
 pub use spec::{
-    ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, Source, process_defaults,
+    ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, process_defaults,
 };
 pub use valid::{Valid, Validate};
 

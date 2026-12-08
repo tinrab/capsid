@@ -18,22 +18,20 @@ use capsid_model::{
     cluster::{Role, WorkerSession},
     management::Desired,
     private_network::Network,
-    template::{Disk, Template},
     time::UnixMillis,
     volume::Volume,
 };
 use capsid_protocol::{ContentDigest, ErrorReport, reason};
 use capsid_supervisor::snapshot;
-use capsid_template::{files, transfer};
-use capsid_transfer::{Part, Retention, Step};
+use capsid_transfer::{Retention, Step};
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
 use tokio::task::JoinSet;
 
 use crate::{
     dispatch::{
-        Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, TemplateChunk,
-        Upload, VolumeChunk, WorkerPoll,
+        Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, Upload, VolumeChunk,
+        WorkerPoll,
     },
     polling::{SessionPoller, SessionWork},
 };
@@ -47,8 +45,7 @@ pub(crate) struct Assignment {
 }
 
 // What the delivery task runs: a download for an instance, which stops once
-// the instance is no longer wanted, or an upload of a checkpoint or template
-// made from a stopped source.
+// the instance is no longer wanted, or an upload of a checkpoint or a volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
     Download(InstanceId, Option<AttemptId>),
@@ -148,12 +145,6 @@ impl Downloads {
             .map(|mount| mount.bundle)
             .collect();
         bundle::sweep(&self.root, &referenced)?;
-        let templates = journal
-            .list_execution_instances()?
-            .into_iter()
-            .filter_map(|instance| instance.spec.template.map(|disk| disk.id))
-            .collect();
-        transfer::sweep(&self.root, &templates)?;
         let restores = journal
             .list_restore_sources()?
             .into_iter()
@@ -162,13 +153,6 @@ impl Downloads {
         checkpoints::sweep(&self.root, &restores)?;
         snapshot::sweep(&self.root)?;
         Ok(())
-    }
-
-    fn fetch_template(&mut self, session: WorkerSession, instance: InstanceId, disk: Disk) {
-        self.active = Some(Work::Download(instance, None));
-        let root = self.root.clone();
-        self.running
-            .spawn(async move { fetch_template(&root, session, instance, &disk).await });
     }
 
     fn fetch_checkpoint(&mut self, session: WorkerSession, instance: InstanceId, id: CheckpointId) {
@@ -183,13 +167,6 @@ impl Downloads {
         let root = self.root.clone();
         self.running
             .spawn(async move { export(&root, session, id).await });
-    }
-
-    fn capture(&mut self, session: WorkerSession, record: Template) {
-        self.active = Some(Work::Upload);
-        let root = self.root.clone();
-        self.running
-            .spawn(async move { capture_template(&root, session, &record).await });
     }
 
     fn export_volume(&mut self, session: WorkerSession, volume: Volume) {
@@ -275,16 +252,6 @@ impl SessionWork<Assignment> for Downloads {
         }
 
         if self.active.is_none() && control_error.is_none() {
-            match missing_template(&self.root) {
-                Ok(Some((instance, disk))) => {
-                    self.fetch_template(assignment.session, instance, disk);
-                }
-                Ok(None) => {}
-                Err(error) => self.download_error = Some(error.report().to_string()),
-            }
-        }
-
-        if self.active.is_none() && control_error.is_none() {
             match missing_checkpoint(&self.root) {
                 Ok(Some((instance, id))) => self.fetch_checkpoint(assignment.session, instance, id),
                 Ok(None) => {}
@@ -299,19 +266,6 @@ impl SessionWork<Assignment> for Downloads {
                 Ok(exports) => {
                     if let Some(record) = exports.into_iter().next() {
                         self.export(assignment.session, record.id);
-                    }
-                }
-                Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
-            }
-        }
-
-        if self.active.is_none() && control_error.is_none() {
-            match WorkerJournal::open(&self.root.worker_db())
-                .and_then(|journal| journal.list_template_captures())
-            {
-                Ok(captures) => {
-                    if let Some(record) = captures.into_iter().next() {
-                        self.capture(assignment.session, record);
                     }
                 }
                 Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
@@ -482,57 +436,6 @@ fn missing_bundle(root: &Path) -> Result<Option<(InstanceId, ContentDigest)>> {
         }))
 }
 
-fn missing_template(root: &Path) -> Result<Option<(InstanceId, Disk)>> {
-    let journal = WorkerJournal::open(&root.worker_db())?;
-    Ok(journal
-        .list_execution_instances()?
-        .into_iter()
-        .filter(|instance| instance.desired == DesiredState::Running)
-        .find_map(|instance| {
-            instance
-                .spec
-                .template
-                .filter(|disk| !transfer::present(root, disk.id))
-                .map(|disk| (instance.id, disk))
-        }))
-}
-
-async fn fetch_template(
-    root: &Path,
-    session: WorkerSession,
-    instance: InstanceId,
-    disk: &Disk,
-) -> Result<()> {
-    let member = &load_membership(root, Role::Worker)?;
-    let request = |part, offset| {
-        Artifact::Template(TemplateChunk {
-            session,
-            instance,
-            template: disk.id,
-            part,
-            offset,
-        })
-    };
-    let fetch = |part, offset| {
-        let request = request(part, offset);
-        async move {
-            capsid_cluster_protocol::request_bytes(
-                root,
-                &member.cluster,
-                Some(member.credentials()),
-                Route::Artifact,
-                &request,
-            )
-            .await
-        }
-    };
-    let manifest = fetch(Part::Manifest, 0).await?;
-    let receiver = tokio::task::block_in_place(|| {
-        transfer::Receiver::create(root, &transfer::Expected::Instance(disk), manifest)
-    })?;
-    receiver.pull(fetch).await
-}
-
 fn missing_checkpoint(root: &Path) -> Result<Option<(InstanceId, CheckpointId)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
@@ -612,27 +515,6 @@ async fn export(root: &Path, session: WorkerSession, id: CheckpointId) -> Result
         upload(root, member, session, subject, step)
     })
     .await
-}
-
-// Captures a template from a stopped instance this worker ran and sends it
-// to the controllers; a capture that cannot succeed fails the template.
-async fn capture_template(root: &Path, session: WorkerSession, record: &Template) -> Result<()> {
-    let member = &load_membership(root, Role::Worker)?;
-    let subject = Subject::Template { id: record.id };
-    match tokio::task::block_in_place(|| files::capture(root, record)) {
-        Ok(_) => {
-            transfer::upload(root, record.id, |step| {
-                upload(root, member, session, subject, step)
-            })
-            .await
-        }
-        Err(error) if error.category() == capsid_model::Category::Busy => Err(error),
-        Err(error) => {
-            let reason = reason::of(&error);
-            upload(root, member, session, subject, Step::Fail { reason }).await?;
-            Err(error)
-        }
-    }
 }
 
 async fn export_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {

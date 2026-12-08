@@ -206,8 +206,8 @@ pub struct RegistryLogout {
     pub removed: bool,
 }
 
-// Shares an image name or a template of the selected project with the
-// projects below it or with every project, or makes it private again.
+// Shares an image name of the selected project with the projects below it or
+// with every project, or makes it private again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShareRequest {

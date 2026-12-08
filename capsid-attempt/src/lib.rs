@@ -76,8 +76,6 @@ impl SupervisorConfig {
                 DiskSource::Checkpoint
             } else if self.require_existing_disk {
                 DiskSource::Existing
-            } else if self.spec.template.is_some() {
-                DiskSource::Template
             } else {
                 DiskSource::Empty
             },

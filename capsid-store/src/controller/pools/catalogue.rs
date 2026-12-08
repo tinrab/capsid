@@ -1,9 +1,9 @@
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    InstanceSpec, ObservedState, PoolId, RequestId, TemplateId, Valid, Validate,
+    InstanceSpec, ObservedState, PoolId, RequestId, Valid, Validate,
     pool::{self, Change, ClaimState, Inspection, MemberInspection, MemberState, Pool, State},
     project::Limit,
-    run::{self, RunSource, RunStage},
+    run::{self, RunStage},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::params;
@@ -14,7 +14,6 @@ use crate::{
         instances::{INSTANCE_BY_CREATION, get_intent},
         pools::{Receipt, budget, claims, find_by_id, members, previous, update_pool},
         projects::{policy, quota},
-        templates,
     },
     named,
     receipts::{self, RequestKind},
@@ -29,8 +28,8 @@ const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)";
 
 const INSERT: &str = "
-    INSERT INTO sandbox_pools (id, name, template, record, project)
-    VALUES (?1, ?2, ?3, ?4, json_extract(?4, '$.project'))";
+    INSERT INTO sandbox_pools (id, name, record, project)
+    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
 impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>> {
@@ -54,7 +53,6 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         spec: Valid<pool::Spec>,
-        template: TemplateId,
         manifest: ContentDigest,
         sandbox: InstanceSpec,
     ) -> Result<Pool> {
@@ -69,12 +67,6 @@ impl ControllerStore {
         budget(&tx, project)?;
         quota::admit_record(&tx, self.home, project, Limit::Pools)?;
 
-        let source = RunSource::Template {
-            template,
-            manifest: manifest.clone(),
-            spec: Box::new(sandbox.clone()),
-        };
-        templates::admit_source(&tx, &source)?;
         policy::check(&tx, self.home, project, &sandbox)?;
         if records::exists(&tx, NAME_TAKEN, params![&spec.name, project])? {
             return Err(StoreError::conflict("pool name is already owned"));
@@ -86,7 +78,6 @@ impl ControllerStore {
             project,
             request_id: request,
             spec,
-            template,
             manifest,
             sandbox,
             state: State::Active,
@@ -98,7 +89,6 @@ impl ControllerStore {
         tx.prepare_cached(INSERT)?.execute(params![
             record.id,
             record.spec.name,
-            record.template,
             records::encode(&record)?
         ])?;
         let receipt = Receipt {

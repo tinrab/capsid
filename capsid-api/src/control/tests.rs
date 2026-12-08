@@ -11,7 +11,7 @@ use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_model::{
     Category, IdempotentRequest, JobRunId, Launch, ObservedState, OperationKind, ReporterId,
-    RequestId, RunSpec, Runtime, RuntimeMode, Source, TransferId, Valid, VolumeMount,
+    RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
     access::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
         RevokeRequest, SubjectTarget,
@@ -29,7 +29,7 @@ use capsid_model::{
     private_network::NetworkSpec,
     project,
     relocation::MoveRequest,
-    script, template,
+    script,
     time::UnixMillis,
     volume::{
         self, Filesystem,
@@ -45,7 +45,7 @@ use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::testing::drivers;
 use capsid_store::{
     ClassSource, NewInstance, Scope,
-    testing::{boot, keyring, spec, templates, valid_name},
+    testing::{boot, keyring, spec, valid_name},
 };
 use serde_json::json;
 
@@ -54,7 +54,7 @@ use crate::{
     control::{
         access, bundles, checkpoints, durables, egress, events, groups, images, instances, issuers,
         ledgers, networks, pools, profiles, projects, registry_logins, relocations, scripts,
-        secrets, templates as template_requests, tokens, usage, volumes, workloads, workspaces,
+        secrets, tokens, usage, volumes, workloads, workspaces,
     },
     testing::{self, Result},
 };
@@ -309,17 +309,14 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         instance: "app".into(),
         name: Some("snap".into()),
     })?;
-    let (_, captured) = templates::capture(&mut core.store)?;
-    let template = templates::ready(&mut core.store, &captured)?;
     let pool_spec: pool::Spec = serde_json::from_value(json!({
-        "name":"agents","template":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+        "name":"agents","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     core.store.create_pool(
         RequestId::new(),
         Valid::create(pool_spec.clone())?,
-        template.id,
         format!("sha256:{}", "c".repeat(64)).parse()?,
-        core.store.find_instance("source")?.spec,
+        spec("agents"),
     )?;
     let claim_request = ClaimRequest {
         request_id: RequestId::new(),
@@ -330,16 +327,15 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         core.store
             .claim_pool("agents", claim_request.clone(), &boot(), UnixMillis::now())?;
     let class_spec: ClassSpec = serde_json::from_value(json!({
-        "name":"chat","template":"python","port":8080,
+        "name":"chat","image":"python","port":8080,
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     core.store.create_durable_class(
         RequestId::new(),
         Valid::create(class_spec.clone())?,
         ClassSource {
-            template: template.id,
             manifest: format!("sha256:{}", "c".repeat(64)).parse()?,
-            sandbox: core.store.find_instance("source")?.spec,
+            sandbox: spec("chat"),
         },
         UnixMillis::now(),
     )?;
@@ -529,7 +525,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                     run: RunSpec {
                         name: valid_name("app"),
                         auto_remove: false,
-                        launch: Launch::new(Source::Image("local".to_owned())),
+                        launch: Launch::new("local".to_owned()),
                     },
                 },
             },
@@ -939,54 +935,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         ),
     );
 
-    // Templates, pools, and claims.
-    cases.empty(
-        &[route::TEMPLATES],
-        dispatch(template_requests::List, &mut core),
-    )?;
-    cases.hidden(
-        &[route::TEMPLATES],
-        dispatch(
-            template_requests::Create {
-                request: template::CreateRequest {
-                    request_id: RequestId::new(),
-                    instance: target(),
-                    name: Some("copy".into()),
-                },
-            },
-            &mut core,
-        ),
-    );
-    cases.hidden(
-        &[route::TEMPLATE],
-        dispatch(
-            template_requests::Get {
-                target: "python".into(),
-            },
-            &mut core,
-        ),
-    );
-    cases.hidden(
-        &[route::TEMPLATE_SHARE],
-        dispatch(
-            template_requests::Share {
-                caller: caller.clone(),
-                target: "python".into(),
-                share: project::Share::Subtree,
-            },
-            &mut core,
-        ),
-    );
-    cases.hidden(
-        &[route::TEMPLATE_REMOVE],
-        dispatch(
-            template_requests::Remove {
-                target: template.id.to_string(),
-                request: idempotent(),
-            },
-            &mut core,
-        ),
-    );
+    // Pools and claims.
     cases.empty(&[route::POOLS], dispatch(pools::List, &mut core))?;
     cases.hidden(
         &[route::POOLS],
@@ -1917,7 +1866,6 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     assert_eq!(core.store.find_workload("web")?.revision, workload.revision);
     assert!(core.store.find_job_group("batch").is_ok());
     assert!(core.store.find_checkpoint(checkpoint.id).is_ok());
-    assert!(core.store.find_template("python").is_ok());
     assert!(core.store.find_pool("agents").is_ok());
     assert_eq!(core.store.list_durables("chat")?.len(), 1);
     assert!(core.store.find_workspace("files").is_ok());

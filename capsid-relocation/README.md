@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-relocation/badge.svg)](https://docs.rs/capsid-relocation)
 ![License](https://img.shields.io/crates/l/capsid-relocation.svg)
 
-Moves Capsid sandboxes between workers and restarts them after a worker fails, with checkpoints and templates.
+Moves Capsid sandboxes between workers and restarts them after a worker fails, with checkpoints.

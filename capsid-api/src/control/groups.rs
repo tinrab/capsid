@@ -6,7 +6,7 @@ use capsid_model::{
     workload::{Placement, Spec},
 };
 use capsid_network as network;
-use capsid_workload::{inspect, sources};
+use capsid_workload::inspect;
 
 use crate::control::secrets::require_no_restart;
 
@@ -94,14 +94,9 @@ impl Request for Submit {
             require_no_restart(&launch.secrets)?;
             context.store.check_bindings(&launch.secrets)?;
 
-            let source = sources::select_template(&context, &spec)?;
-            context.store.submit_group_job_with_source(
-                &target,
-                request_id,
-                spec,
-                source,
-                context.wall,
-            )?
+            context
+                .store
+                .submit_group_job(&target, request_id, spec, context.wall)?
         };
         let (root, store) = (context.root, &*context.store);
         let mut inspection = inspect(store, root, workload)?;

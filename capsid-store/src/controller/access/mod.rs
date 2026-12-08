@@ -82,8 +82,6 @@ const PRUNE_ORPHANS: &str = "
                 WHERE o.id = r.object_id))
             OR (r.object_kind = 'checkpoint' AND NOT EXISTS (SELECT 1 FROM checkpoints o
                 WHERE o.id = r.object_id AND o.state <> 'deleted'))
-            OR (r.object_kind = 'template' AND NOT EXISTS (SELECT 1 FROM templates o
-                WHERE o.id = r.object_id AND o.state <> 'deleted'))
             OR (r.object_kind = 'network' AND NOT EXISTS (SELECT 1 FROM private_networks o
                 WHERE o.id = r.object_id AND o.name IS NOT NULL))
             OR (r.object_kind = 'ledger' AND NOT EXISTS (SELECT 1 FROM ledgers o
@@ -187,12 +185,6 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
         ObjectKind::Checkpoint => (
             Resource::Checkpoint,
             "SELECT id, project, name FROM checkpoints
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted'))
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
-        ),
-        ObjectKind::Template => (
-            Resource::Template,
-            "SELECT id, project, name FROM templates
             WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted'))
                 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),

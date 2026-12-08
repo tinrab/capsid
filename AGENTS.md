@@ -54,7 +54,7 @@ The layers, from the bottom:
 2. Guest programs: `capsid-guest`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
 3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-runtime`, `capsid-task`, `capsid-client`, and `capsid-egress`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
-5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-disk`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-template`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
+5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-disk`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, and `capsid-proxy`.
 7. The worker: `capsid-worker`.
 8. Controllers: `capsid-controller`, then the domains that take its `Context` (`capsid-recovery`, `capsid-job`, `capsid-relocation`, `capsid-workload`, `capsid-workspace-host`), then `capsid-guest-gateway`, `capsid-cluster`, and `capsid-api`.
@@ -121,8 +121,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the HTTP and TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring Firecracker VM state, the storage quota, and moving checkpoints between hosts.
-- `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, manifests, digest checks, and the sweep of fetched copies; checkpoints, templates, and volumes build on it.
-- `capsid-template`: template files and their transfer between hosts.
+- `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, manifests, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
 - `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
 - `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and restores or captures its boot snapshot.
 - `capsid-preparation`: registry pulls, the builder VM that turns pulled layers into disks, and cache pruning.
@@ -146,7 +145,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-controller`: the control actor's request framework: `Core`, the `Context` it lends to requests with the instance helpers the domains share, `Channel`, `ExecutionHandle`, and the waiters for pool claims, with no domain logic.
 - `capsid-recovery`: state directory checks after a restart and the inventory a lost worker left behind.
 - `capsid-job`: jobs, job groups, and function runs.
-- `capsid-relocation`: checkpoint capture, automatic restarts, sandbox moves, and the template controller.
+- `capsid-relocation`: checkpoint capture, automatic restarts, and sandbox moves.
 - `capsid-workload`: workloads and sandbox pools: revisions, rolling updates, autoscaling, and service publication.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
 - `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, brokered attachments, and the gateway each worker runs.

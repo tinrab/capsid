@@ -28,7 +28,6 @@ capsid-protocol.workspace = true
 capsid-publication.workspace = true
 capsid-runtime.workspace = true
 capsid-task.workspace = true
-capsid-template.workspace = true
 capsid-transfer.workspace = true
 capsid-volume.workspace = true
 rustix = { workspace = true, features = ["process"] }

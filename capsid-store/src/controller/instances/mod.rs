@@ -18,7 +18,7 @@ use crate::{
     controller::{
         ControllerStore, PoolAccess, checkpoints, events, jobs, management, placement, pools,
         projects::{self, quota},
-        retention, templates, workloads, workspaces,
+        retention, workloads, workspaces,
     },
     named::{self, Named},
     scope::Scope,
@@ -726,9 +726,9 @@ fn admit_owners(
     origin: Origin<'_>,
 ) -> Result<()> {
     let id = instance.id;
-    if checkpoints::operation_busy(tx, id)? || templates::operation_busy(tx, id)? {
+    if checkpoints::operation_busy(tx, id)? {
         return Err(StoreError::conflict(
-            "instance is owned by an active checkpoint or template capture",
+            "instance is owned by an active checkpoint capture",
         ));
     }
 

@@ -36,7 +36,6 @@ capsid-protocol.workspace = true
 capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-task.workspace = true
-capsid-template.workspace = true
 capsid-volume.workspace = true
 capsid-worker-journal.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }

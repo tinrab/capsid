@@ -56,7 +56,6 @@ fn running(store: &mut ControllerStore, first: Spec) -> Result<Workload> {
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            template: None,
             manifest: ContentDigest::read(b"manifest".as_slice())?,
             resolved: Box::new(testing::small_spec("web")),
         },

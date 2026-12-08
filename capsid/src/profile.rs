@@ -57,9 +57,6 @@ struct QuotaArgs {
     job_groups: Option<u64>,
 
     #[arg(long)]
-    templates: Option<u64>,
-
-    #[arg(long)]
     workspaces: Option<u64>,
 
     #[arg(long)]
@@ -87,7 +84,6 @@ impl QuotaArgs {
             (Limit::Scripts, self.scripts),
             (Limit::Workloads, self.workloads),
             (Limit::JobGroups, self.job_groups),
-            (Limit::Templates, self.templates),
             (Limit::Workspaces, self.workspaces),
             (Limit::Tokens, self.tokens),
             (Limit::Projects, self.projects),

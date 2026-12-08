@@ -7,7 +7,6 @@ use capsid_model::{
         Inspection, Pool, State,
     },
 };
-use capsid_template::files;
 use capsid_workload::pool::commit_claim;
 
 pub(crate) struct Create {
@@ -29,13 +28,11 @@ impl Request for Create {
 
         let spec = Valid::create(request.spec)?;
         let run = spec.run();
-        let template = context.store.find_template(&spec.template)?;
-        let (manifest, sandbox) = files::select(context.root, &template, &run)?;
+        let (manifest, sandbox) = context.resolve_prepared(&run)?;
         context.worker.validate(&sandbox)?;
-        let record =
-            context
-                .store
-                .create_pool(request.request_id, spec, template.id, manifest, sandbox)?;
+        let record = context
+            .store
+            .create_pool(request.request_id, spec, manifest, sandbox)?;
         Ok(context.store.inspect_pool(record.id)?)
     }
 }

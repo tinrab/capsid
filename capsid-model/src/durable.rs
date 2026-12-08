@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     CheckpointId, DURABLE_KEY, DurableClassId, DurableId, EgressPolicy, Instance, InstanceId,
     InstanceSpec, Launch, Name, NodeId, ProjectId, PullPolicy, RequestId, Resources, RunSpec,
-    SELECTOR, Source, TemplateId, Validate, VolumeId, VolumeMountRequest,
+    SELECTOR, Validate, VolumeId, VolumeMountRequest,
     access::Principal,
     error::{Error, Result},
     time::UnixMillis,
@@ -47,7 +47,8 @@ fn ready_timeout_default() -> u64 {
 pub struct ClassSpec {
     pub name: Name,
 
-    pub template: String,
+    // A prepared image; a class never pulls.
+    pub image: String,
 
     // The guest port that clients reach through `capsid durable forward` and
     // `fetch`.
@@ -121,7 +122,6 @@ impl Validate for ClassSpec {
     type Error = Error;
 
     fn validate(&self) -> Result<()> {
-        SELECTOR.validate(&self.template)?;
         if self.name.as_str().len() > MAX_CLASS_NAME_LEN {
             return Err(Error::invalid(format!(
                 "durable class names have at most {MAX_CLASS_NAME_LEN} characters"
@@ -179,7 +179,7 @@ impl ClassSpec {
                 resources: self.resources.clone(),
                 exposed_ports: vec![self.port],
                 mounts,
-                ..Launch::new(Source::Template(self.template.clone()))
+                ..Launch::new(self.image.clone())
             },
         }
     }
@@ -210,8 +210,6 @@ pub struct DurableClass {
     pub revision: u64,
 
     pub spec: ClassSpec,
-
-    pub template: TemplateId,
 
     pub manifest: ContentDigest,
 

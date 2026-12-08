@@ -26,7 +26,6 @@ fn instance_spec() -> InstanceSpec {
         auto_remove: false,
         mounts: Vec::new(),
         bundles: Vec::new(),
-        template: None,
         egress: Default::default(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),

@@ -1,6 +1,6 @@
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    Name, PoolId, ProjectId, RequestId, RunSpec, Source,
+    Name, PoolId, ProjectId, RequestId, RunSpec,
     pool::{self, Member, MemberState, State},
     run::RunSource,
     time::BootTime,
@@ -74,15 +74,13 @@ pub(crate) fn launch_source(
     };
     let record = find_by_id(connection, owner)?;
     let mut run = record.spec.run();
-    run.launch.source = Source::Template(record.template.to_string());
     run.name = Name::create(format!("pool-{request}"))?;
     let mut spec = record.sandbox;
     spec.name = run.name.clone();
     Ok(Some(MemberLaunch {
         project: record.project,
         run,
-        source: RunSource::Template {
-            template: record.template,
+        source: RunSource::Resolved {
             manifest: record.manifest,
             spec: Box::new(spec),
         },

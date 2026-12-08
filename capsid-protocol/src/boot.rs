@@ -49,8 +49,6 @@ pub struct BootConfig {
 
     pub purpose: Purpose,
 
-    pub fresh_template: bool,
-
     pub network: Network,
 
     pub tcp_ports: Vec<u16>,
@@ -115,7 +113,6 @@ mod tests {
             )),
             platform: Platform::Vm,
             purpose: Purpose::Application,
-            fresh_template: false,
             network: Network::Egress,
             tcp_ports: vec![80, 8080],
         }

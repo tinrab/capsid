@@ -20,7 +20,7 @@ use crate::{
     name::NameRule,
     pool, private_network,
     profile::{self, Restriction, Terms},
-    script, template,
+    script,
     time::UnixMillis,
     usage::Meter,
     workload, workspace,
@@ -250,9 +250,6 @@ pub struct Quota {
     pub job_groups: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub templates: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspaces: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -277,7 +274,7 @@ pub struct Quota {
 pub const MAX_BUDGETS: usize = 16;
 
 named_enum! {
-    // Who else sees an image name or a template of a project.
+    // Who else sees an image name of a project.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Share {
         #[default]
@@ -299,7 +296,7 @@ impl FromStr for Share {
 }
 
 // A project and the projects above it, top first: what finds the image names
-// and templates its ancestors share with it.
+// its ancestors share with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lineage(Vec<ProjectId>);
 
@@ -443,7 +440,6 @@ named_enum! {
         Scripts = "scripts",
         Workloads = "workloads",
         JobGroups = "job_groups",
-        Templates = "templates",
         Workspaces = "workspaces",
         Tokens = "tokens",
         Projects = "projects",
@@ -482,7 +478,7 @@ pub fn queue_refusal(
 }
 
 impl Limit {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 17] = [
         Self::Vcpus,
         Self::MemoryMib,
         Self::Gpus,
@@ -497,7 +493,6 @@ impl Limit {
         Self::Scripts,
         Self::Workloads,
         Self::JobGroups,
-        Self::Templates,
         Self::Workspaces,
         Self::Tokens,
         Self::Projects,
@@ -517,7 +512,6 @@ impl Limit {
             Self::Scripts => "scripts",
             Self::Workloads => "workloads",
             Self::JobGroups => "job groups",
-            Self::Templates => "templates",
             Self::Workspaces => "workspaces",
             Self::Tokens => "tokens",
             Self::Projects => "projects",
@@ -541,7 +535,6 @@ impl Limit {
             Self::Scripts => "scripts",
             Self::Workloads => "workloads",
             Self::JobGroups => "job-groups",
-            Self::Templates => "templates",
             Self::Workspaces => "workspaces",
             Self::Tokens => "tokens",
             Self::Projects => "projects",
@@ -558,7 +551,6 @@ impl Limit {
             Self::Scripts => Some(u64::from(script::MAX_SCRIPTS)),
             Self::Workloads => Some(workload::MAX_WORKLOADS as u64),
             Self::JobGroups => Some(group::MAX_GROUPS as u64),
-            Self::Templates => Some(template::MAX_TEMPLATES as u64),
             Self::Workspaces => Some(workspace::MAX_WORKSPACES as u64),
             Self::Tokens => Some(access::MAX_TOKENS),
             Self::Projects => Some(MAX_PROJECTS),
@@ -588,7 +580,7 @@ impl FromStr for Limit {
     fn from_str(value: &str) -> Result<Self> {
         Self::from_name(value).ok_or_else(|| {
                 Error::invalid(
-                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, durable_classes, scripts, workloads, job_groups, templates, workspaces, tokens, or projects",
+                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, durable_classes, scripts, workloads, job_groups, workspaces, tokens, or projects",
                 )
             })
     }
@@ -611,7 +603,6 @@ impl Quota {
             Limit::Scripts => self.scripts.map(u64::from),
             Limit::Workloads => self.workloads.map(u64::from),
             Limit::JobGroups => self.job_groups.map(u64::from),
-            Limit::Templates => self.templates.map(u64::from),
             Limit::Workspaces => self.workspaces.map(u64::from),
             Limit::Tokens => self.tokens.map(u64::from),
             Limit::Projects => self.projects.map(u64::from),
@@ -658,7 +649,6 @@ impl Quota {
             Limit::Scripts => self.scripts = narrow(value)?,
             Limit::Workloads => self.workloads = narrow(value)?,
             Limit::JobGroups => self.job_groups = narrow(value)?,
-            Limit::Templates => self.templates = narrow(value)?,
             Limit::Workspaces => self.workspaces = narrow(value)?,
             Limit::Tokens => self.tokens = narrow(value)?,
             Limit::Projects => self.projects = narrow(value)?,
@@ -698,8 +688,6 @@ pub struct Usage {
 
     pub job_groups: u64,
 
-    pub templates: u64,
-
     pub workspaces: u64,
 
     pub tokens: u64,
@@ -724,7 +712,6 @@ impl Usage {
             Limit::Scripts => &mut self.scripts,
             Limit::Workloads => &mut self.workloads,
             Limit::JobGroups => &mut self.job_groups,
-            Limit::Templates => &mut self.templates,
             Limit::Workspaces => &mut self.workspaces,
             Limit::Tokens => &mut self.tokens,
             Limit::Projects => &mut self.projects,
@@ -751,7 +738,6 @@ impl Usage {
             Limit::Scripts => self.scripts,
             Limit::Workloads => self.workloads,
             Limit::JobGroups => self.job_groups,
-            Limit::Templates => self.templates,
             Limit::Workspaces => self.workspaces,
             Limit::Tokens => self.tokens,
             Limit::Projects => self.projects,

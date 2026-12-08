@@ -1,8 +1,7 @@
 use capsid_database::Result;
 use capsid_model::{
-    RequestId, Source, Valid,
+    RequestId, Valid,
     placement::Blocked,
-    run::RunSource,
     time::UnixMillis,
     workload::{
         AcquisitionState, Action, Change, DeployPlan, PlannedReplica, Spec, State, UpdateStrategy,
@@ -17,7 +16,7 @@ use crate::controller::{
     workload_sources,
     workloads::{
         created,
-        deploy::{admit_replicas, deploy_with_source, existing},
+        deploy::{admit_replicas, deploy, existing},
         revision,
     },
 };
@@ -34,7 +33,6 @@ impl ControllerStore {
     pub fn plan_workload(
         &mut self,
         spec: Valid<Spec>,
-        source: Option<RunSource>,
         candidates: Option<&[Candidate]>,
         wall: UnixMillis,
     ) -> Result<DeployPlan> {
@@ -54,15 +52,7 @@ impl ControllerStore {
             ),
             None => Vec::new(),
         };
-        let after = deploy_with_source(
-            &tx,
-            &by,
-            project,
-            RequestId::new(),
-            spec,
-            source.as_ref(),
-            wall,
-        )?;
+        let after = deploy(&tx, &by, project, RequestId::new(), spec, wall)?;
         let current = revision(&tx, after.revision)?;
         let action = match &before {
             None => Action::Create,
@@ -103,8 +93,7 @@ impl ControllerStore {
             AcquisitionState::Ready { resolved, .. } => Some(resolved),
             _ => None,
         };
-        let image_unresolved =
-            resolved.is_none() && matches!(current.spec.launch.source, Source::Image(_));
+        let image_unresolved = resolved.is_none();
         if let Some(candidates) = candidates {
             let demand = match &resolved {
                 Some(resolved) => Demand::from(&**resolved),

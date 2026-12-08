@@ -5,19 +5,13 @@ use capsid_model::{
     durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection},
 };
 use capsid_store::ClassSource;
-use capsid_template::files;
 
-// Resolves the template a class names into the instance spec its sandboxes run.
+// Resolves the image a class names into the instance spec its sandboxes run.
 fn source(context: &mut Context<'_>, spec: &ClassSpec) -> Result<ClassSource> {
     let run = spec.run(spec.name.clone(), None);
-    let template = context.store.find_template(&spec.template)?;
-    let (manifest, sandbox) = files::select(context.root, &template, &run)?;
+    let (manifest, sandbox) = context.resolve_prepared(&run)?;
     context.worker.validate(&sandbox)?;
-    Ok(ClassSource {
-        template: template.id,
-        manifest,
-        sandbox,
-    })
+    Ok(ClassSource { manifest, sandbox })
 }
 
 pub(crate) struct CreateClass {

@@ -1,6 +1,6 @@
 [package]
 name = "capsid-relocation"
-description = "Moves Capsid sandboxes between workers and restarts them after a worker fails, with checkpoints and templates."
+description = "Moves Capsid sandboxes between workers and restarts them after a worker fails, with checkpoints."
 version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
@@ -25,7 +25,6 @@ capsid-model.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-store.workspace = true
-capsid-template.workspace = true
 capsid-transfer.workspace = true
 capsid-volume.workspace = true
 capsid-worker-journal.workspace = true

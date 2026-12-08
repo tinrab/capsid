@@ -103,9 +103,9 @@ fn check_instance_access(context: &mut Context<'_>, target: InstanceUse<'_>) -> 
     };
     let instance = store.find_instance(target)?;
     store.pool_access(instance.id, access)?;
-    if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
+    if store.checkpoint_busy(instance.id)? {
         return Err(Error::conflict(
-            "instance is owned by an active checkpoint or template capture",
+            "instance is owned by an active checkpoint capture",
         ));
     }
     Ok(())

@@ -1,11 +1,10 @@
 use capsid_database::{StoreError, records};
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
-    RunSpec, Valid, VolumeMount, ledger, pool, private_network,
+    RunSpec, Valid, VolumeMount, checkpoint, ledger, pool, private_network,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project, Suspension, UpdateRequest},
     run::RunSource,
-    template,
     time::UnixMillis,
     volume, workload,
 };
@@ -491,16 +490,13 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
     store.set_scope(Scope::Project(team.id));
-    let (_, captured) = testing::templates::capture(&mut store)?;
-    let template = testing::templates::ready(&mut store, &captured)?;
     let spec: pool::Spec = serde_json::from_value(serde_json::json!({
-        "name":"agents","template":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+        "name":"agents","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
-    let sandbox = store.find_instance("source")?.spec;
+    let sandbox = testing::spec("agents");
     let pool = store.create_pool(
         RequestId::new(),
         Valid::create(spec)?,
-        template.id,
         format!("sha256:{}", "c".repeat(64)).parse()?,
         sandbox,
     )?;
@@ -682,18 +678,26 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
     store.set_scope(Scope::Project(team.id));
-    testing::templates::stopped(&mut store)?;
-    let template = template::CreateRequest {
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?
+        .instance;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+    let checkpoint = store.create_checkpoint(&checkpoint::CreateRequest {
         request_id: RequestId::new(),
-        instance: "source".into(),
+        instance: "app".into(),
         name: None,
-    };
-    let template = store.create_template(&template, 1024 * 1024)?;
-    // The source instance is stopped and keeps its name, so only the
-    // template is unnamed.
+    })?;
+    // The unnamed checkpoint is listed by its ID.
     let refused = store.remove_project(team.id);
     assert!(
-        matches!(&refused, Err(StoreError::Conflict(message)) if message.contains(&template.id.to_string())),
+        matches!(&refused, Err(StoreError::Conflict(message)) if message.contains(&checkpoint.id.to_string())),
         "{refused:?}"
     );
     Ok(())

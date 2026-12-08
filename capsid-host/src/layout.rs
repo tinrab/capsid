@@ -4,8 +4,8 @@ use std::{
 };
 
 use capsid_model::{
-    AttemptId, CheckpointId, DiskStagingId, InstanceId, PreparationId, TemplateId, VolumeId,
-    WorkloadId, image::ConversionKey, logs::LogStream,
+    AttemptId, CheckpointId, DiskStagingId, InstanceId, PreparationId, VolumeId, WorkloadId,
+    image::ConversionKey, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
@@ -85,14 +85,6 @@ pub trait StateLayout {
     fn volume_exports(&self) -> PathBuf;
 
     fn volume_backups(&self) -> PathBuf;
-
-    fn templates(&self) -> PathBuf;
-
-    fn template(&self, id: TemplateId) -> PathBuf;
-
-    fn template_locks(&self) -> PathBuf;
-
-    fn template_lock(&self, id: TemplateId) -> PathBuf;
 
     fn checkpoints(&self) -> PathBuf;
 
@@ -325,22 +317,6 @@ impl StateLayout for Path {
 
     fn volume_backups(&self) -> PathBuf {
         self.join("volume-backups")
-    }
-
-    fn templates(&self) -> PathBuf {
-        self.join("templates")
-    }
-
-    fn template(&self, id: TemplateId) -> PathBuf {
-        self.templates().join(id.to_string())
-    }
-
-    fn template_locks(&self) -> PathBuf {
-        self.join("template-locks")
-    }
-
-    fn template_lock(&self, id: TemplateId) -> PathBuf {
-        self.template_locks().join(format!("{id}.lock"))
     }
 
     fn checkpoints(&self) -> PathBuf {

@@ -9,7 +9,6 @@ use capsid_model::{
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     publication::Http,
-    run::RunSource,
     workload::{
         Change, DeployPlan, DeployRequest, Inspection, Kind, Placement, PlanRequest,
         PromoteRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec, Workload,
@@ -18,7 +17,7 @@ use capsid_model::{
 use capsid_network as network;
 use capsid_placement::reservation::Footprint;
 use capsid_store::ControllerStore;
-use capsid_workload::{inspect, sources};
+use capsid_workload::inspect;
 
 use crate::control::secrets::require_no_restart;
 
@@ -69,11 +68,10 @@ impl Request for Deploy {
             return submission(context.root, context.store, workload, request.request_id);
         }
 
-        let source = admit(&mut context, &spec)?;
-        let workload = context.store.deploy_workload_with_source(
+        admit(&mut context, &spec)?;
+        let workload = context.store.deploy_workload_expecting(
             request.request_id,
             spec,
-            source,
             request.expect,
             context.wall,
         )?;
@@ -81,9 +79,8 @@ impl Request for Deploy {
     }
 }
 
-// What a deploy checks before the store accepts it, with the template source
-// it resolves; a plan checks the same.
-fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<Option<RunSource>> {
+// What a deploy checks before the store accepts it; a plan checks the same.
+fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
     let template = &spec.template;
     context.worker.validate_egress(template.launch.egress)?;
     context
@@ -117,8 +114,7 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<Option<RunSour
             Err(error) => return Err(error.into()),
         }
     }
-
-    sources::select_template(context, spec)
+    Ok(())
 }
 
 pub(crate) struct Plan {
@@ -132,7 +128,7 @@ impl Request for Plan {
 
     fn run(self, mut context: Context<'_>) -> Result<DeployPlan> {
         let spec = Valid::create(self.request.spec)?;
-        let source = admit(&mut context, &spec)?;
+        admit(&mut context, &spec)?;
         let candidates = match &spec.template.placement {
             Placement::Local => None,
             Placement::Cluster { labels } => {
@@ -158,10 +154,9 @@ impl Request for Plan {
                 .err()
                 .map(|error| error.blocked()),
         };
-        let mut plan =
-            context
-                .store
-                .plan_workload(spec, source, candidates.as_deref(), context.wall)?;
+        let mut plan = context
+            .store
+            .plan_workload(spec, candidates.as_deref(), context.wall)?;
         if let Some(blocked) = local {
             for replica in &mut plan.replicas {
                 if matches!(replica.change, Change::Launch | Change::Replace) {

@@ -38,7 +38,6 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         store.observe_revision_source(
             &source,
             AcquisitionState::Ready {
-                template: None,
                 manifest: manifest.clone(),
                 resolved: Box::new(resolved.clone()),
             },
@@ -481,7 +480,6 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         auto_remove: false,
         mounts: vec![],
         bundles: Vec::new(),
-        template: None,
         egress: Default::default(),
         published_ports: vec![],
         exposed_ports: Vec::new(),

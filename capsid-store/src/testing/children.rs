@@ -40,7 +40,6 @@ pub fn parent_on(
         auto_remove: false,
         mounts: Vec::new(),
         bundles: Vec::new(),
-        template: None,
         egress: Default::default(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),
@@ -64,7 +63,6 @@ pub fn budget() -> ChildBudget {
         vcpus: 2,
         memory_mib: 1024,
         images: vec!["crawler:1".into()],
-        templates: Vec::new(),
     }
 }
 
@@ -94,7 +92,6 @@ pub fn bind(
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            template: None,
             manifest: manifest.clone(),
             resolved: Box::new(resolved.clone()),
         },

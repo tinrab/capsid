@@ -1,12 +1,11 @@
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    RequestId, RevisionId, Source,
-    run::RunSource,
+    RequestId, RevisionId,
     workload::{Acquisition, AcquisitionState, Lifecycle, Revision},
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, projects::quota, templates, workloads};
+use crate::controller::{ControllerStore, projects::quota, workloads};
 
 const MAX_PENDING_ACQUISITIONS: u64 = 128;
 
@@ -44,53 +43,11 @@ fn update_source(connection: &Connection, source: &Acquisition) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn accept_template(
-    connection: &Connection,
-    revision: &Revision,
-    selection: &RunSource,
-) -> Result<()> {
-    let RunSource::Template {
-        template,
-        manifest,
-        spec,
-    } = selection
-    else {
-        return Err(StoreError::conflict(
-            "workload requires a resolved filesystem-template selection",
-        ));
-    };
-    templates::admit_source(connection, selection)?;
-    if !matches!(revision.spec.launch.source, Source::Template(_))
-        || spec.egress != revision.spec.launch.egress
-        || spec.mounts != revision.mounts
-        || spec.workspaces != revision.workspaces
-    {
-        return Err(StoreError::conflict(
-            "template selection differs from the accepted workload configuration",
-        ));
-    }
-
-    let mut source = find(connection, revision.id)?;
-    if source.state != AcquisitionState::Deferred {
-        return Err(StoreError::conflict("revision source was already selected"));
-    }
-
-    let mut resolved = spec.clone();
-    resolved.name = revision.spec.run(revision.id).name;
-    source.state = AcquisitionState::Ready {
-        template: Some(*template),
-        manifest: manifest.clone(),
-        resolved,
-    };
-    update_source(connection, &source)
-}
-
 // Gives `next`, a new revision of the same spec, the source `previous`
-// resolved, so it runs the same image or template. The name, volumes, and
+// resolved, so it runs the same image. The name, volumes, and
 // workspaces are `next`'s own.
 pub(crate) fn carry(connection: &Connection, previous: RevisionId, next: &Revision) -> Result<()> {
     let AcquisitionState::Ready {
-        template,
         manifest,
         mut resolved,
     } = find(connection, previous)?.state
@@ -101,11 +58,7 @@ pub(crate) fn carry(connection: &Connection, previous: RevisionId, next: &Revisi
     resolved.mounts = next.mounts.clone();
     resolved.workspaces = next.workspaces.clone();
     let mut source = find(connection, next.id)?;
-    source.state = AcquisitionState::Ready {
-        template,
-        manifest,
-        resolved,
-    };
+    source.state = AcquisitionState::Ready { manifest, resolved };
     update_source(connection, &source)
 }
 

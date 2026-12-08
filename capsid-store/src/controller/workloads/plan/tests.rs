@@ -53,7 +53,6 @@ fn test_a_plan_for_a_new_service_spreads_its_replicas_and_writes_nothing() -> Re
     let workers = [worker(4096), worker(4096)];
     let plan = store.plan_workload(
         service(json!({"replicas": 3}))?,
-        None,
         Some(&workers),
         UnixMillis::now(),
     )?;
@@ -82,7 +81,6 @@ fn test_a_plan_says_why_each_worker_refuses_a_replica() -> Result {
     let workers = [worker(1024), worker(1024)];
     let plan = store.plan_workload(
         service(json!({"resources": {"memory_mib": 2048}}))?,
-        None,
         Some(&workers),
         UnixMillis::now(),
     )?;
@@ -106,7 +104,7 @@ fn test_a_plan_tells_an_update_from_a_scale_and_from_no_change() -> Result {
     let deployed =
         store.deploy_workload(RequestId::new(), service(json!({}))?, UnixMillis::now())?;
     let plan = |store: &mut ControllerStore, fields: Value| -> Result<DeployPlan> {
-        Ok(store.plan_workload(service(fields)?, None, Some(&[]), UnixMillis::now())?)
+        Ok(store.plan_workload(service(fields)?, Some(&[]), UnixMillis::now())?)
     };
 
     let unchanged = plan(&mut store, json!({}))?;
@@ -137,13 +135,7 @@ fn test_a_plan_tells_an_update_from_a_scale_and_from_no_change() -> Result {
 fn test_a_deploy_fails_when_the_workload_changed_since_its_plan() -> Result {
     let mut store = testing::store()?;
     let deploy = |store: &mut ControllerStore, spec, expect| {
-        store.deploy_workload_with_source(
-            RequestId::new(),
-            spec,
-            None,
-            Some(expect),
-            UnixMillis::now(),
-        )
+        store.deploy_workload_expecting(RequestId::new(), spec, Some(expect), UnixMillis::now())
     };
     let created = deploy(&mut store, service(json!({}))?, Expectation::New)?;
     assert!(matches!(

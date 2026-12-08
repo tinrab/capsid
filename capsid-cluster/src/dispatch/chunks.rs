@@ -13,22 +13,18 @@ use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, DesiredState, InstanceId, NodeId, TemplateId, VolumeId,
+    AttemptId, BackupId, CheckpointId, DesiredState, InstanceId, NodeId, VolumeId,
     checkpoint::{Export, State},
-    template,
     time::UnixMillis,
     volume,
 };
 use capsid_placement::node::{Capability, Report};
 use capsid_protocol::ContentDigest;
 use capsid_store::{ControllerStore, ManagementLease};
-use capsid_template::transfer;
 use capsid_transfer::Step;
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 
-use crate::dispatch::{
-    Asset, BundleChunk, CheckpointChunk, Image, Subject, TemplateChunk, Upload, VolumeChunk,
-};
+use crate::dispatch::{Asset, BundleChunk, CheckpointChunk, Image, Subject, Upload, VolumeChunk};
 
 pub(crate) fn asset(worker: Worker<'_>, request: &Asset) -> Result<Vec<u8>> {
     let Worker {
@@ -97,29 +93,6 @@ pub(crate) fn bundle(worker: Worker<'_>, request: &BundleChunk) -> Result<Vec<u8
     })
 }
 
-pub(crate) fn template(worker: Worker<'_>, request: &TemplateChunk) -> Result<Vec<u8>> {
-    let Worker {
-        root,
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
-    registry.with_execution(peer, request.session, epoch, now, |_| {
-        let instance = store.find_instance(request.instance)?;
-        if instance.worker != Some(request.session.node)
-            || instance.spec.template.as_ref().map(|disk| disk.id) != Some(request.template)
-        {
-            return Err(Error::denied(
-                "template does not belong to an assigned worker instance",
-            ));
-        }
-        transfer::read(root, request.template, &request.part, request.offset)
-    })
-}
-
 // Serves a checkpoint exported to the controllers to a worker that
 // restores it.
 pub(crate) fn checkpoint(worker: Worker<'_>, request: &CheckpointChunk) -> Result<Vec<u8>> {
@@ -185,9 +158,8 @@ pub(crate) fn volume(worker: Worker<'_>, request: &VolumeChunk) -> Result<Vec<u8
     })
 }
 
-// Receives a checkpoint that the worker holding it exports, a template
-// that a worker captured from an instance it ran, or the data of a
-// volume that moves.
+// Receives a checkpoint that the worker holding it exports, or the data of
+// a volume that moves.
 pub(crate) fn upload(worker: Worker<'_>, request: Upload) -> Result<bool> {
     let Worker {
         root,
@@ -202,7 +174,6 @@ pub(crate) fn upload(worker: Worker<'_>, request: Upload) -> Result<bool> {
     registry.with_execution(peer, request.session, epoch, now, |_| {
         match request.subject {
             Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
-            Subject::Template { id } => receive_template(root, store, node, id, request.step),
             Subject::Volume { id } => receive_volume(root, store, node, id, request.step),
             Subject::Backup { id } => receive_backup(root, store, node, id, request.step, now.wall),
         }
@@ -246,37 +217,6 @@ fn receive_checkpoint(
         }
         None => Err(Error::conflict("checkpoint export was not requested")),
     }
-}
-
-fn receive_template(
-    root: &Path,
-    store: &mut ControllerStore,
-    node: NodeId,
-    id: TemplateId,
-    step: Step,
-) -> Result<bool> {
-    let record = store.find_template(id)?;
-    source_worker(store, record.instance, node)?;
-    // A capture the operator removed or that already finished needs no more.
-    if record.state != template::State::Creating {
-        return Ok(true);
-    }
-
-    let mut next = record.clone();
-    next.blocked = None;
-    if let Step::Fail { reason } = step {
-        next.state = template::State::Failed { reason };
-        store.observe_template(&record, &next)?;
-        return Ok(true);
-    }
-
-    let Some(manifest) = transfer::receive(root, &record, step)? else {
-        return Ok(false);
-    };
-    next.manifest = Some(manifest);
-    next.state = template::State::Ready;
-    store.observe_template(&record, &next)?;
-    Ok(true)
 }
 
 fn receive_volume(

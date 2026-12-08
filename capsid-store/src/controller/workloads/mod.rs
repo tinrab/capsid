@@ -33,7 +33,7 @@ use crate::{
 };
 
 pub(crate) use self::{
-    deploy::deploy_with_source,
+    deploy::deploy,
     rollout::{restart_for_secret, retire_selected, scale_in_transaction},
 };
 

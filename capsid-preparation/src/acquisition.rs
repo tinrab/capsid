@@ -81,8 +81,8 @@ pub fn preparation(
     runtime: Runtime,
 ) -> Result<Progress<PreparationId>> {
     match source {
-        RunSource::Template { .. } => Err(Error::internal(
-            "a template source has no image preparation",
+        RunSource::Resolved { .. } => Err(Error::internal(
+            "a resolved source has no image preparation",
         )),
         RunSource::Preparation { preparation } => Ok(Progress::Ready(*preparation)),
         RunSource::Registry {
@@ -171,7 +171,7 @@ fn protect_source(
     roots: &mut Roots,
 ) -> Result<()> {
     let preparation = match source {
-        RunSource::Template { spec, .. } => {
+        RunSource::Resolved { spec, .. } => {
             roots.images.insert(spec.image.clone());
             None
         }

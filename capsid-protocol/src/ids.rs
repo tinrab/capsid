@@ -91,7 +91,6 @@ identity!(
     RequestId,
     TransferId,
     DiskStagingId,
-    TemplateId,
     TicketId,
     PoolId,
     DurableClassId,

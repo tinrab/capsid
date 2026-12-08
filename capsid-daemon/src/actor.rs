@@ -41,7 +41,6 @@ pub(crate) struct Actor {
     pub volumes: volume::Controller,
     pub workspaces: workspace::Controller,
     pub autoscale: workload::autoscale::Controller,
-    pub templates: relocation::template::Controller,
     pub sealing: Sealing,
     pub leading: bool,
     pub bundles_swept: Option<Instant>,
@@ -157,7 +156,6 @@ impl Actor {
             volumes,
             workspaces,
             autoscale,
-            templates,
             bundles_swept,
             reaped,
             purged,
@@ -200,7 +198,7 @@ impl Actor {
             diagnostic::error!("shared resource reservations: {}", error.report());
         }
 
-        reconcile_controllers(&mut context, volumes, workspaces, templates);
+        reconcile_controllers(&mut context, volumes, workspaces);
         report(
             "worker reconciliation",
             context.worker.reconcile(context.store),
@@ -258,7 +256,6 @@ fn reconcile_controllers(
     context: &mut Context<'_>,
     volumes: &mut volume::Controller,
     workspaces: &mut workspace::Controller,
-    templates: &mut relocation::template::Controller,
 ) {
     report("run acquisition", runs::poll(context));
     report("job-group reconciliation", job::group::poll(context));
@@ -277,7 +274,6 @@ fn reconcile_controllers(
     report("job reconciliation", job::poll(context));
     report("checkpoint reconciliation", capture::poll(context));
     report("sandbox moves", relocation::poll(context));
-    report("filesystem templates", templates.poll(context));
 }
 
 fn reconcile_pools(context: &mut Context<'_>) {

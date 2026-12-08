@@ -27,7 +27,6 @@ capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime = { workspace = true, optional = true }
 capsid-store.workspace = true
-capsid-template.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
 tokio = { workspace = true, features = ["sync"] }

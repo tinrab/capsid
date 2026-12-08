@@ -19,12 +19,11 @@ const REAP_BATCH: u32 = 64;
 
 // Marks when each record's removal finished. The reaper sees a removal within
 // one pass of it, so the time is that close.
-const STAMPS: [&str; 16] = [
+const STAMPS: [&str; 15] = [
     "UPDATE instances SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE workloads SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE volumes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE checkpoints SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'deleted'",
-    "UPDATE templates SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'deleted'",
     "UPDATE workspaces SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE sandbox_pools SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE durables SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
@@ -51,10 +50,10 @@ struct Kind {
 }
 
 // In an order where a record goes before the records it refers to: a durable
-// sandbox before its class, a class before its template, a job group before
-// its member workloads, a workspace before its storage instance and volume, a
-// checkpoint and a template before their source instance.
-const KINDS: [Kind; 19] = [
+// sandbox before its class, a job group before its member workloads, a
+// workspace before its storage instance and volume, a checkpoint before its
+// source instance.
+const KINDS: [Kind; 18] = [
     Kind {
         expired: "SELECT id FROM durables WHERE removed_at <= ?1 LIMIT ?2",
         children: &[],
@@ -146,11 +145,6 @@ const KINDS: [Kind; 19] = [
         children: &[],
         parent: "DELETE FROM checkpoints WHERE id = ?1",
     },
-    Kind {
-        expired: "SELECT id FROM templates WHERE removed_at <= ?1 LIMIT ?2",
-        children: &[],
-        parent: "DELETE FROM templates WHERE id = ?1",
-    },
     // A backup outlives its volume, and finding it needs the volume's row.
     Kind {
         expired: "
@@ -167,7 +161,6 @@ const KINDS: [Kind; 19] = [
             SELECT id FROM instances i
             WHERE removed_at <= ?1
                 AND NOT EXISTS (SELECT 1 FROM checkpoints c WHERE c.instance = i.id)
-                AND NOT EXISTS (SELECT 1 FROM templates t WHERE t.instance = i.id)
                 AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.storage = i.id)
                 AND NOT EXISTS (
                     SELECT 1 FROM relocations r

@@ -43,7 +43,7 @@ const RUNNING: &str = "
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 19] = [
+const CONTENTS: [(&str, &str); 18] = [
     (
         "projects",
         "SELECT name FROM projects WHERE parent = ?1 ORDER BY 1 LIMIT 10",
@@ -71,11 +71,6 @@ const CONTENTS: [(&str, &str); 19] = [
     (
         "checkpoints",
         "SELECT COALESCE(name, id) FROM checkpoints
-        WHERE project = ?1 AND state <> 'deleted' ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "templates",
-        "SELECT COALESCE(name, id) FROM templates
         WHERE project = ?1 AND state <> 'deleted' ORDER BY 1 LIMIT 10",
     ),
     (

@@ -2,9 +2,8 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Source, Valid, WorkloadId,
+    DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Valid, WorkloadId,
     ledger::Access,
-    run::RunSource,
     time::UnixMillis,
     workload::{Lifecycle, Placement, Spec, Template, Workload},
 };
@@ -13,7 +12,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
-        workloads::{self, deploy_with_source, find, owner, revision},
+        workloads::{self, deploy, find, owner, revision},
     },
     receipts::{self, RequestKind},
     scope::Scope,
@@ -46,7 +45,7 @@ pub struct Child {
 }
 
 // A child's definition after its parent's checks, on the parent's runtime and
-// placement, so a template source resolves against what will run.
+// placement, so its image resolves against what will run.
 pub struct ChildDefinition {
     name: String,
 
@@ -73,10 +72,6 @@ impl ChildDefinition {
             name,
             spec: Valid::create(spec)?,
         })
-    }
-
-    pub fn spec(&self) -> &Valid<Spec> {
-        &self.spec
     }
 }
 
@@ -149,13 +144,9 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
         .children
         .as_ref()
         .ok_or_else(|| StoreError::denied("this sandbox declares no children budget"))?;
-    let allowed = match &spec.template.launch.source {
-        Source::Image(image) => budget.images.contains(image),
-        Source::Template(template) => budget.templates.contains(template),
-    };
-    if !allowed {
+    if !budget.images.contains(&spec.template.launch.image) {
         return Err(StoreError::denied(
-            "the children budget does not allow this image or template",
+            "the children budget does not allow this image",
         ));
     }
 
@@ -188,14 +179,9 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
 
     if let Some(own) = &spec.template.launch.children {
         own.validate()?;
-        if !own.images.iter().all(|image| budget.images.contains(image))
-            || !own
-                .templates
-                .iter()
-                .all(|template| budget.templates.contains(template))
-        {
+        if !own.images.iter().all(|image| budget.images.contains(image)) {
             return Err(StoreError::denied(
-                "a child's children budget may name only its parent's images and templates",
+                "a child's children budget may name only its parent's images",
             ));
         }
     }
@@ -232,7 +218,6 @@ impl ControllerStore {
         parent: &Instance,
         request_id: RequestId,
         child: ChildDefinition,
-        source: Option<&RunSource>,
         wall: UnixMillis,
     ) -> Result<Child> {
         let ChildDefinition { name, spec } = child;
@@ -276,8 +261,7 @@ impl ControllerStore {
             }
         }
 
-        let workload =
-            deploy_with_source(&tx, &by, parent.project, request_id, spec, source, wall)?;
+        let workload = deploy(&tx, &by, parent.project, request_id, spec, wall)?;
         tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
         Ok(Child { name, workload })

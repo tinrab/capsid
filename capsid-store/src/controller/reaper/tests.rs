@@ -10,7 +10,7 @@ use capsid_model::{
 use super::*;
 use crate::{
     NewInstance,
-    testing::{self, Result, templates, valid_name},
+    testing::{self, Result, valid_name},
 };
 
 const START: u64 = 1_000_000;
@@ -71,24 +71,6 @@ fn test_a_live_instance_keeps_its_latest_operation() -> Result {
     store.reap_removed(at(0))?;
     store.reap_removed(at(2 * REMOVED_RETENTION_MS))?;
     store.find_operation(current)?;
-    Ok(())
-}
-
-#[test]
-fn test_a_template_keeps_its_removed_source_instance() -> Result {
-    let mut store = testing::store()?;
-    let (_, record) = templates::capture(&mut store)?;
-    templates::ready(&mut store, &record)?;
-    let source = store.find_instance("source")?;
-    store.request_operation(source.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(source.id, source.attempt, ObservedState::Removed)?;
-    store.reap_removed(at(0))?;
-    store.reap_removed(at(2 * REMOVED_RETENTION_MS))?;
-    assert_eq!(
-        store.find_instance(source.id)?.observed,
-        ObservedState::Removed
-    );
-    assert_eq!(store.find_template(record.id)?.id, record.id);
     Ok(())
 }
 

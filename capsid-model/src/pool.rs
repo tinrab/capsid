@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, PoolId,
-    ProjectId, PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, Validate,
+    ProjectId, PullPolicy, RequestId, Resources, RunSpec, Validate,
     access::Principal,
     error::{Error, Result},
     one,
@@ -52,7 +52,8 @@ fn readiness_default() -> u64 {
 pub struct Spec {
     pub name: Name,
 
-    pub template: String,
+    // A prepared image; a pool never pulls.
+    pub image: String,
 
     #[serde(default = "one")]
     pub ready: u16,
@@ -89,7 +90,6 @@ impl Validate for Spec {
     type Error = Error;
 
     fn validate(&self) -> Result<()> {
-        SELECTOR.validate(&self.template)?;
         if self.max_total == 0
             || self.max_total > MAX_MEMBERS
             || self.ready > self.max_total
@@ -118,7 +118,7 @@ impl Spec {
                 readiness: self.readiness.clone(),
                 egress: self.egress,
                 resources: self.resources.clone(),
-                ..Launch::new(Source::Template(self.template.clone()))
+                ..Launch::new(self.image.clone())
             },
         }
     }
@@ -157,8 +157,6 @@ pub struct Pool {
     pub request_id: RequestId,
 
     pub spec: Spec,
-
-    pub template: TemplateId,
 
     pub manifest: ContentDigest,
 
@@ -363,7 +361,7 @@ mod tests {
     fn spec() -> Result<Spec> {
         Ok(Spec {
             name: Name::create("builders")?,
-            template: "base".into(),
+            image: "base".into(),
             ready: 1,
             max_total: total_default(),
             lease_ms: lease_default(),
@@ -402,12 +400,12 @@ mod tests {
     }
 
     #[test]
-    fn test_a_pool_runs_its_template_without_pulling() -> Result {
+    fn test_a_pool_runs_its_image_without_pulling() -> Result {
         let run = spec()?.run();
         assert_eq!(run.name, "builders");
         assert!(!run.auto_remove);
         assert_eq!(run.launch.pull_policy, PullPolicy::Never);
-        assert_eq!(run.launch.source, Source::Template("base".into()));
+        assert_eq!(run.launch.image, "base");
         Ok(())
     }
 }

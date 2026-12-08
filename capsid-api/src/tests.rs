@@ -10,7 +10,7 @@ use capsid_egress::{
 use capsid_host::StateLayout;
 use capsid_model::{
     Category, EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
-    OperationKind, RequestId, RunSpec, Source, Valid,
+    OperationKind, RequestId, RunSpec, Valid,
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
 };
@@ -150,7 +150,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
     let run = RunSpec {
         name: capsid_store::testing::valid_name("named-retry"),
         auto_remove: false,
-        launch: Launch::new(Source::Image("alias-no-longer-present".to_owned())),
+        launch: Launch::new("alias-no-longer-present".to_owned()),
     };
     let original = core.store.create_instance(
         NewInstance::new(
@@ -199,7 +199,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
     );
     assert!(busy.is_err_and(|error| error.category() == Category::Busy));
     let mut changed = run.clone();
-    changed.launch.source = Source::Image("a different alias".to_owned());
+    changed.launch.image = "a different alias".to_owned();
     let conflict = dispatch(
         Run {
             request: RunRequest {

@@ -4,8 +4,8 @@ use capsid_controller::{Context, Destination};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    Category, InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Source, Validate,
-    VolumeMount, WorkspaceMount,
+    Category, InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Validate, VolumeMount,
+    WorkspaceMount,
     api::Creation,
     placement::Blocked,
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
@@ -14,7 +14,6 @@ use capsid_network as network;
 use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance};
-use capsid_template::files;
 
 pub fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse> {
     if let Some(creation) = store.get_creation(request)? {
@@ -94,34 +93,11 @@ pub fn start(
 
     let _guard = ArtifactCache::open(context.root).try_lock()?;
     let storage = admit(context, &run, target)?;
-    let image = match &run.launch.source {
-        Source::Image(image) => image.clone(),
-        Source::Template(template) => {
-            let record = context.store.find_template(template)?;
-            let (manifest, mut spec) = files::select(context.root, &record, &run)?;
-            (spec.mounts, spec.workspaces) = storage;
-            // A worker fetches the template disk before it launches the instance.
-            if target.is_some() {
-                context.worker.validate_image(&spec)?;
-            } else {
-                context.worker.validate(&spec)?;
-            }
-
-            let source = RunSource::Template {
-                template: record.id,
-                manifest,
-                spec: Box::new(spec),
-            };
-            return Ok(RunResponse::Pending(Box::new(
-                context.store.begin_run_on(request, run, source, target)?,
-            )));
-        }
-    };
     let lineage = context.store.lineage(context.store.project())?;
     let selection = acquisition::select(
         context.images,
         &lineage,
-        &image,
+        &run.launch.image,
         run.launch.runtime,
         run.launch.pull_policy,
         RequestId::new(),
@@ -245,7 +221,7 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State
         return Ok(Some(pending(RunStage::Queued)));
     }
 
-    if let RunSource::Template { manifest, spec, .. } = &intent.source {
+    if let RunSource::Resolved { manifest, spec } = &intent.source {
         let input = NamedCreation {
             run: intent.run.clone(),
             manifest: manifest.clone(),

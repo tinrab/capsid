@@ -165,7 +165,10 @@ fn entry(pattern: &str) -> Option<Entry> {
         }
         // A commit reads the sandbox's files; its handler also checks that the
         // caller may write images.
-        INSTANCE_EXEC | INSTANCE_FILES | INSTANCE_TCP | INSTANCE_EXEC_SESSION_ATTACH
+        INSTANCE_EXEC
+        | INSTANCE_FILES
+        | INSTANCE_TCP
+        | INSTANCE_EXEC_SESSION_ATTACH
         | INSTANCE_COMMIT => class(instance(), Class::Exec),
         VOLUMES => collection(ObjectKind::Volume),
         VOLUME | VOLUME_REMOVE | VOLUME_MOVE | VOLUME_BACKUPS | VOLUME_RESTORE
@@ -181,8 +184,6 @@ fn entry(pattern: &str) -> Option<Entry> {
         CHECKPOINTS => collection(ObjectKind::Checkpoint),
         CHECKPOINT | CHECKPOINT_RESTORE | CHECKPOINT_FORK | CHECKPOINT_REMOVE
         | CHECKPOINT_EXPORT => record(ObjectKind::Checkpoint),
-        TEMPLATES => collection(ObjectKind::Template),
-        TEMPLATE | TEMPLATE_REMOVE | TEMPLATE_SHARE => record(ObjectKind::Template),
         POOLS => collection(ObjectKind::Pool),
         POOL | POOL_MUTATE | POOL_CLAIM => record(ObjectKind::Pool),
         CLAIM | CLAIM_CANCEL | CLAIM_RELEASE => on(ObjectKind::Pool, Some(Param::Claim)),

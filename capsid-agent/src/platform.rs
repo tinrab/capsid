@@ -10,8 +10,7 @@ use capsid_guest::{Error, Result};
 use capsid_protocol::boot::{BOOT_FILE, BootConfig, CONTAINER_CHANNEL, CONTAINER_DATA, Platform};
 use nix::sys::reboot::{RebootMode, reboot};
 
-// Agent state on the private disk, outside the application's view. A fresh
-// template clone discards both.
+// Agent state on the private disk, outside the application's view.
 pub(crate) const COPY_STATE: &str = ".capsid-copy";
 
 pub(crate) const IDENTITY_STATE: &str = ".capsid-identity";

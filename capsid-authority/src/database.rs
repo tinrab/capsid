@@ -225,37 +225,20 @@ pub(crate) const CONTROLLER: &str = "
         record TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS relocations_instance ON relocations(instance, state);
-    CREATE TABLE IF NOT EXISTS templates (
-        id TEXT PRIMARY KEY,
-        project TEXT NOT NULL,
-        name TEXT,
-        instance TEXT NOT NULL REFERENCES instances(id),
-        state TEXT NOT NULL,
-        record TEXT NOT NULL,
-        removed_at INTEGER,
-        UNIQUE(project, name)
-    );
-    CREATE INDEX IF NOT EXISTS templates_removed ON templates(removed_at) WHERE removed_at IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS templates_project ON templates(project);
-    CREATE INDEX IF NOT EXISTS templates_source ON templates(instance, state);
-    CREATE INDEX IF NOT EXISTS templates_state ON templates(state);
     CREATE TABLE IF NOT EXISTS sandbox_pools (
         id TEXT PRIMARY KEY,
         project TEXT NOT NULL,
         name TEXT,
-        template TEXT NOT NULL,
         record TEXT NOT NULL,
         removed_at INTEGER,
         UNIQUE(project, name)
     );
     CREATE INDEX IF NOT EXISTS sandbox_pools_removed ON sandbox_pools(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS sandbox_pools_project ON sandbox_pools(project);
-    CREATE INDEX IF NOT EXISTS sandbox_pools_template ON sandbox_pools(template);
     CREATE TABLE IF NOT EXISTS durable_classes (
         id TEXT PRIMARY KEY,
         project TEXT NOT NULL,
         name TEXT,
-        template TEXT NOT NULL,
         state TEXT NOT NULL,
         record TEXT NOT NULL,
         removed_at INTEGER,
@@ -263,7 +246,6 @@ pub(crate) const CONTROLLER: &str = "
     );
     CREATE INDEX IF NOT EXISTS durable_classes_removed ON durable_classes(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS durable_classes_project ON durable_classes(project);
-    CREATE INDEX IF NOT EXISTS durable_classes_template ON durable_classes(template);
     CREATE TABLE IF NOT EXISTS durables (
         id TEXT PRIMARY KEY,
         project TEXT NOT NULL,

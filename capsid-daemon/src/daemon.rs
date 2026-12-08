@@ -25,7 +25,6 @@ use capsid_model::RuntimeMode;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
 use capsid_recovery as recovery;
 use capsid_registry::RegistryOptions;
-use capsid_relocation::template;
 use capsid_runtime::Drivers;
 use capsid_store::ControllerStore;
 use capsid_volume as volume;
@@ -271,7 +270,6 @@ impl Controllers {
             volumes: self.volumes,
             workspaces,
             autoscale: workload::autoscale::Controller::new(),
-            templates: template::Controller::new(),
             sealing: Default::default(),
             leading: false,
             bundles_swept: None,

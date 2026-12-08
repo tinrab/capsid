@@ -8,17 +8,17 @@ mod forwarding;
 mod guest;
 mod identity;
 mod layer;
+mod pause;
 mod platform;
 mod probe;
 mod process;
-mod pause;
 mod sessions;
 mod volumes;
 mod workspaces;
 
-use std::{fs, process::ExitCode};
+use std::process::ExitCode;
 
-use capsid_guest::{Error, Result, files::IgnoreNotFound, transport::Transport};
+use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::boot::{Network, Platform};
 use clap::{Parser, Subcommand};
 use nix::{
@@ -27,8 +27,6 @@ use nix::{
 };
 
 use crate::{agent::Agent, control::Control, identity::ApplicationRoot};
-
-const CLONE_STATE: [&str; 2] = [platform::COPY_STATE, platform::IDENTITY_STATE];
 
 #[derive(Parser)]
 #[command(name = "capsid-agent", about = "Guest init and application supervisor")]
@@ -68,14 +66,6 @@ fn run() -> Result<()> {
     let boot = platform::boot()?;
     let transport = Transport::for_platform(boot.platform);
     let root = ApplicationRoot::open(platform::application_root())?;
-    if boot.fresh_template {
-        for name in CLONE_STATE {
-            fs::remove_dir_all(platform::data_root().join(name)).ignore_not_found()?;
-        }
-
-        root.initialize_clone(boot.attempt)?;
-    }
-
     // A container runtime provides the resolver configuration.
     if boot.network != Network::Isolated && boot.platform == Platform::Vm {
         root.configure_dns()?;

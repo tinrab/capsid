@@ -372,7 +372,6 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 auto_remove: false,
                 mounts: Vec::new(),
                 bundles: Vec::new(),
-                template: None,
                 egress: Default::default(),
                 published_ports: Vec::new(),
                 exposed_ports: Vec::new(),

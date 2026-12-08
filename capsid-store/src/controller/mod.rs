@@ -36,7 +36,6 @@ mod retention;
 mod runs;
 mod scripts;
 mod secrets;
-mod templates;
 mod tokens;
 mod volumes;
 mod workload_sources;

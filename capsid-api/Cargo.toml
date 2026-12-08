@@ -47,7 +47,6 @@ capsid-relocation.workspace = true
 capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-supervisor.workspace = true
-capsid-template.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
 capsid-workload.workspace = true

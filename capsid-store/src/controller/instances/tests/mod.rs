@@ -5,7 +5,7 @@ use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, Launch, NamedCreation, ObservedState, OperationKind,
-    OperationState, RequestId, RunSpec, Source, StartupStage,
+    OperationState, RequestId, RunSpec, StartupStage,
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, LogStream, RetainedLog},
     worker::{CleanupState, WorkerRecord},
 };
@@ -21,7 +21,7 @@ fn named(name: &str) -> Result<NamedCreation> {
         run: RunSpec {
             name: valid_name(name),
             auto_remove: false,
-            launch: Launch::new(Source::Image("local-name".to_owned())),
+            launch: Launch::new("local-name".to_owned()),
         },
         manifest: capsid_protocol::ContentDigest::read(b"original manifest".as_slice())?,
     })

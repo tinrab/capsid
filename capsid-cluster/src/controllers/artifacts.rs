@@ -18,14 +18,12 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, diagnostic};
 use capsid_identity::Identity;
 use capsid_model::{
-    BackupId, CheckpointId, TemplateId, TransferId,
+    BackupId, CheckpointId, TransferId,
     checkpoint::{self, Export},
-    template::{self, Manifest},
     volume::backup,
 };
 use capsid_protocol::{ContentDigest, ErrorReport};
 use capsid_store::ControllerStore;
-use capsid_template::transfer;
 use capsid_transfer::{Part, Retention};
 use capsid_volume::backup as volume_backup;
 use serde::{Deserialize, Serialize};
@@ -45,11 +43,6 @@ pub enum Fetch {
     },
     Bundle {
         bundle: ContentDigest,
-        offset: u64,
-    },
-    Template {
-        template: TemplateId,
-        part: Part,
         offset: u64,
     },
     Checkpoint {
@@ -76,11 +69,6 @@ pub fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
         Fetch::Bundle { bundle, offset } => {
             return bundle::read_chunk(root, &bundle, offset, CHUNK_BYTES);
         }
-        Fetch::Template {
-            template,
-            part,
-            offset,
-        } => return transfer::read(root, template, &part, offset),
         Fetch::Checkpoint {
             checkpoint,
             part,
@@ -143,7 +131,7 @@ async fn replicate(
     authority: &Authority,
     connections: &ControllerConnections,
 ) -> Result<()> {
-    let (missing, bundles, templates, exported, backups, peers) = {
+    let (missing, bundles, exported, backups, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
         tokio::task::spawn_blocking(move || -> Result<_> {
             let store = ControllerStore::open(&authority)?;
@@ -178,15 +166,6 @@ async fn replicate(
                 }
             }
 
-            // A template is captured on one controller; the others copy it so
-            // that whichever leads can start instances from it.
-            let templates: Vec<_> = store
-                .list_templates()?
-                .into_iter()
-                .filter(|record| record.state == template::State::Ready)
-                .filter_map(|record| record.manifest.map(|manifest| (record.id, manifest)))
-                .filter(|(id, _)| !transfer::present(&root, *id))
-                .collect();
             // A backup reaches one controller; the others copy it and drop
             // the files of removed ones.
             let records = store.list_backups(None)?;
@@ -197,22 +176,11 @@ async fn replicate(
                 .filter(|record| record.state == backup::State::Ready)
                 .filter(|record| !volume_backup::present(&root, record.id))
                 .collect();
-            Ok((
-                missing,
-                bundles,
-                templates,
-                exported,
-                backups,
-                store.peer_addresses(),
-            ))
+            Ok((missing, bundles, exported, backups, store.peer_addresses()))
         })
         .await??
     };
-    if (missing.is_empty()
-        && bundles.is_empty()
-        && templates.is_empty()
-        && exported.is_empty()
-        && backups.is_empty())
+    if (missing.is_empty() && bundles.is_empty() && exported.is_empty() && backups.is_empty())
         || peers.is_empty()
     {
         return Ok(());
@@ -259,23 +227,6 @@ async fn replicate(
 
         if !reports.is_empty() {
             unavailable.push(format!("bundle {id} ({})", reports.join("; ")));
-        }
-    }
-
-    for (id, manifest) in templates {
-        let mut reports = Vec::new();
-        for peer in &peers {
-            match fetch_template(root, connections, &identity, peer, id, &manifest).await {
-                Ok(()) => {
-                    reports.clear();
-                    break;
-                }
-                Err(error) => reports.push(format!("{peer}: {}", error.report())),
-            }
-        }
-
-        if !reports.is_empty() {
-            unavailable.push(format!("template {id} ({})", reports.join("; ")));
         }
     }
 
@@ -384,31 +335,6 @@ async fn fetch_bundle(
     // Storing checks the stream against its identity.
     tokio::task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
     Ok(())
-}
-
-async fn fetch_template(
-    root: &Path,
-    connections: &ControllerConnections,
-    identity: &Identity,
-    peer: &str,
-    id: TemplateId,
-    manifest: &Manifest,
-) -> Result<()> {
-    let fetch = |part, offset| Fetch::Template {
-        template: id,
-        part,
-        offset,
-    };
-    let bytes = request(connections, identity, peer, &fetch(Part::Manifest, 0)).await?;
-    let receiver = tokio::task::block_in_place(|| {
-        transfer::Receiver::create(root, &transfer::Expected::Record(id, manifest), bytes)
-    })?;
-    receiver
-        .pull(|part, offset| {
-            let fetch = fetch(part, offset);
-            async move { request(connections, identity, peer, &fetch).await }
-        })
-        .await
 }
 
 async fn request(

@@ -22,7 +22,6 @@ use crate::{
         },
         job_groups, ledgers, placement, pools, private_network,
         projects::{self, policy, quota},
-        templates,
         volumes::{resolve_mounts, validate_placed_mounts},
         workloads, workspaces,
     },
@@ -230,7 +229,6 @@ impl ControllerStore {
                 ));
             }
         } else {
-            templates::admit_source(&tx, &source)?;
             policy::check(&tx, self.home, project, &run.launch)?;
             bundles::check(&tx, project, &run.launch.bundles)?;
             quota::admit(&tx, self.home, project, &quota::replicas(&run.launch, 1))?;

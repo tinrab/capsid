@@ -165,7 +165,7 @@ pub(crate) fn restart_for_secret(
 }
 
 // Moves a workload to a new revision of `current`'s spec that runs the same
-// image or template, for a rollout that replaces every replica.
+// image, for a rollout that replaces every replica.
 pub(crate) fn renew_revision(
     tx: &Transaction<'_>,
     workload: &mut Workload,

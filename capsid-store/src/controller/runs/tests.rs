@@ -2,7 +2,7 @@ use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
-    RunSpec, Runtime, Source,
+    RunSpec, Runtime,
     run::{RunSource, RunStage},
 };
 
@@ -15,7 +15,7 @@ fn input(name: &str) -> RunSpec {
     RunSpec {
         name: valid_name(name),
         auto_remove: false,
-        launch: Launch::new(Source::Image("registry.example/team/app:latest".to_owned())),
+        launch: Launch::new("registry.example/team/app:latest".to_owned()),
     }
 }
 
@@ -39,7 +39,6 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         auto_remove: false,
         mounts: Vec::new(),
         bundles: Vec::new(),
-        template: None,
         egress: Default::default(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),

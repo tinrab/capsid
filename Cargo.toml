@@ -53,7 +53,6 @@ members = [
     "capsid-store",
     "capsid-supervisor",
     "capsid-task",
-    "capsid-template",
     "capsid-transfer",
     "capsid-volume",
     "capsid-worker",
@@ -115,7 +114,6 @@ default-members = [
     "capsid-store",
     "capsid-supervisor",
     "capsid-task",
-    "capsid-template",
     "capsid-transfer",
     "capsid-volume",
     "capsid-worker",
@@ -157,7 +155,6 @@ capsid-membership = { version = "0.1.0-alpha.2", path = "capsid-membership" }
 capsid-cluster-protocol = { version = "0.1.0-alpha.2", path = "capsid-cluster-protocol" }
 capsid-preparation = { version = "0.1.0-alpha.2", path = "capsid-preparation" }
 capsid-supervisor = { version = "0.1.0-alpha.2", path = "capsid-supervisor" }
-capsid-template = { version = "0.1.0-alpha.2", path = "capsid-template" }
 capsid-volume = { version = "0.1.0-alpha.2", path = "capsid-volume" }
 capsid-transfer = { version = "0.1.0-alpha.2", path = "capsid-transfer" }
 capsid-bundle = { version = "0.1.0-alpha.2", path = "capsid-bundle" }

@@ -699,14 +699,14 @@ const RECORDS: [(&str, &[&str], &str); 6] = [
     ),
     (
         "pools",
-        &["INSERT INTO sandbox_pools (id, project, name, template, record)
-        VALUES ('p', ?1, 'warm', 't', ?2)"],
+        &["INSERT INTO sandbox_pools (id, project, name, record)
+        VALUES ('p', ?1, 'warm', ?2)"],
         "UPDATE sandbox_pools SET name = NULL",
     ),
     (
         "durable classes",
-        &["INSERT INTO durable_classes (id, project, name, template, state, record)
-        VALUES ('d', ?1, 'session', 't', 'active', ?2)"],
+        &["INSERT INTO durable_classes (id, project, name, state, record)
+        VALUES ('d', ?1, 'session', 'active', ?2)"],
         "UPDATE durable_classes SET state = 'removed'",
     ),
     (

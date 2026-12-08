@@ -5,7 +5,7 @@ use capsid_database::{Resource, StoreError};
 use capsid_host::StateLayout;
 use capsid_model::{
     Launch, NamedCreation, NodeId, ObservedState, OperationKind, PreparationId, RequestId, RunSpec,
-    Source, VolumeMount, VolumeMountRequest,
+    VolumeMount, VolumeMountRequest,
     run::RunSource,
     volume::{self, Volume},
 };
@@ -20,7 +20,7 @@ fn named(name: &str) -> Result<NamedCreation> {
         run: RunSpec {
             name: valid_name(name),
             auto_remove: false,
-            launch: Launch::new(Source::Image("local-name".to_owned())),
+            launch: Launch::new("local-name".to_owned()),
         },
         manifest: capsid_protocol::ContentDigest::read(b"original manifest".as_slice())?,
     })

@@ -32,7 +32,6 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
         auto_remove: false,
         mounts: Vec::new(),
         bundles: Vec::new(),
-        template: None,
         egress: Default::default(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),
@@ -117,7 +116,6 @@ impl Fixture {
             command: Command {
                 checkpoints: Vec::new(),
                 restore: None,
-                templates: Vec::new(),
                 management: Vec::new(),
                 collect: Vec::new(),
                 protocol: versions::CLUSTER_PROTOCOL,

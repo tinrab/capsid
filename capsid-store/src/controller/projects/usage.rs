@@ -4,7 +4,6 @@ use capsid_model::{
     checkpoint::{self, Checkpoint},
     project::{Limit, Usage},
     run::{self, RunIntent},
-    template::{self, Template},
     volume::{self, Volume, backup::Backup},
     workload::{self, Workload},
 };
@@ -46,10 +45,6 @@ const CHECKPOINTS: &str = "
     SELECT record FROM checkpoints
     WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
 
-const TEMPLATES: &str = "
-    SELECT record FROM templates
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
-
 // The live records a counted limit covers, in one project or, without one,
 // across the cluster. A removed record gives up its name.
 fn counted(limit: Limit) -> Option<&'static str> {
@@ -87,12 +82,6 @@ fn counted(limit: Limit) -> Option<&'static str> {
         Limit::JobGroups => {
             "SELECT COUNT(*) FROM job_groups
             WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
-        }
-        // A template's name is optional, so its state tells a live one.
-        Limit::Templates => {
-            "SELECT COUNT(*) FROM templates
-            WHERE state <> 'deleted'
                 AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Workspaces => {
@@ -203,22 +192,6 @@ pub(crate) fn usage_except(
         }
     }
 
-    for template in records::list::<Template>(connection, TEMPLATES, [glob])? {
-        if !matches!(
-            template.state,
-            template::State::Deleted | template::State::Failed { .. }
-        ) {
-            // A captured template stores only its private disk; the kernel,
-            // runtime, and application disk belong to its image.
-            let bytes = template
-                .manifest
-                .as_ref()
-                .map_or(template.reserved_bytes, |manifest| {
-                    manifest.private_disk.size_bytes
-                });
-            usage.snapshot_mib += bytes.div_ceil(MIB);
-        }
-    }
     Ok(usage)
 }
 

@@ -154,9 +154,9 @@ fn select_command(
         return Ok(Selection::Remote { target });
     }
 
-    if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
+    if store.checkpoint_busy(instance.id)? {
         return Err(Error::conflict(
-            "instance is owned by an active checkpoint or template capture",
+            "instance is owned by an active checkpoint capture",
         ));
     }
 

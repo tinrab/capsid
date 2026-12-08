@@ -2,7 +2,7 @@ use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
-    OperationKind, PreparationId, ReplicaId, Source, Valid,
+    OperationKind, PreparationId, ReplicaId, Valid,
     run::{RunSource, RunStage},
     time::UnixMillis,
     workload::{AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase},
@@ -215,7 +215,6 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            template: None,
             manifest: ContentDigest::read(b"fixed manifest".as_slice())?,
             resolved: Box::new(resolved.clone()),
         },
@@ -622,7 +621,7 @@ fn test_changed_input_and_action_conflicts_preserve_the_original_definition() ->
     let id = RequestId::new();
     let first = store.deploy_workload(id, Valid::create(spec()?)?, UnixMillis::now())?;
     let mut changed = spec()?;
-    changed.template.launch.source = Source::Image("other".into());
+    changed.template.launch.image = "other".into();
     assert!(matches!(
         store.deploy_workload(id, Valid::create(changed.clone())?, UnixMillis::now()),
         Err(StoreError::Conflict(_))
@@ -772,7 +771,6 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            template: None,
             manifest: manifest.clone(),
             resolved: Box::new(resolved),
         },

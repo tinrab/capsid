@@ -29,7 +29,6 @@ use capsid_runtime::{
     firecracker::{self, VmmFiles},
 };
 use capsid_task::{Invocation, Task};
-use capsid_template::files;
 use capsid_volume as volume;
 
 use crate::{files as management, monitor::Monitor, snapshot, startup};
@@ -483,17 +482,6 @@ impl Attempt<'_> {
             return Err(Error::not_found(
                 "retained instance writable disk is missing; refusing to create an empty replacement",
             ));
-        }
-
-        if let Some(template) = config.spec.template.as_ref().map(|disk| disk.id) {
-            files::instantiate(self.state, template, &config.spec, disk)?;
-            if config.mode == RuntimeMode::Jailed {
-                capsid_host::chown_nobody(disk)?;
-                File::open(disk)?.sync_all()?;
-            }
-            if disk.exists() {
-                return Ok(());
-            }
         }
 
         format_private_disk(self.state, config, claims, private, disk)

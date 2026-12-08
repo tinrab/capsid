@@ -1,7 +1,7 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, ObservedState, OperationKind,
-    ProjectId, RequestId, Runtime, TemplateId, Valid,
+    ProjectId, RequestId, Runtime, Valid,
     checkpoint::{self, Checkpoint},
     durable::{
         self, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
@@ -20,7 +20,6 @@ use crate::{
     controller::{
         ControllerStore, events,
         projects::{self, policy, quota},
-        templates,
     },
     named::{self, Named},
     receipts::{self, RequestKind},
@@ -28,11 +27,11 @@ use crate::{
 };
 
 const INSERT_CLASS: &str = "
-    INSERT INTO durable_classes (id, project, name, template, state, record)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+    INSERT INTO durable_classes (id, project, name, state, record)
+    VALUES (?1, ?2, ?3, ?4, ?5)";
 
 const UPDATE_CLASS: &str =
-    "UPDATE durable_classes SET name = ?2, template = ?3, state = ?4, record = ?5 WHERE id = ?1";
+    "UPDATE durable_classes SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
 const CLASSES: &str = "
     SELECT record FROM durable_classes
@@ -42,12 +41,6 @@ const CLASSES: &str = "
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM durable_classes WHERE name = ?1 AND project = ?2)";
-
-const TEMPLATE_CONSUMERS: &str = "
-    SELECT id FROM durable_classes
-    WHERE template = ?1 AND state <> 'removed'
-        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
-    ORDER BY id";
 
 const INSERT: &str =
     "INSERT INTO durables (id, project, class, key, state, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
@@ -90,11 +83,9 @@ const NAME_HELD: &str = "
         WHERE class = ?1 AND state <> 'removed' AND json_extract(record, '$.instance_name') = ?2
     ) OR EXISTS(SELECT 1 FROM instances WHERE project = ?3 AND name = ?2)";
 
-// What a class runs: the template it starts from and the instance spec the
-// API resolved from it.
+// What a class runs: the instance spec the API resolved from its image, and
+// the manifest it was selected with.
 pub struct ClassSource {
-    pub template: TemplateId,
-
     pub manifest: ContentDigest,
 
     pub sandbox: InstanceSpec,
@@ -132,7 +123,6 @@ fn save_class(connection: &Connection, class: &DurableClass) -> Result<()> {
         params![
             class.id,
             live.then_some(&class.spec.name),
-            class.template,
             class.state.as_str(),
             records::encode(class)?
         ],
@@ -194,18 +184,6 @@ fn replayed(
     )?
     .map(|class| named::find_id(connection, &class))
     .transpose()
-}
-
-pub(crate) fn template_consumers(
-    connection: &Connection,
-    scope: Scope,
-    template: TemplateId,
-) -> Result<Vec<DurableClassId>> {
-    records::values(
-        connection,
-        TEMPLATE_CONSUMERS,
-        params![template, scope.glob()],
-    )
 }
 
 // The request ID of one step of a sandbox's life, the same on every leader.
@@ -283,7 +261,6 @@ impl ControllerStore {
             request_id: request,
             revision: 1,
             spec,
-            template: source.template,
             manifest: source.manifest,
             sandbox: source.sandbox,
             state: ClassState::Active,
@@ -293,7 +270,6 @@ impl ControllerStore {
             class.id,
             project,
             class.spec.name,
-            class.template,
             class.state.as_str(),
             records::encode(&class)?
         ])?;
@@ -346,7 +322,6 @@ impl ControllerStore {
         runs.idle = class.spec.idle;
         runs.ready_timeout_ms = class.spec.ready_timeout_ms;
         if runs != class.spec
-            || source.template != class.template
             || source.manifest != class.manifest
             || source.sandbox != class.sandbox
         {
@@ -354,7 +329,6 @@ impl ControllerStore {
         }
 
         class.spec = spec;
-        class.template = source.template;
         class.manifest = source.manifest;
         class.sandbox = source.sandbox;
         save_class(&tx, &class)?;
@@ -744,8 +718,7 @@ impl ControllerStore {
         let mut spec = class.sandbox.clone();
         spec.name = run.name.clone();
         spec.mounts = self.resolve_mounts(&run.launch.mounts)?;
-        let source = RunSource::Template {
-            template: class.template,
+        let source = RunSource::Resolved {
             manifest: class.manifest.clone(),
             spec: Box::new(spec),
         };
@@ -1014,12 +987,6 @@ fn admit_source(
         ));
     }
 
-    let run = RunSource::Template {
-        template: source.template,
-        manifest: source.manifest.clone(),
-        spec: Box::new(source.sandbox.clone()),
-    };
-    templates::admit_source(connection, &run)?;
     policy::check(connection, home, project, &source.sandbox)
 }
 

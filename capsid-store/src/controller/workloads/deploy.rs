@@ -1,10 +1,9 @@
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    JobRunId, ProjectId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
+    JobRunId, ProjectId, RequestId, RevisionId, Valid, VolumeMount, WorkloadId,
     profile::Ceiling,
     project::Limit,
-    run::RunSource,
     time::UnixMillis,
     workload::{
         AcquisitionState, Expectation, Kind, Lifecycle, Placement, Revision, Spec, State, Template,
@@ -165,18 +164,11 @@ fn admit_deployment(
     home: Option<ProjectId>,
     project: ProjectId,
     spec: &Spec,
-    source: Option<&RunSource>,
 ) -> Result<()> {
     egress::validate_selection(tx, project, spec.template.launch.egress)?;
     projects::terms(tx, project)?.check_workload(spec)?;
     policy::check(tx, home, project, &spec.template.launch)?;
     bundles::check(tx, project, &spec.template.launch.bundles)?;
-    if matches!(spec.template.launch.source, Source::Template(_)) && source.is_none() {
-        return Err(StoreError::conflict(
-            "template workloads require source resolution before acceptance",
-        ));
-    }
-
     private_network::validate_attachment(tx, project, spec.template.launch.private_network.as_ref())
 }
 
@@ -254,21 +246,12 @@ fn declare(
     Ok(workload)
 }
 
-fn accept_source(tx: &Transaction<'_>, workload: &Workload, source: &RunSource) -> Result<()> {
-    let revision = revision(tx, workload.revision)?;
-    if workload_sources::find(tx, workload.revision)?.state == AcquisitionState::Deferred {
-        workload_sources::accept_template(tx, &revision, source)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn deploy_with_source(
+pub(crate) fn deploy(
     tx: &Transaction<'_>,
     by: &Requester,
     project: ProjectId,
     id: RequestId,
     spec: Valid<Spec>,
-    source: Option<&RunSource>,
     wall: UnixMillis,
 ) -> Result<Workload> {
     let spec = spec.into_inner();
@@ -276,7 +259,7 @@ pub(crate) fn deploy_with_source(
         return Ok(workload);
     }
 
-    admit_deployment(tx, by.home, project, &spec, source)?;
+    admit_deployment(tx, by.home, project, &spec)?;
     let mut workload = match find(tx, Scope::Project(project), &spec.template.name) {
         Ok(old) => redeclare(tx, old, &spec)?,
         Err(StoreError::NotFound {
@@ -285,9 +268,6 @@ pub(crate) fn deploy_with_source(
         }) => declare(tx, by, project, &spec, wall)?,
         Err(error) => return Err(error),
     };
-    if let Some(source) = source {
-        accept_source(tx, &workload, source)?;
-    }
 
     if autoscale::configure(tx, &workload, spec.autoscale.as_ref())? {
         workload.generation = increment(workload.generation)?;
@@ -441,14 +421,13 @@ impl ControllerStore {
         spec: Valid<Spec>,
         wall: UnixMillis,
     ) -> Result<Workload> {
-        self.deploy_workload_with_source(id, spec, None, None, wall)
+        self.deploy_workload_expecting(id, spec, None, wall)
     }
 
-    pub fn deploy_workload_with_source(
+    pub fn deploy_workload_expecting(
         &mut self,
         id: RequestId,
         spec: Valid<Spec>,
-        source: Option<RunSource>,
         expect: Option<Expectation>,
         wall: UnixMillis,
     ) -> Result<Workload> {
@@ -464,7 +443,7 @@ impl ControllerStore {
             admit_replicas(&tx, self.home, project, &spec, before.as_ref())?;
         }
 
-        let workload = deploy_with_source(&tx, &by, project, id, spec, source.as_ref(), wall)?;
+        let workload = deploy(&tx, &by, project, id, spec, wall)?;
         tx.commit()?;
         Ok(workload)
     }

@@ -3,7 +3,6 @@ use capsid_model::{
     JobGroupId, RequestId, Valid,
     job::group::{self, Group, State},
     project::Limit,
-    run::RunSource,
     time::UnixMillis,
     workload::{Kind, Spec, Workload},
 };
@@ -115,24 +114,11 @@ impl ControllerStore {
         Ok(group)
     }
 
-    #[cfg(any(test, feature = "testing"))]
     pub fn submit_group_job(
         &mut self,
         target: impl Into<Target<JobGroupId>>,
         id: RequestId,
         spec: Valid<Spec>,
-        wall: UnixMillis,
-    ) -> Result<Workload> {
-        let target = target.into();
-        self.submit_group_job_with_source(&target, id, spec, None, wall)
-    }
-
-    pub fn submit_group_job_with_source(
-        &mut self,
-        target: impl Into<Target<JobGroupId>>,
-        id: RequestId,
-        spec: Valid<Spec>,
-        source: Option<RunSource>,
         wall: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
@@ -186,15 +172,7 @@ impl ControllerStore {
             ));
         }
 
-        let workload = workloads::deploy_with_source(
-            &tx,
-            &by,
-            group.project,
-            id,
-            spec.clone(),
-            source.as_ref(),
-            wall,
-        )?;
+        let workload = workloads::deploy(&tx, &by, group.project, id, spec.clone(), wall)?;
         let order = next_order(&tx)?;
         tx.execute(
             INSERT_MEMBER,

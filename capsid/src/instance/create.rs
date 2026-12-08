@@ -12,8 +12,8 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
-    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, Source,
-    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, VolumeMount,
+    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
     bundle,
     ledger::Binding,
@@ -45,19 +45,16 @@ const REMOVAL_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
-    #[arg(long, conflicts_with_all = ["prepared", "image"])]
-    template: Option<String>,
-
     #[arg(long)]
     name: Option<Name>,
 
-    #[arg(long, required_unless_present_any = ["image", "template"], conflicts_with_all = ["image", "template"])]
+    #[arg(long, required_unless_present = "image", conflicts_with = "image")]
     prepared: Option<PathBuf>,
 
     #[arg(long = "node", requires = "detach")]
     worker: Option<NodeId>,
 
-    #[arg(required_unless_present_any = ["prepared", "template"], conflicts_with_all = ["prepared", "template"])]
+    #[arg(required_unless_present = "prepared", conflicts_with = "prepared")]
     image: Option<String>,
 
     #[arg(long = "pull", default_value = "missing", conflicts_with = "prepared")]
@@ -187,15 +184,15 @@ pub(crate) struct RunArgs {
 enum Origin {
     Prepared(PathBuf),
 
-    Source {
-        source: Source,
+    Image {
+        image: String,
         pull_policy: PullPolicy,
         entrypoint: Option<String>,
     },
 }
 
-// The launch settings shared by a prepared image and an image or template
-// source, validated before anything is uploaded.
+// The launch settings shared by a prepared image and an image reference,
+// validated before anything is uploaded.
 struct Settings {
     name: Name,
     auto_remove: bool,
@@ -240,14 +237,14 @@ pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<Ex
             };
             client.post(route::INSTANCES, &request).await?
         }
-        Origin::Source {
-            source,
+        Origin::Image {
+            image,
             pull_policy,
             entrypoint,
         } => {
             let request = RunRequest {
                 request_id,
-                run: run_spec(settings, source, pull_policy, entrypoint),
+                run: run_spec(settings, image, pull_policy, entrypoint),
                 worker,
             };
             let response: RunResponse = client.post(route::RUNS, &request).await?;
@@ -300,23 +297,18 @@ pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<Ex
 }
 
 fn origin(args: &RunArgs) -> Result<Origin> {
-    match (&args.prepared, &args.image, &args.template) {
-        (Some(_), _, _) if args.entrypoint.is_some() => {
+    match (&args.prepared, &args.image) {
+        (Some(_), _) if args.entrypoint.is_some() => {
             Err(Error::invalid("--entrypoint applies to OCI image sources"))
         }
-        (Some(path), None, None) => Ok(Origin::Prepared(path.clone())),
-        (None, Some(image), None) => Ok(Origin::Source {
-            source: Source::Image(image.clone()),
-            pull_policy: args.pull_policy,
-            entrypoint: args.entrypoint.clone(),
-        }),
-        (None, None, Some(template)) => Ok(Origin::Source {
-            source: Source::Template(template.clone()),
+        (Some(path), None) => Ok(Origin::Prepared(path.clone())),
+        (None, Some(image)) => Ok(Origin::Image {
+            image: image.clone(),
             pull_policy: args.pull_policy,
             entrypoint: args.entrypoint.clone(),
         }),
         _ => Err(Error::invalid(
-            "select exactly one image, filesystem template, or --prepared source",
+            "select exactly one image or --prepared source",
         )),
     }
 }
@@ -398,7 +390,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
 
 fn run_spec(
     settings: Settings,
-    source: Source,
+    image: String,
     pull_policy: PullPolicy,
     entrypoint: Option<String>,
 ) -> RunSpec {
@@ -406,7 +398,7 @@ fn run_spec(
         name: settings.name,
         auto_remove: settings.auto_remove,
         launch: Launch {
-            source,
+            image,
             pull_policy,
             entrypoint,
             argv: settings.argv,
@@ -480,7 +472,6 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         workspaces: resolve_workspaces(client, &settings.workspaces).await?,
         mounts: resolve_mounts(client, &settings.mounts).await?,
         bundles: settings.bundles,
-        template: None,
         private_network: settings.private_network,
         secrets: settings.secrets,
         ledgers: settings.ledgers,

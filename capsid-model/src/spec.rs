@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
     num::NonZeroU16,
     str::FromStr,
 };
@@ -12,8 +11,8 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, SELECTOR, Validate,
-    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
+    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     error::{Error, Result},
     is_default,
     ledger::Binding,
@@ -21,7 +20,7 @@ use crate::{
     private_network::{Attachment, tcp_ports},
     reference::MAX_REFERENCE_BYTES,
     restart::Policy,
-    script, template, validate_secrets,
+    script, validate_secrets,
 };
 
 fn exclusive_storage(volumes: usize, mut workspaces: impl Iterator<Item = Access>) -> bool {
@@ -37,12 +36,7 @@ pub struct ChildBudget {
 
     pub memory_mib: u32,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
-
-    // Templates a child may start from, such as a function's packages.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub templates: Vec<String>,
 }
 
 impl ChildBudget {
@@ -53,10 +47,10 @@ impl ChildBudget {
             || self.max > Self::MAX_CHILDREN
             || self.vcpus == 0
             || self.memory_mib == 0
-            || self.images.is_empty() && self.templates.is_empty()
+            || self.images.is_empty()
         {
             return Err(Error::invalid(format!(
-                "a children budget needs max between 1 and {}, vcpus, memory, and at least one image or template",
+                "a children budget needs max between 1 and {}, vcpus, memory, and at least one image",
                 Self::MAX_CHILDREN
             )));
         }
@@ -85,71 +79,17 @@ impl FromStr for PullPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Source {
-    Image(String),
-
-    Template(String),
-}
-
-impl<'de> Deserialize<'de> for Source {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Read named fields so nested flattening consumes only the source keys.
-        #[derive(Deserialize)]
-        struct Fields {
-            image: Option<String>,
-            template: Option<String>,
-        }
-        let fields = Fields::deserialize(deserializer)?;
-        match (fields.image, fields.template) {
-            (Some(image), None) => Ok(Self::Image(image)),
-            (None, Some(template)) => Ok(Self::Template(template)),
-            _ => Err(serde::de::Error::custom(
-                "declare exactly one image or template source",
-            )),
-        }
+fn validate_image(image: &str) -> Result<()> {
+    if image.is_empty() || image.len() > MAX_REFERENCE_BYTES || image.contains(['\0', '\r', '\n']) {
+        return Err(Error::invalid("invalid image reference"));
     }
-}
-
-impl fmt::Display for Source {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Image(image) => write!(output, "image={image}"),
-            Self::Template(template) => write!(output, "template={template}"),
-        }
-    }
-}
-
-impl Source {
-    fn validate(&self, runtime: Runtime) -> Result<()> {
-        match self {
-            Self::Image(image)
-                if image.is_empty()
-                    || image.len() > MAX_REFERENCE_BYTES
-                    || image.contains(['\0', '\r', '\n']) =>
-            {
-                Err(Error::invalid("invalid image reference"))
-            }
-            Self::Image(_) => Ok(()),
-            Self::Template(template) => {
-                SELECTOR.validate(template)?;
-                if runtime != Runtime::Firecracker {
-                    return Err(Error::unsupported(
-                        "filesystem templates require the firecracker runtime",
-                    ));
-                }
-                Ok(())
-            }
-        }
-    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Launch {
-    #[serde(flatten)]
-    pub source: Source,
+    pub image: String,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub pull_policy: PullPolicy,
@@ -237,9 +177,9 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn new(source: Source) -> Self {
+    pub fn new(image: String) -> Self {
         Self {
-            source,
+            image,
             pull_policy: PullPolicy::default(),
             entrypoint: None,
             argv: Vec::new(),
@@ -282,7 +222,7 @@ impl Validate for Launch {
 
     fn validate(&self) -> Result<()> {
         self.runtime.validate_isolation(self.isolation)?;
-        self.source.validate(self.runtime)?;
+        validate_image(&self.image)?;
         if let Some(attachment) = &self.private_network {
             attachment.validate()?;
         }
@@ -359,7 +299,9 @@ fn validate_lifetime(lifetime_ms: Option<u64>) -> Result<()> {
     Ok(())
 }
 
+// The flattened launch takes its own fields; what is left over is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunSpec {
     pub name: Name,
 
@@ -411,7 +353,6 @@ impl RunSpec {
             workspaces: Vec::new(),
             mounts: Vec::new(),
             bundles: launch.bundles.clone(),
-            template: None,
             published_ports: launch.published_ports.clone(),
             exposed_ports: launch.exposed_ports.clone(),
             script_host: launch.script_host,
@@ -482,9 +423,6 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bundles: Vec<bundle::Mount>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template: Option<template::Disk>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published_ports: Vec<PublishedPort>,
@@ -574,12 +512,6 @@ impl Validate for InstanceSpec {
                 .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
         )?;
         PublishedPort::validate_all(&self.published_ports)?;
-        if self.template.is_some() && self.runtime != Runtime::Firecracker {
-            return Err(Error::unsupported(
-                "filesystem templates require the firecracker runtime",
-            ));
-        }
-
         if let Some(attachment) = &self.private_network {
             attachment.validate()?;
         }
@@ -603,7 +535,7 @@ mod tests {
     use crate::testing::Result;
 
     #[test]
-    fn test_run_specs_reject_unknown_fields_and_conflicting_sources() -> Result {
+    fn test_run_specs_reject_unknown_fields_and_need_an_image() -> Result {
         let spec: RunSpec = serde_json::from_value(serde_json::json!({
             "name": "web", "image": "alpine", "argv": ["sh"], "published_ports": ["8080:80"],
             "resources": {"vcpus": 2}
@@ -621,22 +553,10 @@ mod tests {
         );
         for value in [
             serde_json::json!({"name": "web", "image": "alpine", "typo": true}),
-            serde_json::json!({"name": "web", "image": "alpine", "template": "python"}),
             serde_json::json!({"name": "web"}),
         ] {
             assert!(serde_json::from_value::<RunSpec>(value).is_err());
         }
-        Ok(())
-    }
-
-    #[test]
-    fn test_template_sources_require_firecracker() -> Result {
-        let mut spec: RunSpec = serde_json::from_value(serde_json::json!({
-            "name": "sandbox", "template": "python"
-        }))?;
-        assert!(spec.validate().is_ok());
-        spec.launch.runtime = Runtime::Docker;
-        assert!(spec.validate().is_err());
         Ok(())
     }
 }

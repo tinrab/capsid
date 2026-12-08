@@ -30,7 +30,6 @@ capsid-proxy.workspace = true
 capsid-publication.workspace = true
 capsid-store.workspace = true
 capsid-task.workspace = true
-capsid-template.workspace = true
 
 [dev-dependencies]
 capsid-artifact = { workspace = true, features = ["testing"] }

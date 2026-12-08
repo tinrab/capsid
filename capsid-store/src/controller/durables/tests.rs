@@ -1,9 +1,8 @@
 use capsid_model::{
-    DesiredState, Instance, NamedCreation, ObservedState, OperationKind, RequestId, Valid,
-    checkpoint,
+    DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
+    Valid, checkpoint,
     durable::{self, ClassSpec, ClassState, Inspection, State},
     run::RunSource,
-    template::Template,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -11,7 +10,7 @@ use capsid_protocol::ContentDigest;
 use crate::{
     ControllerStore, NewInstance,
     controller::durables::ClassSource,
-    testing::{Result, store, templates, valid_name},
+    testing::{Result, image_id, store, valid_name},
 };
 
 const IDLE_MS: u64 = 5000;
@@ -20,7 +19,6 @@ const PORT: u16 = 8080;
 
 struct Fixture {
     store: ControllerStore,
-    template: Template,
 }
 
 impl Fixture {
@@ -29,10 +27,7 @@ impl Fixture {
     }
 
     fn with(extra: serde_json::Value) -> Result<Self> {
-        let mut store = store()?;
-        let (_, captured) = templates::capture(&mut store)?;
-        let template = templates::ready(&mut store, &captured)?;
-        let mut fixture = Self { store, template };
+        let mut fixture = Self { store: store()? };
         fixture.store.create_durable_class(
             RequestId::new(),
             Valid::create(fixture.spec(extra)?)?,
@@ -44,7 +39,7 @@ impl Fixture {
 
     fn spec(&self, extra: serde_json::Value) -> Result<ClassSpec> {
         let mut definition = serde_json::json!({
-            "name":"chat","template":"python","port":PORT,"idle_ms":IDLE_MS,
+            "name":"chat","image":"python","port":PORT,"idle_ms":IDLE_MS,
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         });
         if let (Some(definition), Some(extra)) = (definition.as_object_mut(), extra.as_object()) {
@@ -54,12 +49,14 @@ impl Fixture {
     }
 
     fn source(&self) -> Result<ClassSource> {
-        let mut sandbox = self.store.find_instance("source")?.spec;
+        let mut sandbox: InstanceSpec = serde_json::from_value(serde_json::json!({
+            "name":"chat","image":image_id('a'),"argv":["/bin/sh"],"environment":{},
+            "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+        }))?;
         sandbox.name = valid_name("chat");
         sandbox.exposed_ports = vec![PORT.try_into()?];
         Ok(ClassSource {
-            template: self.template.id,
-            manifest: ContentDigest::of(b"pinned template manifest"),
+            manifest: ContentDigest::of(b"pinned image manifest"),
             sandbox,
         })
     }
@@ -95,7 +92,7 @@ impl Fixture {
             .store
             .get_run_intent(request)?
             .ok_or("missing durable run")?;
-        let RunSource::Template { manifest, spec, .. } = intent.source else {
+        let RunSource::Resolved { manifest, spec } = intent.source else {
             return Err("wrong durable run source".into());
         };
         Ok(self
@@ -188,7 +185,7 @@ fn test_each_key_gets_its_own_sandbox_and_instance_name() -> Result {
     assert!(fixture.activate("bad/key", 0).is_err());
 
     // An instance of the project's own already holds the name of room-3.
-    let mut spec = fixture.store.find_instance("source")?.spec;
+    let mut spec = fixture.source()?.sandbox;
     spec.name = durable::instance_name(&valid_name("chat"), "room-3")?;
     fixture
         .store
@@ -280,10 +277,8 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
 }
 
 #[test]
-fn test_a_class_is_removed_only_without_sandboxes_and_holds_its_template() -> Result {
+fn test_a_class_is_removed_only_without_sandboxes() -> Result {
     let mut fixture = Fixture::create()?;
-    let inspection = fixture.store.inspect_template(fixture.template.id)?;
-    assert_eq!(inspection.durable_consumers.len(), 1);
     fixture.activate("room-1", 0)?;
     assert!(fixture.store.remove_durable_class("chat").is_err());
 
@@ -300,8 +295,6 @@ fn test_a_class_is_removed_only_without_sandboxes_and_holds_its_template() -> Re
     let class = fixture.store.remove_durable_class("chat")?;
     assert_eq!(class.state, ClassState::Removed);
     assert!(fixture.store.list_durable_classes()?.is_empty());
-    let inspection = fixture.store.inspect_template(fixture.template.id)?;
-    assert!(inspection.durable_consumers.is_empty());
     Ok(())
 }
 

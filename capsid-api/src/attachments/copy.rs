@@ -136,9 +136,7 @@ async fn remote(
     )
     .await??;
     match response {
-        copy::Response::Ready => {
-            Ok(client.relay(channel, permit, Some(deadline), FILES_PROTOCOL))
-        }
+        copy::Response::Ready => Ok(client.relay(channel, permit, Some(deadline), FILES_PROTOCOL)),
         copy::Response::Complete { ref receipt } => {
             if receipt.request_id != request.request_id {
                 return Err(Error::internal("remote copy receipt identity mismatch"));

@@ -206,18 +206,16 @@ pub(crate) fn workloads(
 }
 
 pub(crate) fn revisions(out: &mut impl Write, revisions: &[RevisionInspection]) -> io::Result<()> {
-    writeln!(out, "REVISION\tSOURCE\tPINNED_TEMPLATE")?;
+    writeln!(out, "REVISION\tIMAGE\tMANIFEST")?;
     for value in revisions {
-        let pinned = match value.source.state {
-            AcquisitionState::Ready {
-                template: Some(id), ..
-            } => id.to_string(),
+        let manifest = match &value.source.state {
+            AcquisitionState::Ready { manifest, .. } => manifest.to_string(),
             _ => "-".into(),
         };
         writeln!(
             out,
             "{}\t{}\t{}",
-            value.revision.id, value.revision.spec.launch.source, pinned,
+            value.revision.id, value.revision.spec.launch.image, manifest,
         )?;
     }
     Ok(())

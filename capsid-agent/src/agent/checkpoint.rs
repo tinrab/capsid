@@ -72,8 +72,8 @@ impl Agent {
             .ok_or(Error::NotFound("guest has no checkpoint barrier"))?;
         barrier.bind(checkpoint, attempt)?;
         set_realtime(realtime_ns)?;
-        // A clone of a template boot must not keep the capturing attempt's identity.
-        if fork || (barrier.before_launch() && self.fresh_template) {
+        // A fork must not keep the capturing attempt's identity.
+        if fork {
             self.root.initialize_clone(attempt)?;
         }
 

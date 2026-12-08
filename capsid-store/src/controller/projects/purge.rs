@@ -4,7 +4,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     BackupId, CheckpointId, DesiredState, DurableClassId, DurableId, Instance, InstanceId,
     JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference, PoolId,
-    ProjectId, RequestId, ScriptId, TemplateId, VolumeId, WorkloadId, WorkspaceId,
+    ProjectId, RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::{BootTime, UnixMillis},
@@ -55,9 +55,6 @@ const BACKUPS: &str = "SELECT id FROM volume_backups WHERE project = ?1";
 
 const VOLUMES: &str =
     "SELECT id FROM volumes WHERE project = ?1 AND state NOT IN ('deleting', 'removed')";
-
-const TEMPLATES: &str =
-    "SELECT id FROM templates WHERE project = ?1 AND state NOT IN ('deleting', 'deleted')";
 
 const LEDGERS: &str = "SELECT id FROM ledgers WHERE project = ?1 AND name IS NOT NULL";
 
@@ -226,14 +223,6 @@ impl ControllerStore {
             refusals.note(
                 format_args!("volume {volume}"),
                 self.remove_volume(volume, request),
-            );
-        }
-
-        for template in ids::<TemplateId>(&self.connection, TEMPLATES, id)? {
-            let request = step("template", &template, "remove");
-            refusals.note(
-                format_args!("template {template}"),
-                self.remove_template(template, request),
             );
         }
 

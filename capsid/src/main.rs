@@ -36,7 +36,6 @@ mod secret;
 mod service;
 mod session;
 mod ssh;
-mod template;
 #[cfg(test)]
 mod testing;
 mod token;
@@ -136,9 +135,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }),
         Commands::JobGroup(command) => connected(target, async |client| {
             job_group::run(command, client, json).await
-        }),
-        Commands::Template(command) => connected(target, async |client| {
-            template::run(command, client, json).await
         }),
         Commands::Pool(command) => connected(target, async |client| {
             pool::run(command, client, json).await

@@ -16,7 +16,7 @@ use capsid_model::{
 };
 use capsid_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use capsid_store::{ChildDefinition, ControllerStore};
-use capsid_workload::{inspect, sources::template_source};
+use capsid_workload::inspect;
 use serde::{Deserialize, Serialize};
 
 use crate::{ChildOperation, GuestReply};
@@ -51,9 +51,7 @@ pub fn execute(
     match operation {
         ChildOperation::Spawn { request, spec } => {
             let child = ChildDefinition::create(parent, (**spec).clone())?;
-            let source = template_source(store, root, child.spec())?;
-            let child =
-                store.spawn_child(parent, *request, child, source.as_ref(), UnixMillis::now())?;
+            let child = store.spawn_child(parent, *request, child, UnixMillis::now())?;
             describe(root, store, &child.name, child.workload)
         }
         ChildOperation::List => Ok(GuestReply::Children(
