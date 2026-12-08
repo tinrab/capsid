@@ -48,9 +48,10 @@ pub(crate) struct RouteTable {
 
 impl RouteTable {
     // The controller's side: the routes of `node`, keeping only backends on
-    // workers that serve private connections.
+    // workers that serve private connections, and the ingress of only those
+    // workers, so that another worker's move does not change this table.
     pub(crate) fn compile(store: &ControllerStore, nodes: &[Node], node: NodeId) -> Result<Self> {
-        let ingress: BTreeMap<_, _> = nodes
+        let reachable: BTreeMap<_, _> = nodes
             .iter()
             .filter(|node| node.serves(&[Capability::PrivateNetworks]))
             .filter_map(|node| {
@@ -62,10 +63,14 @@ impl RouteTable {
             })
             .collect();
         let mut routes = store.private_routes(node)?;
+        let mut ingress = BTreeMap::new();
         for route in &mut routes.calls {
-            route
-                .backends
-                .retain(|backend| ingress.contains_key(&backend.node));
+            route.backends.retain(|backend| {
+                reachable.get(&backend.node).is_some_and(|address| {
+                    ingress.insert(backend.node, *address);
+                    true
+                })
+            });
         }
         Ok(Self { routes, ingress })
     }

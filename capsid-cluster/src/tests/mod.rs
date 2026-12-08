@@ -5,6 +5,7 @@ mod initialization;
 mod membership;
 mod p2p;
 mod peers;
+mod private_routes;
 mod proxy;
 mod proxy_routes;
 mod relay;
