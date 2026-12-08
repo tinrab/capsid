@@ -14,6 +14,7 @@ fn delivery(environment: &[(&str, &str)], files: &[(&str, &str)]) -> Result<Deli
     Ok(Delivery {
         environment: bindings(environment)?,
         files: bindings(files)?,
+        ..Delivery::default()
     })
 }
 

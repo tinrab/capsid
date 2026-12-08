@@ -19,7 +19,7 @@ use crate::{
         RetainedSession,
     },
     checks::Check,
-    credentials::{Renewal, Secrets},
+    credentials::{Issued, Renewal, Secrets},
     identity,
     process::{LaunchContext, spawn, validate_command},
     sessions, volumes,
@@ -238,8 +238,9 @@ impl Agent {
         // The application starts with its credentials and secrets already in
         // place.
         let renews = !launch.identity.is_empty() && self.credentials.is_none();
-        let delivers = !launch.secrets.is_empty() && self.secrets.is_none();
-        if renews || delivers {
+        let delivers = launch.secrets.bindings().next().is_some() && self.secrets.is_none();
+        let issues = !launch.secrets.credentials.is_empty() && self.issued.is_none();
+        if renews || delivers || issues {
             let owner = self.root.resolve(&launch.settings.user)?;
             if renews {
                 self.credentials = Some(Renewal::start(
@@ -256,6 +257,14 @@ impl Agent {
                     &owner,
                 )?);
             }
+
+            if issues {
+                self.issued = Some(Issued::start(
+                    self.transport.clone(),
+                    launch.secrets.credentials.clone(),
+                    &owner,
+                )?);
+            }
         }
 
         if let Some(message) = self
@@ -263,6 +272,7 @@ impl Agent {
             .as_ref()
             .and_then(Renewal::pending)
             .or_else(|| self.secrets.as_ref().and_then(Secrets::pending))
+            .or_else(|| self.issued.as_ref().and_then(Issued::pending))
         {
             return Ok(GuestResult::CredentialsPending { message });
         }
@@ -284,6 +294,13 @@ impl Agent {
         let mut env = launch.env;
         if let Some(secrets) = &self.secrets {
             env.extend(secrets.environment());
+        }
+
+        if let Some(issued) = &self.issued {
+            env.extend(issued.environment());
+        }
+
+        if self.secrets.is_some() || self.issued.is_some() {
             validate_command(&launch.argv, &env)?;
         }
 

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     io::{self, IsTerminal, Write},
     process::ExitCode,
 };
@@ -10,6 +11,7 @@ use capsid_model::{
     SECRET_NAME, SecretBindings, SecretReference,
     api::{Health, SecretInspection, SecretMetadata, route},
 };
+use capsid_protocol::secrets::CredentialBinding;
 use clap::Subcommand;
 
 use crate::{
@@ -106,6 +108,25 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn parse_credentials(
+    values: Vec<String>,
+) -> Result<BTreeMap<String, CredentialBinding>> {
+    let mut credentials = BTreeMap::new();
+    for value in values {
+        let (name, issuer) = value
+            .split_once('=')
+            .ok_or_else(|| Error::invalid("--credential expects NAME=ISSUER"))?;
+        let binding = CredentialBinding {
+            issuer: issuer.to_owned(),
+            environment: BTreeMap::new(),
+        };
+        if credentials.insert(name.to_owned(), binding).is_some() {
+            return Err(Error::invalid(format!("--credential names {name} twice")));
+        }
+    }
+    Ok(credentials)
 }
 
 pub(crate) fn parse_bindings(flag: &str, values: Vec<String>) -> Result<SecretBindings> {

@@ -157,7 +157,9 @@ fn entry(pattern: &str) -> Option<Entry> {
         OPERATION => collection(ObjectKind::Project),
         INSTANCES | RUNS | RUN | RUN_CANCEL => collection(ObjectKind::Instance),
         INSTANCE | INSTANCE_STOP | INSTANCE_START | INSTANCE_REMOVE | INSTANCE_MOVE
-        | INSTANCE_ATTEMPTS | INSTANCE_ATTEMPT | INSTANCE_EGRESS => instance(),
+        | INSTANCE_ATTEMPTS | INSTANCE_ATTEMPT | INSTANCE_EGRESS | INSTANCE_CREDENTIALS => {
+            instance()
+        }
         INSTANCE_EXEC_STATUS | INSTANCE_EXEC_SESSIONS | INSTANCE_LOGS | INSTANCE_RESULT => {
             class(instance(), Class::Output)
         }
@@ -211,6 +213,8 @@ fn entry(pattern: &str) -> Option<Entry> {
         WORKSPACE | WORKSPACE_ATTACH | WORKSPACE_REMOVE => record(ObjectKind::Workspace),
         SECRETS | REGISTRY_LOGINS | REGISTRY_LOGOUT => collection(ObjectKind::Secret),
         SECRET | SECRET_REMOVE => record(ObjectKind::Secret),
+        // An issuer wraps an admin secret, so the secret grants cover it.
+        ISSUERS | ISSUER | ISSUER_REMOVE => collection(ObjectKind::Secret),
         LEDGERS => collection(ObjectKind::Ledger),
         LEDGER | LEDGER_REMOVE | LEDGER_SNAPSHOT | LEDGER_ENTRIES => record(ObjectKind::Ledger),
         EGRESS | EGRESS_REMOVE | EGRESS_NAME | EGRESS_REVISION => collection(ObjectKind::Egress),

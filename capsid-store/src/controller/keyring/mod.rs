@@ -92,7 +92,10 @@ const DROP_PROJECT_KEYS: &str = "
             WHERE newer.project = project_keys.project)
         AND NOT EXISTS (
             SELECT 1 FROM managed_secret_revisions r JOIN managed_secrets s ON s.id = r.secret
-            WHERE s.project = project_keys.project AND r.generation = project_keys.generation)";
+            WHERE s.project = project_keys.project AND r.generation = project_keys.generation)
+        AND NOT EXISTS (
+            SELECT 1 FROM credentials c
+            WHERE c.project = project_keys.project AND c.generation = project_keys.generation)";
 
 const DROP_TERMS: &str = "
     DELETE FROM keyring_terms

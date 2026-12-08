@@ -78,6 +78,11 @@ pub(crate) struct RunArgs {
     #[arg(long = "secret-file")]
     secret_files: Vec<String>,
 
+    // NAME=ISSUER: a database user the issuer creates for each attempt, in
+    // /run/capsid/credentials/NAME.
+    #[arg(long = "credential")]
+    credentials: Vec<String>,
+
     #[arg(long = "ledger")]
     ledgers: Vec<Binding>,
 
@@ -335,6 +340,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     let secrets = secrets::Delivery {
         environment: secret::parse_bindings("--secret-env", args.secret_environment)?,
         files: secret::parse_bindings("--secret-file", args.secret_files)?,
+        credentials: secret::parse_credentials(args.credentials)?,
     };
     validate_secrets(&secrets, &environment)?;
     Binding::validate_all(&args.ledgers)?;

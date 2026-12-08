@@ -20,7 +20,7 @@ use capsid_volume as volume;
 use capsid_workload::{self as workload, pool};
 use capsid_workspace_host as workspace;
 
-use crate::keyring::Sealing;
+use crate::{issuers::Issuers, keyring::Sealing};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -48,6 +48,7 @@ pub(crate) struct Actor {
     pub reaped: Option<Instant>,
     pub purged: Option<Instant>,
     pub durables: Option<Instant>,
+    pub issuers: Issuers,
 }
 
 // Whether `interval` passed since `last`, which it then resets.
@@ -161,6 +162,7 @@ impl Actor {
             reaped,
             purged,
             durables,
+            issuers,
             ..
         } = self;
         report("controller promotion", core.store.promote_controllers());
@@ -213,6 +215,7 @@ impl Actor {
         report("autoscale reconciliation", autoscale.poll(&mut context));
         report("automatic restart", restart::poll(&mut context));
         report("usage metering", meter(&mut context));
+        report("issued credentials", issuers.poll(&mut context));
         if due(durables, DURABLE_INTERVAL) {
             let worker = &context.worker;
             report(

@@ -105,6 +105,8 @@ identity!(
     ReporterId,
     ReporterEpoch,
     ObserverId,
+    IssuerId,
+    CredentialId,
 );
 
 impl ProjectId {

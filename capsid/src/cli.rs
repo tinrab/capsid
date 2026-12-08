@@ -6,7 +6,8 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
-    events, identity, image, instance, job_group, keyring, ledger, node, output, peer, pool,
+    events, identity, image, instance, issuer, job_group, keyring, ledger, node, output, peer,
+    pool,
     private_network, profile, project, proxy, recovery, registry, script, secret, service, ssh,
     template, token, usage, volume, workload, workspace,
 };
@@ -17,7 +18,8 @@ Commands are listed by concept:
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale job-group events
   Templates            template pool image pull bundle
-  Resources            volume network secret keyring identity egress workspace ledger
+  Resources            volume network secret issuer keyring identity egress workspace
+                       ledger
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        doctor version";
 
@@ -100,6 +102,10 @@ pub(crate) enum Commands {
 
     #[command(subcommand)]
     Secret(secret::Command),
+
+    // Database credentials made for each attempt and dropped when it ends.
+    #[command(subcommand)]
+    Issuer(issuer::Command),
 
     // The cluster's keyring, which seals every secret value: its seals,
     // unsealing, and rotation.
@@ -241,6 +247,7 @@ impl Commands {
             | Self::Events(_)
             | Self::Usage(_)
             | Self::Secret(_)
+            | Self::Issuer(_)
             | Self::Identity(_)
             | Self::Cluster(_) => Scope::Daemon,
             Self::Keyring(command) => command.scope(),

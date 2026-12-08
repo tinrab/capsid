@@ -16,6 +16,7 @@ mod http;
 mod identity;
 mod image;
 mod instance;
+mod issuer;
 mod job_group;
 mod keyring;
 mod ledger;
@@ -120,6 +121,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }),
         Commands::Secret(command) => connected(target, async |client| {
             secret::run(command, client, json).await
+        }),
+        Commands::Issuer(command) => connected(target, async |client| {
+            issuer::run(command, client, json).await
         }),
         Commands::Instance(command) => connected(target, async |client| {
             instance::run(command, client, json).await

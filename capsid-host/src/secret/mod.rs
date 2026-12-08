@@ -39,6 +39,7 @@ enum Purpose {
     ProjectKey = 3,
     Value = 4,
     IdentityKey = 5,
+    Credential = 6,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -102,6 +103,26 @@ impl Context {
             project,
             secret,
             [revision, generation],
+        )
+    }
+
+    // The password of a credential issued for one attempt, sealed by a
+    // project data key.
+    pub fn credential(
+        authority: Uuid,
+        project: Uuid,
+        credential: Uuid,
+        generation: u64,
+    ) -> Result<Self> {
+        nonzero(generation)?;
+        identity(project)?;
+        identity(credential)?;
+        Self::create(
+            Purpose::Credential,
+            authority,
+            project,
+            credential,
+            [generation, 0],
         )
     }
 

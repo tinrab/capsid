@@ -43,8 +43,9 @@ pub use frame::{
     read_bounded, read_frame, read_frame_body, write_frame,
 };
 pub use ids::{
-    AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, DurableClassId,
-    DurableId, EgressGrantId, InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
+    AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, CredentialId, DiskStagingId,
+    DurableClassId,
+    DurableId, EgressGrantId, InstanceId, IssuerId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
     NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId, ProjectId, RelocationId,
     ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ScriptId, ServiceId, TemplateId,
     TicketId, TokenId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId,

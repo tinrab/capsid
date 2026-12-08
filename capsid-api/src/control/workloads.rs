@@ -100,6 +100,9 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<Option<RunSour
     context
         .store
         .check_secret_bindings(template.launch.secrets.bindings())?;
+    context
+        .store
+        .check_issuer_bindings(&template.launch.secrets)?;
 
     if !template.launch.published_ports.is_empty() {
         match context.store.find_workload(&template.name) {

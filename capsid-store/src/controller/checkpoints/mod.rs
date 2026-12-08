@@ -395,6 +395,14 @@ pub(crate) fn insert(
     created_by: Option<Principal>,
     in_place: bool,
 ) -> Result<Checkpoint> {
+    // A restored guest would hold the password of a user the attempt's end
+    // dropped.
+    if !instance.spec.secrets.credentials.is_empty() {
+        return Err(StoreError::conflict(
+            "an instance with issued credentials cannot be checkpointed or moved",
+        ));
+    }
+
     if records::exists(tx, OPERATION_EXISTS, [request.request_id])? {
         return Err(StoreError::conflict(
             "request ID belongs to an existing instance operation",

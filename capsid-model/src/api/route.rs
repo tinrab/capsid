@@ -82,6 +82,8 @@ pub const WORKSPACE_DATA: &str = "/v1/workspace-data";
 
 pub const SECRETS: &str = "/v1/secrets";
 
+pub const ISSUERS: &str = "/v1/issuers";
+
 pub const REGISTRY_LOGINS: &str = "/v1/registry-logins";
 
 pub const REGISTRY_LOGOUT: &str = "/v1/registry-logins/remove";
@@ -195,6 +197,7 @@ routes! {
     INSTANCE_LOGS, instance_logs = "/v1/instances/{target}/logs" (target);
     INSTANCE_RESULT, instance_result = "/v1/instances/{target}/result" (target);
     INSTANCE_EGRESS, instance_egress = "/v1/instances/{target}/egress" (target);
+    INSTANCE_CREDENTIALS, instance_credentials = "/v1/instances/{target}/credentials" (target);
 
     VOLUME, volume = "/v1/volumes/{target}" (target);
     VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);
@@ -278,6 +281,9 @@ routes! {
     SECRET, secret = "/v1/secrets/{name}" (name);
     SECRET_REMOVE, secret_remove = "/v1/secrets/{name}/remove" (name);
 
+    ISSUER, issuer = "/v1/issuers/{name}" (name);
+    ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
+
     LEDGER, ledger = "/v1/ledgers/{target}" (target);
     LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
     LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshot" (target);
@@ -331,6 +337,11 @@ pub fn ledger_target(target: &str) -> Result<&str> {
 
 pub fn secret_name(name: &str) -> Result<&str> {
     SECRET_NAME.validate(name)?;
+    Ok(name)
+}
+
+pub fn issuer_name(name: &str) -> Result<&str> {
+    NAME.validate(name)?;
     Ok(name)
 }
 

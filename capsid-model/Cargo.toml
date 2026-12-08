@@ -20,10 +20,12 @@ capsid-oci-spec = { workspace = true, features = ["distribution"] }
 capsid-protocol.workspace = true
 croner.workspace = true
 jiff.workspace = true
+percent-encoding.workspace = true
 rusqlite = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+url.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [lints]

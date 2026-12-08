@@ -278,6 +278,7 @@ impl Controllers {
             reaped: None,
             purged: None,
             durables: None,
+            issuers: Default::default(),
         }
     }
 }

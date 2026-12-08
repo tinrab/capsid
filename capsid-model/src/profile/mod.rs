@@ -14,6 +14,7 @@ use crate::{
     name::NameRule,
     project::{
         Budget, EgressMode, Limit, Policy, PortRange, Quota, RuntimeChoice, Shortfall, present,
+        validate_issuer_destinations,
     },
     runtime, script, workload,
 };
@@ -261,6 +262,7 @@ impl Profile {
 
     pub fn validate(&self) -> Result<()> {
         PROFILE_NAME.validate(&self.name)?;
+        validate_issuer_destinations(&self.policy.issuer_destinations)?;
         self.quota.validate_budgets()?;
         self.ceilings.validate()?;
         for (ceiling, value) in self.defaults.iter() {
@@ -376,6 +378,10 @@ pub struct PolicyUpdate {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<Labels>,
+
+    // Replaces every issuer destination.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer_destinations: Option<BTreeSet<String>>,
 }
 
 impl PolicyUpdate {
@@ -402,6 +408,10 @@ impl PolicyUpdate {
 
         if let Some(placement) = &self.placement {
             policy.placement.clone_from(placement);
+        }
+
+        if let Some(destinations) = &self.issuer_destinations {
+            policy.issuer_destinations.clone_from(destinations);
         }
     }
 }

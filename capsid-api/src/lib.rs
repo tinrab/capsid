@@ -17,6 +17,7 @@ mod health;
 mod identity;
 mod images;
 mod instances;
+mod issuers;
 mod keyring;
 mod ledgers;
 mod metrics;

@@ -29,6 +29,7 @@ capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-guest-gateway.workspace = true
 capsid-host.workspace = true
+capsid-issuer.workspace = true
 capsid-job.workspace = true
 capsid-model.workspace = true
 capsid-network.workspace = true
@@ -66,6 +67,7 @@ tokio = { workspace = true, features = [
     "io-std",
 ] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

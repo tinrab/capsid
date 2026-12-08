@@ -1,0 +1,29 @@
+[package]
+name = "capsid-issuer"
+description = "Database credentials that a Capsid controller creates for one attempt and revokes when it ends."
+version = "0.1.0-alpha.2"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-issuer"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "postgres", "credentials"]
+categories = ["database"]
+include.workspace = true
+
+[dependencies]
+capsid-model.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+postgres-protocol.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
+tokio-postgres.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

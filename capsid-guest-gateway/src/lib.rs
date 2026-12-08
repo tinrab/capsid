@@ -24,7 +24,7 @@ use capsid_protocol::{
     ContentDigest,
     identity::{Certificate, CertificateRequest, Token, TokenRequest},
     network::PROXY_ADDRESS,
-    secrets::{SecretValues, SecretsRequest},
+    secrets::{CredentialValues, CredentialsRequest, SecretValues, SecretsRequest},
 };
 use capsid_store::{ControllerStore, Scope};
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,9 @@ pub enum GuestOperation {
 
     // The values of the secrets the attempt's spec binds.
     Secrets(SecretsRequest),
+
+    // The credentials issuers create for the attempt.
+    Credentials(CredentialsRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +106,9 @@ impl GuestOperation {
                 ..
             } => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
             Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT),
+            Self::Credentials(request) => {
+                Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT)
+            }
             _ => Duration::ZERO,
         }
     }
@@ -138,6 +144,8 @@ pub enum GuestReply {
     Certificate(Box<Certificate>),
 
     Secrets(SecretValues),
+
+    Credentials(CredentialValues),
 
     Done,
 }
@@ -265,6 +273,10 @@ pub fn execute(
             .deliver_secrets(keyring, &instance, request)
             .map(GuestReply::Secrets)
             .map_err(Error::from),
+        GuestOperation::Credentials(request) => store
+            .deliver_credentials(keyring, &instance, request, now)
+            .map(GuestReply::Credentials)
+            .map_err(Error::from),
     };
     store.set_scope(previous);
     reply
@@ -284,7 +296,8 @@ where
         // Subscribe first, so a commit between the read and the wait still wakes it.
         let mut changed = match call.operation {
             GuestOperation::Ledger { ledger, .. } => commits.ledger(ledger),
-            GuestOperation::Secrets(_) => commits.secrets(),
+            // An issued credential wakes the secrets' waiters too.
+            GuestOperation::Secrets(_) | GuestOperation::Credentials(_) => commits.secrets(),
             _ => return decide().await,
         };
         let reply = decide().await?;
@@ -293,6 +306,7 @@ where
                 page.entries.is_empty() && page.snapshot.is_none()
             }
             GuestReply::Secrets(secrets) => secrets.values.is_empty(),
+            GuestReply::Credentials(credentials) => credentials.pending.is_some(),
             _ => false,
         };
         if !unchanged || Instant::now() >= deadline {

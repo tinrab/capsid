@@ -46,6 +46,13 @@ fn test_bindings_serialize_as_their_text() -> serde_json::Result<()> {
     let delivery = Delivery {
         environment: BTreeMap::from([("TOKEN".to_owned(), binding("api-token"))]),
         files: BTreeMap::from([("config.json".to_owned(), binding("config@2:SIGUSR1"))]),
+        credentials: BTreeMap::from([(
+            "db".to_owned(),
+            CredentialBinding {
+                issuer: "orders".to_owned(),
+                environment: BTreeMap::from([("DATABASE_URL".to_owned(), Part::Url)]),
+            },
+        )]),
     };
     let json = serde_json::to_value(&delivery)?;
     assert_eq!(
@@ -53,6 +60,7 @@ fn test_bindings_serialize_as_their_text() -> serde_json::Result<()> {
         serde_json::json!({
             "environment": {"TOKEN": "api-token"},
             "files": {"config.json": "config@2:SIGUSR1"},
+            "credentials": {"db": {"issuer": "orders", "environment": {"DATABASE_URL": "url"}}},
         })
     );
     assert_eq!(serde_json::from_value::<Delivery>(json)?, delivery);
@@ -63,23 +71,51 @@ fn test_bindings_serialize_as_their_text() -> serde_json::Result<()> {
 fn test_delivery_refuses_signals_on_environment_and_unsafe_file_names() {
     let environment = Delivery {
         environment: BTreeMap::from([("TOKEN".to_owned(), binding("api-token:SIGHUP"))]),
-        files: BTreeMap::new(),
+        ..Delivery::default()
     };
     assert!(environment.validate().is_err());
 
     for name in ["", ".hidden", "a/b", "..", "a b"] {
         let files = Delivery {
-            environment: BTreeMap::new(),
             files: BTreeMap::from([(name.to_owned(), binding("config"))]),
+            ..Delivery::default()
         };
         assert!(files.validate().is_err(), "{name}");
+        let credentials = Delivery {
+            credentials: BTreeMap::from([(name.to_owned(), credential("orders"))]),
+            ..Delivery::default()
+        };
+        assert!(credentials.validate().is_err(), "{name}");
     }
 
     let restart = Delivery {
         environment: BTreeMap::from([("TOKEN".to_owned(), binding("api-token:restart"))]),
         files: BTreeMap::from([("tls.pem".to_owned(), binding("tls:SIGHUP"))]),
+        ..Delivery::default()
     };
     assert!(restart.validate().is_ok());
+
+    let many = Delivery {
+        credentials: (0..5)
+            .map(|index| (format!("db{index}"), credential("orders")))
+            .collect(),
+        ..Delivery::default()
+    };
+    assert!(many.validate().is_err());
+    for issuer in ["", "a b", "a/b"] {
+        let invalid = Delivery {
+            credentials: BTreeMap::from([("db".to_owned(), credential(issuer))]),
+            ..Delivery::default()
+        };
+        assert!(invalid.validate().is_err(), "{issuer}");
+    }
+}
+
+fn credential(issuer: &str) -> CredentialBinding {
+    CredentialBinding {
+        issuer: issuer.to_owned(),
+        environment: BTreeMap::new(),
+    }
 }
 
 #[test]

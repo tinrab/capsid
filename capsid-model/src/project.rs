@@ -913,6 +913,43 @@ pub struct Policy {
 
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub placement: Labels,
+
+    // Where the project's issuers may connect: `any`, `public` for any
+    // address outside the blocked ranges, or an exact `HOST:PORT`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub issuer_destinations: BTreeSet<String>,
+}
+
+pub const ANY_DESTINATION: &str = "any";
+
+pub const PUBLIC_DESTINATION: &str = "public";
+
+const MAX_ISSUER_DESTINATIONS: usize = 16;
+
+pub fn validate_issuer_destinations(destinations: &BTreeSet<String>) -> Result<()> {
+    let valid = |entry: &str| {
+        entry == ANY_DESTINATION
+            || entry == PUBLIC_DESTINATION
+            || entry.rsplit_once(':').is_some_and(|(host, port)| {
+                !host.is_empty()
+                    && host.len() <= 253
+                    && !host.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
+                    && port.parse::<u16>().is_ok_and(|port| port > 0)
+            })
+    };
+    if destinations.len() > MAX_ISSUER_DESTINATIONS
+        || !destinations.iter().all(|entry| valid(entry))
+    {
+        return Err(Error::invalid(
+            "issuer destinations are at most 16 of any, public, or HOST:PORT",
+        ));
+    }
+    Ok(())
+}
+
+// Whether `destinations` allows an issuer `entry` too.
+fn covers(destinations: &BTreeSet<String>, entry: &str) -> bool {
+    destinations.contains(ANY_DESTINATION) || destinations.contains(entry)
 }
 
 impl Default for Policy {
@@ -934,6 +971,7 @@ impl Default for Policy {
             public_bind: false,
             egress: EgressMode::Public,
             placement: Labels::default(),
+            issuer_destinations: BTreeSet::new(),
         }
     }
 }
@@ -961,7 +999,27 @@ impl Policy {
             public_bind: self.public_bind && child.public_bind,
             egress: self.egress.min(child.egress),
             placement: self.placement.under(&child.placement),
+            issuer_destinations: child
+                .issuer_destinations
+                .iter()
+                .filter(|entry| covers(&self.issuer_destinations, entry))
+                .chain(
+                    self.issuer_destinations
+                        .iter()
+                        .filter(|entry| covers(&child.issuer_destinations, entry)),
+                )
+                .cloned()
+                .collect(),
         }
+    }
+
+    // Whether an issuer may connect to `host`:`port`, which resolved to
+    // `public` when the address is outside the blocked ranges.
+    pub fn allows_issuer(&self, host: &str, port: u16, public: bool) -> bool {
+        let destinations = &self.issuer_destinations;
+        destinations.contains(ANY_DESTINATION)
+            || (public && destinations.contains(PUBLIC_DESTINATION))
+            || destinations.contains(&format!("{host}:{port}"))
     }
 
     pub(crate) fn unrestricted() -> Self {
@@ -982,6 +1040,7 @@ impl Policy {
             public_bind: true,
             egress: EgressMode::Public,
             placement: Labels::default(),
+            issuer_destinations: BTreeSet::from([ANY_DESTINATION.to_owned()]),
         }
     }
 }

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, iter, num::NonZeroU64};
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{
@@ -121,6 +121,12 @@ const USERS: [(&str, &str); 6] = [
     ),
 ];
 
+// Issuers name their admin secret ?2.
+const ISSUER_USERS: &str = "
+    SELECT name FROM issuers
+    WHERE project = ?1 AND json_extract(record, '$.spec.admin_secret') = ?2
+    ORDER BY 1 LIMIT 10";
+
 // Egress brokers name a secret by its ID ?2, so a match in the record text is
 // a reference.
 const EGRESS_USERS: &str = "
@@ -225,6 +231,26 @@ fn resolve(
     Ok(key.open(context, &envelope)?)
 }
 
+// The newest value of the project's secret named `name`.
+pub(crate) fn open_secret(
+    connection: &Connection,
+    root: &SealingKey,
+    authority: Uuid,
+    project: ProjectId,
+    name: &str,
+) -> Result<Value> {
+    let current = metadata(connection, project, name)?.ok_or_else(|| {
+        StoreError::conflict(format!("secret {name} does not exist in the project"))
+    })?;
+    resolve(
+        connection,
+        root,
+        authority,
+        Scope::Project(project),
+        current.reference,
+    )
+}
+
 // The stored revision a binding takes in `project`: the one it names, or the
 // newest.
 fn bound(
@@ -255,7 +281,10 @@ fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<SecretU
     let queries = USERS
         .iter()
         .map(|(kind, query)| (*kind, *query, secret.name.as_str()))
-        .chain(iter::once(("egress policies", EGRESS_USERS, id.as_str())));
+        .chain([
+            ("issuers", ISSUER_USERS, secret.name.as_str()),
+            ("egress policies", EGRESS_USERS, id.as_str()),
+        ]);
     let mut users = Vec::new();
     for (kind, query, key) in queries {
         let names: Vec<String> = records::values(connection, query, params![secret.project, key])?;

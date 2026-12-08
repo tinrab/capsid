@@ -432,6 +432,27 @@ pub(crate) const CONTROLLER: &str = "
         envelope BLOB NOT NULL,
         PRIMARY KEY(secret, revision)
     );
+    CREATE TABLE IF NOT EXISTS issuers (
+        id TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        name TEXT NOT NULL,
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
+    );
+    CREATE TABLE IF NOT EXISTS credentials (
+        id TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        attempt TEXT NOT NULL,
+        binding TEXT NOT NULL,
+        state TEXT NOT NULL,
+        generation INTEGER,
+        envelope BLOB,
+        record TEXT NOT NULL,
+        UNIQUE(attempt, binding)
+    );
+    CREATE INDEX IF NOT EXISTS credentials_issuer ON credentials(issuer, state);
+    CREATE INDEX IF NOT EXISTS credentials_state ON credentials(state);
     CREATE TABLE IF NOT EXISTS bundles (
         project TEXT NOT NULL,
         id TEXT NOT NULL,

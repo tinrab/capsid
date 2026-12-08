@@ -66,6 +66,8 @@ const NETWORKS: &str = "SELECT id FROM private_networks WHERE project = ?1 AND n
 const EGRESS: &str =
     "SELECT id, revision FROM egress_catalog WHERE project = ?1 AND name IS NOT NULL";
 
+const ISSUERS: &str = "SELECT name FROM issuers WHERE project = ?1";
+
 const SECRETS: &str = "SELECT name FROM managed_secrets WHERE project = ?1";
 
 // The first refusal of a pass, which the project shows until a pass ends
@@ -257,6 +259,11 @@ impl ControllerStore {
                 format_args!("egress policy {}", reference.id),
                 self.remove_egress(request, reference),
             );
+        }
+
+        // An issuer holds its admin secret until its users are revoked.
+        for name in ids::<String>(&self.connection, ISSUERS, id)? {
+            refusals.note(format_args!("issuer {name}"), self.remove_issuer(&name));
         }
 
         for name in ids::<String>(&self.connection, SECRETS, id)? {

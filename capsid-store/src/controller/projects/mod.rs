@@ -43,7 +43,7 @@ const RUNNING: &str = "
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 18] = [
+const CONTENTS: [(&str, &str); 19] = [
     (
         "projects",
         "SELECT name FROM projects WHERE parent = ?1 ORDER BY 1 LIMIT 10",
@@ -124,6 +124,11 @@ const CONTENTS: [(&str, &str); 18] = [
         WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
     ),
     (
+        "issuers",
+        "SELECT name FROM issuers
+        WHERE project = ?1 ORDER BY 1 LIMIT 10",
+    ),
+    (
         "secrets",
         "SELECT name FROM managed_secrets
         WHERE project = ?1 ORDER BY 1 LIMIT 10",
@@ -137,8 +142,9 @@ const CONTENTS: [(&str, &str); 18] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 4] = [
+const LEFTOVERS: [&str; 5] = [
     "DELETE FROM registry_logins WHERE project = ?1",
+    "DELETE FROM credentials WHERE project = ?1",
     "DELETE FROM bundles WHERE project = ?1",
     "DELETE FROM prepared_images WHERE project = ?1",
     "DELETE FROM project_keys WHERE project = ?1",

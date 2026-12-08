@@ -3,10 +3,16 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU64, str::FromStr};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
+pub use self::credentials::{
+    CredentialBinding, CredentialValue, CredentialValues, CredentialsRequest, MAX_CREDENTIALS,
+    Part,
+};
 use crate::{
     MAX_ENVIRONMENT_VALUE_BYTES, Signal,
     error::{Error, Result},
 };
+
+pub mod credentials;
 
 // Where the guest agent writes an attempt's secret files.
 pub const DIRECTORY: &str = "/run/capsid/secrets";
@@ -157,11 +163,15 @@ pub struct Delivery {
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, SecretBinding>,
+
+    // Credentials issued for the attempt, by a name of the spec's own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub credentials: BTreeMap<String, CredentialBinding>,
 }
 
 impl Delivery {
     pub fn is_empty(&self) -> bool {
-        self.environment.is_empty() && self.files.is_empty()
+        self.environment.is_empty() && self.files.is_empty() && self.credentials.is_empty()
     }
 
     pub fn bindings(&self) -> impl Iterator<Item = &SecretBinding> {
@@ -186,11 +196,11 @@ impl Delivery {
         for name in self.files.keys() {
             validate_file_name(name)?;
         }
-        Ok(())
+        credentials::validate(&self.credentials)
     }
 }
 
-fn validate_file_name(name: &str) -> Result<()> {
+pub(crate) fn validate_file_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > MAX_FILE_NAME_BYTES
         || name.starts_with('.')
@@ -199,7 +209,7 @@ fn validate_file_name(name: &str) -> Result<()> {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
     {
         return Err(Error::Invalid(
-            "a secret file name is up to 128 letters, digits, '-', '_', or '.', and does not start with '.'",
+            "secret file and credential names are up to 128 letters, digits, '-', '_', or '.', and do not start with '.'",
         ));
     }
     Ok(())

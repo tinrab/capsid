@@ -258,6 +258,8 @@ pub enum Resource {
 
     Secret,
 
+    Issuer,
+
     Role,
 
     Profile,
@@ -294,6 +296,7 @@ impl fmt::Display for Resource {
             Self::Project => "project",
             Self::Token => "token",
             Self::Secret => "secret",
+            Self::Issuer => "issuer",
             Self::Role => "role",
             Self::Profile => "profile",
             Self::Relationship => "relationship",

@@ -6,7 +6,7 @@ pub const DOCTOR_REPORT: u32 = 1;
 
 pub const ARTIFACT_CACHE: u32 = 1;
 
-pub const STORE_SCHEMA: u32 = 13;
+pub const STORE_SCHEMA: u32 = 14;
 
 pub const PREPARATION_STORAGE: u32 = 1;
 

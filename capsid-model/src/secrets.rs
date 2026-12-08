@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, fmt, num::NonZeroU64, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    num::NonZeroU64,
+    str::FromStr,
+};
 
 use capsid_protocol::{
     MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES,
@@ -10,6 +15,7 @@ use uuid::Uuid;
 use crate::{
     SECRET_NAME,
     error::{Error, Result},
+    issuer::validate_issuer_name,
     revision,
 };
 
@@ -77,6 +83,34 @@ pub fn validate_secrets(secrets: &Delivery, ordinary: &BTreeMap<String, String>)
     validate_secret_bindings(&secrets.environment, ordinary)?;
     for binding in secrets.files.values() {
         SECRET_NAME.validate(&binding.secret)?;
+    }
+
+    let mut names = BTreeSet::new();
+    for binding in secrets.credentials.values() {
+        validate_issuer_name(&binding.issuer)?;
+        for name in binding.environment.keys() {
+            if name.is_empty()
+                || name.len() > MAX_ENVIRONMENT_NAME_BYTES
+                || name.contains(['=', '\0'])
+            {
+                return Err(Error::invalid("invalid credential environment name"));
+            }
+
+            if ordinary.contains_key(name)
+                || secrets.environment.contains_key(name)
+                || !names.insert(name)
+            {
+                return Err(Error::invalid(format!(
+                    "credential environment variable {name} is set twice"
+                )));
+            }
+        }
+    }
+
+    if secrets.environment.len() + ordinary.len() + names.len() > MAX_ENVIRONMENT {
+        return Err(Error::invalid(format!(
+            "combined application environment exceeds {MAX_ENVIRONMENT} entries"
+        )));
     }
     Ok(())
 }

@@ -20,6 +20,7 @@ pub(crate) mod projects;
 pub(crate) mod registry_logins;
 pub(crate) mod relocations;
 pub(crate) mod scripts;
+pub(crate) mod issuers;
 pub(crate) mod secrets;
 pub(crate) mod templates;
 pub(crate) mod tokens;

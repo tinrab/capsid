@@ -16,6 +16,7 @@ use capsid_model::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
         RevokeRequest, SubjectTarget,
     },
+    issuer::{IssuerSpec, PostgresIssuer},
     api::{CopyRequest, CreateRequest, InstanceRequest, RegistryLogin, RunRequest, route},
     bundle::{Bundle, Mount},
     checkpoint::{self, ForkRequest},
@@ -51,8 +52,8 @@ use serde_json::json;
 use crate::{
     access::{Rule, rule},
     control::{
-        access, bundles, checkpoints, durables, egress, events, groups, images, instances, ledgers,
-        networks, pools, profiles, projects, registry_logins, relocations, scripts, secrets,
+        access, bundles, checkpoints, durables, egress, events, groups, images, instances, issuers,
+        ledgers, networks, pools, profiles, projects, registry_logins, relocations, scripts, secrets,
         templates as template_requests, tokens, usage, volumes, workloads, workspaces,
     },
     testing::{self, Result},
@@ -397,6 +398,15 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         username: "operator".into(),
         secret: "token".into(),
     })?;
+    core.store.put_issuer(
+        "orders",
+        IssuerSpec::Postgres(PostgresIssuer {
+            admin_secret: "token".into(),
+            roles: Vec::new(),
+            lease_ms: 3_600_000,
+            max_live: 10,
+        }),
+    )?;
     let bundle = Bundle {
         id: ContentDigest::of(b"code"),
         size_bytes: 4,
@@ -554,6 +564,10 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     cases.hidden(
         &[route::INSTANCE_ATTEMPTS],
         dispatch(instances::Attempts { target: target() }, &mut core),
+    );
+    cases.hidden(
+        &[route::INSTANCE_CREDENTIALS],
+        dispatch(issuers::InstanceCredentials { target: target() }, &mut core),
     );
     cases.hidden(
         &[route::INSTANCE_ATTEMPT],
@@ -1448,6 +1462,25 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             &mut core,
         ),
     );
+    cases.empty(&[route::ISSUERS], dispatch(issuers::List, &mut core))?;
+    cases.hidden(
+        &[route::ISSUER],
+        dispatch(
+            issuers::Inspect {
+                name: "orders".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::ISSUER_REMOVE],
+        dispatch(
+            issuers::Remove {
+                name: "orders".into(),
+            },
+            &mut core,
+        ),
+    );
     cases.empty(
         &[route::REGISTRY_LOGINS],
         dispatch(registry_logins::List, &mut core),
@@ -1888,6 +1921,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     assert_eq!(core.store.list_durables("chat")?.len(), 1);
     assert!(core.store.find_workspace("files").is_ok());
     assert!(core.store.get_secret("token")?.is_some());
+    assert!(core.store.inspect_issuer("orders").is_ok());
     assert_eq!(core.store.list_registry_logins()?.len(), 1);
     assert_eq!(core.store.list_bundles()?, vec![bundle]);
     assert!(

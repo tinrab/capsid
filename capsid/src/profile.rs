@@ -170,6 +170,14 @@ pub(crate) struct PolicyArgs {
 
     #[arg(long)]
     clear_placement: bool,
+
+    // Where the project's issuers may connect: `any`, `public`, or
+    // HOST:PORT; repeat for several. Replaces the current list.
+    #[arg(long = "issuer-destination")]
+    issuer_destinations: Vec<String>,
+
+    #[arg(long, conflicts_with = "issuer_destinations")]
+    clear_issuer_destinations: bool,
 }
 
 impl PolicyArgs {
@@ -190,6 +198,9 @@ impl PolicyArgs {
                 self.placement.into_iter().collect::<BTreeMap<_, _>>(),
             )?)
         };
+        let issuer_destinations = (self.clear_issuer_destinations
+            || !self.issuer_destinations.is_empty())
+        .then(|| self.issuer_destinations.into_iter().collect());
         Ok(PolicyUpdate {
             runtimes: self.runtimes.map(|runtimes| runtimes.into_iter().collect()),
             gpus: self.gpus_allowed,
@@ -197,6 +208,7 @@ impl PolicyArgs {
             public_bind: self.public_bind,
             egress: self.egress,
             placement,
+            issuer_destinations,
         })
     }
 }

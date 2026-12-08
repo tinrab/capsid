@@ -1,3 +1,4 @@
+mod issued;
 mod renewal;
 mod secrets;
 
@@ -14,7 +15,7 @@ use capsid_protocol::{guest::PATH_PREFIX, ports};
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::{Serialize, de::DeserializeOwned};
 
-pub(crate) use self::{renewal::Renewal, secrets::Secrets};
+pub(crate) use self::{issued::Issued, renewal::Renewal, secrets::Secrets};
 use crate::{identity::Identity, platform};
 
 // How soon a call the host refused is made again.
