@@ -267,6 +267,8 @@ routes! {
     WORKLOAD_QUEUE_REPORT, workload_queue_report = "/v1/workloads/{target}/autoscale/queue/report" (target);
     WORKLOAD_REMOVE, workload_remove = "/v1/workloads/{target}/remove" (target);
     WORKLOAD_MOVE, workload_move = "/v1/workloads/{target}/move" (target);
+    WORKLOAD_ACTION, workload_action = "/v1/workloads/{target}/actions/{action}" (target, action);
+    WORKLOAD_ACTION_STATUS, workload_action_status = "/v1/workloads/{target}/actions/{action}/{id}" (target, action, id);
 
     JOB_GROUP, job_group = "/v1/job-groups/{target}" (target);
     JOB_GROUP_SUBMIT, job_group_submit = "/v1/job-groups/{target}/submit" (target);

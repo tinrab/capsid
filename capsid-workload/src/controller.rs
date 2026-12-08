@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use capsid_cluster_protocol::sessions::{Availability, Node};
-use capsid_cluster_registry::placement::worker_inventory;
+use capsid_cluster_registry::placement::{placement_candidates, worker_inventory};
 use capsid_controller::Context;
 use capsid_error::Result;
 use capsid_fault as fault;
@@ -253,6 +253,10 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             continue;
         }
 
+        if workload.system {
+            reconcile_system(context, &workload)?;
+        }
+
         context
             .store
             .reconcile_workload(workload.id, context.wall)?;
@@ -263,6 +267,20 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 
         finish_removal(context, workload.id)?;
     }
+    Ok(())
+}
+
+// Follows the workers a system workload covers; without a cluster there are
+// none to follow yet.
+pub fn reconcile_system(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
+    let candidates = match placement_candidates(context.store, context.root) {
+        Ok(candidates) => candidates,
+        Err(error) if error.category() == Category::Busy => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    context
+        .store
+        .reconcile_system(workload.id, &candidates, context.wall)?;
     Ok(())
 }
 

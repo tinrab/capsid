@@ -39,6 +39,9 @@ enum Class {
     // Interactive access into a guest, whatever the method: exec, files,
     // and forwarded TCP opened with an upgraded GET.
     Exec,
+
+    // A command the record's manifest declares, and its outcome.
+    Act,
 }
 
 // The record a route's `{target}` or `{name}` parameter names.
@@ -118,6 +121,9 @@ fn entry(pattern: &str) -> Option<Entry> {
 
     let instance = || record(ObjectKind::Instance);
     Some(match pattern {
+        WORKLOAD_ACTION | WORKLOAD_ACTION_STATUS => {
+            class(record(ObjectKind::Workload), Class::Act)
+        }
         CLUSTER_CONTROLLERS
         | CLUSTER_CONTROLLER_REMOVE
         | CLUSTER_NETWORKING
@@ -260,6 +266,7 @@ pub(crate) fn rule(method: &Method, pattern: &str) -> Option<Rule> {
                 (Class::Plain, false) => Verb::Write,
                 (Class::Output, _) => Verb::Output,
                 (Class::Exec, _) => Verb::Exec,
+                (Class::Act, _) => Verb::Act,
             };
             act(entry.kind, verb, entry.cluster, entry.object)
         }

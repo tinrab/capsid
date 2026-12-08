@@ -10,7 +10,7 @@ use capsid_egress::access::{
 use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_model::{
-    Category, IdempotentRequest, JobRunId, Launch, ObservedState, OperationKind, ReporterId,
+    Category, IdempotentRequest, JobRunId, Launch, Name, ObservedState, OperationKind, ReporterId,
     RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
     access::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
@@ -1221,6 +1221,27 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                 request: PromoteRequest {
                     request_id: RequestId::new(),
                 },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_ACTION],
+        dispatch(
+            workloads::StartAction {
+                target: web(),
+                action: Name::create("flush")?,
+                ordinal: None,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_ACTION_STATUS],
+        dispatch(
+            workloads::CheckActionInstance {
+                target: web(),
+                instance: instance.id,
             },
             &mut core,
         ),

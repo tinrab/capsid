@@ -1,6 +1,6 @@
 mod copy;
 mod create;
-mod exec;
+pub(crate) mod exec;
 mod forward;
 mod local;
 mod logs;

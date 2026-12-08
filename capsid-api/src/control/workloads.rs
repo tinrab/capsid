@@ -5,7 +5,7 @@ use capsid_controller::{Context, Request};
 use capsid_database::{Resource, StoreError};
 use capsid_error::Result;
 use capsid_model::{
-    JobRunId, RequestId, Valid,
+    InstanceId, JobRunId, Name, RequestId, Valid,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     publication::Http,
@@ -17,8 +17,8 @@ use capsid_model::{
 };
 use capsid_network as network;
 use capsid_placement::reservation::Footprint;
-use capsid_store::ControllerStore;
-use capsid_workload::inspect;
+use capsid_store::{ActionRun, ControllerStore};
+use capsid_workload::{inspect, reconcile_system};
 
 use crate::control::secrets::require_no_restart;
 
@@ -70,12 +70,18 @@ impl Request for Deploy {
         }
 
         admit(&mut context, &spec)?;
-        let workload = context.store.deploy_workload_expecting(
+        let mut workload = context.store.deploy_workload_expecting(
             request.request_id,
             spec,
             request.expect,
             context.wall,
         )?;
+        // A new system workload answers with its workers' replicas, so the
+        // deploy follows them instead of an empty workload.
+        if workload.system {
+            reconcile_system(&mut context, &workload)?;
+            workload = context.store.find_workload(workload.id)?;
+        }
         submission(context.root, context.store, workload, request.request_id)
     }
 }
@@ -294,6 +300,40 @@ impl Request for Rollback {
         let mut inspection = inspect(context.store, context.root, workload)?;
         inspection.submission = context.store.get_workload_selection(request.request_id)?;
         Ok(inspection)
+    }
+}
+
+pub(crate) struct StartAction {
+    pub target: String,
+
+    pub action: Name,
+
+    pub ordinal: Option<u16>,
+}
+
+impl Request for StartAction {
+    type Reply = ActionRun;
+
+    fn run(self, context: Context<'_>) -> Result<ActionRun> {
+        Ok(context
+            .store
+            .start_action(&self.target, &self.action, self.ordinal, context.wall)?)
+    }
+}
+
+pub(crate) struct CheckActionInstance {
+    pub target: String,
+
+    pub instance: InstanceId,
+}
+
+impl Request for CheckActionInstance {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        Ok(context
+            .store
+            .check_action_instance(&self.target, self.instance)?)
     }
 }
 

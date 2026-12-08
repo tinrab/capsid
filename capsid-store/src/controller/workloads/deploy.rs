@@ -184,8 +184,12 @@ fn redeclare(tx: &Transaction<'_>, mut workload: Workload, spec: &Spec) -> Resul
         return Err(StoreError::conflict("workload removal is in progress"));
     }
 
-    let replicas =
-        autoscale::configured_count(tx, &workload, spec.autoscale.as_ref(), spec.replicas)?;
+    // A system workload's count follows its workers, not the manifest.
+    let replicas = if workload.system {
+        workload.desired_replicas
+    } else {
+        autoscale::configured_count(tx, &workload, spec.autoscale.as_ref(), spec.replicas)?
+    };
     let current = revision(tx, workload.revision)?;
     if workload.desired_replicas != replicas
         && !workload.managed_publications()
@@ -234,6 +238,7 @@ fn declare(
         template_generation: 1,
         update: spec.template.effective_update(),
         disruption: spec.disruption,
+        system: spec.template.kind == Kind::System,
         id: WorkloadId::new(),
         name: spec.template.name.clone(),
         revision: RevisionId::new(),
@@ -241,7 +246,11 @@ fn declare(
         job: (spec.template.kind == Kind::Job).then(JobRunId::new),
         schedule: None,
         replicas: Vec::new(),
-        desired_replicas: spec.replicas,
+        desired_replicas: if spec.template.kind == Kind::System {
+            0
+        } else {
+            spec.replicas
+        },
         update_status: None,
         healthy: None,
         remove_volumes: false,
@@ -377,6 +386,7 @@ fn rollback_template(
 
     if has_mounts {
         template.update.strategy = UpdateStrategy::StopBeforeStart;
+        template.update.max_parallel = 1;
     }
     Ok(template)
 }

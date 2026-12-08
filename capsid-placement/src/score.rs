@@ -303,6 +303,32 @@ fn evaluate(
     ))
 }
 
+// Whether `candidate` could ever hold `demand`: it has the capabilities the
+// demand needs, every one of `labels`, and only taints in `tolerate`. A
+// system workload covers the workers that pass, whatever room they have now.
+pub fn covers(
+    candidate: &Candidate,
+    demand: &Demand,
+    labels: &Labels,
+    tolerate: &Labels,
+) -> Result<(), Rejection> {
+    let report = &candidate.report;
+    let capabilities = report.scheduling.as_ref().ok_or(Rejection::Execution)?;
+    peer_memory(report)?;
+    if let Some(missing) = missing_capability(report, capabilities, demand) {
+        return Err(missing);
+    }
+
+    if !capabilities.labels.contains(labels) {
+        return Err(Rejection::Labels);
+    }
+
+    if !tolerate.contains(&capabilities.taints) {
+        return Err(Rejection::Taint);
+    }
+    Ok(())
+}
+
 // The hard rules: the worker's labels and taints, the replicas it already
 // holds, and the workloads the request avoids.
 fn rules(

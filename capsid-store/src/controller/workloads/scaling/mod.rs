@@ -60,7 +60,7 @@ pub(crate) fn validate_template_change(
 ) -> Result<()> {
     if workload.state != Lifecycle::Active
         || workload.job.is_some()
-        || next.kind != Kind::Service
+        || next.kind == Kind::Job
         || current.kind != next.kind
     {
         return Err(StoreError::conflict(
@@ -143,6 +143,12 @@ pub(crate) fn validate_template_change(
 }
 
 pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
+    // A system replica belongs to its worker; `reconcile_system` retires it
+    // once the worker is lost, and nothing replaces it elsewhere.
+    if workload.system {
+        return Ok(());
+    }
+
     let definition = revision(tx, workload.revision)?;
     let mut room = MAX_OWNED_REPLICAS.saturating_sub(workload.replicas.len());
     for replica in &mut workload.replicas {
@@ -323,6 +329,7 @@ pub(crate) fn add_replica(
         id: ReplicaId::new(),
         generation: workload.template_generation,
         ordinal,
+        node: None,
         revision: workload.revision,
         run_request,
         state: State::Pending,
@@ -354,6 +361,11 @@ pub(crate) fn reconcile_slots(tx: &Transaction<'_>, workload: &mut Workload) -> 
         {
             retire(tx, replica, workload.update.drain_timeout_ms)?;
         }
+    }
+
+    // A system workload's replicas follow its workers, in `reconcile_system`.
+    if workload.system {
+        return Ok(());
     }
 
     retire_excess(tx, workload)?;
@@ -414,8 +426,10 @@ pub(crate) fn start_rollout(
         })
         .count();
     let parallel = match settings.strategy {
-        UpdateStrategy::StopBeforeStart => 1,
-        UpdateStrategy::Rolling => usize::from(settings.max_parallel),
+        UpdateStrategy::StopBeforeStart if !workload.system => 1,
+        UpdateStrategy::StopBeforeStart | UpdateStrategy::Rolling => {
+            usize::from(settings.max_parallel)
+        }
     };
     let mut room = parallel.saturating_sub(running);
     if settings.canary > 0 && !status.is_some_and(|status| status.promoted) {

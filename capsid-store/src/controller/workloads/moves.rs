@@ -38,6 +38,12 @@ pub(crate) fn check_movable(
         return Err(StoreError::conflict("the service is being removed"));
     }
 
+    if workload.system {
+        return Err(StoreError::conflict(
+            "a system workload's replica belongs to its worker and does not move",
+        ));
+    }
+
     if (definition.mounts.is_empty() && !definition.spec.stateful())
         || instance.spec.mounts.is_empty()
     {

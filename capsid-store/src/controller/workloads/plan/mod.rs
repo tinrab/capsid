@@ -19,7 +19,7 @@ use crate::controller::{
     workloads::{
         created,
         deploy::{admit_replicas, deploy, existing},
-        revision,
+        revision, system,
     },
 };
 
@@ -54,7 +54,11 @@ impl ControllerStore {
             ),
             None => Vec::new(),
         };
-        let after = deploy(&tx, &by, project, RequestId::new(), spec, wall)?;
+        let mut after = deploy(&tx, &by, project, RequestId::new(), spec, wall)?;
+        if let (Some(candidates), true) = (candidates, after.system) {
+            system::follow_workers(&tx, &mut after, candidates)?;
+        }
+
         let current = revision(&tx, after.revision)?;
         let action = match &before {
             None => Action::Create,
@@ -84,7 +88,7 @@ impl ControllerStore {
                 id: replica.id,
                 change,
                 instance,
-                worker: None,
+                worker: replica.node,
                 blocked: None,
                 preempts: Vec::new(),
             });
@@ -96,7 +100,9 @@ impl ControllerStore {
             AcquisitionState::Ready { resolved, .. } => Some(resolved),
             _ => None,
         };
-        if let (Some(candidates), Placement::Cluster(rules)) = (candidates, &current.spec.placement)
+        // A system replica's worker is its own; there is nothing to choose.
+        if let (Some(candidates), Placement::Cluster(rules), false) =
+            (candidates, &current.spec.placement, after.system)
         {
             let demand = match &resolved {
                 Some(resolved) => Demand::from(&**resolved),
