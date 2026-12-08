@@ -1,4 +1,10 @@
-use std::{collections::BTreeSet, fmt, net::Ipv4Addr, num::NonZeroU16, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    net::Ipv4Addr,
+    num::NonZeroU16,
+    str::FromStr,
+};
 
 use capsid_protocol::forwarding;
 use serde::{Deserialize, Serialize};
@@ -234,6 +240,11 @@ pub struct NetworkSpec {
     pub name: DnsLabel,
 
     pub services: Vec<ServicePort>,
+
+    // How many ordinal names a service has: `0.db` to `2.db` for `db = 3`,
+    // each reaching only the replica with that ordinal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ordinals: BTreeMap<DnsLabel, u16>,
 }
 
 impl Validate for NetworkSpec {
@@ -245,7 +256,47 @@ impl Validate for NetworkSpec {
                 "private network requires between 1 and 64 service ports",
             ));
         }
+
+        for (service, count) in &self.ordinals {
+            if !self.services.iter().any(|port| port.service == *service) {
+                return Err(Error::invalid(
+                    "ordinal names need a service the network declares",
+                ));
+            }
+
+            if !(1..=MAX_ORDINALS).contains(count) {
+                return Err(Error::invalid(
+                    "a service has between 1 and 16 ordinal names",
+                ));
+            }
+        }
         ServicePort::validate_distinct(&self.services)
+    }
+}
+
+pub const MAX_ORDINALS: u16 = 16;
+
+// A service's ordinal names, `SERVICE=COUNT` on the command line: `db=3`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrdinalNames {
+    pub service: DnsLabel,
+
+    pub count: u16,
+}
+
+impl FromStr for OrdinalNames {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (service, count) = value
+            .split_once('=')
+            .ok_or_else(|| Error::invalid("expected ordinal names as SERVICE=COUNT"))?;
+        Ok(Self {
+            service: service.parse()?,
+            count: count
+                .parse()
+                .map_err(|_| Error::invalid("the ordinal name count is a number"))?,
+        })
     }
 }
 
@@ -259,6 +310,40 @@ pub struct Service {
     pub address: Ipv4Addr,
 
     pub ports: Vec<NonZeroU16>,
+
+    // The address of each ordinal name, by ordinal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ordinals: Vec<Ipv4Addr>,
+}
+
+// Which of a service's names an address is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Addressed {
+    // Any ready backend.
+    Service,
+
+    // Only the replica with this ordinal.
+    Ordinal(u16),
+}
+
+impl Service {
+    pub fn addressed(&self, address: Ipv4Addr) -> Option<Addressed> {
+        if address == self.address {
+            return Some(Addressed::Service);
+        }
+
+        let ordinal = self.ordinals.iter().position(|a| *a == address)?;
+        Some(Addressed::Ordinal(u16::try_from(ordinal).ok()?))
+    }
+
+    // The service's addresses with what each reaches.
+    pub fn addresses(&self) -> impl Iterator<Item = (Ipv4Addr, Addressed)> + '_ {
+        std::iter::once((self.address, Addressed::Service)).chain(
+            (0u16..)
+                .zip(&self.ordinals)
+                .map(|(ordinal, address)| (*address, Addressed::Ordinal(ordinal))),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +380,10 @@ pub struct Member {
     pub ready: bool,
 
     pub attachment: Attachment,
+
+    // The replica ordinal of a stateful workload's member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u16>,
 
     pub denial: Option<Denial>,
 
@@ -515,11 +604,47 @@ mod tests {
         assert!(
             NetworkSpec {
                 name: "app".parse()?,
-                services: vec![port.clone(), port]
+                services: vec![port.clone(), port],
+                ordinals: Default::default(),
             }
             .validate()
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_ordinal_names_need_a_declared_service_and_a_bounded_count() -> Result {
+        let spec = |ordinals: &str| -> Result<NetworkSpec> {
+            let names: OrdinalNames = ordinals.parse()?;
+            Ok(NetworkSpec {
+                name: "app".parse()?,
+                services: vec!["db:5432".parse()?],
+                ordinals: [(names.service, names.count)].into(),
+            })
+        };
+        spec("db=3")?.validate()?;
+        assert!(spec("cache=3")?.validate().is_err());
+        assert!(spec("db=0")?.validate().is_err());
+        assert!(spec("db=17")?.validate().is_err());
+        assert!("db".parse::<OrdinalNames>().is_err());
+
+        let service = Service {
+            id: ServiceId::new(),
+            name: "db".parse()?,
+            address: Ipv4Addr::new(198, 19, 0, 1),
+            ports: vec![5432.try_into()?],
+            ordinals: vec![Ipv4Addr::new(198, 19, 0, 2), Ipv4Addr::new(198, 19, 0, 3)],
+        };
+        assert_eq!(
+            service.addressed(Ipv4Addr::new(198, 19, 0, 1)),
+            Some(Addressed::Service)
+        );
+        assert_eq!(
+            service.addressed(Ipv4Addr::new(198, 19, 0, 3)),
+            Some(Addressed::Ordinal(1))
+        );
+        assert_eq!(service.addressed(Ipv4Addr::new(198, 19, 0, 4)), None);
         Ok(())
     }
 
@@ -531,6 +656,7 @@ mod tests {
             name: "db".parse()?,
             address: Ipv4Addr::new(198, 19, 0, 1),
             ports: vec![5432.try_into()?],
+            ordinals: vec![],
         };
         let network = Network {
             project: ProjectId::DEFAULT,

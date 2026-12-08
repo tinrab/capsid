@@ -161,6 +161,7 @@ impl ControllerStore {
             source: Some(Source::Volume { id: old.id }),
             moving: None,
             move_error: None,
+            owner: old.owner.clone(),
             backup: None,
             backups: None,
             id: VolumeId::new(),

@@ -10,7 +10,7 @@ use crate::{
     access::Principal,
     error::{Error, Result},
     time::UnixMillis,
-    volume::backup::Policy,
+    volume::Claim,
 };
 
 // The most classes the cluster holds across every project.
@@ -86,7 +86,7 @@ pub struct ClassSpec {
     pub readiness: Option<Probe>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volume: Option<VolumeSpec>,
+    pub volume: Option<Claim>,
 }
 
 // What an idle sandbox does. A checkpointed one resumes with its memory on the
@@ -98,24 +98,6 @@ pub enum Idle {
     Stop,
 
     Checkpoint,
-}
-
-// The volume each sandbox of a class owns.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VolumeSpec {
-    pub size_mib: u64,
-
-    pub path: String,
-
-    #[serde(default)]
-    pub uid: u32,
-
-    #[serde(default)]
-    pub gid: u32,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backups: Option<Policy>,
 }
 
 impl Validate for ClassSpec {
@@ -141,15 +123,7 @@ impl Validate for ClassSpec {
         }
 
         if let Some(volume) = &self.volume {
-            if volume.size_mib == 0 || !volume.path.starts_with('/') {
-                return Err(Error::invalid(
-                    "a class volume needs a size and an absolute path",
-                ));
-            }
-
-            if let Some(backups) = &volume.backups {
-                backups.validate()?;
-            }
+            volume.validate()?;
         }
 
         self.run(Name::create("probe")?, None).validate()

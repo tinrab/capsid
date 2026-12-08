@@ -16,10 +16,13 @@ use crate::{
 };
 
 impl ControllerStore {
+    // Stops a workload's replicas and removes it once they are gone, with the
+    // volumes they own when `volumes` is set.
     pub fn remove_workload(
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         id: RequestId,
+        volumes: bool,
         wall: UnixMillis,
         boot: &BootTime,
     ) -> Result<Workload> {
@@ -48,6 +51,7 @@ impl ControllerStore {
             jobs::deleting(&tx, &workload, boot)?;
             autoscale::pause(&tx, workload.id, "declaration removal")?;
             workload.state = Lifecycle::Deleting;
+            workload.remove_volumes = volumes;
             for replica in &mut workload.replicas {
                 if !matches!(replica.state, State::Deleting { .. } | State::Removed) {
                     let (stop, remove) = match replica.state {
@@ -100,6 +104,18 @@ impl ControllerStore {
     }
 
     pub fn finish_workload_removal(&mut self, id: WorkloadId, wall: UnixMillis) -> Result<()> {
+        let workload = find_by_id(&self.connection, id)?;
+        // Before the workload goes, so that a failure here is tried again.
+        if workload.remove_volumes
+            && workload.state == Lifecycle::Deleting
+            && workload
+                .replicas
+                .iter()
+                .all(|replica| replica.state == State::Removed)
+        {
+            self.remove_owned_volumes(id)?;
+        }
+
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
         if workload.state == Lifecycle::Deleting

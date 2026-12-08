@@ -46,7 +46,7 @@ fn test_a_workload_records_its_changes_once_and_in_order() -> Result {
     let tx = store.connection.write()?;
     update_workload(&tx, &workload, UnixMillis::now())?;
     tx.commit()?;
-    store.remove_workload("web", RequestId::new(), UnixMillis::now(), &testing::boot())?;
+    store.remove_workload("web", RequestId::new(), false, UnixMillis::now(), &testing::boot())?;
     store.finish_workload_removal(workload.id, UnixMillis::now())?;
 
     let events = store.list_events(&every(&[Kind::Workload]))?.events;

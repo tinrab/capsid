@@ -192,6 +192,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
         let workload = store.remove_workload(
             member.workload.to_string(),
             member.remove,
+            false,
             UnixMillis::now(),
             &testing::boot(),
         )?;
@@ -362,6 +363,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
         let workload = store.remove_workload(
             member.workload.to_string(),
             member.remove,
+            false,
             UnixMillis::now(),
             &testing::boot(),
         )?;
@@ -425,6 +427,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     store.remove_workload(
         workload.id.to_string(),
         first,
+        false,
         UnixMillis::now(),
         &testing::boot(),
     )?;
@@ -432,6 +435,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
         store.remove_workload(
             workload.id.to_string(),
             RequestId::new(),
+            false,
             UnixMillis::now(),
             &testing::boot(),
         )?;
@@ -441,6 +445,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
             .remove_workload(
                 workload.id.to_string(),
                 RequestId::new(),
+                false,
                 UnixMillis::now(),
                 &testing::boot()
             )
@@ -449,6 +454,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     let deleting = store.remove_workload(
         workload.id.to_string(),
         first,
+        false,
         UnixMillis::now(),
         &testing::boot(),
     )?;

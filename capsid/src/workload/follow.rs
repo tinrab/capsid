@@ -349,6 +349,7 @@ mod tests {
             state: Lifecycle::Active,
             update_status: None,
             healthy: None,
+            remove_volumes: false,
         };
         let run = Run {
             unavailability: None,

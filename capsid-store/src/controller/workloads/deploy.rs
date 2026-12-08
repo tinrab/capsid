@@ -20,7 +20,7 @@ use crate::{
         volumes::{find_volume, resolve_mounts, validate_placed_mounts},
         workload_sources,
         workloads::{
-            Request, find, find_by_id, insert, progress, revision, scale_in_transaction,
+            Request, claims, find, find_by_id, insert, progress, revision, scale_in_transaction,
             scaling::{
                 desired, increment, reconcile_slots, start_rollout, validate_template_change,
             },
@@ -169,6 +169,7 @@ fn admit_deployment(
     projects::terms(tx, project)?.check_workload(spec)?;
     policy::check(tx, home, project, &spec.template.launch)?;
     bundles::check(tx, project, &spec.template.launch.bundles)?;
+    claims::check_names(tx, project, &spec.template, spec.replicas)?;
     private_network::validate_attachment(tx, project, spec.template.launch.private_network.as_ref())
 }
 
@@ -238,6 +239,7 @@ fn declare(
         desired_replicas: spec.replicas,
         update_status: None,
         healthy: None,
+        remove_volumes: false,
     };
     progress::track(tx, &mut workload, wall)?;
     insert(tx, &workload, wall)?;
@@ -483,6 +485,7 @@ impl ControllerStore {
             workload.project,
             &quota::replicas(&template.spec.launch, added),
         )?;
+        claims::check_names(&tx, workload.project, &template.spec, replicas)?;
         scale_in_transaction(&tx, &mut workload, replicas, wall)?;
         autoscale::pause(&tx, workload.id, "manual scale")?;
         receipts::insert(

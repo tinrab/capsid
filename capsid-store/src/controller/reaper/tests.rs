@@ -104,6 +104,7 @@ fn test_a_service_address_is_reused_only_after_its_network_is_deleted() -> Resul
         Ok(Valid::create(NetworkSpec {
             name: name.parse()?,
             services: vec!["db:5432".parse()?],
+            ordinals: Default::default(),
         })?)
     };
     let first = store.create_private_network(RequestId::new(), network("first")?)?;

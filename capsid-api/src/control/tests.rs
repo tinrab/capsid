@@ -263,6 +263,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         Valid::create(NetworkSpec {
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
+            ordinals: Default::default(),
         })?,
     )?;
     let ledger = core.store.create_ledger(
@@ -1286,7 +1287,10 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         dispatch(
             workloads::Remove {
                 target: web(),
-                request: idempotent(),
+                request: workload::RemoveRequest {
+                    request_id: RequestId::new(),
+                    volumes: false,
+                },
             },
             &mut core,
         ),

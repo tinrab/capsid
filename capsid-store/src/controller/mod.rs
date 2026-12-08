@@ -63,6 +63,7 @@ pub use pools::PoolAccess;
 pub use private_network::Backend;
 pub use runs::{NewInstance, Placement};
 pub use volumes::VolumeReferences;
+pub use workloads::claims::ClaimVolumes;
 pub use workspaces::GrantReport;
 
 use crate::scope::{Requester, Scope};

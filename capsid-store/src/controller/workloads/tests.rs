@@ -5,13 +5,15 @@ use capsid_model::{
     OperationKind, PreparationId, ReplicaId, Valid,
     run::{RunSource, RunStage},
     time::UnixMillis,
-    workload::{AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase},
+    workload::{
+        AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase, UpdateStrategy,
+    },
 };
 use capsid_protocol::ContentDigest;
 use serde_json::Value;
 
 use crate::{
-    NewInstance,
+    ClaimVolumes, NewInstance,
     controller::workloads::{rollout::insert_launch, scaling::desired, *},
     testing::{self, Result, valid_name},
 };
@@ -147,6 +149,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
     let deleting = store.remove_workload(
         workload.id.to_string(),
         RequestId::new(),
+        false,
         UnixMillis::now(),
         &testing::boot(),
     )?;
@@ -253,7 +256,7 @@ fn test_operator_removal_without_a_serialized_source_preserves_its_operation_sou
         UnixMillis::now(),
     )?;
     let deleting =
-        store.remove_workload("web", RequestId::new(), UnixMillis::now(), &testing::boot())?;
+        store.remove_workload("web", RequestId::new(), false, UnixMillis::now(), &testing::boot())?;
     let State::Deleting { stop, .. } = deleting.replicas[0].state else {
         return Err("missing deletion".into());
     };
@@ -262,7 +265,7 @@ fn test_operator_removal_without_a_serialized_source_preserves_its_operation_sou
         [stop.to_string()],
     )?;
     assert_eq!(
-        store.remove_workload("web", RequestId::new(), UnixMillis::now(), &testing::boot())?,
+        store.remove_workload("web", RequestId::new(), false, UnixMillis::now(), &testing::boot())?,
         deleting
     );
     let operation = store.find_operation(store.find_instance(instance.id)?.operation)?;
@@ -530,7 +533,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
         source.request_id
     );
     assert_eq!(store.find_revision_source(revision.id)?.state, state);
-    store.remove_workload("web", RequestId::new(), UnixMillis::now(), &testing::boot())?;
+    store.remove_workload("web", RequestId::new(), false, UnixMillis::now(), &testing::boot())?;
     assert_eq!(
         store
             .get_run_intent(selection.run_request)?
@@ -566,7 +569,7 @@ fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Resul
     assert_eq!(publisher(&store.connection, RequestId::new())?, None);
     assert_eq!(store.publication_memory_mib()?, PUBLISHER_MEMORY_MIB);
     let deleting =
-        store.remove_workload("web", RequestId::new(), UnixMillis::now(), &testing::boot())?;
+        store.remove_workload("web", RequestId::new(), false, UnixMillis::now(), &testing::boot())?;
     assert_eq!(store.publication_memory_mib()?, PUBLISHER_MEMORY_MIB);
     store.observe_replica(
         workload.id,
@@ -627,7 +630,7 @@ fn test_changed_input_and_action_conflicts_preserve_the_original_definition() ->
         Err(StoreError::Conflict(_))
     ));
     assert!(matches!(
-        store.remove_workload("web", id, UnixMillis::now(), &testing::boot()),
+        store.remove_workload("web", id, false, UnixMillis::now(), &testing::boot()),
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(store.find_workload("web")?, first);
@@ -645,7 +648,7 @@ fn test_removal_retries_cannot_delete_a_later_workload_reusing_the_name() -> Res
     let deploy = RequestId::new();
     let old = store.deploy_workload(deploy, Valid::create(spec()?)?, UnixMillis::now())?;
     let removal = RequestId::new();
-    let deleting = store.remove_workload("web", removal, UnixMillis::now(), &testing::boot())?;
+    let deleting = store.remove_workload("web", removal, false, UnixMillis::now(), &testing::boot())?;
     store.observe_replica(
         old.id,
         old.replicas[0].id,
@@ -659,7 +662,7 @@ fn test_removal_retries_cannot_delete_a_later_workload_reusing_the_name() -> Res
     assert_ne!(old.id, new.id);
     assert_eq!(
         store
-            .remove_workload("web", removal, UnixMillis::now(), &testing::boot())?
+            .remove_workload("web", removal, false, UnixMillis::now(), &testing::boot())?
             .id,
         old.id
     );
@@ -689,6 +692,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     let deleting = store.remove_workload(
         "service-0",
         RequestId::new(),
+        false,
         UnixMillis::now(),
         &testing::boot(),
     )?;
@@ -728,7 +732,7 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
             preparation: PreparationId::new(),
         },
     )?;
-    store.remove_workload("web", RequestId::new(), UnixMillis::now(), &testing::boot())?;
+    store.remove_workload("web", RequestId::new(), false, UnixMillis::now(), &testing::boot())?;
     drop(store);
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let intent = store
@@ -826,5 +830,160 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
     assert_eq!(carried, manifest);
     let next = store.find_workload_revision(restarted.revision)?;
     assert_eq!(resolved.name, next.spec.run(next.id).name);
+    Ok(())
+}
+
+fn stateful(replicas: u16) -> Result<Spec, serde_json::Error> {
+    serde_json::from_value(serde_json::json!({
+        "name":"db", "kind":"service", "image":"hello", "egress":"none", "replicas":replicas,
+        "volumes":{"data":{"size_mib":64, "path":"/data"}},
+    }))
+}
+
+#[test]
+fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Result {
+    let mut store = testing::store()?;
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(stateful(2)?)?,
+        UnixMillis::now(),
+    )?;
+    let revision = store.find_workload_revision(workload.revision)?;
+    assert_eq!(workload.update.strategy, UpdateStrategy::StopBeforeStart);
+    assert!(matches!(
+        store.replica_volumes(&workload, &revision.spec, 1)?,
+        ClaimVolumes::Missing { existing } if existing.is_empty()
+    ));
+
+    store.create_replica_volumes(workload.id, &revision.spec, 1, None)?;
+    store.create_replica_volumes(workload.id, &revision.spec, 1, None)?;
+    let volumes = store.list_volumes()?;
+    assert_eq!(volumes.len(), 1);
+    let volume = &volumes[0];
+    assert_eq!(volume.spec.name.as_str(), "db-data-1");
+    assert_eq!(
+        volume.owner.as_ref().map(|owner| owner.ordinal),
+        Some(1)
+    );
+    assert!(matches!(
+        store.replica_volumes(&workload, &revision.spec, 1)?,
+        ClaimVolumes::Waiting(_)
+    ));
+
+    store.observe_volume(volume.id, capsid_model::volume::State::Ready)?;
+    let ClaimVolumes::Ready(mounts) = store.replica_volumes(&workload, &revision.spec, 1)? else {
+        return Err("the claim's volume is not ready".into());
+    };
+    assert_eq!(mounts.len(), 1);
+    assert_eq!(mounts[0].volume, volume.id);
+    assert_eq!(mounts[0].target, "/data");
+    assert!(matches!(
+        store.remove_volume(volume.id, RequestId::new()),
+        Err(StoreError::Conflict(_))
+    ));
+
+    store.remove_workload("db", RequestId::new(), false, UnixMillis::now(), &testing::boot())?;
+    remove_replicas(&mut store, workload.id)?;
+    store.finish_workload_removal(workload.id, UnixMillis::now())?;
+    assert_eq!(
+        store.find_volume(volume.id)?.state,
+        capsid_model::volume::State::Ready
+    );
+
+    let again = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(stateful(2)?)?,
+        UnixMillis::now(),
+    )?;
+    let revision = store.find_workload_revision(again.revision)?;
+    assert!(matches!(
+        store.replica_volumes(&again, &revision.spec, 1)?,
+        ClaimVolumes::Ready(mounts) if mounts[0].volume == volume.id
+    ));
+
+    store.remove_workload("db", RequestId::new(), true, UnixMillis::now(), &testing::boot())?;
+    remove_replicas(&mut store, again.id)?;
+    store.finish_workload_removal(again.id, UnixMillis::now())?;
+    assert_eq!(
+        store.find_volume(volume.id)?.state,
+        capsid_model::volume::State::Deleting
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
+    let mut store = testing::store()?;
+    let foreign = store.create_volume(
+        RequestId::new(),
+        Valid::create(capsid_model::volume::Spec {
+            runtime: Default::default(),
+            filesystem: capsid_model::volume::Filesystem::Ext4,
+            name: valid_name("db-data-1"),
+            size_mib: 64,
+            uid: 0,
+            gid: 0,
+        })?,
+    )?;
+    assert!(matches!(
+        store.deploy_workload(
+            RequestId::new(),
+            Valid::create(stateful(2)?)?,
+            UnixMillis::now()
+        ),
+        Err(StoreError::Conflict(_))
+    ));
+
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(stateful(1)?)?,
+        UnixMillis::now(),
+    )?;
+    assert!(matches!(
+        store.scale_workload("db", RequestId::new(), 2, UnixMillis::now()),
+        Err(StoreError::Conflict(_))
+    ));
+
+    // A volume made between the deploy and the replica's start blocks it.
+    let revision = store.find_workload_revision(workload.revision)?;
+    assert!(matches!(
+        store.replica_volumes(&workload, &revision.spec, 1)?,
+        ClaimVolumes::Waiting(_)
+    ));
+    store.remove_volume(foreign.id, RequestId::new())?;
+    Ok(())
+}
+
+#[test]
+fn test_a_stateful_workload_scales_down_from_its_highest_ordinal() -> Result {
+    let mut store = testing::store()?;
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(stateful(3)?)?,
+        UnixMillis::now(),
+    )?;
+    let mut ordinals: Vec<u16> = workload.replicas.iter().map(|r| r.ordinal).collect();
+    ordinals.sort_unstable();
+    assert_eq!(ordinals, [0, 1, 2]);
+
+    let scaled = store.scale_workload("db", RequestId::new(), 1, UnixMillis::now())?;
+    let staying: Vec<u16> = scaled
+        .replicas
+        .iter()
+        .filter(|replica| matches!(replica.state, State::Pending | State::Bound { .. }))
+        .map(|replica| replica.ordinal)
+        .collect();
+    assert_eq!(staying, [0]);
+    Ok(())
+}
+
+fn remove_replicas(store: &mut ControllerStore, id: WorkloadId) -> Result {
+    let tx = store.connection.write()?;
+    let mut workload = find_by_id(&tx, id)?;
+    for replica in &mut workload.replicas {
+        replica.state = State::Removed;
+    }
+    update_workload(&tx, &workload, UnixMillis::now())?;
+    tx.commit()?;
     Ok(())
 }

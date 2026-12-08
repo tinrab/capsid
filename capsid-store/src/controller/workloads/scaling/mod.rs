@@ -240,7 +240,11 @@ pub(crate) fn active(replica: &Replica) -> bool {
     )
 }
 
+// Retires the replicas past the desired count: unhealthy and unsettled ones
+// first, or, for a stateful workload, the highest ordinals, so that the
+// ordinals left are 0 to N - 1 and keep their volumes.
 fn retire_excess(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
+    let stateful = revision(tx, workload.revision)?.spec.stateful();
     let mut candidates = Vec::new();
     for (index, replica) in workload
         .replicas
@@ -248,12 +252,13 @@ fn retire_excess(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
         .enumerate()
         .filter(|(_, replica)| active(replica))
     {
-        let healthy =
-            created(tx, replica.run_request)?.is_some_and(|instance| instance.serves_traffic());
-        let stable = replica
-            .rollout
-            .as_ref()
-            .is_none_or(|rollout| rollout.phase.terminal());
+        let healthy = stateful
+            || created(tx, replica.run_request)?.is_some_and(|instance| instance.serves_traffic());
+        let stable = stateful
+            || replica
+                .rollout
+                .as_ref()
+                .is_none_or(|rollout| rollout.phase.terminal());
         candidates.push((healthy, stable, Reverse(replica.ordinal), index));
     }
 
@@ -290,16 +295,22 @@ fn free_ordinal(workload: &Workload) -> Result<u16> {
         .ok_or(StoreError::busy("replica ordinal capacity is full"))
 }
 
+// Adds a pending replica with `ordinal`, or with the lowest free one.
 pub(crate) fn add_replica(
     tx: &Transaction<'_>,
     workload: &mut Workload,
     run_request: RequestId,
+    ordinal: Option<u16>,
 ) -> Result<()> {
+    let ordinal = match ordinal {
+        Some(ordinal) => ordinal,
+        None => free_ordinal(workload)?,
+    };
     let replica = Replica {
         failure: None,
         id: ReplicaId::new(),
         generation: workload.template_generation,
-        ordinal: free_ordinal(workload)?,
+        ordinal,
         revision: workload.revision,
         run_request,
         state: State::Pending,
@@ -347,7 +358,7 @@ pub(crate) fn reconcile_slots(tx: &Transaction<'_>, workload: &mut Workload) -> 
     }
 
     for _ in 0..add {
-        add_replica(tx, workload, RequestId::new())?;
+        add_replica(tx, workload, RequestId::new(), None)?;
     }
     Ok(())
 }
@@ -404,8 +415,14 @@ pub(crate) fn start_rollout(
         room = room.min(usize::from(settings.canary).saturating_sub(started));
     }
 
+    // A stateful workload updates its highest ordinal first.
+    let mut order: Vec<&Replica> = workload.replicas.iter().collect();
+    if revision(tx, workload.revision)?.spec.stateful() {
+        order.sort_by_key(|replica| Reverse(replica.ordinal));
+    }
+
     let mut eligible = Vec::new();
-    for replica in &workload.replicas {
+    for replica in order {
         if eligible.len() == room {
             break;
         }

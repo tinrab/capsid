@@ -17,6 +17,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             workload = context.store.remove_workload(
                 member.workload,
                 member.remove,
+                false,
                 context.wall,
                 &context.boot,
             )?;

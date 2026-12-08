@@ -146,6 +146,75 @@ impl fmt::Display for State {
     }
 }
 
+// The volume a sandbox of a durable class, or a replica of a stateful
+// workload, owns: made on its first start and mounted at `path`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub size_mib: u64,
+
+    pub path: String,
+
+    #[serde(default)]
+    pub uid: u32,
+
+    #[serde(default)]
+    pub gid: u32,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups: Option<backup::Policy>,
+}
+
+impl Claim {
+    // The spec of the volume named `name` that this claim makes.
+    pub fn volume(&self, name: Name, runtime: Runtime) -> Spec {
+        Spec {
+            name,
+            size_mib: self.size_mib,
+            uid: self.uid,
+            gid: self.gid,
+            filesystem: Filesystem::default(),
+            runtime,
+        }
+    }
+}
+
+impl Validate for Claim {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
+        if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&self.size_mib) || !self.path.starts_with('/') {
+            return Err(Error::invalid(
+                "a volume claim needs 32 MiB to 1 TiB and an absolute path",
+            ));
+        }
+
+        if let Some(backups) = &self.backups {
+            backups.validate()?;
+        }
+        Ok(())
+    }
+}
+
+// The replica of a stateful workload that a volume belongs to. A workload
+// deployed again under the same name takes its volumes back by this record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Owner {
+    pub workload: Name,
+
+    pub claim: Name,
+
+    pub ordinal: u16,
+}
+
+impl Owner {
+    // The name of the owned volume: `WORKLOAD-CLAIM-ORDINAL`.
+    pub fn volume_name(&self) -> Result<Name> {
+        Name::create(format!("{}-{}-{}", self.workload, self.claim, self.ordinal))
+    }
+}
+
 // Where a new volume's data comes from instead of a fresh filesystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -205,6 +274,9 @@ pub struct Volume {
     // Why the last move failed; a drain leaves such a volume to the operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_error: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
 
     pub id: VolumeId,
 

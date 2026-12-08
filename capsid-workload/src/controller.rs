@@ -20,7 +20,8 @@ use capsid_store::{ControllerStore, WorkerPresence};
 
 use crate::{
     publishers::{self, publishes},
-    sources, updates,
+    sources::{self, Launched},
+    updates,
 };
 
 pub fn inspect(store: &ControllerStore, root: &Path, workload: Workload) -> Result<Inspection> {
@@ -346,28 +347,68 @@ fn launch_blocker(
     workload: &Workload,
     replica: &Replica,
     revision: &Revision,
-) -> Result<Option<&'static str>> {
+) -> Result<Option<String>> {
     if !context.store.group_launch_admitted(workload.id)? {
-        return Ok(Some("waiting for job-group admission or cancellation"));
+        return Ok(Some(
+            "waiting for job-group admission or cancellation".to_owned(),
+        ));
     }
 
-    if revision.spec.launch.has_exclusive_storage()
-        && workload.replicas.iter().any(|other| {
-            other.id != replica.id
-                && matches!(other.state, State::Retiring { .. } | State::Deleting { .. })
-        })
+    let leaving = |other: &&Replica| {
+        other.id != replica.id
+            && matches!(other.state, State::Retiring { .. } | State::Deleting { .. })
+    };
+    if revision.spec.launch.has_exclusive_storage() && workload.replicas.iter().any(|r| leaving(&r))
     {
-        return Ok(Some("waiting for exclusive-volume replica cleanup"));
+        return Ok(Some(
+            "waiting for exclusive-volume replica cleanup".to_owned(),
+        ));
+    }
+
+    // A stateful replica's volumes are its ordinal's; the replica that held
+    // them stops first.
+    if revision.spec.stateful()
+        && workload
+            .replicas
+            .iter()
+            .filter(leaving)
+            .any(|other| other.ordinal == replica.ordinal)
+    {
+        return Ok(Some(format!(
+            "waiting for the replica that held ordinal {} to stop",
+            replica.ordinal
+        )));
+    }
+
+    if revision.spec.ordered()
+        && let Some(previous) = replica.ordinal.checked_sub(1)
+        && !ordinal_ready(context.store, workload, previous)?
+    {
+        return Ok(Some(format!(
+            "waiting for replica {previous} to become ready"
+        )));
     }
 
     if publishes(workload, revision)
         && !publishers::inspect(context.store, context.root, workload.id)?.bound
     {
         return Ok(Some(
-            "waiting for a bound publisher with the required routing capabilities",
+            "waiting for a bound publisher with the required routing capabilities".to_owned(),
         ));
     }
     Ok(None)
+}
+
+// Whether the replica with `ordinal` runs and is ready.
+fn ordinal_ready(store: &ControllerStore, workload: &Workload, ordinal: u16) -> Result<bool> {
+    for replica in &workload.replicas {
+        if replica.ordinal == ordinal
+            && let State::Bound { instance } = replica.state
+        {
+            return Ok(store.find_instance(instance)?.serves_traffic());
+        }
+    }
+    Ok(false)
 }
 
 fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> Result<()> {
@@ -376,7 +417,7 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
         context.store.block_replica(
             workload.id,
             replica.id,
-            Some(Blocked::new(reason, None)),
+            Some(Blocked::new(&reason, None)),
             context.wall,
         )?;
         return Ok(());
@@ -386,10 +427,9 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
         return Ok(());
     }
 
-    let environment = workload.replica_environment(replica);
-    let launched = sources::launch(context, &revision, replica.run_request, &environment);
+    let launched = sources::launch(context, workload, &revision, replica, replica.run_request);
     let state = match launched {
-        Ok(Some(creation)) => {
+        Ok(Launched::Created(creation)) => {
             if fault::run_blocked(context.root, "workload_created", replica.run_request)? {
                 return Ok(());
             }
@@ -397,10 +437,11 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
                 instance: creation.instance.id,
             }
         }
-        Ok(None) => {
+        Ok(Launched::Waiting(reason)) => {
+            let blocked = reason.map(|reason| Blocked::new(&reason, None));
             context
                 .store
-                .block_replica(workload.id, replica.id, None, context.wall)?;
+                .block_replica(workload.id, replica.id, blocked, context.wall)?;
             return Ok(());
         }
         Err(error) if error.is_infrastructure() => return Err(error),

@@ -5,13 +5,13 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest, JobRunId,
+    JobRunId,
     api::route,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     workload::{
-        DeployPlan, DeployRequest, Inspection, PlanRequest, PromoteRequest, RevisionInspection,
-        RollbackRequest, ScaleRequest, Workload,
+        DeployPlan, DeployRequest, Inspection, PlanRequest, PromoteRequest, RemoveRequest,
+        RevisionInspection, RollbackRequest, ScaleRequest, Workload,
     },
 };
 
@@ -45,7 +45,7 @@ pub(crate) async fn inspect(
 pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
-    Json(request): Json<IdempotentRequest>,
+    Json(request): Json<RemoveRequest>,
 ) -> Result<Json<Inspection>> {
     state
         .call(control::Remove { target, request })

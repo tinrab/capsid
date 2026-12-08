@@ -5,13 +5,14 @@ use capsid_controller::{Context, Request};
 use capsid_database::{Resource, StoreError};
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest, JobRunId, RequestId, Valid,
+    JobRunId, RequestId, Valid,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     publication::Http,
     workload::{
         Change, DeployPlan, DeployRequest, Inspection, Kind, Placement, PlanRequest,
-        PromoteRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec, Workload,
+        PromoteRequest, RemoveRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec,
+        Workload,
     },
 };
 use capsid_network as network;
@@ -424,7 +425,7 @@ impl Request for QueueReport {
 pub(crate) struct Remove {
     pub target: String,
 
-    pub request: IdempotentRequest,
+    pub request: RemoveRequest,
 }
 
 impl Request for Remove {
@@ -438,6 +439,7 @@ impl Request for Remove {
         let workload = context.store.remove_workload(
             &self.target,
             self.request.request_id,
+            self.request.volumes,
             context.wall,
             &context.boot,
         )?;

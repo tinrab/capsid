@@ -20,6 +20,7 @@ use crate::{
     placement::Blocked,
     publication::Http,
     time::BootTime,
+    volume::{Claim, Owner},
 };
 
 pub use self::{
@@ -36,6 +37,8 @@ pub use self::{
 pub const MAX_WORKLOADS: usize = 128;
 
 pub const MAX_REPLICAS: u16 = 16;
+
+pub const MAX_CLAIMS: usize = 4;
 
 // The variables each replica's environment names it with.
 pub const WORKLOAD_ENVIRONMENT: &str = "CAPSID_WORKLOAD";
@@ -115,8 +118,27 @@ pub struct Template {
     #[serde(default, skip_serializing_if = "is_default")]
     pub update: UpdateSettings,
 
+    // One volume for each replica and claim, which makes the workload
+    // stateful.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub volumes: BTreeMap<Name, Claim>,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub ordering: Ordering,
+
     #[serde(flatten)]
     pub launch: Launch,
+}
+
+// How the replicas of a stateful workload start and stop. Ordered starts
+// ordinal N once N - 1 is ready, and stops and updates the highest first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ordering {
+    #[default]
+    Ordered,
+
+    Parallel,
 }
 
 impl Validate for Spec {
@@ -176,14 +198,17 @@ impl Template {
             || matches!(policy.source, autoscale::Source::Connections { .. })
                 && self.launch.published_ports.is_empty()
             || self.launch.has_exclusive_storage()
+            || self.stateful()
         {
             return Err(Error::invalid(
-                "autoscaling requires a local service without exclusive storage; connection policies also require managed TCP publications",
+                "autoscaling requires a local service without exclusive storage or volume claims; connection policies also require managed TCP publications",
             ));
         }
         Ok(())
     }
 
+    // A stateful replica's new revision mounts the volumes its old one holds,
+    // so it replaces one replica at a time and stops it first.
     pub fn effective_update(&self) -> UpdateSettings {
         let mut settings = self.update.clone();
         if let Some(http) = &self.http {
@@ -191,7 +216,88 @@ impl Template {
                 .drain_timeout_ms
                 .max(http.upstream_timeout_ms + http.response_timeout_ms + 1000);
         }
+
+        if self.stateful() {
+            settings.strategy = UpdateStrategy::StopBeforeStart;
+            settings.max_parallel = 1;
+        }
         settings
+    }
+
+    pub fn stateful(&self) -> bool {
+        !self.volumes.is_empty()
+    }
+
+    // Whether replicas start one after another and stop from the highest.
+    pub fn ordered(&self) -> bool {
+        self.stateful() && self.ordering == Ordering::Ordered
+    }
+
+    // The owners of the volumes a replica with `ordinal` mounts, with their
+    // claims.
+    pub fn claims(&self, ordinal: u16) -> Result<Vec<(Owner, &Claim)>> {
+        let workload = Name::create(self.name.clone())?;
+        Ok(self
+            .volumes
+            .iter()
+            .map(|(claim, spec)| {
+                let owner = Owner {
+                    workload: workload.clone(),
+                    claim: claim.clone(),
+                    ordinal,
+                };
+                (owner, spec)
+            })
+            .collect())
+    }
+
+    fn validate_claims(&self) -> Result<()> {
+        if self.volumes.is_empty() {
+            if self.ordering != Ordering::default() {
+                return Err(Error::invalid("ordering applies only to stateful workloads"));
+            }
+            return Ok(());
+        }
+
+        if self.kind != Kind::Service {
+            return Err(Error::invalid(
+                "only a service can declare [volumes]; a job mounts named volumes",
+            ));
+        }
+
+        if self.volumes.len() > MAX_CLAIMS {
+            return Err(Error::invalid(
+                "a stateful workload declares at most 4 volume claims",
+            ));
+        }
+
+        let mut targets: Vec<&str> = self
+            .launch
+            .mounts
+            .iter()
+            .map(|mount| mount.target.as_str())
+            .chain(
+                self.launch
+                    .workspaces
+                    .iter()
+                    .map(|mount| mount.target.as_str()),
+            )
+            .collect();
+        for (owner, claim) in self.claims(MAX_REPLICAS - 1)? {
+            claim.validate()?;
+            claim
+                .volume(owner.volume_name()?, self.launch.runtime)
+                .validate()?;
+            targets.push(&claim.path);
+        }
+
+        let mut seen = std::collections::BTreeSet::new();
+        if targets.iter().any(|target| !seen.insert(*target)) {
+            return Err(Error::invalid(
+                "volume claims, volumes, and workspaces need distinct mount paths",
+            ));
+        }
+        Ok(())
     }
 
     pub fn run(&self, revision: RevisionId) -> RunSpec {
@@ -249,6 +355,7 @@ impl Validate for Template {
         }
 
         self.update.validate()?;
+        self.validate_claims()?;
 
         self.run_for_name(Name::create(self.name.clone())?)
             .validate()
@@ -271,6 +378,17 @@ impl Placement {
     fn is_local(&self) -> bool {
         matches!(self, Self::Local)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveRequest {
+    pub request_id: RequestId,
+
+    // Also remove the volumes a stateful workload's replicas own, which
+    // otherwise stay for a later deploy under the same name.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub volumes: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -368,6 +486,10 @@ pub struct Workload {
     // The last revision an update finished with every replica on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub healthy: Option<RevisionId>,
+
+    // Whether removal also removes the volumes its replicas own.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub remove_volumes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -634,6 +756,40 @@ mod tests {
         }
         value["autoscale"]["upper_connections"] = 5.into();
         assert!(serde_json::from_value::<Spec>(value).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_volume_claims_make_a_service_stateful_and_updated_one_at_a_time() -> Result {
+        let value = serde_json::json!({"name":"db","kind":"service","image":"postgres",
+            "egress":"none","replicas":3,"volumes":{"data":{"size_mib":64,"path":"/data"}}});
+        let spec: Spec = serde_json::from_value(value.clone())?;
+        spec.validate()?;
+        assert!(spec.template.ordered());
+        let update = spec.template.effective_update();
+        assert_eq!(update.strategy, UpdateStrategy::StopBeforeStart);
+        assert_eq!(update.max_parallel, 1);
+        let claims = spec.template.claims(2)?;
+        assert_eq!(claims[0].0.volume_name()?.as_str(), "db-data-2");
+
+        let refused = |change: serde_json::Value| -> Result<bool> {
+            let mut value = value.clone();
+            for (key, field) in change.as_object().ok_or("expected an object")? {
+                value[key] = field.clone();
+            }
+            Ok(serde_json::from_value::<Spec>(value)?.validate().is_err())
+        };
+        assert!(refused(serde_json::json!({"kind":"job"}))?);
+        assert!(refused(serde_json::json!({"name":"a".repeat(60)}))?);
+        assert!(refused(
+            serde_json::json!({"volumes":{"data":{"size_mib":1,"path":"/data"}}})
+        )?);
+        assert!(refused(serde_json::json!({"volumes":{
+            "data":{"size_mib":64,"path":"/data"},"logs":{"size_mib":64,"path":"/data"}}}))?);
+        assert!(refused(serde_json::json!({"autoscale":{"source":{"kind":"queue",
+            "capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}}))?);
+        assert!(!refused(serde_json::json!({"ordering":"parallel"}))?);
+        assert!(refused(serde_json::json!({"ordering":"parallel","volumes":{}}))?);
         Ok(())
     }
 }

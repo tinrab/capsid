@@ -688,14 +688,9 @@ impl ControllerStore {
                 None => {
                     let created = self.create_volume_with(
                         step(durable, "volume"),
-                        Valid::create(volume::Spec {
-                            name: durable.instance_name.clone(),
-                            size_mib: spec.size_mib,
-                            uid: spec.uid,
-                            gid: spec.gid,
-                            filesystem: volume::Filesystem::default(),
-                            runtime: class.sandbox.runtime,
-                        })?,
+                        Valid::create(
+                            spec.volume(durable.instance_name.clone(), class.sandbox.runtime),
+                        )?,
                         class.spec.node,
                         None,
                         spec.backups.clone().map(Valid::create).transpose()?,

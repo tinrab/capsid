@@ -116,6 +116,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
     store.remove_workload(
         "database",
         RequestId::new(),
+        false,
         UnixMillis::now(),
         &testing::boot(),
     )?;
@@ -303,6 +304,7 @@ fn spec() -> Result<NetworkSpec> {
     Ok(NetworkSpec {
         name: "app".parse()?,
         services: vec!["db:5432".parse()?],
+        ordinals: Default::default(),
     })
 }
 
@@ -603,4 +605,71 @@ fn test_shuffled_backends_keep_every_backend_and_put_each_one_first() {
         assert_eq!(backends, [0, 1, 2, 3]);
     }
     assert_eq!(first, BTreeSet::from([0, 1, 2, 3]));
+}
+
+#[test]
+fn test_an_ordinal_name_reaches_only_the_replica_with_that_ordinal() -> Result {
+    let mut store = testing::store()?;
+    let network = store.create_private_network(
+        RequestId::new(),
+        Valid::create(NetworkSpec {
+            ordinals: [("db".parse()?, 2)].into(),
+            ..spec()?
+        })?,
+    )?;
+    let service = &network.services[0];
+    assert_eq!(service.ordinals.len(), 2);
+    let addresses: BTreeSet<_> = service.addresses().map(|(address, _)| address).collect();
+    assert_eq!(addresses.len(), 3);
+
+    let definition: Spec = serde_json::from_value(serde_json::json!({
+        "name":"database","kind":"service","image":"hello","egress":"none","replicas":2,
+        "private_network":{"network":network.id,"provide":["db:5432"],"allow":["db:5432"]}
+    }))?;
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(definition)?,
+        UnixMillis::now(),
+    )?;
+    let mut bound = Vec::new();
+    for replica in &workload.replicas {
+        let spec = attached(
+            network.id,
+            &format!("replica-{}", replica.ordinal),
+            serde_json::json!({"provide":["db:5432"],"allow":["db:5432"]}),
+        )?;
+        let instance = store
+            .create_instance(NewInstance::new(replica.run_request, spec))?
+            .instance;
+        store.observe_instance(
+            instance.id,
+            instance.attempt,
+            ObservedState::Running {
+                application_ready: true,
+                readiness: None,
+            },
+        )?;
+        store.observe_replica(
+            workload.id,
+            replica.id,
+            &State::Pending,
+            State::Bound {
+                instance: instance.id,
+            },
+            UnixMillis::now(),
+        )?;
+        bound.push((replica.ordinal, store.find_instance(instance.id)?));
+    }
+
+    let (_, caller) = &bound[0];
+    for (ordinal, instance) in &bound {
+        let request = ConnectRequest {
+            instance: caller.id,
+            attempt: caller.attempt,
+            address: service.ordinals[usize::from(*ordinal)],
+            port: 5432.try_into()?,
+        };
+        assert_eq!(store.private_destination(&request)?.instance.id, instance.id);
+    }
+    Ok(())
 }

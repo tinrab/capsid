@@ -7,14 +7,14 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, JobRunId, NodeId, RevisionId,
+    JobRunId, NodeId, RevisionId,
     api::route,
     job::{RetryRequest, Run as JobRun},
     relocation::{MoveRequest, Relocation},
     workload::{
         DeployPlan, DeployRequest, Expectation, Inspection, MAX_REPLICAS, PlanRequest,
-        PromoteRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec, UpdateState,
-        Workload,
+        PromoteRequest, RemoveRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec,
+        UpdateState, Workload,
     },
 };
 use clap::{Args, Subcommand};
@@ -158,6 +158,10 @@ pub(crate) enum WorkloadCommand {
 
     Rm {
         target: String,
+
+        // Also remove the volumes a stateful workload's replicas own.
+        #[arg(long)]
+        volumes: bool,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -341,9 +345,14 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
             let record: Relocation = client.post(&path, &request).await?;
             instance::follow_move(client, record, detach, json).await?;
         }
-        WorkloadCommand::Rm { target, request } => {
-            let request = IdempotentRequest {
+        WorkloadCommand::Rm {
+            target,
+            volumes,
+            request,
+        } => {
+            let request = RemoveRequest {
                 request_id: request.announce("workload removal", json),
+                volumes,
             };
             let path = route::workload_remove(route::selector(&target)?);
             let inspection: Inspection = client.post(&path, &request).await?;

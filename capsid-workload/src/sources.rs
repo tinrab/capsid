@@ -1,19 +1,21 @@
-use std::collections::BTreeMap;
-
 use capsid_artifact::ArtifactCache;
+use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Destination};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    Category, Name, NamedCreation, RequestId, VolumeMountRequest,
+    Category, InstanceSpec, Name, NamedCreation, RequestId, VolumeMountRequest,
     api::Creation,
     image::PreparedRecord,
     run::RunStage,
-    workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision},
+    volume::Volume,
+    workload::{
+        Acquisition, AcquisitionState, Lifecycle, Placement, Replica, Revision, Workload,
+    },
 };
 use capsid_preparation::acquisition::{self, Progress, Selection};
-use capsid_protocol::reason;
-use capsid_store::{ControllerStore, NewInstance};
+use capsid_protocol::{ContentDigest, reason};
+use capsid_store::{ClaimVolumes, ControllerStore, NewInstance};
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for source in context.store.list_revision_sources()? {
@@ -131,17 +133,44 @@ fn select(context: &mut Context<'_>, revision: &Revision, source: &Acquisition) 
     Ok(())
 }
 
+// What a replica's launch came to.
+#[derive(Debug)]
+pub enum Launched {
+    Created(Creation),
+
+    // The image, or the replica's volumes, are not ready yet.
+    Waiting(Option<String>),
+}
+
+// Launches `replica` of `workload` from `revision` under `request`: its first
+// launch, or a rollout's candidate. A stateful replica mounts the volumes of
+// its claims, which its first start makes on the worker it is placed on.
 pub fn launch(
     context: &mut Context<'_>,
+    workload: &Workload,
     revision: &Revision,
+    replica: &Replica,
     request: RequestId,
-    identity: &BTreeMap<String, String>,
-) -> Result<Option<Creation>> {
+) -> Result<Launched> {
+    let identity = workload.replica_environment(replica);
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(request.as_uuid());
     run.launch.environment.extend(identity.clone());
-    run.launch.mounts = revision
-        .mounts
+    let mut mounts = revision.mounts.clone();
+    if revision.spec.stateful() {
+        match context
+            .store
+            .replica_volumes(workload, &revision.spec, replica.ordinal)?
+        {
+            ClaimVolumes::Ready(claimed) => mounts.extend(claimed),
+            ClaimVolumes::Waiting(reason) => return Ok(Launched::Waiting(Some(reason))),
+            ClaimVolumes::Missing { existing } => {
+                return create_volumes(context, workload, revision, replica, &existing);
+            }
+        }
+    }
+
+    run.launch.mounts = mounts
         .iter()
         .map(|mount| VolumeMountRequest {
             volume: mount.volume.to_string(),
@@ -150,27 +179,20 @@ pub fn launch(
         })
         .collect();
     if let Some(creation) = context.store.replay_create_run(request, &run)? {
-        return Ok(Some(creation));
+        return Ok(Launched::Created(creation));
     }
 
-    let source = context.store.request_revision_source(revision.id)?;
-    let AcquisitionState::Ready {
-        manifest, resolved, ..
-    } = source.state
-    else {
-        return match source.state {
-            AcquisitionState::Failed { reason } => Err(Error::internal(reason)),
-            _ => Ok(None),
-        };
+    let Some((manifest, mut spec)) = resolved(context, revision)? else {
+        return Ok(Launched::Waiting(None));
     };
     if fault::run_blocked(context.root, "run_prepared", request)? {
-        return Ok(None);
+        return Ok(Launched::Waiting(None));
     }
 
     let _guard = ArtifactCache::open(context.root).try_lock()?;
-    let mut spec = *resolved;
     spec.name.clone_from(&run.name);
-    spec.environment.extend(identity.clone());
+    spec.environment.extend(identity);
+    spec.mounts = mounts;
     let destination = match &revision.spec.placement {
         Placement::Local => {
             fault::service_capacity(context.root, request)?;
@@ -179,7 +201,60 @@ pub fn launch(
         Placement::Cluster { labels } => Destination::Scheduled(labels),
     };
     let instance = NewInstance::new(request, spec).run(NamedCreation { run, manifest });
-    Ok(Some(context.create_instance(instance, destination)?))
+    Ok(Launched::Created(
+        context.create_instance(instance, destination)?,
+    ))
+}
+
+// The revision's image manifest and resolved spec, once its image is ready.
+fn resolved(
+    context: &mut Context<'_>,
+    revision: &Revision,
+) -> Result<Option<(ContentDigest, InstanceSpec)>> {
+    let source = context.store.request_revision_source(revision.id)?;
+    match source.state {
+        AcquisitionState::Ready {
+            manifest, resolved, ..
+        } => Ok(Some((manifest, *resolved))),
+        AcquisitionState::Failed { reason } => Err(Error::internal(reason)),
+        _ => Ok(None),
+    }
+}
+
+// Makes the volumes a stateful replica lacks: beside the ones it has, or, on
+// its first start, on the worker the scheduler picks for it.
+fn create_volumes(
+    context: &mut Context<'_>,
+    workload: &Workload,
+    revision: &Revision,
+    replica: &Replica,
+    existing: &[Volume],
+) -> Result<Launched> {
+    let worker = match (existing.first(), &revision.spec.placement) {
+        (Some(volume), _) => volume.worker,
+        (None, Placement::Local) => None,
+        (None, Placement::Cluster { labels }) => {
+            let Some((_, spec)) = resolved(context, revision)? else {
+                return Ok(Launched::Waiting(None));
+            };
+            let candidates = placement_candidates(context.store, context.root, labels)?;
+            Some(
+                context
+                    .store
+                    .place_replica(workload.id, &spec, &candidates)?,
+            )
+        }
+    };
+    context.store.create_replica_volumes(
+        workload.id,
+        &revision.spec,
+        replica.ordinal,
+        worker,
+    )?;
+    Ok(Launched::Waiting(Some(format!(
+        "creating the volumes of replica {}",
+        replica.ordinal
+    ))))
 }
 
 #[cfg(test)]
@@ -242,14 +317,16 @@ mod tests {
             memory_mib: capsid_host::host_memory()?.total_mib,
             disk_bytes: 0,
         }));
-        let run_request = job.replicas.first().ok_or("missing replica")?.run_request;
+        let replica = job.replicas.first().ok_or("missing replica")?;
+        let run_request = replica.run_request;
         for _ in 0..2 {
             let revision = core.store.find_workload_revision(job.revision)?;
             match launch(
                 &mut core.context()?,
+                &job,
                 &revision,
+                replica,
                 run_request,
-                &Default::default(),
             ) {
                 Err(error) if error.category() == Category::Busy => {}
                 Err(error) => return Err(error.into()),

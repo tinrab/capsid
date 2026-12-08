@@ -147,6 +147,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     let removed = f.store.remove_workload(
         workload.id.to_string(),
         RequestId::new(),
+        false,
         UnixMillis::now(),
         &testing::boot(),
     )?;

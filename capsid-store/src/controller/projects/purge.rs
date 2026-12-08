@@ -155,7 +155,7 @@ impl ControllerStore {
             let request = step("workload", &workload, "remove");
             refusals.note(
                 format_args!("workload {workload}"),
-                self.remove_workload(workload, request, now, boot),
+                self.remove_workload(workload, request, false, now, boot),
             );
         }
 

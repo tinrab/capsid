@@ -5,7 +5,7 @@ use capsid_model::{
     DesiredState, Instance, NetworkId, NodeId, ObservedState, ProjectId, RequestId, ServiceId,
     Valid,
     private_network::{
-        self, Attachment, CallRoute, ConnectRequest, ConnectionStatus, Denial, Endpoint,
+        self, Addressed, Attachment, CallRoute, ConnectRequest, ConnectionStatus, Denial, Endpoint,
         Inspection, Member, Network, NetworkSpec, Routes, ServeRoute, Service, ServicePort,
     },
     project::Limit,
@@ -97,6 +97,9 @@ struct PrivateRole {
     may_serve: bool,
     // The workload the instance is a replica of, for callers rules.
     workload: Option<String>,
+
+    // The serving replica's ordinal, which its ordinal names reach.
+    ordinal: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -180,6 +183,14 @@ impl Party {
         self.instance.serves_traffic() && self.role.may_serve
     }
 
+    // Whether a connection to `addressed` may reach this backend.
+    fn addressed(&self, addressed: Addressed) -> bool {
+        match addressed {
+            Addressed::Service => true,
+            Addressed::Ordinal(ordinal) => self.role.ordinal == Some(ordinal),
+        }
+    }
+
     fn provides(&self, network: NetworkId, binding: &ServicePort) -> bool {
         self.attachment()
             .is_some_and(|a| a.network == network && a.provide.contains(binding))
@@ -245,7 +256,7 @@ impl ControllerStore {
             return Ok(PrivateRole {
                 may_call: instance.publisher.is_none(),
                 may_serve: instance.publisher.is_none(),
-                workload: None,
+                ..PrivateRole::default()
             });
         };
         let workload: Workload = records::decode(&record)?;
@@ -259,6 +270,7 @@ impl ControllerStore {
                     may_call: true,
                     may_serve: true,
                     workload: Some(workload.name),
+                    ordinal: Some(replica.ordinal),
                 });
             }
 
@@ -278,6 +290,7 @@ impl ControllerStore {
                     may_call: true,
                     may_serve: false,
                     workload: Some(workload.name),
+                    ordinal: None,
                 });
             }
         }
@@ -354,6 +367,7 @@ impl ControllerStore {
                     active,
                     ready: member.serving(),
                     attachment: attachment.clone(),
+                    ordinal: member.role.ordinal,
                     denial: if !active {
                         Some(Denial::CallerInactive)
                     } else if attachment.allow.is_empty() {
@@ -386,10 +400,11 @@ impl ControllerStore {
             .attachment()
             .ok_or_else(|| StoreError::conflict("caller has no private network attachment"))?;
         let network = self.find_private_network(attachment.network)?;
-        let service = network
+        let (service, addressed) = network
             .services
             .iter()
-            .find(|s| s.address == request.address && s.ports.contains(&request.port))
+            .filter(|s| s.ports.contains(&request.port))
+            .find_map(|s| Some((s, s.addressed(request.address)?)))
             .ok_or_else(|| {
                 StoreError::conflict("private destination is not a declared service port")
             })?;
@@ -410,6 +425,7 @@ impl ControllerStore {
                 backend.instance.worker.is_none()
                     && backend.serving()
                     && backend.provides(network.id, &binding)
+                    && backend.addressed(addressed)
             }),
         );
         shuffle(&mut backends);
@@ -425,10 +441,12 @@ impl ControllerStore {
         }
     }
 
-    // A worker's routes: for each caller on it, the backends of each service
-    // it allows, and for each backend on it, the callers of each service it
-    // provides. The checks are those of `private_destination`, so a worker
-    // decides as the controller would have when it compiled them.
+    // A worker's routes: for each caller on it, the backends behind each
+    // address of each service it allows (an ordinal name's address reaches
+    // only the replica with that ordinal), and for each backend on it, the
+    // callers of each service it provides. The checks are those of
+    // `private_destination`, so a worker decides as the controller would have
+    // when it compiled them.
     pub fn private_routes(&self, node: NodeId) -> Result<Routes> {
         let parties = self.parties()?;
         let networks: BTreeMap<NetworkId, Network> = self
@@ -450,21 +468,24 @@ impl ControllerStore {
                 let Ok(service) = network.service(binding) else {
                     continue;
                 };
-                routes.calls.push(CallRoute {
-                    caller: endpoint,
-                    address: service.address,
-                    port: binding.port,
-                    service: service.id,
-                    backends: parties
-                        .iter()
-                        .filter(|backend| {
-                            backend.serving()
-                                && backend.provides(network.id, binding)
-                                && backend.refusal(caller).is_none()
-                        })
-                        .filter_map(Party::endpoint)
-                        .collect(),
-                });
+                for (address, addressed) in service.addresses() {
+                    routes.calls.push(CallRoute {
+                        caller: endpoint,
+                        address,
+                        port: binding.port,
+                        service: service.id,
+                        backends: parties
+                            .iter()
+                            .filter(|backend| {
+                                backend.serving()
+                                    && backend.provides(network.id, binding)
+                                    && backend.addressed(addressed)
+                                    && backend.refusal(caller).is_none()
+                            })
+                            .filter_map(Party::endpoint)
+                            .collect(),
+                    });
+                }
             }
         }
 
@@ -621,8 +642,24 @@ impl ControllerStore {
     }
 }
 
-// Gives each declared service its ports and an address in 198.19.0.0/16
-// numbered by the service's row in `private_service_addresses`.
+// The lowest free address in 198.19.0.0/16, which `service` holds until the
+// reaper purges its removed network.
+fn allocate_address(connection: &Connection, service: ServiceId) -> Result<Ipv4Addr> {
+    let number: u32 = records::value(connection, FREE_ADDRESS, [])?.unwrap_or(1);
+    if !(1..=ADDRESSES).contains(&number) {
+        return Err(StoreError::quota_exceeded(
+            "private service address space is exhausted",
+        ));
+    }
+
+    connection
+        .prepare_cached(ALLOCATE_ADDRESS)?
+        .execute(params![number, service])?;
+    Ok(Ipv4Addr::new(198, 19, (number >> 8) as u8, number as u8))
+}
+
+// Gives each declared service its ports, an address, and one for each of its
+// ordinal names.
 fn allocate_services(connection: &Connection, spec: &NetworkSpec) -> Result<Vec<Service>> {
     let mut ports = BTreeMap::<_, Vec<_>>::new();
     for port in &spec.services {
@@ -635,23 +672,18 @@ fn allocate_services(connection: &Connection, spec: &NetworkSpec) -> Result<Vec<
     let mut services = Vec::new();
     for (name, mut ports) in ports {
         let id = ServiceId::new();
-        let number: u32 = records::value(connection, FREE_ADDRESS, [])?.unwrap_or(1);
-        if !(1..=ADDRESSES).contains(&number) {
-            return Err(StoreError::quota_exceeded(
-                "private service address space is exhausted",
-            ));
-        }
-
-        connection
-            .prepare_cached(ALLOCATE_ADDRESS)?
-            .execute(params![number, id])?;
-
+        let address = allocate_address(connection, id)?;
+        let count = spec.ordinals.get(&name).copied().unwrap_or(0);
+        let ordinals = (0..count)
+            .map(|_| allocate_address(connection, id))
+            .collect::<Result<_>>()?;
         ports.sort();
         services.push(Service {
             id,
             name,
             ports,
-            address: Ipv4Addr::new(198, 19, (number >> 8) as u8, number as u8),
+            address,
+            ordinals,
         });
     }
     Ok(services)

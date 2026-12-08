@@ -64,6 +64,14 @@ pub(crate) fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
                     "--host-record={},{}",
                     service.name, service.address
                 ));
+                // Service names are labels, so `ORDINAL.SERVICE` names no
+                // other service.
+                for (ordinal, address) in service.ordinals.iter().enumerate() {
+                    command.arg(format!(
+                        "--host-record={ordinal}.{},{address}",
+                        service.name
+                    ));
+                }
             }
         }
     }

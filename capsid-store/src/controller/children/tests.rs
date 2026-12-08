@@ -183,6 +183,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     store.remove_workload(
         child.id.to_string(),
         RequestId::new(),
+        false,
         UnixMillis::now(),
         &testing::boot(),
     )?;
@@ -262,6 +263,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     store.remove_workload(
         first.id.to_string(),
         RequestId::new(),
+        false,
         UnixMillis::now(),
         &testing::boot(),
     )?;

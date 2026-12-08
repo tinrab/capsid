@@ -6,7 +6,7 @@ use capsid_model::{
     project::Usage,
     time::UnixMillis,
     volume::{
-        Export, Moving, Source, State, Volume,
+        Export, Moving, Owner, Source, State, Volume,
         backup::{self, Backup, MAX_PER_VOLUME, Policy},
     },
 };
@@ -462,6 +462,18 @@ impl ControllerStore {
         backup: Option<BackupId>,
         policy: Option<Valid<Policy>>,
     ) -> Result<Volume> {
+        self.create_owned_volume(request, spec, worker, backup, policy, None)
+    }
+
+    pub(crate) fn create_owned_volume(
+        &mut self,
+        request: RequestId,
+        spec: Valid<capsid_model::volume::Spec>,
+        worker: Option<NodeId>,
+        backup: Option<BackupId>,
+        policy: Option<Valid<Policy>>,
+        owner: Option<Owner>,
+    ) -> Result<Volume> {
         let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
@@ -495,10 +507,9 @@ impl ControllerStore {
             self.actor.clone(),
         )?;
         insert_created(&tx, &volume)?;
-        if let Some(policy) = policy {
-            volume.backups = Some(policy.into_inner());
-            update_volume(&tx, &volume)?;
-        }
+        volume.backups = policy.map(Valid::into_inner);
+        volume.owner = owner;
+        update_volume(&tx, &volume)?;
 
         tx.commit()?;
         Ok(volume)
@@ -625,6 +636,7 @@ impl ControllerStore {
         )?;
         let mut new = new;
         new.backups = old.backups.clone();
+        new.owner = old.owner.clone();
         update_volume(&tx, &new)?;
         old.moving = Some(Moving {
             to: new.id,

@@ -6,7 +6,8 @@ use capsid_model::{
     IdempotentRequest, Validate,
     api::route,
     private_network::{
-        Attachment, Caller, CreateRequest, DnsLabel, Inspection, Network, NetworkSpec, ServicePort,
+        Attachment, Caller, CreateRequest, DnsLabel, Inspection, Network, NetworkSpec,
+        OrdinalNames, ServicePort,
     },
 };
 use clap::Subcommand;
@@ -23,6 +24,11 @@ pub(crate) enum Command {
 
         #[arg(long = "service", required = true)]
         services: Vec<ServicePort>,
+
+        // Ordinal names of a service, as SERVICE=COUNT: `db=3` names the
+        // replicas of a stateful workload that provides `db` as 0.db to 2.db.
+        #[arg(long = "ordinals")]
+        ordinals: Vec<OrdinalNames>,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -45,11 +51,19 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         Command::Create {
             name,
             services,
+            ordinals,
             request,
         } => {
             let request = CreateRequest {
                 request_id: request.announce("network", json),
-                spec: NetworkSpec { name, services },
+                spec: NetworkSpec {
+                    name,
+                    services,
+                    ordinals: ordinals
+                        .into_iter()
+                        .map(|names| (names.service, names.count))
+                        .collect(),
+                },
             };
             request.spec.validate()?;
             client.post(route::NETWORKS, &request).await?

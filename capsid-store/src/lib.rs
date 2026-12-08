@@ -7,7 +7,7 @@ mod scope;
 pub mod testing;
 
 pub use controller::{
-    Backend, Child, ChildDefinition, ClassSource, ControllerStore, CredentialStep, CredentialWork,
+    Backend, Child, ChildDefinition, ClaimVolumes, ClassSource, ControllerStore, CredentialStep, CredentialWork,
     EventFilter, Filter, GrantReport, ManagementLease, Membership, NewInstance, NewSeal,
     Observation, Placement, PoolAccess, Reach, RecoveryOwnership, Resolved, VolumeReferences,
     WorkerPresence,

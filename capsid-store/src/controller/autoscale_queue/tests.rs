@@ -380,6 +380,7 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
     let removed = store.remove_workload(
         "workers",
         RequestId::new(),
+        false,
         UnixMillis::now(),
         &testing::boot(),
     )?;

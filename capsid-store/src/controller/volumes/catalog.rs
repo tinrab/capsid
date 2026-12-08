@@ -14,6 +14,7 @@ use crate::{
     controller::{
         ControllerStore, placement,
         volumes::{find_volume, insert_volume, resolve_mounts, update_volume},
+        workloads::claims,
     },
     receipts::{self, RequestKind},
     scope::Scope,
@@ -124,6 +125,7 @@ pub(crate) fn insert_new(
         source,
         moving: None,
         move_error: None,
+        owner: None,
         backup: None,
         backups: None,
         id: VolumeId::new(),
@@ -271,6 +273,15 @@ impl ControllerStore {
         if !self.list_volume_workloads(volume.id)?.is_empty() {
             return Err(StoreError::conflict(
                 "volume is referenced by a declarative workload; remove that declaration first",
+            ));
+        }
+
+        // A failed or lost one goes, so that the replica gets a new one.
+        if !matches!(volume.state, State::Failed { .. } | State::Lost)
+            && claims::held(&self.connection, &volume)?
+        {
+            return Err(StoreError::conflict(
+                "volume belongs to a replica of a stateful workload; scale it down or remove the workload first",
             ));
         }
 

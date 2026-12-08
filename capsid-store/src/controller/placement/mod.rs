@@ -37,6 +37,16 @@ pub(crate) fn select<'a>(
     )
 }
 
+// The worker for a workload's replica, spread from its siblings.
+pub(crate) fn select_replica<'a>(
+    connection: &Connection,
+    workload: WorkloadId,
+    spec: &InstanceSpec,
+    candidates: impl IntoIterator<Item = &'a Candidate>,
+) -> Result<NodeId> {
+    select_for(connection, Some(workload), spec, candidates, None)
+}
+
 // The worker a restart runs on: the instance's own, or, when that worker was
 // declared lost, any other that has room. An instance with volumes recovers
 // through a move instead, which restores them from backups.

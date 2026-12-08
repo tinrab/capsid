@@ -180,7 +180,7 @@ pub(crate) const CONTROLLER: &str = "
     CREATE INDEX IF NOT EXISTS private_networks_project ON private_networks(project);
     CREATE TABLE IF NOT EXISTS private_service_addresses (
         number INTEGER PRIMARY KEY,
-        service TEXT NOT NULL UNIQUE
+        service TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS execution_channels (node TEXT PRIMARY KEY, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS execution_assignments (

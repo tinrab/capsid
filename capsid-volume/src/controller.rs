@@ -371,6 +371,7 @@ mod tests {
             source: None,
             moving: None,
             move_error: None,
+            owner: None,
             backup: None,
             backups: None,
             worker: None,

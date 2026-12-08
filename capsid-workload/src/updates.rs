@@ -13,7 +13,10 @@ use capsid_model::{
 use capsid_placement::reservation::Footprint;
 use capsid_protocol::reason;
 
-use crate::{publishers, sources};
+use crate::{
+    publishers,
+    sources::{self, Launched},
+};
 
 pub fn remove_launch(
     context: &mut Context<'_>,
@@ -313,12 +316,12 @@ fn prepare(
         return Ok(());
     }
 
-    let environment = update.workload.replica_environment(update.replica);
     let launched = match sources::launch(
         context,
+        update.workload,
         &revision,
+        update.replica,
         rollout.selection.run_request,
-        &environment,
     ) {
         Ok(launched) => launched,
         // A surge replica waits for room in the project's quota.
@@ -332,12 +335,15 @@ fn prepare(
         }
         Err(error) => return Err(error),
     };
-    if launched.is_some() {
-        update.start(context)
-    } else if matches!(rollout.phase, UpdatePhase::Preparing { blocked: None }) {
+    let blocked = match launched {
+        Launched::Created(_) => return update.start(context),
+        Launched::Waiting(reason) => reason,
+    };
+    if matches!(&rollout.phase, UpdatePhase::Preparing { blocked: current } if *current == blocked)
+    {
         Ok(())
     } else {
-        update.enter(context, UpdatePhase::Preparing { blocked: None }, None)
+        update.enter(context, UpdatePhase::Preparing { blocked }, None)
     }
 }
 

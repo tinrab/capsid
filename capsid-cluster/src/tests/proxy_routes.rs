@@ -231,6 +231,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
     fixture.store.remove_workload(
         fixture.workload,
         RequestId::new(),
+        false,
         UnixMillis::now(),
         &boot(),
     )?;

@@ -232,13 +232,17 @@ async fn list(client: &Client, json: bool) -> Result<()> {
     output::show(json, &volumes, |out| {
         writeln!(
             out,
-            "{}NAME\tSIZE_MIB\tSTATE\tVOLUME",
+            "{}NAME\tSIZE_MIB\tSTATE\tOWNER\tVOLUME",
             ProjectNames::header(projects)
         )?;
         for volume in &volumes {
+            let owner = volume.owner.as_ref().map_or_else(
+                || "-".to_owned(),
+                |owner| format!("{}/{}", owner.workload, owner.ordinal),
+            );
             writeln!(
                 out,
-                "{}{}\t{}\t{}\t{}",
+                "{}{}\t{}\t{}\t{owner}\t{}",
                 ProjectNames::cell(projects, volume.project),
                 volume.spec.name,
                 volume.spec.size_mib,

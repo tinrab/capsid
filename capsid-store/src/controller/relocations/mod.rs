@@ -72,8 +72,8 @@ pub(crate) fn moving(connection: &Connection, instance: &Instance) -> Result<Opt
     records::get(connection, MOVING, [instance.id])
 }
 
-// A running standalone sandbox on a worker, or the replica of a
-// single-replica service with volumes: a checkpoint captures a sandbox
+// A running standalone sandbox on a worker, or a service replica with
+// volumes that `check_movable` accepts: a checkpoint captures a sandbox
 // without volumes, and the rest move cold. On a lost worker nothing runs, so
 // only the shape is checked.
 fn movable(connection: &Connection, instance: &Instance) -> Result<bool> {

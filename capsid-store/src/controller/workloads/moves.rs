@@ -17,9 +17,10 @@ use crate::controller::{
     },
 };
 
-// Whether a service's replica can move with its volumes: a single-replica
-// service placed on the cluster, with no rollout in progress, whose replica
-// runs, or whose worker was lost.
+// Whether a service's replica can move with its volumes: a stateful
+// service's, or a single-replica service's with named volumes, placed on the
+// cluster, with no rollout in progress, whose replica runs, or whose worker
+// was lost.
 pub(crate) fn check_movable(
     connection: &Connection,
     workload: &Workload,
@@ -37,7 +38,9 @@ pub(crate) fn check_movable(
         return Err(StoreError::conflict("the service is being removed"));
     }
 
-    if definition.mounts.is_empty() || instance.spec.mounts.is_empty() {
+    if (definition.mounts.is_empty() && !definition.spec.stateful())
+        || instance.spec.mounts.is_empty()
+    {
         return Err(StoreError::conflict(
             "a service without volumes moves by draining its worker",
         ));
@@ -49,9 +52,11 @@ pub(crate) fn check_movable(
         ));
     }
 
-    if workload.desired_replicas > 1 {
+    // Named volumes belong to the one replica that mounts them; a stateful
+    // workload's replicas each own theirs.
+    if workload.desired_replicas > 1 && !definition.spec.stateful() {
         return Err(StoreError::conflict(
-            "only a single-replica service with volumes can move",
+            "only a single-replica service with named volumes can move",
         ));
     }
 
@@ -120,7 +125,14 @@ impl ControllerStore {
             })
             .ok_or_else(|| StoreError::conflict("the moved replica no longer serves"))?;
         retire(&tx, replica, drain_timeout_ms)?;
-        add_replica(&tx, &mut workload, record.replacement_request)?;
+        // The replacement keeps the ordinal, whose volumes moved with it.
+        let ordinal = replica.ordinal;
+        add_replica(
+            &tx,
+            &mut workload,
+            record.replacement_request,
+            Some(ordinal),
+        )?;
         update_workload(&tx, &workload, wall)?;
         tx.commit()?;
         Ok(())
