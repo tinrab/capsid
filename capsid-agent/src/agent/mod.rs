@@ -23,7 +23,7 @@ use capsid_protocol::{
 use nix::{
     errno::Errno,
     sys::{
-        signal::{Signal, kill},
+        signal::{Signal, kill, killpg},
         wait::{WaitPidFlag, WaitStatus, waitpid},
     },
     unistd::Pid,
@@ -34,7 +34,7 @@ use crate::{
     checks::Check,
     credentials::{Issued, Renewal, Secrets},
     identity::ApplicationRoot,
-    lifecycle::{Exit as SidecarExit, Init, Progress, Sidecars},
+    lifecycle::{Init, Progress, Restart, Sidecars},
     process::{LaunchContext, LogBuffer, Process, Sink, spawn, validate_command},
     sessions, volumes, workspaces,
 };
@@ -586,26 +586,36 @@ impl Agent {
         derive(&self.root, context, argv, overrides)
     }
 
-    // Starts the sidecars, readiness checks aside, and notes in the log each
-    // one that exited and when it starts again.
+    // Runs the sidecars' readiness checks and starts the ones whose backoff
+    // is over, and notes in the log each one that exited and when it starts
+    // again.
     fn tick_sidecars(&mut self, now: Instant) {
         let root = &self.root;
         let logs = &self.logs;
-        let events = self.sidecars.tick(
+        let restarts = self.sidecars.tick(
             now,
             |check, context| {
                 check.tick(context);
                 check.status(root).ready
             },
-            |sidecar, context| spawn(&sidecar.argv, context, Some(sink(logs, &sidecar.name))),
+            |sidecar, context| {
+                spawn(
+                    &sidecar.argv,
+                    context,
+                    Some(Sink::named(logs, &sidecar.name)),
+                )
+            },
         );
-        for (name, exit) in events {
-            if let SidecarExit::Restart(reason, delay) = exit {
-                sink(logs, &name).note(&format!(
-                    "{reason}; starting again in {} s",
-                    delay.as_secs()
-                ));
-            }
+        for Restart {
+            name,
+            reason,
+            delay,
+        } in restarts
+        {
+            Sink::named(logs, &name).note(&format!(
+                "{reason}; starting again in {} s",
+                delay.as_secs()
+            ));
         }
     }
 
@@ -630,15 +640,15 @@ impl Agent {
         let logs = &self.logs;
         match init.advance(now, |step| {
             let context = derive(root, context, &step.argv, &step.overrides())?;
-            spawn(&step.argv, &context, Some(sink(logs, &step.name)))
+            spawn(&step.argv, &context, Some(Sink::named(logs, &step.name)))
         }) {
             Progress::Running => {
                 *phase = Phase::Init;
                 return;
             }
-            Progress::Failed(failure) => {
-                sink(logs, "init").note(&failure);
-                self.main = MainProcess::InitFailed(failure);
+            Progress::Failed { step, reason } => {
+                Sink::named(logs, &step).note(&reason);
+                self.main = MainProcess::InitFailed(format!("init step {step} {reason}"));
                 let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
                 return;
             }
@@ -647,22 +657,7 @@ impl Agent {
 
         if !*sidecars_started {
             *sidecars_started = true;
-            let started = context
-                .settings
-                .sidecars
-                .clone()
-                .into_iter()
-                .map(|sidecar| {
-                    let derived = derive(root, context, &sidecar.argv, &sidecar.overrides())?;
-                    Ok((sidecar, derived))
-                })
-                .collect::<Result<Vec<_>>>()
-                .and_then(|sidecars| {
-                    Sidecars::start(sidecars, now, |sidecar, context| {
-                        spawn(&sidecar.argv, context, Some(sink(logs, &sidecar.name)))
-                    })
-                });
-            match started {
+            match start_sidecars(root, logs, context, now) {
                 Ok(sidecars) => self.sidecars = sidecars,
                 Err(error) => {
                     self.main = MainProcess::Failed(capsid_guest::diagnostic(&error));
@@ -697,7 +692,7 @@ impl Agent {
         };
         self.pre_stop = None;
         if outcome != ExitOutcome::Code(0) {
-            sink(&self.logs, PRE_STOP).note(&format!("ended with {outcome}"));
+            Sink::named(&self.logs, PRE_STOP).note(&format!("ended with {outcome}"));
         }
         self.signal_application()
     }
@@ -707,17 +702,32 @@ impl Agent {
             && process.is_running()
         {
             let signal = Signal::try_from(context.settings.stop_signal.number())?;
-            let _ = nix::sys::signal::killpg(process.pid, signal);
+            let _ = killpg(process.pid, signal);
         }
         Ok(())
     }
 }
 
-fn sink(logs: &Arc<Mutex<LogBuffer>>, name: &str) -> Sink {
-    Sink {
-        buffer: Arc::clone(logs),
-        prefix: Some(name.to_owned()),
+// Starts every sidecar of the launch, each with the context it derives from
+// the application's.
+fn start_sidecars(
+    root: &ApplicationRoot,
+    logs: &Arc<Mutex<LogBuffer>>,
+    context: &LaunchContext,
+    now: Instant,
+) -> Result<Sidecars> {
+    let mut sidecars = Vec::with_capacity(context.settings.sidecars.len());
+    for sidecar in &context.settings.sidecars {
+        let derived = derive(root, context, &sidecar.argv, &sidecar.overrides())?;
+        sidecars.push((sidecar.clone(), derived));
     }
+    Sidecars::start(sidecars, now, |sidecar, context| {
+        spawn(
+            &sidecar.argv,
+            context,
+            Some(Sink::named(logs, &sidecar.name)),
+        )
+    })
 }
 
 // The context of a command that runs beside the application: the

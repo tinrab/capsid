@@ -85,11 +85,25 @@ pub(crate) struct LogBuffer {
 // with each line led by `[prefix] ` for a process other than the application.
 #[derive(Clone)]
 pub(crate) struct Sink {
-    pub buffer: Arc<Mutex<LogBuffer>>,
-    pub prefix: Option<String>,
+    buffer: Arc<Mutex<LogBuffer>>,
+    prefix: Option<String>,
 }
 
 impl Sink {
+    pub(crate) fn application(buffer: &Arc<Mutex<LogBuffer>>) -> Self {
+        Self {
+            buffer: Arc::clone(buffer),
+            prefix: None,
+        }
+    }
+
+    pub(crate) fn named(buffer: &Arc<Mutex<LogBuffer>>, name: &str) -> Self {
+        Self {
+            buffer: Arc::clone(buffer),
+            prefix: Some(name.to_owned()),
+        }
+    }
+
     // Writes a line of the agent's own about the process.
     pub(crate) fn note(&self, message: &str) {
         let line = match &self.prefix {
@@ -117,15 +131,17 @@ impl Lines {
 
     fn push(&mut self, bytes: &[u8], buffer: &Mutex<LogBuffer>) {
         self.pending.extend_from_slice(bytes);
-        while let Some(end) = self.pending.iter().position(|&byte| byte == b'\n').or((self
-            .pending
-            .len()
-            >= MAX_LOG_CHUNK)
-            .then_some(MAX_LOG_CHUNK - 1))
-        {
+        while let Some(end) = self.line_end() {
             let line: Vec<u8> = self.pending.drain(..=end).collect();
             self.write(&line, buffer);
         }
+    }
+
+    // Where the first whole line ends; a line longer than a log chunk is cut.
+    fn line_end(&self) -> Option<usize> {
+        let newline = self.pending.iter().position(|&byte| byte == b'\n');
+        let full = self.pending.len() >= MAX_LOG_CHUNK;
+        newline.or(full.then_some(MAX_LOG_CHUNK - 1))
     }
 
     fn finish(&mut self, buffer: &Mutex<LogBuffer>) {

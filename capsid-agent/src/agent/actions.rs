@@ -17,7 +17,7 @@ use nix::sys::signal::Signal;
 use crate::{
     agent::{
         AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, PRE_STOP,
-        RetainedExec, RetainedSession, derive, sink,
+        RetainedExec, RetainedSession, derive,
     },
     checks::Check,
     credentials::{Issued, Renewal, Secrets},
@@ -333,11 +333,7 @@ impl Agent {
             .as_ref()
             .map(Check::start)
             .transpose()?;
-        let logs = Sink {
-            buffer: Arc::clone(&self.logs),
-            prefix: None,
-        };
-        let process = spawn(argv, &context, Some(logs))?;
+        let process = spawn(argv, &context, Some(Sink::application(&self.logs)))?;
         if let Some(secrets) = &self.secrets {
             secrets.started(process.pid);
         }
@@ -523,23 +519,19 @@ impl Agent {
                     spawn(
                         &context.settings.pre_stop,
                         &hook_context,
-                        Some(sink(&self.logs, PRE_STOP)),
+                        Some(Sink::named(&self.logs, PRE_STOP)),
                     )
                 });
                 match hook {
                     Ok(hook) => self.pre_stop = Some(hook),
                     Err(error) => {
-                        sink(&self.logs, PRE_STOP).note(&format!(
+                        Sink::named(&self.logs, PRE_STOP).note(&format!(
                             "could not start: {}",
                             capsid_guest::diagnostic(&error)
                         ));
                         self.signal_application()?;
                     }
                 }
-            }
-            MainProcess::Started { .. } => {
-                self.sidecars.stop(Signal::SIGTERM);
-                self.exit = Exit::Acknowledged;
             }
             MainProcess::Starting { init, .. } => {
                 init.kill();

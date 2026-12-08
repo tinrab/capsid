@@ -4,20 +4,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, ExecOverrides, Probe, Result, validate_process_input};
 
-pub const MAX_INIT_STEPS: usize = 8;
-
-pub const MAX_SIDECARS: usize = 8;
-
 pub const DEFAULT_STOP_GRACE_MS: u64 = 2_000;
 
 pub const MAX_STOP_GRACE_MS: u64 = 300_000;
 
-pub const MAX_STEP_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_INIT_STEPS: usize = 8;
+
+const MAX_SIDECARS: usize = 8;
+
+const MAX_STEP_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
 
 const MAX_NAME_BYTES: usize = 63;
-
-// The name the application's own output and status go by.
-pub const APPLICATION: &str = "main";
 
 // A command the agent runs to completion before the application starts, with
 // the application's environment, user, and working directory where it names
@@ -153,7 +150,7 @@ pub(crate) fn validate(
     {
         if !valid_name(name) || !names.insert(name) {
             return Err(Error::Invalid(
-                "init steps and sidecars need distinct names of lowercase letters, digits, and hyphens, other than main",
+                "init steps and sidecars need distinct names of lowercase letters, digits, and hyphens",
             ));
         }
     }
@@ -179,7 +176,6 @@ pub(crate) fn validate(
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME_BYTES
-        && name != APPLICATION
         && !name.starts_with('-')
         && !name.ends_with('-')
         && name
@@ -227,7 +223,7 @@ mod tests {
     #[test]
     fn test_validates_names_commands_counts_and_the_grace() {
         assert!(validate(&[step("migrate")], &[sidecar("proxy")], &[], 0).is_ok());
-        for name in ["main", "", "Upper", "-lead", "trail-", "under_score"] {
+        for name in ["", "Upper", "-lead", "trail-", "under_score"] {
             assert!(validate(&[step(name)], &[], &[], 0).is_err(), "{name:?}");
         }
         assert!(validate(&[step("same")], &[sidecar("same")], &[], 0).is_err());

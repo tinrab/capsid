@@ -423,6 +423,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let elapsed = UnixMillis::now().duration_since(intent.requested_at);
         let remaining =
             Duration::from_millis(intent.grace_ms.min(MAX_STOP_GRACE_MS)).saturating_sub(elapsed);
+        // A stop without a grace kills the runtime at once.
         let margin = if intent.grace_ms == 0 {
             Duration::ZERO
         } else {
@@ -466,7 +467,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     "application boot unexpectedly entered management mode",
                 ));
             }
-            GuestState::Starting { phase, .. } => self.starting(phase),
+            GuestState::Starting { phase } => self.starting(phase),
             GuestState::Running {
                 application_ready,
                 readiness,

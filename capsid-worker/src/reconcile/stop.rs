@@ -12,7 +12,6 @@ use capsid_network as network;
 
 use crate::Worker;
 
-// How long a supervisor waits for its guest to stop before ending it.
 impl Worker {
     pub(crate) fn confirm_stopped(
         &mut self,

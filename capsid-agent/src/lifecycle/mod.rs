@@ -32,7 +32,7 @@ pub(crate) enum Progress {
 
     Done,
 
-    Failed(String),
+    Failed { step: String, reason: String },
 }
 
 struct Step {
@@ -67,14 +67,17 @@ impl Init {
                 match step.process.outcome {
                     Some(ExitOutcome::Code(0)) => self.current = None,
                     Some(outcome) => {
-                        return Progress::Failed(format!(
-                            "init step {} ended with {outcome}",
-                            step.name
-                        ));
+                        return Progress::Failed {
+                            step: step.name.clone(),
+                            reason: format!("ended with {outcome}"),
+                        };
                     }
                     None if step.deadline.is_some_and(|deadline| now >= deadline) => {
                         let _ = killpg(step.process.pid, Signal::SIGKILL);
-                        return Progress::Failed(format!("init step {} timed out", step.name));
+                        return Progress::Failed {
+                            step: step.name.clone(),
+                            reason: "timed out".to_owned(),
+                        };
                     }
                     None => return Progress::Running,
                 }
@@ -94,11 +97,10 @@ impl Init {
                     });
                 }
                 Err(error) => {
-                    return Progress::Failed(format!(
-                        "init step {} could not start: {}",
-                        next.name,
-                        capsid_guest::diagnostic(&error)
-                    ));
+                    return Progress::Failed {
+                        step: next.name,
+                        reason: format!("could not start: {}", capsid_guest::diagnostic(&error)),
+                    };
                 }
             }
         }
@@ -137,11 +139,26 @@ struct Member {
     restart_at: Option<Instant>,
 }
 
-// What a sidecar's exit means for the agent.
-pub(crate) enum Exit {
-    Restart(String, Duration),
+impl Member {
+    // Schedules the next start after a backoff that grows with each exit in
+    // a row.
+    fn delay(&mut self, now: Instant, reason: String) -> Restart {
+        let delay = backoff(self.failures);
+        self.failures = self.failures.saturating_add(1);
+        self.restart_at = Some(now + delay);
+        Restart {
+            name: self.spec.name.clone(),
+            reason,
+            delay,
+        }
+    }
+}
 
-    Stopped,
+// A sidecar that exited, or failed to start, and starts again after `delay`.
+pub(crate) struct Restart {
+    pub name: String,
+    pub reason: String,
+    pub delay: Duration,
 }
 
 // The sidecars of one attempt. They start again when they exit until the
@@ -192,8 +209,8 @@ impl Sidecars {
         now: Instant,
         mut check: impl FnMut(&mut Check, &LaunchContext) -> bool,
         mut spawn: impl FnMut(&Sidecar, &LaunchContext) -> Result<Process>,
-    ) -> Vec<(String, Exit)> {
-        let mut events = Vec::new();
+    ) -> Vec<Restart> {
+        let mut restarts = Vec::new();
         for member in &mut self.members {
             if let Some(readiness) = &mut member.readiness
                 && member.process.as_ref().is_some_and(Process::is_running)
@@ -206,7 +223,6 @@ impl Sidecars {
             {
                 member.process = None;
                 if self.stopping {
-                    events.push((member.spec.name.clone(), Exit::Stopped));
                     continue;
                 }
 
@@ -214,13 +230,7 @@ impl Sidecars {
                     member.failures = 0;
                 }
 
-                let delay = backoff(member.failures);
-                member.failures = member.failures.saturating_add(1);
-                member.restart_at = Some(now + delay);
-                events.push((
-                    member.spec.name.clone(),
-                    Exit::Restart(format!("ended with {outcome}"), delay),
-                ));
+                restarts.push(member.delay(now, format!("ended with {outcome}")));
             }
 
             if !self.stopping
@@ -238,21 +248,14 @@ impl Sidecars {
                         }
                     }
                     Err(error) => {
-                        let delay = backoff(member.failures);
-                        member.failures = member.failures.saturating_add(1);
-                        member.restart_at = Some(now + delay);
-                        events.push((
-                            member.spec.name.clone(),
-                            Exit::Restart(
-                                format!("could not start: {}", capsid_guest::diagnostic(&error)),
-                                delay,
-                            ),
-                        ));
+                        let reason =
+                            format!("could not start: {}", capsid_guest::diagnostic(&error));
+                        restarts.push(member.delay(now, reason));
                     }
                 }
             }
         }
-        events
+        restarts
     }
 
     pub(crate) fn exited(&mut self, pid: Pid, outcome: ExitOutcome) -> bool {

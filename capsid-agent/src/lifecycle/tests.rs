@@ -83,7 +83,10 @@ fn test_init_steps_run_one_at_a_time_and_stop_at_the_first_failure() {
     assert!(init.exited(spawner.pid("second"), ExitOutcome::Code(3)));
     assert_eq!(
         advance(&mut init, &mut spawner),
-        Progress::Failed("init step second ended with exit status 3".to_owned())
+        Progress::Failed {
+            step: "second".to_owned(),
+            reason: "ended with exit status 3".to_owned(),
+        }
     );
 
     let mut empty = Init::new(Vec::new());
@@ -101,13 +104,16 @@ fn test_an_init_step_fails_when_it_outlives_its_timeout_or_cannot_start() {
     );
     assert_eq!(
         init.advance(start + Duration::from_secs(2), |_| unreachable!()),
-        Progress::Failed("init step slow timed out".to_owned())
+        Progress::Failed {
+            step: "slow".to_owned(),
+            reason: "timed out".to_owned(),
+        }
     );
 
     let mut init = Init::new(vec![step("missing", None)]);
     let progress = init.advance(start, |_| Err(Error::Invalid("no such file")));
     assert!(
-        matches!(&progress, Progress::Failed(message) if message.starts_with("init step missing could not start")),
+        matches!(&progress, Progress::Failed { step, reason } if step == "missing" && reason.starts_with("could not start")),
         "{progress:?}"
     );
 }
@@ -125,9 +131,9 @@ fn test_sidecars_start_again_with_a_growing_backoff_until_the_attempt_stops() ->
     let mut at = start;
     for (failure, delay) in [1, 2, 4].into_iter().enumerate() {
         assert!(sidecars.exited(spawner.pid("proxy"), ExitOutcome::Code(1)));
-        let events = sidecars.tick(at, |_, _| true, |_, _| unreachable!());
+        let restarts = sidecars.tick(at, |_, _| true, |_, _| unreachable!());
         assert!(
-            matches!(&events[..], [(name, Exit::Restart(_, backoff))] if name == "proxy" && *backoff == Duration::from_secs(delay)),
+            matches!(&restarts[..], [restart] if restart.name == "proxy" && restart.delay == Duration::from_secs(delay)),
             "failure {failure}"
         );
         assert!(!sidecars.running());
@@ -140,16 +146,16 @@ fn test_sidecars_start_again_with_a_growing_backoff_until_the_attempt_stops() ->
     // A sidecar that ran for a while starts again after the first backoff.
     at += STABLE_RUN;
     assert!(sidecars.exited(spawner.pid("proxy"), ExitOutcome::Code(1)));
-    let events = sidecars.tick(at, |_, _| true, |_, _| unreachable!());
-    assert!(matches!(&events[..], [(_, Exit::Restart(_, backoff))] if *backoff == FIRST_BACKOFF));
+    let restarts = sidecars.tick(at, |_, _| true, |_, _| unreachable!());
+    assert!(matches!(&restarts[..], [restart] if restart.delay == FIRST_BACKOFF));
 
     // Once the attempt stops, an exit is final.
     at += FIRST_BACKOFF;
     sidecars.tick(at, |_, _| true, |spec, _| spawner.spawn(&spec.name));
     sidecars.stop(Signal::SIGTERM);
     assert!(sidecars.exited(spawner.pid("proxy"), ExitOutcome::Signal(15)));
-    let events = sidecars.tick(at + MAX_BACKOFF, |_, _| true, |_, _| unreachable!());
-    assert!(matches!(&events[..], [(_, Exit::Stopped)]));
+    let restarts = sidecars.tick(at + MAX_BACKOFF, |_, _| true, |_, _| unreachable!());
+    assert!(restarts.is_empty());
     assert!(!sidecars.running());
     Ok(())
 }
