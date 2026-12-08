@@ -15,8 +15,8 @@
 
 Each call gets a fresh sandbox: a new run from the function's image, or from
 an image committed with its packages installed, with the caller's code
-delivered as a bundle. With `warm=N`, `app.run()` keeps N sandboxes booted in a pool, and a
-call claims one, runs in it, and releases it for destruction.
+delivered as a bundle. With `warm=N`, `app.run()` keeps N sandboxes booted in
+a pool, and a call claims one, runs in it, and releases it for destruction.
 
 With `cluster=True`, calls run as members of job groups that the controller
 places on its workers.
@@ -43,12 +43,13 @@ from capsid.options import (
     PIP_INSTALL,
     STOP_TIMEOUT,
     Options,
-    _environment_name,
     _name,
+    _package_image_name,
     _published_url,
     _workload_stem,
 )
 from capsid.remote import RemoteError
+from capsid.sandbox import ExecError, Sandbox
 from capsid.schedule import Schedule
 
 
@@ -105,10 +106,10 @@ class App:
 
         `image` replaces the app's image, and `packages` add to the app's.
         Packages are installed with pip into an image committed once per
-        image, Python version, and package list. `retries` reruns a failed call in a new sandbox, and
-        `timeout` (seconds) stops a call that runs longer. `secrets` maps
-        environment names to secrets of the project, by name (`NAME`, or
-        `NAME@REVISION` to keep one revision).
+        image, Python version, and package list. `retries` reruns a failed
+        call in a new sandbox, and `timeout` (seconds) stops a call that runs
+        longer. `secrets` maps environment names to secrets of the project,
+        by name (`NAME`, or `NAME@REVISION` to keep one revision).
         `warm` keeps that many sandboxes booted while `app.run()` is open.
 
         `schedule` is a cron pattern, with an optional leading seconds field;
@@ -273,13 +274,13 @@ class App:
             for declared in self.functions.values():
                 options = declared.options
                 if options.packages and options.source not in self._images:
-                    self._images[options.source] = self._environment(options)
+                    self._images[options.source] = self._package_image(options)
                 if options.warm:
                     self._pools[declared.__qualname__] = self._pool(declared)
             for endpoint in self.endpoints.values():
                 options = endpoint.options
                 if options.packages and options.source not in self._images:
-                    self._images[options.source] = self._environment(options)
+                    self._images[options.source] = self._package_image(options)
                 endpoint._deploy()
             yield self
         finally:
@@ -305,11 +306,11 @@ class App:
             stage(Path(directory))
             return self.cli.json("bundle", "push", directory)["id"]
 
-    def _source(self, options):
-        return [self._images.get(options.source, options.image)]
+    def _image(self, options):
+        return self._images.get(options.source, options.image)
 
-    def _environment(self, options):
-        name = _environment_name(options)
+    def _package_image(self, options):
+        name = _package_image_name(options)
         if not self._has_image(name):
             self._build(name, options)
         return name
@@ -320,47 +321,30 @@ class App:
     # Installs the packages in a sandbox of the function's image and commits
     # the sandbox as the image the function's calls start from.
     def _build(self, name, options):
-        builder = f"{name}-build-{uuid.uuid4().hex[:8]}"
         # A cluster app's image is built on one of its workers, since the
         # controllers of a cluster may run nothing themselves.
-        placement = ["--node", self._builder_node()] if self.cluster else []
+        node = self._builder_node() if self.cluster else None
         try:
-            self.cli.output(
-                "run",
-                "-d",
-                *placement,
-                "--name",
-                builder,
+            with Sandbox.create(
                 options.image,
-                "--egress",
-                "public",
-                "--memory-mib",
-                max(options.memory_mib, 1024),
-                "--writable-mib",
-                options.writable_mib,
-                "--",
-                *IDLE,
-                timeout=BUILD_TIMEOUT,
-            )
-            self.cli.output(
-                "exec",
-                builder,
-                "--",
-                *PIP_INSTALL,
-                *options.packages,
-                timeout=BUILD_TIMEOUT,
-            )
-            self.cli.output("commit", builder, name, timeout=BUILD_TIMEOUT)
-        except CliError as error:
+                name=f"{name}-build-{uuid.uuid4().hex[:8]}",
+                memory_mib=max(options.memory_mib, 1024),
+                writable_mib=options.writable_mib,
+                egress="public",
+                node=node,
+                cli=self.cli,
+            ) as builder:
+                builder.exec(
+                    *PIP_INSTALL, *options.packages, timeout=BUILD_TIMEOUT, check=True
+                )
+                builder.commit(name)
+        except (CliError, ExecError) as error:
             # Another process may have built the same image meanwhile.
             if not self._has_image(name):
                 raise RemoteError(
                     "capsid.ImageBuild",
                     f"preparing {options.image} with {list(options.packages)} failed: {error}",
                 ) from error
-        finally:
-            with contextlib.suppress(CliError):
-                self.cli.output("rm", "-f", builder, timeout=STOP_TIMEOUT)
 
     def _builder_node(self):
         for node in self.cli.json("cluster", "nodes"):
@@ -381,12 +365,16 @@ class App:
 
     def _pool(self, declared):
         options = declared.options
+        # Pools never pull, so a function without packages pulls its image
+        # here, as a package build does through its builder.
+        if not options.packages:
+            self.cli.output("pull", options.image, timeout=BUILD_TIMEOUT)
         # Pool names stay reserved after removal, so each `app.run()` takes a new one.
         name = _name(self.name, declared.__name__)
         definition = "\n".join(
             [
                 f"name = {json.dumps(name)}",
-                f"image = {json.dumps(self._source(options)[0])}",
+                f"image = {json.dumps(self._image(options))}",
                 f"ready = {options.warm}",
                 f"max_total = {min(MAX_POOL, 2 * options.warm)}",
                 f"lease_ms = {LEASE_SECONDS * 1000}",

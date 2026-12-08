@@ -156,7 +156,7 @@ def main():
     assert shutil.disk_usage(REPO).free >= 20 * 1024**3
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="tj", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="ij", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid.resolve(),
         root,
@@ -199,7 +199,10 @@ def main():
         disk_digest = digest(disk)
         lab.remove(source)
         session.command("--json", "image", "prune", timeout=120)
-        check("the committed Python image survives source removal and cache pruning")
+        check(
+            "the committed Python image survives source removal and cache pruning",
+            disk.is_file(),
+        )
 
         # Exercise cancellation before the main batch so application and copy guests stay bounded.
         cancelled = lab.create_group("cancelled", 1)
@@ -279,11 +282,11 @@ def main():
             before["occupied"] == 2 and before["queued"] == 2,
         )
         # A queued job resolves its image when it starts.
-        pins = [lab.pinned(member["workload"]) for member in active]
-        report["pins"] = pins
+        active_pins = [lab.pinned(member["workload"]) for member in active]
+        report["active_pins"] = active_pins
         check(
             "active jobs pin the committed image and its manifest",
-            all(pinned == image and manifest for pinned, manifest in pins),
+            all(pinned == image and manifest for pinned, manifest in active_pins),
         )
         identities = {
             member["workload"]: (member["instance"], member["attempt"])

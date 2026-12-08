@@ -706,6 +706,15 @@ def main():
             )
         else:
             remove(target)
+
+        def refused():
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=3).close()
+            except ConnectionRefusedError:
+                return True
+            return False
+
+        session.wait(refused, timeout=30)
         check("workload removal releases the listener after cleanup")
         image_spec = copy.deepcopy(spec)
         image_spec["image"] = f"{registry.authority}/test/app:latest"

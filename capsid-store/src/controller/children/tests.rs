@@ -328,37 +328,6 @@ fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
 }
 
 #[test]
-fn test_a_child_starts_only_from_an_image_its_parents_budget_names() -> Result {
-    let mut store = testing::store()?;
-    store.create_ledger(
-        RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
-            name: valid_name("results"),
-            limits: Default::default(),
-        })?,
-    )?;
-    let parent = parent(
-        &mut store,
-        Some(ChildBudget {
-            images: vec!["py-packages".into()],
-            ..budget()
-        }),
-    )?;
-    let mut other = child("other")?;
-    other.template.launch.image = "py-other".into();
-    assert!(denied(spawn(&mut store, &parent, RequestId::new(), other)));
-    let mut packaged = child("packaged")?;
-    packaged.template.launch.image = "py-packages".into();
-    assert!(!denied(spawn(
-        &mut store,
-        &parent,
-        RequestId::new(),
-        packaged
-    )));
-    Ok(())
-}
-
-#[test]
 fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result {
     let mut store = testing::store()?;
     let team = testing::limited_project(

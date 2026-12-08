@@ -27,8 +27,20 @@ def import_python(session, layout):
     )
 
 
-def commit(session, sandbox, name):
-    """Commit a running sandbox as the image `name` and return its preparation."""
+def commit(session, sandbox, name, written=None):
+    """Commit a sandbox as the image `name` once it runs, and once it has
+    written the file `written` when one is given; return the preparation."""
+    session.wait(lambda: session.inspect(sandbox)["observed"]["kind"] == "running", 120)
+    if written is not None:
+        session.wait(
+            lambda: (
+                session.execute(
+                    "exec", sandbox, "--", "test", "-s", written, expected=None
+                ).returncode
+                == 0
+            ),
+            60,
+        )
     preparation = session.json("commit", sandbox, name, timeout=COMMIT_TIMEOUT)
     assert preparation["state"]["kind"] == "ready", preparation
     return preparation

@@ -1,5 +1,5 @@
 """A host-side task queue that dispatches work to autoscaled workers through exec,
-and the prepared Python service the committed image queue suites scale with it."""
+and the Python service, run from a committed image, that the queue suites scale."""
 
 import base64
 import json

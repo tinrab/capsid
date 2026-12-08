@@ -45,7 +45,8 @@ pub(crate) struct Assignment {
 }
 
 // What the delivery task runs: a download for an instance, which stops once
-// the instance is no longer wanted, or an upload of a checkpoint or a volume.
+// the instance is no longer wanted, or an upload of a checkpoint, a volume, or
+// a backup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
     Download(InstanceId, Option<AttemptId>),

@@ -14,8 +14,8 @@ pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunSource {
-    // A spec resolved when its owner, a pool or a durable class, was created;
-    // the run starts it without acquiring an image.
+    // A spec resolved when its pool or durable class was created or last
+    // updated; the run starts it without acquiring an image.
     Resolved {
         manifest: ContentDigest,
 

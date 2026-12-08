@@ -33,7 +33,7 @@ use crate::{
     control::cluster::{ApiEndpoints, MemberNode},
     durables, egress, events, grants, groups, health, identity, images, instances, issuers,
     keyring, ledgers, metrics, networks, pools, profiles, projects, registry_logins, relocations,
-    scripts, secrets, tls, usage, volumes, workloads, workspaces,
+    scratch, scripts, secrets, tls, usage, volumes, workloads, workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -69,6 +69,7 @@ pub async fn serve(
     config: Config,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
+    scratch::sweep(&config.root)?;
     let state = ApiState {
         keyring: config.keyring,
         cluster: config.cluster,

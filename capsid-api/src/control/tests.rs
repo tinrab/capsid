@@ -841,7 +841,6 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         dispatch(
             images::Archive {
                 name: "local".into(),
-                push: None,
             },
             &mut core,
         ),
@@ -849,9 +848,9 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     cases.hidden(
         &[route::IMAGE_PUSHES],
         dispatch(
-            images::Archive {
+            images::Push {
                 name: "local".into(),
-                push: Some("registry.example/team/app:1".parse()?),
+                reference: "registry.example/team/app:1".parse()?,
             },
             &mut core,
         ),

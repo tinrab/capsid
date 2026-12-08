@@ -13,10 +13,10 @@ categories = ["concurrency"]
 include.workspace = true
 
 [features]
-testing = ["dep:capsid-artifact", "capsid-runtime/testing", "capsid-worker/testing"]
+testing = ["capsid-runtime/testing", "capsid-worker/testing"]
 
 [dependencies]
-capsid-artifact = { workspace = true, optional = true }
+capsid-artifact.workspace = true
 capsid-authority.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-error.workspace = true
@@ -32,7 +32,6 @@ capsid-worker.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
-capsid-artifact.workspace = true
 capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 capsid-worker = { workspace = true, features = ["testing"] }

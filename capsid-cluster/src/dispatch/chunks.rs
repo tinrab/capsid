@@ -159,7 +159,7 @@ pub(crate) fn volume(worker: Worker<'_>, request: &VolumeChunk) -> Result<Vec<u8
 }
 
 // Receives a checkpoint that the worker holding it exports, or the data of
-// a volume that moves.
+// a volume or backup it moves.
 pub(crate) fn upload(worker: Worker<'_>, request: Upload) -> Result<bool> {
     let Worker {
         root,

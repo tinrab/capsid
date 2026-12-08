@@ -10,6 +10,7 @@ use std::{
     time::Instant,
 };
 
+use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};
 use capsid_host::secret::Keyring;
 use capsid_model::{
@@ -101,7 +102,10 @@ impl Context<'_> {
 
     // Resolves a run whose image is already prepared, as a pool's or a durable
     // class's is, to the manifest it was selected with and its instance spec.
+    // The cache lock keeps a prune that is already running from deleting the
+    // image between its roots and the record that pins it.
     pub fn resolve_prepared(&self, run: &RunSpec) -> Result<(ContentDigest, InstanceSpec)> {
+        let _guard = ArtifactCache::open(self.root).try_lock()?;
         let lineage = self.store.lineage(self.store.project())?;
         match acquisition::select(
             self.images,

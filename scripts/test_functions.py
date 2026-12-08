@@ -280,20 +280,8 @@ def cluster_commit(session, root, output, image, check, report):
         "echo prepared > /root/state; sleep 600",
         timeout=180,
     )
-    session.wait(
-        lambda: session.inspect("source")["observed"]["kind"] == "running", 120
-    )
     # The source writes its state as it starts; commit once it has.
-    session.wait(
-        lambda: (
-            session.execute(
-                "exec", "source", "--", "test", "-s", "/root/state", expected=None
-            ).returncode
-            == 0
-        ),
-        60,
-    )
-    committed = commit(session, "source", "prepared")
+    committed = commit(session, "source", "prepared", written="/root/state")
     prepared = committed["state"]["image"]["id"].removeprefix("sha256:")
     session.command("stop", "source", timeout=120)
     session.command("rm", "source", timeout=120)

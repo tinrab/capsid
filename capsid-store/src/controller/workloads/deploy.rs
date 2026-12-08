@@ -415,6 +415,7 @@ impl ControllerStore {
         replayed_deployment(&self.connection, self.project(), id, spec)
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub fn deploy_workload(
         &mut self,
         id: RequestId,

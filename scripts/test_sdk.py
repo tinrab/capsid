@@ -162,7 +162,10 @@ def fake(argv):
             return 1
         sys.stdout.buffer.write(path.read_bytes())
         return 0
-    if command in ("rm", "stop"):
+    if command == "inspect":
+        print(json.dumps({"name": rest[0], "observed": {"kind": "running"}}))
+        return 0
+    if command in ("rm", "stop", "pull"):
         return 0
     print(f"capsid: fake has no {command}", file=sys.stderr)
     return 2
@@ -210,7 +213,8 @@ def run(state, argv):
     command = argv[split + 1 :]
     directory = state / "runs" / named["--name"]
     directory.mkdir(parents=True)
-    if command[:3] == ["python3", "-m", "pip"] or "--workdir" not in named:
+    # A detached package builder, which the SDK execs in and commits.
+    if "--workdir" not in named:
         (directory / "output").write_text("prepared\n")
         (directory / "status").write_text("0")
         return 0
@@ -285,6 +289,7 @@ def exec_(state, argv):
     instance = argv[0]
     # A package install in a sandbox that the SDK then commits.
     if "--workdir" not in named:
+        print(json.dumps({"kind": "exit", "outcome": {"kind": "code", "value": 0}}))
         return 0
     assert (state / "members" / instance).exists(), instance
     directory = state / "runs" / instance
@@ -443,7 +448,9 @@ class Sdk(unittest.TestCase):
         self.assertEqual(len(released), 2)
         self.assertIn(["pool", "create"], [call[:2] for call in calls])
         self.assertIn(["pool", "rm"], [call[:2] for call in calls])
-        # Without packages a pool runs the function's image; nothing is committed.
+        # Without packages a pool runs the function's image, which the app
+        # pulls since pools never do; nothing is committed.
+        self.assertIn(["pull", options.DEFAULT_IMAGE], calls)
         self.assertNotIn("commit", commands)
         [pool] = (self.state / "pools").iterdir()
         self.assertEqual(json.loads(pool.read_text())["image"], options.DEFAULT_IMAGE)
@@ -540,9 +547,12 @@ class Sdk(unittest.TestCase):
         calls = self.calls()
         commits = [call for call in calls if call[0] == "commit"]
         self.assertEqual(len(commits), 1)
+        builder = commits[0][1]
         install = next(call for call in calls if "pip" in call)
-        self.assertEqual(install[:2], ["exec", commits[0][1]])
+        self.assertEqual(install[:2], ["exec", builder])
         self.assertEqual(install[-2:], ["pkg-a==1", "pkg-b==2"])
+        self.assertIn(["stop", builder], calls)
+        self.assertIn(["rm", builder], calls)
         # The builder runs detached; each call is a cold run of the committed image.
         runs = [call for call in calls if call[0] == "run" and "-d" not in call]
         self.assertEqual(len(runs), 2)

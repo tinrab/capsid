@@ -15,7 +15,6 @@ use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
 use capsid_image_catalog::PruneJournal;
 use capsid_model::{
     AttemptId, PreparationId, RequestId,
-    durable::ClassState,
     image::{
         ConversionKey, PreparedRecord,
         prune::{PruneOperation, PruneRequest, Stage, State},
@@ -268,9 +267,7 @@ fn roots(root: &Path, store: &ControllerStore, images: &Controller, all: bool) -
     }
 
     for class in store.list_durable_classes()? {
-        if class.state != ClassState::Removed {
-            roots.images.insert(class.sandbox.image);
-        }
+        roots.images.insert(class.sandbox.image);
     }
 
     roots.images.extend(store.list_management_images()?);

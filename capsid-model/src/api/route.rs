@@ -46,6 +46,8 @@ pub const IMAGE_PULLS: &str = "/v1/image-pulls";
 
 pub const IMAGE_IMPORTS: &str = "/v1/image-imports";
 
+pub const IMAGE_ARCHIVES: &str = "/v1/image-archives";
+
 pub const IMAGE_ARCHIVE: &str = "/v1/image-archives/{*name}";
 
 pub const IMAGE_PUSHES: &str = "/v1/image-pushes";
@@ -318,7 +320,7 @@ pub fn image(name: impl Display) -> String {
 }
 
 pub fn image_archive(name: impl Display) -> String {
-    format!("/v1/image-archives/{name}")
+    format!("{IMAGE_ARCHIVES}/{name}")
 }
 
 pub fn within(collection: &str, path: &str) -> bool {

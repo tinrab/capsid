@@ -75,7 +75,7 @@ impl Agent {
         // A fork, or a sandbox restored from a boot snapshot that others
         // share, must not keep the capturing attempt's identity.
         if fork || barrier.before_launch() {
-            self.root.initialize_clone(attempt)?;
+            self.root.write_machine_id(attempt)?;
         }
 
         let status = barrier.status().clone();

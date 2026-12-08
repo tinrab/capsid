@@ -57,7 +57,7 @@ impl Request for Source {
         let instance = context.store.find_instance(&self.target)?;
         if instance.spec.runtime != Runtime::Firecracker {
             return Err(Error::unsupported(
-                "commit takes a Firecracker sandbox; a container's changes are not visible to its agent",
+                "commit takes a Firecracker sandbox; a container's agent cannot see its changes",
             ));
         }
 

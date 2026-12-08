@@ -35,7 +35,12 @@ const REFERENCED_IMAGES: &str = "
     WHERE json_extract(record, '$.state.kind') = 'ready'
     UNION
     SELECT json_extract(record, '$.intent.runtime_image') FROM remote_management
-    WHERE json_extract(record, '$.state.kind') <> 'released'";
+    WHERE json_extract(record, '$.state.kind') <> 'released'
+    UNION
+    SELECT json_extract(record, '$.sandbox.image') FROM sandbox_pools WHERE name IS NOT NULL
+    UNION
+    SELECT json_extract(record, '$.sandbox.image') FROM durable_classes
+    WHERE state <> 'removed'";
 
 const NODE_INSTANCES: &str = "
     SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";

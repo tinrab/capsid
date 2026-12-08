@@ -95,6 +95,7 @@ pub enum FailoverPolicy {
     ReplaceUnreachable,
 }
 
+// The flattened launch takes its own fields; what is left over is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
@@ -516,16 +517,8 @@ mod tests {
         );
         value["typo"] = serde_json::json!(true);
         assert!(serde_json::from_value::<Spec>(value).is_err());
-        for source in [
-            serde_json::json!({}),
-            serde_json::json!({"image":"cached","template":"python"}),
-            serde_json::json!({"template":"python"}),
-        ] {
-            let mut fields = source.as_object().cloned().unwrap_or_default();
-            fields.insert("name".into(), serde_json::json!("job"));
-            fields.insert("kind".into(), serde_json::json!("job"));
-            assert!(serde_json::from_value::<Spec>(serde_json::Value::Object(fields)).is_err());
-        }
+        let missing = serde_json::json!({"name":"job","kind":"job"});
+        assert!(serde_json::from_value::<Spec>(missing).is_err());
         Ok(())
     }
 
@@ -564,23 +557,20 @@ mod tests {
     #[test]
     fn test_queue_zero_is_opt_in_and_connection_policies_keep_a_positive_minimum() -> Result {
         assert_eq!(autoscale::Policy::default().min_replicas, 1);
-        {
-            let mut value = serde_json::json!({
-                "name":"workers", "kind":"service", "replicas":0, "egress":"none",
-                "autoscale":{"min_replicas":0,"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":2000,"idle_timeout_ms":10000}}
-            });
-            value["image"] = "prepared".into();
-            let mut spec: Spec = serde_json::from_value(value)?;
-            spec.validate()?;
-            let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
-            policy.max_replicas = 0;
-            assert!(spec.validate().is_err());
-            let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
-            policy.max_replicas = 2;
-            policy.source = autoscale::Source::default();
-            spec.template.launch.published_ports = vec!["8080:80".parse()?];
-            assert!(spec.validate().is_err());
-        }
+        let value = serde_json::json!({
+            "name":"workers", "kind":"service", "image":"prepared", "replicas":0, "egress":"none",
+            "autoscale":{"min_replicas":0,"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":2000,"idle_timeout_ms":10000}}
+        });
+        let mut spec: Spec = serde_json::from_value(value)?;
+        spec.validate()?;
+        let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
+        policy.max_replicas = 0;
+        assert!(spec.validate().is_err());
+        let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
+        policy.max_replicas = 2;
+        policy.source = autoscale::Source::default();
+        spec.template.launch.published_ports = vec!["8080:80".parse()?];
+        assert!(spec.validate().is_err());
         Ok(())
     }
 

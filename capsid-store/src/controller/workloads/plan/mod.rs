@@ -93,7 +93,6 @@ impl ControllerStore {
             AcquisitionState::Ready { resolved, .. } => Some(resolved),
             _ => None,
         };
-        let image_unresolved = resolved.is_none();
         if let Some(candidates) = candidates {
             let demand = match &resolved {
                 Some(resolved) => Demand::from(&**resolved),
@@ -144,7 +143,7 @@ impl ControllerStore {
             changes,
             update: after.update.clone(),
             replicas,
-            image_unresolved,
+            image_unresolved: resolved.is_none(),
         })
     }
 }

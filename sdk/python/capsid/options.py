@@ -92,7 +92,11 @@ class Options:
         return self.image, self.packages
 
 
-def _environment_name(options):
+def _image_name(options):
+    return _package_image_name(options) if options.packages else options.image
+
+
+def _package_image_name(options):
     import hashlib
 
     # Named by what it holds, so a second run and a call from inside an

@@ -94,7 +94,7 @@ pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
 pub(crate) struct ApplicationRoot(OwnedFd);
 
 impl ApplicationRoot {
-    pub(crate) fn initialize_clone(&self, attempt: AttemptId) -> Result<()> {
+    pub(crate) fn write_machine_id(&self, attempt: AttemptId) -> Result<()> {
         let machine = format!("{}\n", attempt.as_uuid().simple());
         write_atomic(self.etc()?, "machine-id", machine.as_bytes(), 0o444)
     }
@@ -104,7 +104,7 @@ impl ApplicationRoot {
     pub(crate) fn ensure_machine_id(&self, attempt: AttemptId) -> Result<()> {
         match rustix::fs::statat(self.etc()?, "machine-id", AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) if stat.st_size > 0 => Ok(()),
-            Ok(_) | Err(Errno::NOENT) => self.initialize_clone(attempt),
+            Ok(_) | Err(Errno::NOENT) => self.write_machine_id(attempt),
             Err(error) => Err(io::Error::from(error).into()),
         }
     }
@@ -397,7 +397,7 @@ mod tests {
         )?;
         let root = ApplicationRoot::open(temporary.path())?;
         let attempt = AttemptId::new();
-        root.initialize_clone(attempt)?;
+        root.write_machine_id(attempt)?;
         assert_eq!(
             fs::read_to_string(temporary.path().join("etc/machine-id"))?,
             format!("{}\n", attempt.as_uuid().simple())
@@ -409,7 +409,7 @@ mod tests {
         fs::remove_file(temporary.path().join("etc/machine-id"))?;
         symlink("/original", temporary.path().join("etc/machine-id"))?;
         let clone = AttemptId::new();
-        root.initialize_clone(clone)?;
+        root.write_machine_id(clone)?;
         assert_eq!(
             fs::read(temporary.path().join("original"))?,
             b"prepared identity"

@@ -124,7 +124,7 @@ pub(crate) async fn stage(
 
 // Sends an image's source archive, an OCI layout tar, as the body.
 pub(crate) async fn export_archive(state: ApiState, Path(name): Path<String>) -> Result<Response> {
-    let source = state.call(control::Archive { name, push: None }).await?;
+    let source = state.call(control::Archive { name }).await?;
     // An open file keeps its bytes even if the cache prunes the archive.
     let file = tokio::fs::File::open(state.root.artifact(&source.archive.digest)).await?;
     let digest = HeaderValue::from_str(&source.archive.digest.to_string())
@@ -160,19 +160,17 @@ pub(crate) async fn push_image(
     }
 
     let _permit = state.session(&state.uploads, "image push")?;
-    let source = state
-        .call(control::Archive {
+    let control::PushSource {
+        source,
+        client,
+        credentials,
+    } = state
+        .call(control::Push {
             name: request.name,
-            push: Some(request.reference.clone()),
+            reference: request.reference.clone(),
         })
         .await?;
-    let (client, credentials) = source
-        .registry
-        .ok_or_else(|| Error::internal("a push source has no registry client"))?;
-    let scratch = Scratch::create(
-        &state.root,
-        &format!("push-{}", source.archive.digest.hex()),
-    )?;
+    let scratch = Scratch::create(&state.root, "push")?;
     let layout = scratch.path().join(LAYOUT_DIRECTORY);
     let archive = state.root.artifact(&source.archive.digest);
     let (reference, manifest) = (source.reference, source.manifest);

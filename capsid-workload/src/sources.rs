@@ -194,7 +194,7 @@ mod tests {
         workload::{AcquisitionState, Kind, Spec},
     };
     use capsid_placement::reservation::Reservations;
-    use capsid_store::testing::{Result, image_id};
+    use capsid_store::testing::{Result, image_id, spec};
 
     use super::launch;
 
@@ -222,11 +222,10 @@ mod tests {
             UnixMillis::now(),
         )?;
         let revision = store.find_workload_revision(job.revision)?;
-        let mut resolved = capsid_store::testing::spec("waiting");
+        let mut resolved = spec("waiting");
         resolved.image = image_id('a');
         resolved.egress = revision.spec.launch.egress;
         let source = store.request_revision_source(job.revision)?;
-        let source = store.find_revision_source(source.revision)?;
         store.observe_revision_source(
             &source,
             AcquisitionState::Ready {

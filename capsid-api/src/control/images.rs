@@ -222,11 +222,9 @@ impl Request for GetPreparation {
 }
 
 // The source archive of a ready image the project sees by name, which an
-// export sends and a push uploads.
+// export sends.
 pub(crate) struct Archive {
     pub name: String,
-
-    pub push: Option<RegistryReference>,
 }
 
 pub(crate) struct ArchiveSource {
@@ -235,46 +233,69 @@ pub(crate) struct ArchiveSource {
     pub reference: Option<String>,
 
     pub manifest: ContentDigest,
-
-    pub registry: Option<(RegistryClient, Option<Credentials>)>,
 }
 
 impl Request for Archive {
     type Reply = ArchiveSource;
 
     fn run(self, context: Context<'_>) -> Result<ArchiveSource> {
-        let project = context.store.project();
-        let lineage = context.store.lineage(project)?;
-        let preparation = context
-            .images
-            .inspection(&lineage, &self.name)?
-            .entry
-            .preparation;
-        let State::Ready { image, .. } = &preparation.state else {
-            return Err(Error::conflict("the image is not ready"));
-        };
-        let digest = preparation.request.archive.clone();
-        let Some(metadata) = fs::metadata(context.root.artifact(&digest)).ignore_not_found()?
-        else {
-            return Err(Error::conflict(
-                "the cache no longer holds the image's source archive; pull or import it again",
-            ));
-        };
-        let registry = match &self.push {
-            Some(reference) => Some((
-                context.pulls.client(),
-                registry_login(context.store, context.keyring, project, reference)?,
-            )),
-            None => None,
-        };
-        Ok(ArchiveSource {
-            archive: ObjectSpec {
-                digest,
-                bytes: metadata.len(),
-            },
-            reference: preparation.request.reference.clone(),
-            manifest: image.manifest.clone(),
-            registry,
+        archive_source(&context, &self.name)
+    }
+}
+
+// An image's source archive with the registry client and the project's
+// login that upload it.
+pub(crate) struct Push {
+    pub name: String,
+
+    pub reference: RegistryReference,
+}
+
+pub(crate) struct PushSource {
+    pub source: ArchiveSource,
+
+    pub client: RegistryClient,
+
+    pub credentials: Option<Credentials>,
+}
+
+impl Request for Push {
+    type Reply = PushSource;
+
+    fn run(self, context: Context<'_>) -> Result<PushSource> {
+        let source = archive_source(&context, &self.name)?;
+        let credentials = registry_login(
+            context.store,
+            context.keyring,
+            context.store.project(),
+            &self.reference,
+        )?;
+        Ok(PushSource {
+            source,
+            client: context.pulls.client(),
+            credentials,
         })
     }
+}
+
+fn archive_source(context: &Context<'_>, name: &str) -> Result<ArchiveSource> {
+    let lineage = context.store.lineage(context.store.project())?;
+    let preparation = context.images.inspection(&lineage, name)?.entry.preparation;
+    let State::Ready { image, .. } = &preparation.state else {
+        return Err(Error::conflict("the image is not ready"));
+    };
+    let digest = preparation.request.archive.clone();
+    let Some(metadata) = fs::metadata(context.root.artifact(&digest)).ignore_not_found()? else {
+        return Err(Error::conflict(
+            "the cache no longer holds the image's source archive; pull or import it again",
+        ));
+    };
+    Ok(ArchiveSource {
+        archive: ObjectSpec {
+            digest,
+            bytes: metadata.len(),
+        },
+        reference: preparation.request.reference.clone(),
+        manifest: image.manifest.clone(),
+    })
 }

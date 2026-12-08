@@ -27,10 +27,7 @@ impl RegistrySession {
             status => return Err(Error::Status(status.as_u16())),
         }
 
-        let start = self.origin.join(&format!(
-            "v2/{}/blobs/uploads/",
-            self.reference.repository()
-        ))?;
+        let start = self.url(Endpoint::Blobs, "uploads/")?;
         let started = self.write(Method::POST, start, None).await?;
         expect(&started, StatusCode::ACCEPTED)?;
         let mut upload = location(&started)?;

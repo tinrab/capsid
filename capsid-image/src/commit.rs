@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{fs, iter, path::Path};
 
 use capsid_oci_spec::{
     DescriptorSize, Digest,
@@ -45,13 +45,7 @@ pub fn extend(
     process: &Process<'_>,
 ) -> Result<ContentDigest> {
     let layout = Layout::open(root)?;
-    let descriptor = selection::select(&layout, &layout.roots(reference)?)?;
-    if ContentDigest::try_from(&descriptor.digest)? != *manifest {
-        return Err(invalid(
-            "the base archive no longer selects the sandbox's image manifest",
-        ));
-    }
-
+    let descriptor = selected(&layout, reference, manifest)?;
     let mut base: ImageManifest = selection::decode(&layout, &descriptor)?;
     let mut configuration: ImageConfiguration = selection::decode(&layout, &base.config)?;
     let diff_id = oci_digest(layer.digest)?;
@@ -121,17 +115,11 @@ pub fn published(
     manifest: &ContentDigest,
 ) -> Result<Published> {
     let layout = Layout::open(root)?;
-    let descriptor = selection::select(&layout, &layout.roots(reference)?)?;
-    if ContentDigest::try_from(&descriptor.digest)? != *manifest {
-        return Err(invalid(
-            "the source archive no longer selects the image's manifest",
-        ));
-    }
-
+    let descriptor = selected(&layout, reference, manifest)?;
     let bytes = fs::read(blob_path(&layout.root, manifest))?;
     let decoded: ImageManifest = selection::decode(&layout, &descriptor)?;
     let mut blobs = Vec::new();
-    for blob in std::iter::once(&decoded.config).chain(&decoded.layers) {
+    for blob in iter::once(&decoded.config).chain(&decoded.layers) {
         blobs.push((ContentDigest::try_from(&blob.digest)?, blob.size.get()));
     }
     Ok(Published {
@@ -139,6 +127,23 @@ pub fn published(
         media_type: descriptor.media_type,
         blobs,
     })
+}
+
+// The manifest the layout selects for `reference`, which must still be the
+// one the image was prepared from.
+fn selected(
+    layout: &Layout,
+    reference: Option<&str>,
+    manifest: &ContentDigest,
+) -> Result<Descriptor> {
+    let descriptor = selection::select(layout, &layout.roots(reference)?)?;
+    if ContentDigest::try_from(&descriptor.digest)? != *manifest {
+        return Err(invalid(
+            "the source archive no longer selects the image's manifest",
+        ));
+    }
+
+    Ok(descriptor)
 }
 
 fn write_blob(root: &Path, bytes: &[u8]) -> Result<(Digest, DescriptorSize)> {

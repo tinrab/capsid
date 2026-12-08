@@ -67,7 +67,7 @@ def main():
     assert shutil.disk_usage(REPO).free >= 20 * 1024**3
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="tp", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="ic", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid.resolve(),
         root,

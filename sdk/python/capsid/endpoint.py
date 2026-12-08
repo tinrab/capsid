@@ -13,8 +13,8 @@ from capsid.options import (
     PYTHON,
     RUNNER,
     STOP_TIMEOUT,
-    _environment_name,
     _free_port,
+    _image_name,
     _published_url,
     _workload_stem,
 )
@@ -105,7 +105,7 @@ class Endpoint:
         lines = [
             f"name = {json.dumps(self.workload)}",
             'kind = "service"',
-            f"image = {json.dumps(app._source(options)[0])}",
+            f"image = {json.dumps(app._image(options))}",
             f"replicas = {self.replicas}",
             f"egress = {json.dumps(options.egress)}",
             f"argv = {json.dumps(RUNNER)}",
@@ -127,9 +127,7 @@ class Endpoint:
         ]
         functions = [function.options for function in app.functions.values()]
         if self.children and functions:
-            images = sorted(
-                {_environment_name(f) if f.packages else f.image for f in functions}
-            )
+            images = sorted({_image_name(f) for f in functions})
             lines += [
                 "[children]",
                 f"max = {self.children}",

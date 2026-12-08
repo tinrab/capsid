@@ -1,9 +1,4 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use capsid_model::RegistryReference;
@@ -12,6 +7,7 @@ use futures_util::StreamExt;
 use reqwest::{Body, Client, Method, Response, StatusCode, Url, header, redirect};
 use serde::Deserialize;
 use tokio::time::Instant;
+use tokio_util::io::ReaderStream;
 use zeroize::Zeroizing;
 
 use crate::{Error, Result};
@@ -140,7 +136,7 @@ impl Credentials {
 pub struct RegistrySession {
     pub(crate) client: RegistryClient,
     pub(crate) reference: RegistryReference,
-    pub(crate) origin: Url,
+    origin: Url,
     pub(crate) deadline: Instant,
     access: Access,
     token: Option<header::HeaderValue>,
@@ -179,9 +175,9 @@ impl Payload<'_> {
                 (*media).to_owned(),
             ),
             Self::File(path, size) => {
-                let file = tokio::fs::File::open(PathBuf::from(path)).await?;
+                let file = tokio::fs::File::open(path).await?;
                 (
-                    Body::wrap_stream(tokio_util::io::ReaderStream::new(file)),
+                    Body::wrap_stream(ReaderStream::new(file)),
                     *size,
                     "application/octet-stream".to_owned(),
                 )

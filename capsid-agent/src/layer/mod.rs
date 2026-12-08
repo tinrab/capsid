@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     fs::{self, File, Metadata},
     io::{self, Read, Write},
     os::unix::{
@@ -25,7 +26,8 @@ const BLOCK: u64 = 512;
 
 const NAME_BYTES: usize = 100;
 
-// The largest mode, user, or group a ustar header holds in its 7 octal digits.
+// The largest user or group ID a ustar header holds in its 7 octal digits;
+// a larger one goes in a PAX record.
 const OCTAL_ID_MAX: u64 = 0o7_777_777;
 
 const MAX_DEPTH: usize = 256;
@@ -358,7 +360,7 @@ fn attributes(path: &Path) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     names.truncate(size);
     let mut kept_attributes = Vec::new();
     for name in names.split(|byte| *byte == 0).filter(|name| kept(name)) {
-        let name = std::ffi::OsStr::from_bytes(name);
+        let name = OsStr::from_bytes(name);
         if let Some(value) = attribute(path, name)? {
             kept_attributes.push((name.as_bytes().to_vec(), value));
         }

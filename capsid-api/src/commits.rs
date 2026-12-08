@@ -8,6 +8,7 @@ use std::{
 
 use axum::{Json, Router, extract::Path as Target, routing::post};
 use capsid_artifact::Upload;
+use capsid_attachment::Operation;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout,
@@ -55,7 +56,7 @@ pub(crate) async fn commit(
     let permit = state.session(&state.uploads, "commit")?;
     let caller = state.caller()?.clone();
     let base = state.call(Source { caller, target }).await?;
-    let scratch = Scratch::create(&state.root, &format!("commit-{}", request.request_id))?;
+    let scratch = Scratch::create(&state.root, "commit")?;
     let layer_path = scratch.path().join(LAYER_FILE);
     let (digest, bytes) = capsid_host::with_deadline(
         copy::LAYER_DEADLINE,
@@ -119,7 +120,7 @@ async fn read_layer(
                 .attachments
                 .open(
                     target.clone(),
-                    capsid_attachment::Operation::Copy {
+                    Operation::Copy {
                         request_id,
                         action: copy::Action::Layer,
                     },

@@ -195,9 +195,6 @@ def main():
         )
         # A class has no entrypoint of its own, so it runs an image committed
         # from a sandbox whose command is busybox rather than the base's echo.
-        session.wait(
-            lambda: session.inspect("source")["observed"]["kind"] == "running", 120
-        )
         commit(session, "source", "busybox")
         session.command("stop", "source", timeout=120)
         session.command("rm", "source", timeout=120)

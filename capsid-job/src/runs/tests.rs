@@ -162,16 +162,16 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
     let root = temporary.path().join("node");
     let mut core = capsid_controller::testing::core(&root)?;
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"source", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/sh"], "environment":{},
+        "name":"member", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/sh"], "environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     prepared_metadata(&root, &spec.image)?;
     let request = RequestId::new();
     let run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"clone", "image":"python",
+        "name":"member", "image":"python",
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
-    spec.name = valid_name("clone");
+    spec.name = valid_name("member");
     core.store.begin_run(
         request,
         run.clone(),
@@ -191,7 +191,7 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
     let intent = core
         .store
         .get_run_intent(request)?
-        .ok_or("missing pending clone")?;
+        .ok_or("missing pending run")?;
     assert!(matches!(
         intent.state,
         State::Pending {

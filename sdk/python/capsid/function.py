@@ -28,9 +28,9 @@ from capsid.options import (
     PYTHON,
     RUNNER,
     STOP_TIMEOUT,
-    _environment_name,
     _exists,
     _flags,
+    _image_name,
     _in_sandbox,
     _name,
     _workload_stem,
@@ -203,7 +203,7 @@ class Function:
         # for them, which the endpoint's children budget names.
         child = self._spawn_child(
             name,
-            _environment_name(options) if options.packages else options.image,
+            _image_name(options),
             argv=RUNNER,
             environment=environment,
             resources={
@@ -263,7 +263,7 @@ class Function:
     def _cold(self, bundles, environment):
         cli, options = self.app.cli, self.options
         name = _name(self.app.name, self.__name__)
-        command = ["run", "--name", name, *self.app._source(options)]
+        command = ["run", "--name", name, self.app._image(options)]
         command += _flags("--bundle", bundles)
         command += _flags("--env", [f"{k}={v}" for k, v in environment.items()])
         command += _flags(
@@ -495,7 +495,7 @@ def _job_definition(function, name, bundles, environment, schedule=None):
     lines = [
         f"name = {json.dumps(name)}",
         'kind = "job"',
-        f"image = {json.dumps(app._source(options)[0])}",
+        f"image = {json.dumps(app._image(options))}",
         f"egress = {json.dumps(options.egress)}",
         f"argv = {json.dumps(RUNNER)}",
         f"working_directory = {json.dumps(CODE)}",

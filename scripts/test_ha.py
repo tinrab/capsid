@@ -5,8 +5,8 @@ One enrolled worker runs every workload. Each fault case pauses the leader at
 a named seam, kills it, and checks that a new leader finishes the work without
 a duplicate launch or lost cleanup, and that the worker follows it. The killed
 controller then restarts as a follower. A bundle that no workload names yet
-runs on the worker from the next leader, and so does a durable sandbox of an
-image committed from a sandbox on the worker.
+runs on the worker from the next leader, and a durable sandbox that was
+active when the leader died is the one the next leader reaches.
 Requires a fault-injection build.
 """
 
@@ -507,13 +507,6 @@ def main():
             "-c",
             "sleep 600",
             timeout=300,
-        )
-        current.wait(
-            lambda: (
-                current.json("inspect", "source")["observed"]["kind"] == "running"
-                or None
-            ),
-            120,
         )
         commit(current, "source", "prepared")
         current.command("stop", "source", timeout=120)
