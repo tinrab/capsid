@@ -30,7 +30,7 @@ use crate::{IntentStore, Worker, admission::reserved_memory_mib};
 const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 impl Worker {
-    pub fn validate_egress(&self, policy: EgressPolicy) -> Result<()> {
+    pub fn validate_egress(&self, policy: EgressPolicy, runtime: Runtime) -> Result<()> {
         if policy.policy().is_some()
             && !self.egress_authority
             && (self.private_api.is_none()
@@ -41,7 +41,8 @@ impl Worker {
             ));
         }
 
-        if policy != EgressPolicy::None {
+        // The host runtime shares the host's network and makes none.
+        if policy != EgressPolicy::None && runtime != Runtime::Host {
             network::preflight()?;
         }
         Ok(())
@@ -101,7 +102,7 @@ impl Worker {
         if spec.private_network.is_some() {
             network::preflight_private()?;
         }
-        self.validate_egress(spec.egress)
+        self.validate_egress(spec.egress, spec.runtime)
     }
 
     pub fn validate_image(&self, spec: &InstanceSpec) -> Result<()> {

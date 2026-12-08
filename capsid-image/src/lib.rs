@@ -7,6 +7,7 @@ mod limits;
 mod metadata;
 mod oci_layout;
 mod platform;
+mod root;
 pub mod selection;
 #[cfg(test)]
 mod testing;
@@ -20,4 +21,5 @@ pub use limits::{
 };
 pub use oci_layout::{BLOBS_DIR, INDEX_FILE, LAYOUT_FILE, blob_path, layout_files};
 pub use platform::descriptor_matches;
+pub use root::{LayerFile, apply_layer, remove_root};
 pub use transport::{pack_layout, unpack_transport};

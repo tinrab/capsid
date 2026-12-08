@@ -45,6 +45,9 @@ pub enum Error {
 
     #[error(transparent)]
     Docker(#[from] bollard::errors::Error),
+
+    #[error(transparent)]
+    Image(#[from] capsid_image::Error),
 }
 
 impl Error {
@@ -120,6 +123,8 @@ impl Error {
                 _ => Category::Internal,
             },
             Self::Docker(_) => Category::Internal,
+            Self::Image(capsid_image::Error::Io(error)) => Category::from_io_kind(error.kind()),
+            Self::Image(error) => Category::from_failure(error.category()),
         }
     }
 
@@ -135,6 +140,7 @@ impl Error {
             Self::Host(error) => Some(error),
             Self::Artifact(error) => Some(error),
             Self::Docker(error) => Some(error),
+            Self::Image(error) => Some(error),
         }
     }
 }
@@ -163,6 +169,12 @@ impl From<capsid_host::Error> for Error {
 
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
+        Self::Io(error.into())
+    }
+}
+
+impl From<nix::errno::Errno> for Error {
+    fn from(error: nix::errno::Errno) -> Self {
         Self::Io(error.into())
     }
 }

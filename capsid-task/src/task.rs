@@ -53,6 +53,12 @@ const NETWORK_PROXY: &str = "network-proxy";
 
 const NETWORK_DNS: &str = "network-dns";
 
+const UNPACK_HOST_ROOT: &str = "unpack-host-root";
+
+const LAUNCH_HOST: &str = "launch-host";
+
+const INIT_HOST: &str = "init-host";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
     pub state_dir: PathBuf,
@@ -101,6 +107,22 @@ pub enum Task {
     NetworkDns {
         attempt: AttemptId,
     },
+
+    // Unpacks a host-runtime instance's image into its root, inside a user
+    // namespace.
+    UnpackHostRoot {
+        attempt: AttemptId,
+    },
+
+    // Creates a host-runtime attempt's namespaces and waits for them.
+    LaunchHost {
+        attempt: AttemptId,
+    },
+
+    // The first process in those namespaces, which becomes the guest agent.
+    InitHost {
+        attempt: AttemptId,
+    },
 }
 
 impl Task {
@@ -115,6 +137,9 @@ impl Task {
             Self::NetworkGateway { .. } => NETWORK_GATEWAY,
             Self::NetworkProxy { .. } => NETWORK_PROXY,
             Self::NetworkDns { .. } => NETWORK_DNS,
+            Self::UnpackHostRoot { .. } => UNPACK_HOST_ROOT,
+            Self::LaunchHost { .. } => LAUNCH_HOST,
+            Self::InitHost { .. } => INIT_HOST,
         }
     }
 
@@ -151,7 +176,10 @@ impl Task {
             Self::Supervise { attempt }
             | Self::NetworkGateway { attempt }
             | Self::NetworkProxy { attempt }
-            | Self::NetworkDns { attempt } => vec![(ATTEMPT, attempt.to_string())],
+            | Self::NetworkDns { attempt }
+            | Self::UnpackHostRoot { attempt }
+            | Self::LaunchHost { attempt }
+            | Self::InitHost { attempt } => vec![(ATTEMPT, attempt.to_string())],
         }
     }
 
@@ -186,6 +214,15 @@ impl Task {
                 attempt: flags.take(ATTEMPT)?,
             },
             Some(NETWORK_DNS) => Self::NetworkDns {
+                attempt: flags.take(ATTEMPT)?,
+            },
+            Some(UNPACK_HOST_ROOT) => Self::UnpackHostRoot {
+                attempt: flags.take(ATTEMPT)?,
+            },
+            Some(LAUNCH_HOST) => Self::LaunchHost {
+                attempt: flags.take(ATTEMPT)?,
+            },
+            Some(INIT_HOST) => Self::InitHost {
                 attempt: flags.take(ATTEMPT)?,
             },
             _ => return Err(Error::UnknownName(name.to_owned())),
@@ -317,6 +354,9 @@ mod tests {
             Task::NetworkGateway { attempt },
             Task::NetworkProxy { attempt },
             Task::NetworkDns { attempt },
+            Task::UnpackHostRoot { attempt },
+            Task::LaunchHost { attempt },
+            Task::InitHost { attempt },
         ] {
             let invocation = Invocation::new("/var/lib/capsid", task);
             let args = invocation.args();

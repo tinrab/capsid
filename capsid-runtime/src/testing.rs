@@ -25,5 +25,6 @@ pub fn drivers() -> Drivers {
             jailer: "/unused/jailer".into(),
         }),
         docker: None,
+        host: None,
     }
 }

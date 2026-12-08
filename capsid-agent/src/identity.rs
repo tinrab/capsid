@@ -128,7 +128,7 @@ impl ApplicationRoot {
             Mode::empty(),
             ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
         ) {
-            Err(Errno::NOSYS) if platform::current() == Platform::Container => {
+            Err(Errno::NOSYS) if platform::current() != Platform::Vm => {
                 let relative = path.trim_start_matches('/');
                 Ok(rustix::fs::openat(
                     &self.0,

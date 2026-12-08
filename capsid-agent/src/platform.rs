@@ -30,7 +30,7 @@ pub(crate) fn boot() -> Result<BootConfig> {
         Err(_) => {
             let path = Path::new(CONTAINER_CHANNEL).join(BOOT_FILE);
             let config = BootConfig::decode(&fs::read(path)?)?;
-            if config.platform != Platform::Container {
+            if config.platform == Platform::Vm {
                 return Err(Error::Invalid(
                     "container boot configuration is not for a container",
                 ));
@@ -55,21 +55,21 @@ pub(crate) fn application_root() -> &'static Path {
 pub(crate) fn data_root() -> &'static Path {
     match current() {
         Platform::Vm => Path::new("/run/data"),
-        Platform::Container => Path::new(CONTAINER_DATA),
+        Platform::Container | Platform::Host => Path::new(CONTAINER_DATA),
     }
 }
 
 pub(crate) fn application_root_c() -> &'static CStr {
     match current() {
         Platform::Vm => VM_APPLICATION_ROOT,
-        Platform::Container => CONTAINER_APPLICATION_ROOT,
+        Platform::Container | Platform::Host => CONTAINER_APPLICATION_ROOT,
     }
 }
 
 pub(crate) fn shutdown() -> Result<()> {
     match current() {
         Platform::Vm => reboot(RebootMode::RB_AUTOBOOT).map(|_| ())?,
-        Platform::Container => {}
+        Platform::Container | Platform::Host => {}
     }
     Ok(())
 }

@@ -16,7 +16,7 @@ use capsid_model::{
     cluster::{Endpoint, Labels},
 };
 use capsid_preparation::{self as preparation, BuilderConcurrency, pull};
-use capsid_runtime::{Docker, Drivers};
+use capsid_runtime::{Docker, Drivers, Host as HostRuntime};
 use capsid_worker::Host;
 use clap::Args;
 
@@ -39,6 +39,11 @@ pub(crate) struct RuntimeArgs {
 
     #[arg(long, requires = "docker_socket")]
     gvisor_gpu_runtime: Option<String>,
+
+    // Offers the host runtime, which runs instances as this user's processes
+    // with no isolation; a project still needs a profile that lists it.
+    #[arg(long)]
+    allow_host_runtime: bool,
 
     #[arg(long, default_value_t = DEFAULT_DNS_UPSTREAM)]
     dns_upstream: Ipv4Addr,
@@ -126,11 +131,23 @@ impl RuntimeArgs {
                 })
             })
             .transpose()?;
+        let host_runtime = self
+            .allow_host_runtime
+            .then(|| {
+                let assets = guest_assets.as_deref().ok_or_else(|| {
+                    Error::invalid("--allow-host-runtime needs a guest asset bundle")
+                })?;
+                eprintln!("HOST RUNTIME: instances in the host runtime run unisolated");
+                Ok::<_, Error>(HostRuntime {
+                    agent: preparation::guest_agent(assets)?,
+                })
+            })
+            .transpose()?;
         Ok(Runtime {
             host: Host {
                 root,
                 mode: RuntimeMode::selected(self.diagnostic_unjailed),
-                drivers: Drivers::discover(capsid_task::executable()?, docker)?,
+                drivers: Drivers::discover(capsid_task::executable()?, docker, host_runtime)?,
                 network: NetworkOptions {
                     dns_upstream: self.dns_upstream,
                     protected_addresses: self.egress_deny,

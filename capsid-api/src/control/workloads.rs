@@ -82,7 +82,7 @@ impl Request for Deploy {
 // What a deploy checks before the store accepts it; a plan checks the same.
 fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
     let template = &spec.template;
-    context.worker.validate_egress(template.launch.egress)?;
+    context.worker.validate_egress(template.launch.egress, template.launch.runtime)?;
     context
         .store
         .validate_private_attachment(template.launch.private_network.as_ref())?;

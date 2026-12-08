@@ -188,7 +188,9 @@ pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> R
     fault::point(root, "builder_preparation", config.attempt)?;
     let result = match config.request.runtime {
         Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
-        Runtime::Docker => prepare_container(root, &directory, &config, &mut snapshot),
+        Runtime::Docker | Runtime::Host => {
+            prepare_container(root, &directory, &config, &mut snapshot)
+        }
     };
     if matches!(snapshot.runtime, ProcessState::NotStarted)
         && snapshot.formatter.termination_confirmed()
@@ -600,6 +602,7 @@ fn prepare_container(
     };
     capsid_host::atomic_json(&directory.status(), snapshot)?;
     let manifest = image::container_manifest(
+        config.request.runtime,
         &resolved.manifest,
         &Artifact::cached(config.request.archive.clone(), size_bytes),
     )?;
@@ -621,7 +624,7 @@ fn prepare_container(
             id,
             manifest: resolved.manifest,
             defaults: resolved.defaults,
-            assets: Runtime::Docker.to_string(),
+            assets: config.request.runtime.to_string(),
             conversion: None,
         },
         cache_hit: false,

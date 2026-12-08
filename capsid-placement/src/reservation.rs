@@ -97,15 +97,17 @@ impl Footprint<'_> {
     pub fn supervisor_memory_mib(&self) -> u64 {
         match (self.runtime, self.isolation) {
             (Runtime::Firecracker, _) => SUPERVISOR_MEMORY_MIB,
-            (Runtime::Docker, Isolation::Standard) => CONTAINER_SUPERVISOR_MEMORY_MIB,
-            (Runtime::Docker, Isolation::Gvisor) => GVISOR_SUPERVISOR_MEMORY_MIB,
+            (Runtime::Docker | Runtime::Host, Isolation::Standard) => {
+                CONTAINER_SUPERVISOR_MEMORY_MIB
+            }
+            (Runtime::Docker | Runtime::Host, Isolation::Gvisor) => GVISOR_SUPERVISOR_MEMORY_MIB,
         }
     }
 
     // A networked container has a second container that holds its namespace.
     fn holder_memory_mib(&self) -> u64 {
         match self.runtime {
-            Runtime::Firecracker => 0,
+            Runtime::Firecracker | Runtime::Host => 0,
             Runtime::Docker => docker::HOLDER_MEMORY_MIB,
         }
     }

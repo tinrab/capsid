@@ -250,7 +250,7 @@ async fn create_holder(client: &Client, name: String, body: ContainerCreateBody)
     Ok(())
 }
 
-fn reset_channel(state: &Path, instance: InstanceId) -> Result<PathBuf> {
+pub(crate) fn reset_channel(state: &Path, instance: InstanceId) -> Result<PathBuf> {
     let channel = channel_directory(state, instance);
     capsid_host::private_directory(&channel)?;
     for entry in fs::read_dir(&channel)? {

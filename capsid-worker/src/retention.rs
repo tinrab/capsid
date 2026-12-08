@@ -166,6 +166,7 @@ mod tests {
                     jailer: "unused".into(),
                 }),
                 docker: None,
+                host: None,
             },
         )))?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({

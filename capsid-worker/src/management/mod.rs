@@ -384,6 +384,7 @@ impl Controller {
                 .private_disk()
                 .try_exists()?,
             Runtime::Docker => self.drivers.engine()?.exists(instance.id)?,
+            Runtime::Host => self.root.instance(instance.id).host_root().try_exists()?,
         })
     }
 

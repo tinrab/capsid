@@ -31,7 +31,7 @@ use capsid_runtime::{
 use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
 
-use crate::{files as management, monitor::Monitor, snapshot, startup};
+use crate::{files as management, host, monitor::Monitor, snapshot, startup};
 
 // Why an attempt ended before its runtime started. An `Error` is the
 // supervisor's own failure; the others are the attempt's outcome.
@@ -316,7 +316,12 @@ impl Attempt<'_> {
         };
 
         self.status.write()?;
-        let publications = match TcpPorts::bind(self.config.host_ports()) {
+        // On the host runtime the application binds its published ports itself.
+        let host_ports = match self.config.runtime {
+            RuntimeConfig::Host(_) => &[],
+            RuntimeConfig::Firecracker(_) | RuntimeConfig::Docker(_) => self.config.host_ports(),
+        };
+        let publications = match TcpPorts::bind(host_ports) {
             Ok(publications) => publications,
             Err(error) => return self.status.fail(StartupStage::Preparation, &error),
         };
@@ -429,6 +434,7 @@ impl Attempt<'_> {
                     .engine()?
                     .prepare(self.state, &self.config.launch(), settings, &image)?)
             }
+            RuntimeConfig::Host(_) => host::prepare(self.state, self.config, &self.config.launch()),
         }
     }
 
@@ -505,13 +511,17 @@ impl Attempt<'_> {
     fn start_network(&self) -> Result<Option<NetworkLease>> {
         let config = self.config;
         let public_egress = config.spec.egress.public();
-        if !public_egress && config.private_context.is_none() && config.restricted_context.is_none()
+        // The host runtime shares the host's network.
+        if matches!(config.runtime, RuntimeConfig::Host(_))
+            || (!public_egress
+                && config.private_context.is_none()
+                && config.restricted_context.is_none())
         {
             return Ok(None);
         }
 
         let link = match (&config.runtime, config.mode) {
-            (RuntimeConfig::Docker(_), _) => GuestLink::Veth,
+            (RuntimeConfig::Docker(_) | RuntimeConfig::Host(_), _) => GuestLink::Veth,
             (RuntimeConfig::Firecracker(_), RuntimeMode::Jailed) => GuestLink::Tap {
                 owner: capsid_host::NOBODY,
             },
@@ -564,6 +574,9 @@ impl Attempt<'_> {
 
                 Ok(Process::Container(engine.start(instance, networked)?))
             }
+            RuntimeConfig::Host(_) => Ok(Process::Child(
+                host::command(self.state, self.id()).spawn()?,
+            )),
         }
     }
 
@@ -718,8 +731,9 @@ fn claim_disks(state: &Path, config: &SupervisorConfig) -> Result<Option<DiskCla
                 .collect();
             DiskClaims::acquire(state, disks, config.attempt).map(Some)
         }
-        // A container has no host disk files, and its instance has one container.
-        RuntimeConfig::Docker(_) => Ok(None),
+        // A container has no host disk files, and its instance has one container;
+        // a host-runtime instance has one root directory.
+        RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => Ok(None),
     }
 }
 

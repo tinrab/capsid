@@ -251,6 +251,7 @@ fn native_drivers() -> Result<Drivers> {
             jailer: find("jailer")?,
         }),
         docker: None,
+        host: None,
     })
 }
 

@@ -2,7 +2,7 @@ use capsid_database::{Result, StoreError};
 use capsid_model::{
     EgressPolicy, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort, Resources,
     Runtime,
-    profile::{Ceiling, Terms},
+    profile::{self, Ceiling, Terms},
     project::RuntimeChoice,
 };
 use capsid_placement::{Candidate, labels_match};
@@ -53,6 +53,14 @@ fn refuse(terms: &Terms, what: &str, change: &str) -> StoreError {
         .collect();
     if let [(Some(_), profile)] = profiles.as_slice() {
         let profile = &profile.name;
+        // The built-in profile cannot change, so the only way is another one.
+        if profile == profile::UNRESTRICTED {
+            return StoreError::denied(format!(
+                "project {}'s profile {profile} {what}; the provider can make a profile that allows it, as `capsid profile set NAME {change}` does, and give it to the project with `capsid project set {} --profile NAME`",
+                terms.project, terms.project
+            ));
+        }
+
         return StoreError::denied(format!(
             "project {}'s profile {profile} {what}; the provider can change this with `capsid profile set {profile} {change}` or give the project another profile",
             terms.project

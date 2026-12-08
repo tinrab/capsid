@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use capsid_model::{Isolation, Runtime};
 
-use crate::{Docker, Error, Firecracker, Result, RuntimeConfig, docker::Engine};
+use crate::{Docker, Error, Firecracker, Host, Result, RuntimeConfig, docker::Engine};
 
 // The runtimes this process can drive and the executable it starts helpers from.
 #[derive(Clone)]
@@ -12,6 +12,9 @@ pub struct Drivers {
     pub firecracker: Option<Firecracker>,
 
     pub docker: Option<DockerDriver>,
+
+    // Offered only when the daemon is started with `--allow-host-runtime`.
+    pub host: Option<Host>,
 }
 
 #[derive(Clone)]
@@ -22,11 +25,16 @@ pub struct DockerDriver {
 }
 
 impl Drivers {
-    // A Docker-only host may lack Firecracker; any other host needs it.
-    pub fn discover(executable: PathBuf, docker: Option<Docker>) -> Result<Self> {
+    // A host with Docker or the host runtime may lack Firecracker; any
+    // other host needs it.
+    pub fn discover(executable: PathBuf, docker: Option<Docker>, host: Option<Host>) -> Result<Self> {
+        if host.is_some() {
+            Host::probe()?;
+        }
+
         let firecracker = match Firecracker::locate() {
             Ok(tools) => Some(tools),
-            Err(error) if docker.is_none() => return Err(error),
+            Err(error) if docker.is_none() && host.is_none() => return Err(error),
             Err(_) => None,
         };
         let docker = docker.map(DockerDriver::connect).transpose()?;
@@ -34,6 +42,7 @@ impl Drivers {
             executable,
             firecracker,
             docker,
+            host,
         })
     }
 
@@ -47,6 +56,11 @@ impl Drivers {
                     Error::unsupported("this worker is not configured for the firecracker runtime")
                 }),
             Runtime::Docker => Ok(RuntimeConfig::Docker(self.docker()?.settings.clone())),
+            Runtime::Host => self.host.clone().map(RuntimeConfig::Host).ok_or_else(|| {
+                Error::unsupported(
+                    "this worker does not offer the host runtime; start its daemon with --allow-host-runtime",
+                )
+            }),
         }
     }
 
@@ -92,6 +106,10 @@ impl Drivers {
 
         if self.docker.is_some() {
             runtimes.insert(Runtime::Docker);
+        }
+
+        if self.host.is_some() {
+            runtimes.insert(Runtime::Host);
         }
         runtimes
     }

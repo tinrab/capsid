@@ -107,6 +107,11 @@ impl Worker {
             )?;
         }
 
+        // A host-runtime attempt's processes die with its supervisor.
+        if instance.spec.runtime == Runtime::Host {
+            return Ok(());
+        }
+
         if instance.spec.runtime == Runtime::Docker {
             if let Ok(snapshot) = capsid_host::read_json::<Snapshot>(&directory.status())
                 && !capsid_host::process_is_live(&snapshot.supervisor)?

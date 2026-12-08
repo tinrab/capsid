@@ -19,7 +19,7 @@ pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 const MANIFEST_SCHEMA: u32 = 3;
 
-const CONTAINER_SCHEMA: u32 = 2;
+const CONTAINER_SCHEMA: u32 = 3;
 
 fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ImageError + '_ {
     move |source| ImageError::Io {
@@ -141,17 +141,26 @@ impl PreparedImage {
 struct ContainerManifest {
     schema_version: u32,
     architecture: String,
+    // Docker loads the archive as it is; the host runtime unpacks it into a
+    // directory for each instance.
+    runtime: Runtime,
     manifest: ContentDigest,
     archive: Artifact,
 }
 
 pub fn container_manifest(
+    runtime: Runtime,
     manifest: &ContentDigest,
     archive: &Artifact,
 ) -> Result<Vec<u8>, ImageError> {
+    if runtime == Runtime::Firecracker {
+        return Err(ImageError::Unsupported);
+    }
+
     serde_json::to_vec(&ContainerManifest {
         schema_version: CONTAINER_SCHEMA,
         architecture: ARCHITECTURE.to_owned(),
+        runtime,
         manifest: manifest.clone(),
         archive: archive.transport(),
     })
@@ -179,7 +188,7 @@ impl Prepared {
     fn runtime(&self) -> Runtime {
         match self {
             Self::Vm(_) => Runtime::Firecracker,
-            Self::Container(_) => Runtime::Docker,
+            Self::Container(container) => container.runtime,
         }
     }
 
@@ -480,6 +489,7 @@ mod tests {
     fn test_container_manifests_transfer_only_their_archive_and_name_their_runtime() -> Result {
         let manifest: ContentDigest = format!("sha256:{}", "a".repeat(64)).parse()?;
         let bytes = container_manifest(
+            Runtime::Docker,
             &manifest,
             &Artifact::cached(ContentDigest::from_hex(&"b".repeat(64))?, 42),
         )?;
@@ -494,6 +504,13 @@ mod tests {
         fs::write(directory.manifest(), &bytes)?;
         check_prepared(root.path(), &id, Runtime::Docker)?;
         assert!(check_prepared(root.path(), &id, Runtime::Firecracker).is_err());
+        assert!(check_prepared(root.path(), &id, Runtime::Host).is_err());
+        let host = container_manifest(
+            Runtime::Host,
+            &manifest,
+            &Artifact::cached(ContentDigest::from_hex(&"b".repeat(64))?, 42),
+        )?;
+        assert_ne!(ContentDigest::of(&host), id);
         assert!(PreparedImage::load(&directory.manifest()).is_err());
         Ok(())
     }

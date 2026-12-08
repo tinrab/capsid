@@ -5,6 +5,7 @@ use capsid_disk::{self as disk, Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{AttemptDir, StateLayout};
+use capsid_runtime::host;
 use capsid_model::{
     AttemptId, Instance, ObservedState, Runtime,
     worker::{CleanupState, WorkerRecord},
@@ -50,6 +51,10 @@ impl Worker {
         }
 
         let private = self.root.instance(instance.id);
+        // An image unpacked for the host runtime may hold directories its
+        // owner cannot write.
+        host::remove_root(&private.host_root())?;
+        host::remove_root(&private.host_root_staging())?;
         if private.exists() {
             fs::remove_dir_all(private)?;
         }

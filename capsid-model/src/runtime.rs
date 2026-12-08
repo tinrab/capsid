@@ -4,7 +4,7 @@ use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceSpec,
+    EgressPolicy, InstanceSpec,
     error::{Error, Result},
     is_default,
 };
@@ -17,13 +17,14 @@ named_enum! {
         #[default]
         Firecracker = "firecracker",
         Docker = "docker",
+        Host = "host",
     }
 }
 
 impl Runtime {
     pub(crate) fn validate_isolation(self, isolation: Isolation) -> Result<()> {
         match (self, isolation) {
-            (Self::Firecracker, Isolation::Gvisor) => Err(Error::unsupported(
+            (Self::Firecracker | Self::Host, Isolation::Gvisor) => Err(Error::unsupported(
                 "gvisor isolation requires the docker runtime",
             )),
             _ => Ok(()),
@@ -32,11 +33,14 @@ impl Runtime {
 
     pub fn validate(self, spec: &InstanceSpec) -> Result<()> {
         self.validate_isolation(spec.isolation)?;
+        if self == Self::Host {
+            return validate_host(spec);
+        }
+
         let missing = match self {
             Self::Firecracker if spec.resources.gpus > 0 => Some("gpus"),
-            Self::Firecracker => None,
             Self::Docker if !spec.workspaces.is_empty() => Some("workspaces"),
-            Self::Docker => None,
+            Self::Firecracker | Self::Docker | Self::Host => None,
         };
         match missing {
             Some(feature) => Err(Error::unsupported(format!(
@@ -47,12 +51,53 @@ impl Runtime {
     }
 }
 
+// The host runtime isolates nothing: the instance shares the host's network
+// and runs as the user who runs Capsid. What needs isolation to mean anything
+// is refused rather than quietly weakened.
+fn validate_host(spec: &InstanceSpec) -> Result<()> {
+    let refused = |reason: &str| Err(Error::unsupported(format!("the host runtime {reason}")));
+    if spec.egress != EgressPolicy::Public {
+        return refused(
+            "shares the host's network and cannot enforce an egress policy; use public egress",
+        );
+    }
+
+    if spec.private_network.is_some() {
+        return refused("shares the host's network and cannot join a private network");
+    }
+
+    if !spec.mounts.is_empty() {
+        return refused("has no block devices for volumes");
+    }
+
+    if !spec.workspaces.is_empty() {
+        return refused("does not mount workspaces");
+    }
+
+    if spec.resources.gpus > 0 {
+        return refused("does not assign GPUs");
+    }
+
+    if let Some(port) = spec
+        .published_ports
+        .iter()
+        .find(|port| port.host_port != port.guest_port)
+    {
+        return refused(&format!(
+            "shares the host's network, so a published port is the same on both sides; \
+             {} cannot become {}",
+            port.guest_port, port.host_port
+        ));
+    }
+    Ok(())
+}
+
 impl FromStr for Runtime {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::from_name(value)
-            .ok_or_else(|| Error::invalid("runtime requires firecracker or docker"))
+            .ok_or_else(|| Error::invalid("runtime requires firecracker, docker, or host"))
     }
 }
 

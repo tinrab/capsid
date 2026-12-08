@@ -44,13 +44,17 @@ pub(crate) fn start(transport: &Transport) -> Result<()> {
 
     let unix = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o666))?;
-    let tcp = TcpListener::bind(LOOPBACK)?;
     let active = Arc::new(AtomicUsize::new(0));
     let shared = Arc::clone(&active);
     let host = transport.clone();
     thread::spawn(move || serve(unix.incoming(), &shared, &host, ports::GUEST_API));
-    let host = transport.clone();
-    thread::spawn(move || serve(tcp.incoming(), &active, &host, ports::GUEST_API));
+    // On the host the loopback address is the host's own, which every other
+    // instance and process shares, so the API stays on the socket.
+    if platform::current() != Platform::Host {
+        let tcp = TcpListener::bind(LOOPBACK)?;
+        let host = transport.clone();
+        thread::spawn(move || serve(tcp.incoming(), &active, &host, ports::GUEST_API));
+    }
     Ok(())
 }
 

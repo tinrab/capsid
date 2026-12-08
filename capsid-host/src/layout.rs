@@ -609,6 +609,22 @@ impl InstanceDir {
     pub fn channel(&self) -> PathBuf {
         self.0.join("channel")
     }
+
+    // A host-runtime instance's files: its image unpacked, with what the
+    // instance changed, kept across attempts.
+    pub fn host_root(&self) -> PathBuf {
+        self.0.join("root")
+    }
+
+    // Where the image is unpacked before it becomes the root.
+    pub fn host_root_staging(&self) -> PathBuf {
+        self.0.join("root.tmp")
+    }
+
+    // The guest agent's own state on the host runtime, outside the root.
+    pub fn host_data(&self) -> PathBuf {
+        self.0.join("data")
+    }
 }
 
 impl ImageDir {

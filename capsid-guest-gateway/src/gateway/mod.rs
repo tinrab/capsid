@@ -127,7 +127,8 @@ impl Service {
                         endpoint: endpoint.clone(),
                         session: current.clone(),
                         peer_uid: match instance.spec.runtime {
-                            Runtime::Firecracker => Some(uid),
+                            // The host runtime's root is this user.
+                            Runtime::Firecracker | Runtime::Host => Some(uid),
                             Runtime::Docker => None,
                         },
                         instance,

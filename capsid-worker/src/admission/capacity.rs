@@ -396,6 +396,19 @@ impl Worker {
             return Ok(true);
         }
 
+        if instance.spec.runtime == Runtime::Host {
+            if !self.root.instance(instance.id).host_root().try_exists()?
+                && !capsid_model::restart::unallocated_admission(instance)
+            {
+                return Err(Error::conflict(
+                    "retained instance root is missing; refusing to create an empty replacement",
+                ));
+            }
+
+            self.validate(&instance.spec)?;
+            return Ok(true);
+        }
+
         let disk = self.root.instance(instance.id).private_disk();
         match fs::symlink_metadata(disk) {
             Ok(metadata) if metadata.is_file() => {}

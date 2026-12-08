@@ -223,6 +223,12 @@ impl Validate for Spec {
     type Error = Error;
 
     fn validate(&self) -> Result<()> {
+        if self.runtime == Runtime::Host {
+            return Err(Error::unsupported(
+                "the host runtime has no block devices for volumes",
+            ));
+        }
+
         if self.runtime == Runtime::Docker
             && (self.uid != 0 || self.gid != 0 || self.filesystem != Filesystem::Ext4)
         {

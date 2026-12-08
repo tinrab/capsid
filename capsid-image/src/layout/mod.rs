@@ -22,6 +22,7 @@ use crate::{
     defaults::image_defaults,
     error::{Limit, input_error, invalid},
     metadata,
+    root::LayerFile,
     selection::{self, Documents, LayerEncoding},
 };
 
@@ -159,6 +160,25 @@ impl VerifiedImage {
             defaults: image_defaults(&configuration)?,
             descriptor,
         })
+    }
+
+    // Opens the verified layer blobs of this image in the layout at `root`,
+    // bottom first.
+    pub fn layers(&self, root: &Path, limits: &ImageLimits) -> Result<Vec<LayerFile>> {
+        let layout = Layout::open(root)?;
+        let manifest: ImageManifest = selection::decode(&layout, &self.descriptor)?;
+        manifest
+            .layers
+            .iter()
+            .map(|layer| {
+                let encoding = LayerEncoding::of(&layer.media_type)
+                    .ok_or_else(|| invalid("unsupported layer media type"))?;
+                Ok(LayerFile {
+                    file: layout.blob(layer, limits.source_bytes)?,
+                    encoding,
+                })
+            })
+            .collect()
     }
 
     pub fn select_for_unpack(&self, root: &Path) -> Result<()> {

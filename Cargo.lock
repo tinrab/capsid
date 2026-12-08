@@ -1662,10 +1662,12 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "bollard",
  "capsid-host",
+ "capsid-image",
  "capsid-model",
  "capsid-protocol",
  "futures-util",
  "hyper",
+ "nix 0.31.3",
  "rustix 1.1.5",
  "serde",
  "serde_json",

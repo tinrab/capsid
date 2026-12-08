@@ -4,6 +4,7 @@ pub mod docker;
 mod drivers;
 mod error;
 pub mod firecracker;
+pub mod host;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
@@ -23,6 +24,7 @@ pub use docker::{ContainerImage, Docker};
 pub use drivers::{DockerDriver, Drivers};
 pub use error::{Error, Result};
 pub use firecracker::Firecracker;
+pub use host::Host;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -81,7 +83,9 @@ pub struct LaunchSpec<'a> {
 pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.runtime {
         RuntimeConfig::Firecracker(_) => firecracker::directory(state, launch),
-        RuntimeConfig::Docker(_) => docker::channel_directory(state, launch.instance),
+        RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {
+            docker::channel_directory(state, launch.instance)
+        }
     }
 }
 
@@ -91,13 +95,15 @@ pub enum RuntimeConfig {
     Firecracker(Firecracker),
 
     Docker(Docker),
+
+    Host(Host),
 }
 
 impl RuntimeConfig {
     pub fn firecracker(&self) -> Result<&Firecracker> {
         match self {
             Self::Firecracker(firecracker) => Ok(firecracker),
-            Self::Docker(_) => Err(Error::unsupported(
+            Self::Docker(_) | Self::Host(_) => Err(Error::unsupported(
                 "this operation requires a Firecracker instance",
             )),
         }

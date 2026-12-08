@@ -11,7 +11,7 @@ use std::{
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecState, ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK,
-    ProcessSettings, validate_process_input,
+    ProcessSettings, boot::Platform, validate_process_input,
 };
 use nix::unistd::{Pid, chdir, chroot, setgid, setgroups, setuid};
 
@@ -125,14 +125,25 @@ pub(crate) fn command(argv: &[String]) -> Command {
 pub(crate) struct Confinement {
     root: &'static CStr,
     identity: Identity,
+    // On the host the namespace maps only root, and the kernel refuses
+    // `setgroups` in it, so the process keeps the agent's credentials.
+    switch: bool,
     directory: CString,
 }
 
 impl Confinement {
     pub(crate) fn create(context: &LaunchContext) -> Result<Self> {
+        let host = platform::current() == Platform::Host;
+        if host && (!context.identity.uid.is_root() || context.identity.gid.as_raw() != 0) {
+            return Err(Error::Invalid(
+                "the host runtime maps only root into its namespace; run the process as user 0",
+            ));
+        }
+
         Ok(Self {
             root: platform::application_root_c(),
             identity: context.identity.clone(),
+            switch: !host,
             directory: CString::new(context.settings.working_directory.as_str())
                 .map_err(|_| Error::Invalid("working directory contains NUL"))?,
         })
@@ -143,9 +154,12 @@ impl Confinement {
     pub(crate) fn enter(&self) -> io::Result<()> {
         chroot(self.root)?;
         chdir(c"/")?;
-        setgroups(&self.identity.groups)?;
-        setgid(self.identity.gid)?;
-        setuid(self.identity.uid)?;
+        if self.switch {
+            setgroups(&self.identity.groups)?;
+            setgid(self.identity.gid)?;
+            setuid(self.identity.uid)?;
+        }
+
         chdir(self.directory.as_c_str())?;
         Ok(())
     }
