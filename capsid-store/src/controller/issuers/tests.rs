@@ -7,7 +7,7 @@ use capsid_model::{
 };
 use capsid_protocol::{
     ExitOutcome,
-    secrets::{CredentialBinding, CredentialsRequest, Part},
+    secrets::{CredentialBinding, Part},
 };
 
 use crate::{
@@ -94,10 +94,9 @@ fn work(
 fn test_an_attempt_waits_for_its_user_then_gets_it_with_a_url() -> Result {
     let (mut store, key) = setup(10)?;
     let instance = bound(&mut store, "web")?;
-    let request = CredentialsRequest::default();
     let wall = UnixMillis::now();
 
-    let waiting = store.deliver_credentials(&key, &instance, &request, wall)?;
+    let waiting = store.deliver_credentials(&key, &instance, wall)?;
     assert!(waiting.values.is_empty());
     assert_eq!(waiting.pending.as_deref(), Some("issuing credential db"));
 
@@ -116,7 +115,7 @@ fn test_an_attempt_waits_for_its_user_then_gets_it_with_a_url() -> Result {
         work(&mut store, &key, wall, Some("connection refused"))?,
         [CredentialStep::Issue]
     );
-    let failing = store.deliver_credentials(&key, &instance, &request, wall)?;
+    let failing = store.deliver_credentials(&key, &instance, wall)?;
     assert_eq!(
         failing.pending.as_deref(),
         Some("credential db: connection refused")
@@ -129,7 +128,7 @@ fn test_an_attempt_waits_for_its_user_then_gets_it_with_a_url() -> Result {
         work(&mut store, &key, later, None)?,
         [CredentialStep::Issue]
     );
-    let issued = store.deliver_credentials(&key, &instance, &request, later)?;
+    let issued = store.deliver_credentials(&key, &instance, later)?;
     assert_eq!(issued.pending, None);
     let value = &issued.values["db"];
     assert!(value.username.starts_with("capsid_"));
@@ -150,7 +149,7 @@ fn test_a_running_attempt_renews_and_an_ended_one_is_revoked_with_retries() -> R
     let (mut store, key) = setup(10)?;
     let instance = bound(&mut store, "web")?;
     let wall = UnixMillis::now();
-    store.deliver_credentials(&key, &instance, &CredentialsRequest::default(), wall)?;
+    store.deliver_credentials(&key, &instance, wall)?;
     work(&mut store, &key, wall, None)?;
 
     // Half the lease later a running attempt's user is renewed, and a
@@ -211,9 +210,9 @@ fn test_issuers_cap_their_users_and_hold_their_secret_and_bindings() -> Result {
     let first = bound(&mut store, "first")?;
     let second = bound(&mut store, "second")?;
     let wall = UnixMillis::now();
-    store.deliver_credentials(&key, &first, &CredentialsRequest::default(), wall)?;
+    store.deliver_credentials(&key, &first, wall)?;
     let refused = store
-        .deliver_credentials(&key, &second, &CredentialsRequest::default(), wall)
+        .deliver_credentials(&key, &second, wall)
         .err()
         .ok_or("a second user was issued")?;
     assert!(
@@ -240,5 +239,57 @@ fn test_issuers_cap_their_users_and_hold_their_secret_and_bindings() -> Result {
         guest_address: None,
     });
     assert!(store.put_issuer("broken", missing).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_renewals_that_wait_for_their_attempt_leave_room_for_other_work() -> Result {
+    let (mut store, key) = setup(10)?;
+    let stalled = bound(&mut store, "stalled")?;
+    let wall = UnixMillis::now();
+    store.deliver_credentials(&key, &stalled, wall)?;
+    work(&mut store, &key, wall, None)?;
+
+    // Half the lease later the stalled attempt's user is due for renewal but
+    // its attempt is not running, so a new attempt's issue goes first.
+    let half = wall.after(300_000);
+    let fresh = bound(&mut store, "fresh")?;
+    store.deliver_credentials(&key, &fresh, half)?;
+    let due = store.credential_work(&key, half, &Default::default(), 1)?;
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].step, CredentialStep::Issue);
+    assert_eq!(
+        due[0].username,
+        store.instance_credentials(fresh.id)?[0].username
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_revoked_credential_stays_a_day_after_its_revocation() -> Result {
+    let (mut store, key) = setup(10)?;
+    let instance = bound(&mut store, "web")?;
+    let created = UnixMillis::now();
+    store.deliver_credentials(&key, &instance, created)?;
+    work(&mut store, &key, created, None)?;
+
+    // Revoked two days after it was issued, it is still listed a day later.
+    let ended = created.after(2 * 24 * 60 * 60 * 1000);
+    run(
+        &mut store,
+        &instance,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    store.sweep_credentials(ended)?;
+    work(&mut store, &key, ended, None)?;
+    store.sweep_credentials(ended.after(60_000))?;
+    let [revoked] = store
+        .instance_credentials(instance.id)?
+        .try_into()
+        .map_err(|_| "one credential")?;
+    assert_eq!(revoked.revoked, Some(ended));
+
+    store.sweep_credentials(ended.after(24 * 60 * 60 * 1000 + 1))?;
+    assert!(store.instance_credentials(instance.id)?.is_empty());
     Ok(())
 }

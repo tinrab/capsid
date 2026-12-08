@@ -15,15 +15,11 @@ include.workspace = true
 [dependencies]
 capsid-model.workspace = true
 futures-util.workspace = true
-jiff.workspace = true
 postgres-protocol.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "time"] }
+tokio = { workspace = true, features = ["net"] }
 tokio-postgres.workspace = true
 zeroize.workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

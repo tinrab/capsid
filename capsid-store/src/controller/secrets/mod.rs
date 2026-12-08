@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{collections::BTreeMap, iter, num::NonZeroU64};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{
@@ -59,7 +59,7 @@ macro_rules! binds {
 // What still binds a secret, by kind: a query for up to ten records of the
 // project ?1 that bind the secret named ?2. Every revision of a live workload
 // counts, since a rollback can return to it.
-const USERS: [(&str, &str); 6] = [
+const USERS: [(&str, &str); 7] = [
     (
         "instances",
         concat!(
@@ -119,13 +119,13 @@ const USERS: [(&str, &str); 6] = [
             ") ORDER BY 1 LIMIT 10"
         ),
     ),
+    (
+        "issuers",
+        "SELECT name FROM issuers
+        WHERE project = ?1 AND json_extract(record, '$.spec.admin_secret') = ?2
+        ORDER BY 1 LIMIT 10",
+    ),
 ];
-
-// Issuers name their admin secret ?2.
-const ISSUER_USERS: &str = "
-    SELECT name FROM issuers
-    WHERE project = ?1 AND json_extract(record, '$.spec.admin_secret') = ?2
-    ORDER BY 1 LIMIT 10";
 
 // Egress brokers name a secret by its ID ?2, so a match in the record text is
 // a reference.
@@ -281,10 +281,7 @@ fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<SecretU
     let queries = USERS
         .iter()
         .map(|(kind, query)| (*kind, *query, secret.name.as_str()))
-        .chain([
-            ("issuers", ISSUER_USERS, secret.name.as_str()),
-            ("egress policies", EGRESS_USERS, id.as_str()),
-        ]);
+        .chain(iter::once(("egress policies", EGRESS_USERS, id.as_str())));
     let mut users = Vec::new();
     for (kind, query, key) in queries {
         let names: Vec<String> = records::values(connection, query, params![secret.project, key])?;

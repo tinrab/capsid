@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     str,
-    time::Duration,
 };
 
 use capsid_authority::Transaction;
@@ -14,11 +13,9 @@ use capsid_model::{
         PostgresUrl, validate_issuer_name,
     },
     project::Policy,
-    time::UnixMillis,
+    time::{Backoff, UnixMillis},
 };
-use capsid_protocol::secrets::{
-    CredentialBinding, CredentialValue, CredentialValues, CredentialsRequest, Delivery,
-};
+use capsid_protocol::secrets::{CredentialBinding, CredentialValue, CredentialValues, Delivery};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -30,14 +27,14 @@ use crate::controller::{
     secrets::{self, open_secret},
 };
 
-// The first retry of a failed database operation, doubled after each failure
-// up to `MAX_BACKOFF`.
-const FIRST_BACKOFF: Duration = Duration::from_secs(10);
-
-const MAX_BACKOFF: Duration = Duration::from_secs(600);
+// When a failed database operation is tried again.
+const BACKOFF: Backoff = Backoff {
+    initial_ms: 10_000,
+    max_ms: 600_000,
+};
 
 // How long a revoked credential's record stays for `capsid inspect`.
-const REVOKED_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
+const REVOKED_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
 
 const BY_NAME: &str = "SELECT record FROM issuers WHERE project = ?1 AND name = ?2";
 
@@ -56,26 +53,33 @@ const PUT: &str = "
 
 const DELETE: &str = "DELETE FROM issuers WHERE id = ?1";
 
-// Live instances, pending runs, and workload revisions of the project ?1 that
-// bind the issuer named ?2.
-const USERS: &str = "
-    SELECT COALESCE(name, id) FROM instances
-    WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0
-        AND EXISTS (SELECT 1 FROM json_tree(record) b
-            WHERE b.key = 'issuer' AND b.path GLOB '*.secrets.credentials.*' AND b.atom = ?2)
-    UNION
+// Whether a record binds the issuer named ?2 under `secrets.credentials`.
+macro_rules! binds {
+    () => {
+        "instr(record, ?2) > 0 AND EXISTS (SELECT 1 FROM json_tree(record) b
+            WHERE b.key = 'issuer' AND b.path GLOB '*.secrets.credentials.*' AND b.atom = ?2)"
+    };
+}
+
+// Live instances, pending runs, and workloads of the project ?1 that bind the
+// issuer named ?2. Every revision of a live workload counts, since a rollback
+// can return to it.
+const USERS: &str = concat!(
+    "SELECT COALESCE(name, id) FROM instances
+    WHERE project = ?1 AND state <> 'removed' AND ",
+    binds!(),
+    " UNION
     SELECT COALESCE(name, request) FROM run_intents
-    WHERE project = ?1 AND json_extract(record, '$.state.kind') = 'pending'
-        AND instr(record, ?2) > 0
-        AND EXISTS (SELECT 1 FROM json_tree(record) b
-            WHERE b.key = 'issuer' AND b.path GLOB '*.secrets.credentials.*' AND b.atom = ?2)
-    UNION
+    WHERE project = ?1 AND json_extract(record, '$.state.kind') = 'pending' AND ",
+    binds!(),
+    " UNION
     SELECT COALESCE(w.name, w.id) FROM workloads w
     JOIN workload_revisions r ON r.workload = w.id
-    WHERE w.project = ?1 AND w.state <> 'removed' AND instr(r.record, ?2) > 0
-        AND EXISTS (SELECT 1 FROM json_tree(r.record) b
-            WHERE b.key = 'issuer' AND b.path GLOB '*.secrets.credentials.*' AND b.atom = ?2)
-    ORDER BY 1 LIMIT 10";
+    WHERE w.project = ?1 AND w.state <> 'removed' AND r.id IN (
+        SELECT id FROM workload_revisions WHERE ",
+    binds!(),
+    ") ORDER BY 1 LIMIT 10"
+);
 
 const CREDENTIAL: &str = "SELECT record FROM credentials WHERE id = ?1";
 
@@ -92,6 +96,8 @@ const UNREVOKED: &str = "
     ORDER BY json_extract(record, '$.created') DESC";
 
 const ACTIVE: &str = "SELECT record FROM credentials WHERE state <> 'revoked'";
+
+const UNENDED: &str = "SELECT record FROM credentials WHERE state IN ('issuing', 'issued')";
 
 const OF_INSTANCE: &str = "
     SELECT record FROM credentials WHERE json_extract(record, '$.instance') = ?1
@@ -110,7 +116,7 @@ const FORGET_PASSWORD: &str =
 
 const REAP: &str = "
     DELETE FROM credentials WHERE state = 'revoked'
-        AND json_extract(record, '$.created') < ?1";
+        AND json_extract(record, '$.revoked') < ?1";
 
 const INSTANCE: &str = "SELECT record FROM instances WHERE id = ?1";
 
@@ -202,17 +208,6 @@ fn open_password(
     let generation = records::unsigned(generation)?;
     let key = project_key(connection, root, authority, credential.project, generation)?;
     Ok(key.open(context(authority, credential, generation)?, &envelope)?)
-}
-
-fn backoff(failures: u32) -> Duration {
-    FIRST_BACKOFF
-        .saturating_mul(2_u32.saturating_pow(failures.saturating_sub(1)))
-        .min(MAX_BACKOFF)
-}
-
-fn after(wall: UnixMillis, duration: Duration) -> UnixMillis {
-    let ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-    UnixMillis::from_ms(wall.as_ms().saturating_add(ms))
 }
 
 // Whether the attempt a credential was issued for has ended, so its user can
@@ -316,8 +311,10 @@ impl ControllerStore {
         Ok(issuer)
     }
 
-    // Checks that each credential names an issuer of the request's project.
-    pub fn check_issuer_bindings(&self, delivery: &Delivery) -> Result<()> {
+    // Checks that every secret and issuer a spec binds exists in the
+    // request's project.
+    pub fn check_bindings(&self, delivery: &Delivery) -> Result<()> {
+        self.check_secret_bindings(delivery.bindings())?;
         let project = self.project();
         for binding in delivery.credentials.values() {
             issuer_by_name(&self.connection, project, &binding.issuer)?;
@@ -336,7 +333,6 @@ impl ControllerStore {
         &mut self,
         keyring: &Keyring,
         instance: &Instance,
-        _request: &CredentialsRequest,
         wall: UnixMillis,
     ) -> Result<CredentialValues> {
         let bindings = &instance.spec.secrets.credentials;
@@ -426,17 +422,13 @@ impl ControllerStore {
     }
 
     // Moves every credential along: those whose attempt ended start
-    // revoking, and revoked ones older than a day are deleted. Returns the
+    // revoking, and those revoked over a day ago are deleted. Returns the
     // number that changed.
     pub fn sweep_credentials(&mut self, wall: UnixMillis) -> Result<usize> {
         let tx = self.connection.write()?;
-        let active: Vec<Credential> = records::list(&tx, ACTIVE, [])?;
+        let unended: Vec<Credential> = records::list(&tx, UNENDED, [])?;
         let mut changed = 0;
-        for mut credential in active {
-            if credential.state == CredentialState::Revoking {
-                continue;
-            }
-
+        for mut credential in unended {
             let instance: Option<Instance> = records::get(&tx, INSTANCE, [credential.instance])?;
             if ended(instance.as_ref(), credential.attempt) {
                 credential.state = CredentialState::Revoking;
@@ -449,12 +441,8 @@ impl ControllerStore {
             }
         }
 
-        let horizon = wall
-            .as_ms()
-            .saturating_sub(u64::try_from(REVOKED_RETENTION.as_millis()).unwrap_or(u64::MAX));
-        changed += tx
-            .prepare_cached(REAP)?
-            .execute([UnixMillis::from_ms(horizon)])?;
+        let horizon = UnixMillis::from_ms(wall.as_ms().saturating_sub(REVOKED_RETENTION_MS));
+        changed += tx.prepare_cached(REAP)?.execute([horizon])?;
         tx.commit()?;
         Ok(changed)
     }
@@ -469,32 +457,25 @@ impl ControllerStore {
         limit: usize,
     ) -> Result<Vec<CredentialWork>> {
         let active: Vec<Credential> = records::list(&self.connection, ACTIVE, [])?;
-        let due: Vec<(Credential, CredentialStep)> = active
-            .into_iter()
-            .filter(|credential| {
-                !busy.contains(&credential.id)
-                    && credential.retry_at.is_none_or(|retry| retry <= wall)
-            })
-            .filter_map(|credential| {
-                let step = match credential.state {
-                    CredentialState::Issuing => Some(CredentialStep::Issue),
-                    CredentialState::Revoking => Some(CredentialStep::Revoke),
-                    CredentialState::Issued => {
-                        let renew_at = credential.valid_until.map(|until| {
-                            UnixMillis::from_ms(
-                                until.as_ms().saturating_sub(credential.lease_ms / 2),
-                            )
-                        });
-                        renew_at
-                            .is_some_and(|renew_at| renew_at <= wall)
-                            .then_some(CredentialStep::Renew)
-                    }
-                    CredentialState::Revoked => None,
-                }?;
-                Some((credential, step))
-            })
-            .take(limit)
-            .collect();
+        let mut due = Vec::new();
+        for credential in active {
+            if due.len() == limit {
+                break;
+            }
+
+            if busy.contains(&credential.id) || credential.retry_at.is_some_and(|at| at > wall) {
+                continue;
+            }
+
+            let step = match credential.state {
+                CredentialState::Issuing => CredentialStep::Issue,
+                CredentialState::Revoking => CredentialStep::Revoke,
+                CredentialState::Issued if self.renews(&credential, wall)? => CredentialStep::Renew,
+                CredentialState::Issued | CredentialState::Revoked => continue,
+            };
+            due.push((credential, step));
+        }
+
         if due.is_empty() {
             return Ok(Vec::new());
         }
@@ -503,16 +484,6 @@ impl ControllerStore {
         let authority = self.authority_epoch()?.uuid();
         let mut work = Vec::new();
         for (credential, step) in due {
-            // Renewal stops when the attempt stops running; the user then
-            // expires on its own if revocation never comes.
-            if step == CredentialStep::Renew {
-                let instance: Option<Instance> =
-                    records::get(&self.connection, INSTANCE, [credential.instance])?;
-                if !running(instance.as_ref(), credential.attempt) {
-                    continue;
-                }
-            }
-
             let issuer: Option<Issuer> =
                 records::get(&self.connection, BY_ID, [credential.issuer])?;
             let Some(issuer) = issuer else {
@@ -541,12 +512,28 @@ impl ControllerStore {
                 password,
                 roles: issuer.spec.roles().to_vec(),
                 valid_until: (step != CredentialStep::Revoke)
-                    .then(|| UnixMillis::from_ms(wall.as_ms().saturating_add(credential.lease_ms))),
+                    .then(|| wall.after(credential.lease_ms)),
                 admin,
                 policy: projects::terms(&self.connection, credential.project)?.policy(),
             });
         }
         Ok(work)
+    }
+
+    // Whether an issued credential is due for renewal: half its lease is
+    // gone and its attempt still runs. A user whose attempt stopped running
+    // expires on its own if revocation never comes.
+    fn renews(&self, credential: &Credential, wall: UnixMillis) -> Result<bool> {
+        let renew_at = credential.valid_until.map(|until| {
+            UnixMillis::from_ms(until.as_ms().saturating_sub(credential.lease_ms / 2))
+        });
+        if renew_at.is_none_or(|at| at > wall) {
+            return Ok(false);
+        }
+
+        let instance: Option<Instance> =
+            records::get(&self.connection, INSTANCE, [credential.instance])?;
+        Ok(running(instance.as_ref(), credential.attempt))
     }
 
     // Records how a runner's work on a credential went: `error` says why it
@@ -577,7 +564,7 @@ impl ControllerStore {
         match error {
             Some(error) => {
                 credential.failures = credential.failures.saturating_add(1);
-                credential.retry_at = Some(after(wall, backoff(credential.failures)));
+                credential.retry_at = Some(wall.after(BACKOFF.delay_ms(credential.failures)));
                 credential.error = Some(error);
             }
             None => {
@@ -593,6 +580,7 @@ impl ControllerStore {
                     CredentialStep::Renew => credential.valid_until = valid_until,
                     CredentialStep::Revoke => {
                         credential.state = CredentialState::Revoked;
+                        credential.revoked = Some(wall);
                         tx.prepare_cached(FORGET_PASSWORD)?
                             .execute([credential.id])?;
                     }
@@ -646,6 +634,7 @@ fn create(
         lease_ms: issuer.spec.lease_ms(),
         created: wall,
         valid_until: None,
+        revoked: None,
         state: CredentialState::Issuing,
         failures: 0,
         retry_at: None,

@@ -16,13 +16,13 @@ const MAX_ROLES: usize = 8;
 
 const MAX_ROLE_BYTES: usize = 63;
 
-const DEFAULT_LEASE_MS: u64 = 60 * 60 * 1000;
+pub const DEFAULT_LEASE_MS: u64 = 60 * 60 * 1000;
 
 const MIN_LEASE_MS: u64 = 5 * 60 * 1000;
 
 const MAX_LEASE_MS: u64 = 24 * 60 * 60 * 1000;
 
-const DEFAULT_MAX_LIVE: u16 = 100;
+pub const DEFAULT_MAX_LIVE: u16 = 100;
 
 const MAX_LIVE: u16 = 1000;
 
@@ -101,6 +101,12 @@ impl IssuerSpec {
             split_address(address)?;
         }
         Ok(())
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Postgres(_) => "postgres",
+        }
     }
 
     pub fn guest_address(&self) -> Option<&str> {
@@ -191,6 +197,10 @@ pub struct Credential {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until: Option<UnixMillis>,
+
+    // When the user was dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<UnixMillis>,
 
     pub state: CredentialState,
 
@@ -298,10 +308,8 @@ impl PostgresUrl {
             .map_err(|()| Error::invalid("the admin URL takes no login"))?;
         if let Some(address) = address {
             let (host, port) = split_address(address)?;
-            url.set_host(Some(host))
-                .map_err(|_| Error::invalid("an issuer's guest_address is HOST:PORT"))?;
-            url.set_port(Some(port))
-                .map_err(|()| Error::invalid("an issuer's guest_address is HOST:PORT"))?;
+            url.set_host(Some(host)).map_err(|_| invalid_address())?;
+            url.set_port(Some(port)).map_err(|()| invalid_address())?;
         }
         Ok(url.into())
     }
@@ -318,17 +326,20 @@ impl fmt::Debug for PostgresUrl {
 }
 
 fn split_address(address: &str) -> Result<(&str, u16)> {
-    let invalid = || Error::invalid("an issuer's guest_address is HOST:PORT");
-    let (host, port) = address.rsplit_once(':').ok_or_else(invalid)?;
+    let (host, port) = address.rsplit_once(':').ok_or_else(invalid_address)?;
     let port = port
         .parse()
         .ok()
         .filter(|port| *port > 0)
-        .ok_or_else(invalid)?;
+        .ok_or_else(invalid_address)?;
     if host.is_empty() || host.contains(|c: char| c.is_whitespace() || "/@?#".contains(c)) {
-        return Err(invalid());
+        return Err(invalid_address());
     }
     Ok((host, port))
+}
+
+fn invalid_address() -> Error {
+    Error::invalid("an issuer's guest_address is HOST:PORT")
 }
 
 fn decode(value: &str) -> String {

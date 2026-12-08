@@ -273,8 +273,8 @@ pub fn execute(
             .deliver_secrets(keyring, &instance, request)
             .map(GuestReply::Secrets)
             .map_err(Error::from),
-        GuestOperation::Credentials(request) => store
-            .deliver_credentials(keyring, &instance, request, now)
+        GuestOperation::Credentials(_) => store
+            .deliver_credentials(keyring, &instance, now)
             .map(GuestReply::Credentials)
             .map_err(Error::from),
     };

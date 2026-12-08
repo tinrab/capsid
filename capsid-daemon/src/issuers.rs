@@ -10,6 +10,7 @@ use std::{
 use capsid_attempt::network::blocked_networks;
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
+use capsid_host::secret::Value;
 use capsid_issuer::{Admin, Operation};
 use capsid_model::{CredentialId, issuer::PostgresUrl, time::UnixMillis};
 use capsid_protocol::reason;
@@ -104,32 +105,27 @@ impl Issuers {
 }
 
 fn perform(work: CredentialWork) -> Result<()> {
-    let admin = str::from_utf8(work.admin.expose())
-        .map_err(|_| Error::invalid("the issuer's admin secret is not UTF-8"))?;
-    let url = PostgresUrl::parse(admin)?;
+    let url = PostgresUrl::parse(text(&work.admin, "the issuer's admin secret")?)?;
+    let valid_until = || {
+        work.valid_until
+            .ok_or_else(|| Error::internal("the credential work has no expiry"))
+    };
     let operation = match work.step {
-        CredentialStep::Issue => Operation::Issue {
-            username: work.username,
-            password: Zeroizing::new(
-                str::from_utf8(
-                    work.password
-                        .as_ref()
-                        .ok_or_else(|| Error::internal("an issue has no password"))?
-                        .expose(),
-                )
-                .map_err(|_| Error::internal("the credential's password is not UTF-8"))?
-                .to_owned(),
-            ),
-            roles: work.roles,
-            valid_until: work
-                .valid_until
-                .ok_or_else(|| Error::internal("an issue has no expiry"))?,
-        },
+        CredentialStep::Issue => {
+            let password = work
+                .password
+                .as_ref()
+                .ok_or_else(|| Error::internal("an issue has no password"))?;
+            Operation::Issue {
+                password: Zeroizing::new(text(password, "the credential's password")?.to_owned()),
+                valid_until: valid_until()?,
+                username: work.username,
+                roles: work.roles,
+            }
+        }
         CredentialStep::Renew => Operation::Renew {
+            valid_until: valid_until()?,
             username: work.username,
-            valid_until: work
-                .valid_until
-                .ok_or_else(|| Error::internal("a renewal has no expiry"))?,
         },
         CredentialStep::Revoke => Operation::Revoke {
             username: work.username,
@@ -166,6 +162,10 @@ fn perform(work: CredentialWork) -> Result<()> {
             Error::conflict("the issuer's database operation failed").with_source(error)
         })
     })
+}
+
+fn text<'a>(value: &'a Value, what: &str) -> Result<&'a str> {
+    str::from_utf8(value.expose()).map_err(|_| Error::invalid(format!("{what} is not UTF-8")))
 }
 
 // The address the issuer connects to; the destination check and the

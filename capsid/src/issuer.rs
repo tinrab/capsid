@@ -4,7 +4,10 @@ use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
     api::route,
-    issuer::{Issuer, IssuerInspection, IssuerSpec, PostgresIssuer, PutIssuer},
+    issuer::{
+        DEFAULT_LEASE_MS, DEFAULT_MAX_LIVE, Issuer, IssuerInspection, IssuerSpec, PostgresIssuer,
+        PutIssuer,
+    },
 };
 use clap::Subcommand;
 
@@ -30,11 +33,11 @@ pub(crate) enum Command {
         roles: Vec<String>,
 
         // How long a user is valid unless renewed while its attempt runs.
-        #[arg(long, default_value_t = 3_600_000)]
+        #[arg(long, default_value_t = DEFAULT_LEASE_MS)]
         lease_ms: u64,
 
         // The most users the issuer has at once.
-        #[arg(long, default_value_t = 100)]
+        #[arg(long, default_value_t = DEFAULT_MAX_LIVE)]
         max_live: u16,
 
         // HOST:PORT for the URL guests get, when they reach the database at
@@ -91,12 +94,12 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                     ProjectNames::header(projects)
                 )?;
                 for issuer in &issuers {
-                    let IssuerSpec::Postgres(_) = &issuer.spec;
                     writeln!(
                         out,
-                        "{}{}\tpostgres\t{}\t{}",
+                        "{}{}\t{}\t{}\t{}",
                         ProjectNames::cell(projects, issuer.project),
                         issuer.name,
+                        issuer.spec.kind(),
                         issuer.spec.admin_secret(),
                         issuer.spec.lease_ms()
                     )?;

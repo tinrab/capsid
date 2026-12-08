@@ -442,8 +442,7 @@ fn run(mut context: Context<'_>, request: RunRequest) -> Result<RunResponse> {
     if !replay {
         let launch = &request.run.launch;
         require_no_restart(&launch.secrets)?;
-        store.check_secret_bindings(launch.secrets.bindings())?;
-        store.check_issuer_bindings(&launch.secrets)?;
+        store.check_bindings(&launch.secrets)?;
         if let Some(node) = request.worker {
             require_remote_worker(&context, node, launch.egress, false)?;
             require_unpublished(&launch.published_ports)?;
@@ -478,8 +477,7 @@ fn create(
     }
 
     require_no_restart(&spec.secrets)?;
-    store.check_secret_bindings(spec.secrets.bindings())?;
-    store.check_issuer_bindings(&spec.secrets)?;
+    store.check_bindings(&spec.secrets)?;
     // A token names an image by digest only when its project published it or
     // sees a name for it; the digest alone grants nothing.
     if store.requires_references() {

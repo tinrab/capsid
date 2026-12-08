@@ -125,8 +125,7 @@ const CONTENTS: [(&str, &str); 19] = [
     ),
     (
         "issuers",
-        "SELECT name FROM issuers
-        WHERE project = ?1 ORDER BY 1 LIMIT 10",
+        "SELECT name FROM issuers WHERE project = ?1 ORDER BY 1 LIMIT 10",
     ),
     (
         "secrets",

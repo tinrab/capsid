@@ -62,8 +62,7 @@ pub fn validate_secret_bindings(
     }
 
     for (name, binding) in bindings {
-        if name.is_empty() || name.len() > MAX_ENVIRONMENT_NAME_BYTES || name.contains(['=', '\0'])
-        {
+        if !environment_name(name) {
             return Err(Error::invalid("invalid secret environment name"));
         }
 
@@ -78,6 +77,10 @@ pub fn validate_secret_bindings(
     Ok(())
 }
 
+fn environment_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_ENVIRONMENT_NAME_BYTES && !name.contains(['=', '\0'])
+}
+
 pub fn validate_secrets(secrets: &Delivery, ordinary: &BTreeMap<String, String>) -> Result<()> {
     secrets.validate()?;
     validate_secret_bindings(&secrets.environment, ordinary)?;
@@ -89,10 +92,7 @@ pub fn validate_secrets(secrets: &Delivery, ordinary: &BTreeMap<String, String>)
     for binding in secrets.credentials.values() {
         validate_issuer_name(&binding.issuer)?;
         for name in binding.environment.keys() {
-            if name.is_empty()
-                || name.len() > MAX_ENVIRONMENT_NAME_BYTES
-                || name.contains(['=', '\0'])
-            {
+            if !environment_name(name) {
                 return Err(Error::invalid("invalid credential environment name"));
             }
 

@@ -2,7 +2,6 @@ use std::net::SocketAddr;
 
 use capsid_model::time::UnixMillis;
 use futures_util::future;
-use jiff::Timestamp;
 use tokio::net::TcpStream;
 use tokio_postgres::{Client, Config, NoTls};
 use zeroize::Zeroizing;
@@ -75,12 +74,12 @@ async fn run(client: &Client, operation: &Operation) -> Result<()> {
         } => {
             // The database stores and sees only a SCRAM verifier.
             let verifier = postgres_protocol::password::scram_sha_256(password.as_bytes());
-            let statement = if exists(client, username).await? {
-                alter_role(username, &verifier, *valid_until)?
+            let verb = if exists(client, username).await? {
+                "ALTER"
             } else {
-                create_role(username, &verifier, roles, *valid_until)?
+                "CREATE"
             };
-            batch(client, &statement).await?;
+            batch(client, &login(verb, username, &verifier, *valid_until)?).await?;
             if !roles.is_empty() {
                 batch(client, &grant(username, roles)).await?;
             }
@@ -133,52 +132,27 @@ async fn batch(client: &Client, statement: &str) -> Result<()> {
         .map_err(Error::Postgres)
 }
 
-fn create_role(
-    username: &str,
-    verifier: &str,
-    roles: &[String],
-    valid_until: UnixMillis,
-) -> Result<String> {
-    let mut statement = format!(
-        "CREATE ROLE {} LOGIN PASSWORD {} VALID UNTIL {}",
-        quote_ident(username),
-        quote_literal(verifier)?,
-        quote_literal(&timestamp(valid_until)?)?
-    );
-    if !roles.is_empty() {
-        statement.push_str(" IN ROLE ");
-        statement.push_str(&identifiers(roles));
-    }
-    Ok(statement)
-}
-
-fn alter_role(username: &str, verifier: &str, valid_until: UnixMillis) -> Result<String> {
+// `verb` is CREATE for a new role and ALTER for one an earlier try made.
+fn login(verb: &str, username: &str, verifier: &str, valid_until: UnixMillis) -> Result<String> {
     Ok(format!(
-        "ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}",
+        "{verb} ROLE {} LOGIN PASSWORD {} VALID UNTIL {}",
         quote_ident(username),
         quote_literal(verifier)?,
-        quote_literal(&timestamp(valid_until)?)?
+        quote_literal(&valid_until.timestamp())?
     ))
 }
 
 fn grant(username: &str, roles: &[String]) -> String {
-    format!("GRANT {} TO {}", identifiers(roles), quote_ident(username))
+    let roles: Vec<String> = roles.iter().map(|role| quote_ident(role)).collect();
+    format!("GRANT {} TO {}", roles.join(", "), quote_ident(username))
 }
 
 fn renew(username: &str, valid_until: UnixMillis) -> Result<String> {
     Ok(format!(
         "ALTER ROLE {} VALID UNTIL {}",
         quote_ident(username),
-        quote_literal(&timestamp(valid_until)?)?
+        quote_literal(&valid_until.timestamp())?
     ))
-}
-
-fn identifiers(names: &[String]) -> String {
-    names
-        .iter()
-        .map(|name| quote_ident(name))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn quote_ident(name: &str) -> String {
@@ -196,13 +170,6 @@ fn quote_literal(value: &str) -> Result<String> {
     Ok(format!("'{}'", value.replace('\'', "''")))
 }
 
-fn timestamp(at: UnixMillis) -> Result<String> {
-    let ms = i64::try_from(at.as_ms()).map_err(|_| Error::Invalid("expiry is out of range"))?;
-    let at =
-        Timestamp::from_millisecond(ms).map_err(|_| Error::Invalid("expiry is out of range"))?;
-    Ok(at.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,22 +178,22 @@ mod tests {
     fn test_statements_quote_names_and_values() -> Result<()> {
         let valid_until = UnixMillis::from_ms(1_800_000_000_000);
         assert_eq!(
-            create_role(
+            login(
+                "CREATE",
                 "capsid_ab",
                 "SCRAM-SHA-256$4096:c2FsdA==$a:b",
-                &["readers".to_owned(), "odd\"name".to_owned()],
                 valid_until
             )?,
             "CREATE ROLE \"capsid_ab\" LOGIN PASSWORD 'SCRAM-SHA-256$4096:c2FsdA==$a:b' \
-             VALID UNTIL '2027-01-15T08:00:00Z' IN ROLE \"readers\", \"odd\"\"name\""
+             VALID UNTIL '2027-01-15T08:00:00Z'"
         );
         assert_eq!(
             renew("capsid_ab", valid_until)?,
             "ALTER ROLE \"capsid_ab\" VALID UNTIL '2027-01-15T08:00:00Z'"
         );
         assert_eq!(
-            grant("capsid_ab", &["readers".to_owned()]),
-            "GRANT \"readers\" TO \"capsid_ab\""
+            grant("capsid_ab", &["readers".to_owned(), "odd\"name".to_owned()]),
+            "GRANT \"readers\", \"odd\"\"name\" TO \"capsid_ab\""
         );
         assert_eq!(quote_literal("it's")?, "'it''s'");
         assert!(quote_literal("a\\b").is_err());

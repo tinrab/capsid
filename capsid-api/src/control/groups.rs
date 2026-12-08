@@ -92,10 +92,7 @@ impl Request for Submit {
             }
 
             require_no_restart(&launch.secrets)?;
-            context
-                .store
-                .check_secret_bindings(launch.secrets.bindings())?;
-            context.store.check_issuer_bindings(&launch.secrets)?;
+            context.store.check_bindings(&launch.secrets)?;
 
             let source = sources::select_template(&context, &spec)?;
             context.store.submit_group_job_with_source(

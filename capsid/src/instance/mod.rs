@@ -157,32 +157,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             target,
             credentials: true,
             ..
-        } => {
-            let path = route::instance_credentials(route::selector(&target)?);
-            let credentials: Vec<Credential> = client.get(&path).await?;
-            output::show(json, &credentials, |out| {
-                writeln!(
-                    out,
-                    "NAME\tISSUER\tUSER\tSTATE\tVALID UNTIL\tATTEMPT\tERROR"
-                )?;
-                for credential in &credentials {
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                        credential.binding,
-                        credential.issuer_name,
-                        credential.username,
-                        credential.state,
-                        credential
-                            .valid_until
-                            .map_or_else(|| "-".to_owned(), |at| at.to_string()),
-                        credential.attempt,
-                        credential.error.as_deref().unwrap_or("-")
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
+        } => credentials(client, target, json).await?,
         Command::Inspect {
             target,
             request,
@@ -341,6 +316,34 @@ async fn attempts(client: &Client, args: TargetArgs, json: bool) -> Result<()> {
                 attempt.id,
                 state_name(&attempt.observed),
                 outcome(&attempt.observed)
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+async fn credentials(client: &Client, target: String, json: bool) -> Result<()> {
+    let path = route::instance_credentials(route::selector(&target)?);
+    let credentials: Vec<Credential> = client.get(&path).await?;
+    output::show(json, &credentials, |out| {
+        writeln!(
+            out,
+            "NAME\tISSUER\tUSER\tSTATE\tVALID UNTIL\tATTEMPT\tERROR"
+        )?;
+        for credential in &credentials {
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                credential.binding,
+                credential.issuer_name,
+                credential.username,
+                credential.state,
+                credential
+                    .valid_until
+                    .map_or_else(|| "-".to_owned(), |at| at.to_string()),
+                credential.attempt,
+                credential.error.as_deref().unwrap_or("-")
             )?;
         }
         Ok(())

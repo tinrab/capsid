@@ -1329,7 +1329,6 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-model",
  "futures-util",
- "jiff",
  "postgres-protocol",
  "thiserror 2.0.21",
  "tokio",
