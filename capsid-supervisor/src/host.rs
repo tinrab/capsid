@@ -37,7 +37,7 @@ pub(crate) fn prepare(
         capsid_host::private_directory(&staging)?;
         let output = Invocation::new(
             state,
-            Task::UnpackHostRoot {
+            Task::HostUnpack {
                 attempt: config.attempt,
             },
         )
@@ -62,7 +62,7 @@ pub(crate) fn prepare(
 // The process that creates the attempt's namespaces; its first process is
 // the guest agent.
 pub(crate) fn command(state: &Path, attempt: AttemptId) -> Command {
-    let mut command = Invocation::new(state, Task::LaunchHost { attempt }).reexec();
+    let mut command = Invocation::new(state, Task::HostLaunch { attempt }).reexec();
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -78,7 +78,7 @@ pub fn run_unpack(state: &Path, attempt: AttemptId) -> Result<()> {
 }
 
 pub fn run_launch(state: &Path, attempt: AttemptId) -> Result<()> {
-    let mut init = Invocation::new(state, Task::InitHost { attempt }).reexec();
+    let mut init = Invocation::new(state, Task::HostInit { attempt }).reexec();
     init.stdin(Stdio::null());
     let status = host::launch(init)?;
     if !status.success() {

@@ -59,12 +59,7 @@ def processes():
 
 def main():
     parser = suite_parser(
-        __doc__,
-        "capsid",
-        "assets",
-        "layout",
-        "diagnostic-unjailed",
-        python_layout=PYTHON_LAYOUT,
+        __doc__, "capsid", "assets", "layout", python_layout=PYTHON_LAYOUT
     )
     args = parser.parse_args()
     if reason := user_namespaces():
@@ -75,6 +70,7 @@ def main():
     root = Path(scratch.mkdtemp(prefix="capsid-h-", default_dir="/var/tmp"))
     state = root / "s"
     state.mkdir(mode=0o700)
+    # The host runtime needs no jailer, so the daemon runs as this user.
     session = CliSession(
         args.capsid.resolve(),
         state,
@@ -155,12 +151,11 @@ def main():
             "base",
             "--",
             "-c",
-            "echo pid=$$ uid=$(id -u) init=$(cat /proc/1/comm); exit 7",
+            "echo uid=$(id -u) init=$(cat /proc/1/comm); exit 7",
             expected=7,
             timeout=120,
         )
-        assert "pid=" in result.stdout and "uid=0" in result.stdout, result.stdout
-        assert "init=agent" in result.stdout, result.stdout
+        assert "uid=0 init=agent" in result.stdout, result.stdout
         checked("the_agent_is_pid_one_and_the_process_sees_root_and_its_status_returns")
 
         session.refused(
@@ -284,29 +279,38 @@ def main():
         local = root / "l"
         environment = {**session.environment, "CAPSID_LOCAL_STATE": str(local)}
         environment.pop("CAPSID_EGRESS", None)
-        run = subprocess.run(
-            [
-                str(session.capsid),
-                "run",
-                "--local",
-                "--guest-assets",
-                str(args.assets.resolve()),
-                "--layout",
-                str(args.layout.resolve()),
-                "--entrypoint",
-                "/bin/sh",
-                "base",
-                "--",
-                "-c",
-                "echo local; exit 5",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            env=environment,
-            check=False,
+
+        def run_local(name, *argv):
+            """`capsid run --local` with its own state, logged as `local-NAME.log`."""
+            result = subprocess.run(
+                [
+                    str(session.capsid),
+                    "run",
+                    "--local",
+                    "--guest-assets",
+                    str(args.assets.resolve()),
+                    *argv,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=environment,
+                check=False,
+            )
+            (output / f"local-{name}.log").write_text(result.stdout + result.stderr)
+            return result
+
+        run = run_local(
+            "base",
+            "--layout",
+            str(args.layout.resolve()),
+            "--entrypoint",
+            "/bin/sh",
+            "base",
+            "--",
+            "-c",
+            "echo local; exit 5",
         )
-        (output / "local.log").write_text(run.stdout + run.stderr)
         assert run.returncode == 5, (run.returncode, run.stderr)
         assert run.stdout.strip().splitlines()[-1] == "local", run.stdout
         assert not list((local / "instances").iterdir())
@@ -315,28 +319,16 @@ def main():
         )
         checked("run_local_runs_a_layout_and_leaves_nothing_running")
 
-        python = subprocess.run(
-            [
-                str(session.capsid),
-                "run",
-                "--local",
-                "--guest-assets",
-                str(args.assets.resolve()),
-                "--layout",
-                str(args.python_layout.resolve()),
-                "python",
-                "--",
-                "python3",
-                "-c",
-                "import sqlite3, sys; print('python', sys.version_info[0])",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            env=environment,
-            check=False,
+        python = run_local(
+            "python",
+            "--layout",
+            str(args.python_layout.resolve()),
+            "python",
+            "--",
+            "python3",
+            "-c",
+            "import sqlite3, sys; print('python', sys.version_info[0])",
         )
-        (output / "local-python.log").write_text(python.stdout + python.stderr)
         assert python.returncode == 0, (python.returncode, python.stderr)
         assert "python 3" in python.stdout, python.stdout
         checked("run_local_runs_the_python_layout")

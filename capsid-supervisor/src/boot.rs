@@ -511,17 +511,15 @@ impl Attempt<'_> {
     fn start_network(&self) -> Result<Option<NetworkLease>> {
         let config = self.config;
         let public_egress = config.spec.egress.public();
-        // The host runtime shares the host's network.
-        if matches!(config.runtime, RuntimeConfig::Host(_))
-            || (!public_egress
-                && config.private_context.is_none()
-                && config.restricted_context.is_none())
+        if !public_egress && config.private_context.is_none() && config.restricted_context.is_none()
         {
             return Ok(None);
         }
 
         let link = match (&config.runtime, config.mode) {
-            (RuntimeConfig::Docker(_) | RuntimeConfig::Host(_), _) => GuestLink::Veth,
+            // The host runtime shares the host's network.
+            (RuntimeConfig::Host(_), _) => return Ok(None),
+            (RuntimeConfig::Docker(_), _) => GuestLink::Veth,
             (RuntimeConfig::Firecracker(_), RuntimeMode::Jailed) => GuestLink::Tap {
                 owner: capsid_host::NOBODY,
             },

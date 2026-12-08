@@ -32,7 +32,7 @@ pub(crate) fn boot() -> Result<BootConfig> {
             let config = BootConfig::decode(&fs::read(path)?)?;
             if config.platform == Platform::Vm {
                 return Err(Error::Invalid(
-                    "container boot configuration is not for a container",
+                    "the boot configuration in the channel directory is for a VM",
                 ));
             }
             config

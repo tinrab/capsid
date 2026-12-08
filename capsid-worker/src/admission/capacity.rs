@@ -383,26 +383,20 @@ impl Worker {
             return Ok(false);
         }
 
-        if instance.spec.runtime == Runtime::Docker {
-            if !self.drivers.engine()?.exists(instance.id)?
-                && !capsid_model::restart::unallocated_admission(instance)
-            {
-                return Err(Error::conflict(
-                    "retained instance container is missing; refusing to create an empty replacement",
-                ));
-            }
-
-            self.validate(&instance.spec)?;
-            return Ok(true);
-        }
-
-        if instance.spec.runtime == Runtime::Host {
-            if !self.root.instance(instance.id).host_root().try_exists()?
-                && !capsid_model::restart::unallocated_admission(instance)
-            {
-                return Err(Error::conflict(
-                    "retained instance root is missing; refusing to create an empty replacement",
-                ));
+        // A container or a host-runtime root keeps the instance's files.
+        let retained = match instance.spec.runtime {
+            Runtime::Firecracker => None,
+            Runtime::Docker => Some((self.drivers.engine()?.exists(instance.id)?, "container")),
+            Runtime::Host => Some((
+                self.root.instance(instance.id).host_root().try_exists()?,
+                "root",
+            )),
+        };
+        if let Some((exists, what)) = retained {
+            if !exists && !capsid_model::restart::unallocated_admission(instance) {
+                return Err(Error::conflict(format!(
+                    "retained instance {what} is missing; refusing to create an empty replacement"
+                )));
             }
 
             self.validate(&instance.spec)?;

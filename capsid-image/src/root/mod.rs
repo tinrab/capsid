@@ -10,7 +10,11 @@ use std::{
 use flate2::read::MultiGzDecoder;
 use tar::{Archive, EntryType};
 
-use crate::{Error, Result, error::invalid, selection::LayerEncoding};
+use crate::{
+    Result,
+    error::{input_error, invalid},
+    selection::LayerEncoding,
+};
 
 const WHITEOUT: &[u8] = b".wh.";
 
@@ -44,9 +48,9 @@ pub fn apply_layer(layer: LayerFile, target: &Path) -> Result<()> {
     // Paths this layer wrote, which its own whiteouts leave alone: a
     // whiteout hides only what the layers below it put there.
     let mut written = HashSet::new();
-    for entry in archive.entries().map_err(input)? {
-        let mut entry = entry.map_err(input)?;
-        let path = relative(&entry.path().map_err(input)?)?;
+    for entry in archive.entries().map_err(input_error)? {
+        let mut entry = entry.map_err(input_error)?;
+        let path = relative(&entry.path().map_err(input_error)?)?;
         let Some(name) = path.file_name().map(OsStr::as_bytes) else {
             continue;
         };
@@ -72,7 +76,7 @@ pub fn apply_layer(layer: LayerFile, target: &Path) -> Result<()> {
 
         let destination = target.join(&path);
         replace_conflict(&destination, kind == EntryType::Directory)?;
-        entry.unpack_in(target).map_err(input)?;
+        entry.unpack_in(target).map_err(input_error)?;
         written.insert(path);
     }
     Ok(())
@@ -144,10 +148,6 @@ fn clear_directory(directory: &Path, relative: &Path, written: &HashSet<PathBuf>
         }
     }
     Ok(())
-}
-
-fn input(error: io::Error) -> Error {
-    Error::Archive(error)
 }
 
 #[cfg(test)]

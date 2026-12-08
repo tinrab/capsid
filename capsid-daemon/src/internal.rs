@@ -5,6 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_preparation as preparation;
 use capsid_proxy::ingress::Remotes;
 use capsid_publication as publication;
+use capsid_supervisor::host;
 use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
 
@@ -31,8 +32,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         Task::NetworkGateway { attempt } => helper_process::run_gateway(state, attempt),
         Task::NetworkProxy { attempt } => helper_process::run_proxy(state, attempt),
         Task::NetworkDns { attempt } => helper_process::run_dns(state, attempt),
-        Task::UnpackHostRoot { attempt } => capsid_supervisor::run_host_unpack(state, attempt),
-        Task::LaunchHost { attempt } => capsid_supervisor::run_host_launch(state, attempt),
-        Task::InitHost { attempt } => capsid_supervisor::run_host_init(state, attempt),
+        Task::HostUnpack { attempt } => host::run_unpack(state, attempt),
+        Task::HostLaunch { attempt } => host::run_launch(state, attempt),
+        Task::HostInit { attempt } => host::run_init(state, attempt),
     }
 }

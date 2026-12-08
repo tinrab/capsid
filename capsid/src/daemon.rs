@@ -114,6 +114,10 @@ impl RuntimeArgs {
             );
         }
 
+        if self.allow_host_runtime {
+            eprintln!("HOST RUNTIME: instances in the host runtime run unisolated");
+        }
+
         let guest_assets = self.guest_assets;
         let docker = self
             .docker_socket
@@ -137,7 +141,6 @@ impl RuntimeArgs {
                 let assets = guest_assets.as_deref().ok_or_else(|| {
                     Error::invalid("--allow-host-runtime needs a guest asset bundle")
                 })?;
-                eprintln!("HOST RUNTIME: instances in the host runtime run unisolated");
                 Ok::<_, Error>(HostRuntime {
                     agent: preparation::guest_agent(assets)?,
                 })

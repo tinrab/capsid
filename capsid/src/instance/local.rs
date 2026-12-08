@@ -59,7 +59,7 @@ pub(crate) async fn run(mut args: RunArgs, json: bool) -> Result<ExitCode> {
     args.auto_remove = !args.keep;
     let name = match &args.name {
         Some(name) => name.clone(),
-        None => Name::create(format!("local-{}", &RequestId::new().to_string()[..8]))?,
+        None => Name::create(format!("local-{}", RequestId::new()))?,
     };
     args.name = Some(name.clone());
     let assets = args.guest_assets.take().ok_or_else(|| {
@@ -117,18 +117,23 @@ async fn serve(
         } => (Ok(ExitCode::from(INTERRUPTED)), true),
     };
     // An interrupted or failed run may leave the instance behind; the daemon
-    // is about to stop, so stop it and, without --keep, remove it.
+    // is about to stop, so stop it and, without --keep, remove it. This is
+    // best effort and quiet: the run's own result is what gets reported.
     if interrupted || result.is_err() {
-        let target = name.as_str();
-        let _ = change(&client, target, Change::Stop, RequestId::new(), None, true).await;
-        if !keep {
+        let changes = if keep {
+            &[Change::Stop][..]
+        } else {
+            &[Change::Stop, Change::Remove][..]
+        };
+        for &cleanup in changes {
+            let quiet = true;
             let _ = change(
                 &client,
-                target,
-                Change::Remove,
+                name.as_str(),
+                cleanup,
                 RequestId::new(),
                 None,
-                true,
+                quiet,
             )
             .await;
         }
@@ -277,9 +282,7 @@ impl Daemon {
     }
 
     async fn stop(mut self) -> Result<()> {
-        let pid = Pid::from_raw(self.pid.get().cast_signed())
-            .ok_or_else(|| Error::internal("the local daemon has no process ID"))?;
-        kill_process(pid, Signal::TERM)?;
+        kill_process(Pid::from_child(&self.child), Signal::TERM)?;
         let started = Instant::now();
         while self.child.try_wait()?.is_none() {
             if started.elapsed() > STOP_TIMEOUT {
