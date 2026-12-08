@@ -5,11 +5,11 @@ use capsid_disk::{self as disk, Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{AttemptDir, StateLayout};
-use capsid_runtime::host;
 use capsid_model::{
     AttemptId, Instance, ObservedState, Runtime,
     worker::{CleanupState, WorkerRecord},
 };
+use capsid_runtime::host;
 
 use crate::{IntentStore, Worker};
 

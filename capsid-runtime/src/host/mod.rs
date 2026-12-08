@@ -8,8 +8,8 @@ use std::{
 };
 
 use capsid_host::StateLayout;
-use capsid_image::{ImageLimits, VerifiedImage, apply_layer, unpack_transport};
 pub use capsid_image::remove_root;
+use capsid_image::{ImageLimits, VerifiedImage, apply_layer, unpack_transport};
 use capsid_model::InstanceId;
 use capsid_protocol::{
     ContentDigest,
@@ -38,7 +38,10 @@ const DEVICES: [&str; 6] = ["null", "zero", "full", "random", "urandom", "tty"];
 
 const USER_NAMESPACE_SYSCTLS: [(&str, &str); 2] = [
     ("/proc/sys/kernel/unprivileged_userns_clone", "1"),
-    ("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "0"),
+    (
+        "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+        "0",
+    ),
 ];
 
 const MAX_USER_NAMESPACES: &str = "/proc/sys/user/max_user_namespaces";
@@ -167,7 +170,13 @@ pub fn init(sandbox: &Sandbox) -> Result<Infallible> {
     prctl::set_pdeathsig(Signal::SIGKILL)?;
     let root = &sandbox.root;
     let resolver = fs::read(RESOLVER).ok();
-    mount(None::<&str>, "/", None::<&str>, MsFlags::MS_REC | MsFlags::MS_PRIVATE, None::<&str>)?;
+    mount(
+        None::<&str>,
+        "/",
+        None::<&str>,
+        MsFlags::MS_REC | MsFlags::MS_PRIVATE,
+        None::<&str>,
+    )?;
     bind(root, root, true)?;
     let quiet = MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC;
     mount(
@@ -188,7 +197,11 @@ pub fn init(sandbox: &Sandbox) -> Result<Infallible> {
         // in a VM or a container.
         Some("mode=0755,size=2m"),
     )?;
-    bind(&sandbox.channel, &directory_in(root, CONTAINER_CHANNEL)?, false)?;
+    bind(
+        &sandbox.channel,
+        &directory_in(root, CONTAINER_CHANNEL)?,
+        false,
+    )?;
     bind(&sandbox.data, &directory_in(root, CONTAINER_DATA)?, false)?;
     let agent = file_in(root, AGENT)?;
     bind(&sandbox.agent, &agent, false)?;
@@ -329,6 +342,7 @@ fn write_resolver(contents: &[u8]) -> Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
+
     fs::write(path, contents)?;
     Ok(())
 }

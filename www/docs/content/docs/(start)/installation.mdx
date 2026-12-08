@@ -116,6 +116,11 @@ Add `--gvisor-runtime runsc` if gVisor is installed as a Docker runtime:
 capsid daemon --guest-assets /opt/capsid/guest/builder.json --docker-socket /var/run/docker.sock --gvisor-runtime runsc
 ```
 
+### The host runtime
+
+`--allow-host-runtime` lets trusted projects run images as ordinary processes of the daemon's user, without a VM or a container engine.
+It isolates nothing; see [Run an image on this machine](/docs/guides/run-image-locally) before you turn it on.
+
 ## Use Capsid from another machine
 
 Add a context that reaches the host over SSH, then select it:

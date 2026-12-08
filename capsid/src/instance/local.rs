@@ -16,7 +16,7 @@ use capsid_model::{
     project::{CreateRequest, Inspection, PortRange, Project, RuntimeChoice},
 };
 use rustix::process::{Pid, Signal, kill_process};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal as Interrupts, SignalKind, signal};
 
 use super::{Change, change, create::RunArgs};
 use crate::image;
@@ -63,19 +63,31 @@ pub(crate) async fn run(mut args: RunArgs, json: bool) -> Result<ExitCode> {
     };
     args.name = Some(name.clone());
     let assets = args.guest_assets.take().ok_or_else(|| {
-        Error::invalid("--local needs the guest asset bundle: set --guest-assets or CAPSID_GUEST_ASSETS")
+        Error::invalid(
+            "--local needs the guest asset bundle: set --guest-assets or CAPSID_GUEST_ASSETS",
+        )
     })?;
     let state = state_directory()?;
     capsid_host::private_directory(&state)?;
+    // The daemon is in a process group of its own, so a Ctrl-C reaches only
+    // this process; listening before it starts keeps one from ending this
+    // process and leaving the daemon behind.
+    let mut interrupts = signal(SignalKind::interrupt())?;
     let daemon = Daemon::start(&state, &assets).await?;
-    let result = serve(&daemon, args, &name, json).await;
+    let result = serve(&daemon, args, &name, &mut interrupts, json).await;
     let stopped = daemon.stop().await;
     let code = result?;
     stopped?;
     Ok(code)
 }
 
-async fn serve(daemon: &Daemon, mut args: RunArgs, name: &Name, json: bool) -> Result<ExitCode> {
+async fn serve(
+    daemon: &Daemon,
+    mut args: RunArgs,
+    name: &Name,
+    interrupts: &mut Interrupts,
+    json: bool,
+) -> Result<ExitCode> {
     let admin = daemon.client();
     prepare_project(&admin).await?;
     let client = admin.in_project(Some(PROJECT.to_owned()));
@@ -96,9 +108,7 @@ async fn serve(daemon: &Daemon, mut args: RunArgs, name: &Name, json: bool) -> R
 
     let keep = args.keep;
     // The run stops the instance at the first Ctrl-C once it follows its
-    // output; a second one gives up on it. Listening from the start also keeps
-    // an early Ctrl-C from ending this process and leaving the daemon behind.
-    let mut interrupts = signal(SignalKind::interrupt())?;
+    // output; a second one gives up on it.
     let (result, interrupted) = tokio::select! {
         result = super::create::run(args, &client, json) => (result, false),
         _ = async {
@@ -112,7 +122,15 @@ async fn serve(daemon: &Daemon, mut args: RunArgs, name: &Name, json: bool) -> R
         let target = name.as_str();
         let _ = change(&client, target, Change::Stop, RequestId::new(), None, true).await;
         if !keep {
-            let _ = change(&client, target, Change::Remove, RequestId::new(), None, true).await;
+            let _ = change(
+                &client,
+                target,
+                Change::Remove,
+                RequestId::new(),
+                None,
+                true,
+            )
+            .await;
         }
     }
     result
@@ -189,6 +207,17 @@ struct Daemon {
 impl Daemon {
     async fn start(state: &Path, assets: &Path) -> Result<Self> {
         let socket = state.join(SOCKET);
+        if Client::new(socket.clone())
+            .get::<Health>(route::HEALTH)
+            .await
+            .is_ok()
+        {
+            return Err(Error::busy(format!(
+                "another local run is using {}; wait for it, or set {STATE_VARIABLE} to another directory",
+                state.display()
+            )));
+        }
+
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -242,6 +271,7 @@ impl Daemon {
                     state.join(DAEMON_LOG).display()
                 )));
             }
+
             tokio::time::sleep(POLL).await;
         }
     }
@@ -257,6 +287,7 @@ impl Daemon {
                 self.child.wait()?;
                 break;
             }
+
             tokio::time::sleep(POLL).await;
         }
         Ok(())

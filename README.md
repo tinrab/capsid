@@ -15,7 +15,7 @@
 - [capsid-protocol](./capsid-protocol): Versioned, size-bounded messages between the Capsid host and its guest agent.
 - [capsid-model](./capsid-model): Types that Capsid's CLI, host, and manifests share: IDs, instance specs, lifecycle states, and API messages, with validation.
 - [capsid-oci-spec](./capsid-oci-spec): OCI image and distribution data models, with validation.
-- [capsid-image](./capsid-image): OCI image selection and validation, shared by the Capsid host and its image builder.
+- [capsid-image](./capsid-image): OCI image selection, validation, and layer unpacking, shared by the Capsid host and its image builder.
 - [capsid-registry](./capsid-registry): A read-only OCI registry client for Capsid, anonymous or with credentials.
 - [capsid-file](./capsid-file): Bounded file snapshots and descriptor-rooted writes behind capsid cp.
 - [capsid-raft](./capsid-raft): A replicated command log on openraft and SQLite, for Capsid controllers.
@@ -33,7 +33,7 @@
 
 - [capsid-host](./capsid-host): Linux host primitives that the Capsid crates share: durable files, the state layout, processes, systemd units, and stream relays.
 - [capsid-identity](./capsid-identity): Cluster identity for Capsid: a certificate authority, member and grant certificates, and TLS configurations.
-- [capsid-runtime](./capsid-runtime): Runs Capsid instances as Firecracker microVMs, or as Docker containers under runc or gVisor.
+- [capsid-runtime](./capsid-runtime): Runs Capsid instances as Firecracker microVMs, as Docker containers under runc or gVisor, or as host processes in a user namespace.
 - [capsid-task](./capsid-task): The command line with which the Capsid binary re-executes itself as a supervisor, preparer, or network helper.
 - [capsid-client](./capsid-client): The HTTP client for the Capsid daemon API, over its Unix socket, HTTPS, or SSH.
 - [capsid-egress](./capsid-egress): Controls what Capsid guests reach on the network: access policies, grants, the egress gateway, and a pinning DNS resolver.

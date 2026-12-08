@@ -1,4 +1,4 @@
-Capsid runs ordinary Linux applications in Firecracker microVMs, or in Docker containers under `runc` or gVisor, through one CLI.
+Capsid runs ordinary Linux applications in Firecracker microVMs, in Docker containers under `runc` or gVisor, or, for trusted images, as host processes in a user namespace, through one CLI.
 
 This is a greenfield project with no users to keep compatible with:
 
@@ -68,7 +68,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 - `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the typed IDs, vsock ports, frame codec, base64 byte encoding, and SHA-256 content digests they share.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and error categories that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
-- `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, registry pulls, and the OCI data models.
+- `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls, and the OCI data models.
   `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its models from the pinned sources in `capsid-oci-spec/tests/spec/`.
 - `capsid-file`: file snapshots and publication for `capsid cp`.
 - `capsid-raft`: the replicated command log behind several controllers.
@@ -90,7 +90,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
   No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
-- `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
+- `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
 - `capsid-task`: the command line of the internal helper tasks, `Task` and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, or a network helper.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.

@@ -43,7 +43,10 @@ pub(crate) fn stage_bundles(
 pub(crate) fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> Result<()> {
     // Docker mounts a container's volumes itself, and the host runtime has none.
     if config.spec.mounts.is_empty()
-        || matches!(config.runtime, RuntimeConfig::Docker(_) | RuntimeConfig::Host(_))
+        || matches!(
+            config.runtime,
+            RuntimeConfig::Docker(_) | RuntimeConfig::Host(_)
+        )
     {
         return Ok(());
     }

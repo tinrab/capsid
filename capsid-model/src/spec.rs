@@ -11,8 +11,8 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Demand, EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
-    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    Demand, EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, Validate,
+    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     error::{Error, Result},
     is_default,
     ledger::Binding,
@@ -600,7 +600,10 @@ mod tests {
         assert!(host(serde_json::json!({}))?.validate().is_ok());
         for (extra, refusal) in [
             (serde_json::json!({"egress": "none"}), "egress policy"),
-            (serde_json::json!({"published_ports": ["8080:80"]}), "80 cannot become 8080"),
+            (
+                serde_json::json!({"published_ports": ["8080:80"]}),
+                "80 cannot become 8080",
+            ),
             (serde_json::json!({"isolation": "gvisor"}), "docker runtime"),
             (serde_json::json!({"resources": {"gpus": 1}}), "GPUs"),
             (
@@ -610,7 +613,9 @@ mod tests {
         ] {
             let error = host(extra)?.validate().err().map(|error| error.to_string());
             assert!(
-                error.as_deref().is_some_and(|error| error.contains(refusal)),
+                error
+                    .as_deref()
+                    .is_some_and(|error| error.contains(refusal)),
                 "{error:?} does not mention {refusal}"
             );
         }

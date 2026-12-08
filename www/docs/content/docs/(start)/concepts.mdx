@@ -10,18 +10,31 @@ This page is a work in progress and will grow into a section of its own.
 
 </Callout>
 
-| Term          | Meaning                                                                                                                     |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Instance      | One isolated environment: a microVM or a container, with its own writable disk and network rules. `capsid run` creates one. |
-| Attempt       | One boot of an instance on one host. A restart or a move starts a new attempt of the same instance.                         |
-| Image         | An OCI image from a registry, an archive, or `capsid commit` of a running sandbox. Capsid converts it into a disk first.    |
-| Checkpoint    | The memory and disk state of a running instance, used to restore it or fork copies of it.                                   |
-| Workload      | A service or a job declared in a manifest and kept running by `capsid deploy`.                                              |
-| Volume        | A named disk that outlives instances. One instance mounts it at a time.                                                     |
-| Durable class | How the sandboxes reached by a key start: an image, resources, a port, an idle time, and a volume for each key.             |
-| Script        | JavaScript modules with `fetch` and `scheduled` handlers, run in V8 isolates on the project's script hosts.                 |
-| Egress policy | The hosts an instance may reach, and the credentials the host adds to its requests.                                         |
-| Project       | A namespace for all of the above, with its own quotas and API tokens, which can hold projects of its own.                   |
+| Term          | Meaning                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Instance      | One environment for a process: a microVM, a container, or a host process. `capsid run` creates one.                      |
+| Attempt       | One boot of an instance on one host. A restart or a move starts a new attempt of the same instance.                      |
+| Image         | An OCI image from a registry, an archive, or `capsid commit` of a running sandbox. Capsid converts it into a disk first. |
+| Checkpoint    | The memory and disk state of a running instance, used to restore it or fork copies of it.                                |
+| Workload      | A service or a job declared in a manifest and kept running by `capsid deploy`.                                           |
+| Volume        | A named disk that outlives instances. One instance mounts it at a time.                                                  |
+| Durable class | How the sandboxes reached by a key start: an image, resources, a port, an idle time, and a volume for each key.          |
+| Script        | JavaScript modules with `fetch` and `scheduled` handlers, run in V8 isolates on the project's script hosts.              |
+| Egress policy | The hosts an instance may reach, and the credentials the host adds to its requests.                                      |
+| Project       | A namespace for all of the above, with its own quotas and API tokens, which can hold projects of its own.                |
+
+## Runtimes
+
+An instance runs in one of three runtimes, which its spec names with `--runtime` and its project's profile must allow.
+
+| Runtime       | What runs                                                      | Isolation                                                       |
+| ------------- | -------------------------------------------------------------- | --------------------------------------------------------------- |
+| `firecracker` | A microVM with its own kernel, from a disk Capsid builds       | Hardware virtualization, a jailer, and per-instance nftables    |
+| `docker`      | A container through the Docker Engine, optionally under gVisor | The container's namespaces and cgroup, or gVisor's kernel       |
+| `host`        | A process in a user namespace whose root is the unpacked image | None: the process runs as the daemon's user on the host network |
+
+A daemon offers `docker` with `--docker-socket` and `host` with `--allow-host-runtime`.
+`capsid run --local` runs the host runtime through a daemon of its own; see [Run an image on this machine](/docs/guides/run-image-locally).
 
 ## Durable sandboxes
 

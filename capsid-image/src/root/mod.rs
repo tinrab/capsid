@@ -61,6 +61,7 @@ pub fn apply_layer(layer: LayerFile, target: &Path) -> Result<()> {
             if !written.contains(&hidden) {
                 remove_root(&target.join(&hidden))?;
             }
+
             continue;
         }
 

@@ -7,9 +7,7 @@ use std::{
 use tar::{Builder, EntryType, Header};
 
 use super::{LayerFile, apply_layer, remove_root};
-use crate::selection::LayerEncoding;
-
-type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
+use crate::{selection::LayerEncoding, testing::Result};
 
 enum Item<'a> {
     Directory(&'a str, u32),

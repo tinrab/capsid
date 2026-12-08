@@ -171,7 +171,9 @@ fn admit(
     let mounts = context.store.resolve_mounts(&run.launch.mounts)?;
     let workspaces = context.store.resolve_workspaces(&run.launch.workspaces)?;
     if target.is_none() {
-        context.worker.validate_egress(run.launch.egress, run.launch.runtime)?;
+        context
+            .worker
+            .validate_egress(run.launch.egress, run.launch.runtime)?;
         if run.launch.private_network.is_some() {
             network::preflight_private()?;
         }

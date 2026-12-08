@@ -6,6 +6,7 @@
   "pages": [
     "index",
     "run-docker-image-in-microvm",
+    "run-image-locally",
     "run-untrusted-code",
     "deploy-a-web-service",
     "keep-state-per-key",

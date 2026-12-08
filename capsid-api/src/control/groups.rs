@@ -81,7 +81,9 @@ impl Request for Submit {
             workload
         } else {
             let launch = &spec.template.launch;
-            context.worker.validate_egress(launch.egress, launch.runtime)?;
+            context
+                .worker
+                .validate_egress(launch.egress, launch.runtime)?;
             context
                 .store
                 .validate_private_attachment(launch.private_network.as_ref())?;

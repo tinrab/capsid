@@ -1,0 +1,71 @@
+---
+title: Run an image on this machine
+description: Run an OCI image as an ordinary process on your own machine with capsid run --local, with no root, no VM, and no daemon to install, and know what the host runtime does not isolate.
+---
+
+`capsid run --local` runs an image on the machine you type it on.
+It starts a daemon of its own for the run, unpacks the image into a directory, and starts the image's entrypoint in a user namespace whose root is that directory.
+The daemon stops when the run ends.
+It needs no root, no Firecracker, and no Docker; it needs the guest asset bundle from [Installation](/docs/installation) and a kernel that lets an unprivileged user create user namespaces.
+
+<Callout type="warn">
+
+The host runtime isolates nothing.
+The process runs as your user and shares your machine's network, so it reaches every service your machine reaches, including those on `localhost`.
+Its mounts hide your files from it, but namespaces are not a boundary against a hostile process.
+Run only images you trust this way, and a Firecracker instance for anything else.
+
+</Callout>
+
+## Run an image
+
+```sh
+export CAPSID_GUEST_ASSETS=/opt/capsid/guest/builder.json
+capsid run --local docker.io/library/python:3.13-alpine -- python -c 'print("hello")'
+```
+
+The output streams to your terminal, and `capsid` exits with the process's exit status.
+Ctrl-C stops the process; a second Ctrl-C stops waiting for it, and `capsid` stops and removes the instance itself.
+The instance is removed after the run unless you pass `--keep`.
+
+Pulled images stay in `$XDG_STATE_HOME/capsid`, or `~/.local/state/capsid`, so a second run of the same image starts without a download.
+Set `CAPSID_LOCAL_STATE` to keep them somewhere else.
+One local run uses a state directory at a time; give a concurrent run its own directory.
+The guest channel sockets live below that directory, so keep its path short.
+
+## Run an image you built
+
+Pass an OCI layout directory with `--layout`; it is imported under the image name first:
+
+```sh
+docker buildx build --output type=oci,tar=false,dest=app .
+capsid run --local --layout app -p 8000:8000 app
+```
+
+## What the process sees
+
+| Inside             | What it is                                                                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`                | The image's files, unpacked once for the instance; changes stay until the instance is removed.                                        |
+| User               | uid 0, which is your own user outside. No other user exists, so `--user` must be root, and programs that switch to another user fail. |
+| PID 1              | The Capsid guest agent, in a PID namespace of the instance's own.                                                                     |
+| Network            | Your machine's network. A published port must be the same on both sides, as `-p 8000:8000`.                                           |
+| `/etc/resolv.conf` | A copy of your machine's.                                                                                                             |
+| `/dev`, `/proc`    | A small `/dev` with the usual character devices and a `/proc` for the instance's PID namespace.                                       |
+
+The runtime refuses what it cannot provide: egress policies other than public, private networks, volumes, workspaces, GPUs, gVisor, and published ports whose two sides differ.
+
+## Use the host runtime on a daemon
+
+A daemon offers the host runtime only when started with `--allow-host-runtime` and a guest asset bundle, and a project uses it only when its profile lists `host`:
+
+```sh
+capsid daemon --guest-assets /opt/capsid/guest/builder.json --allow-host-runtime
+capsid profile set trusted --runtimes host/standard --host-ports 8000-8999
+capsid project create tools --profile trusted
+capsid --project tools run -d --runtime host --egress public -p 8000:8000 docker.io/library/python:3.13-alpine -- python -m http.server 8000
+```
+
+The daemon then runs the instance's processes as its own user.
+Under a root daemon their files belong to root on the host, so offer the runtime only where the workloads are trusted.
+`capsid doctor --host-runtime` checks that unprivileged user namespaces are on.

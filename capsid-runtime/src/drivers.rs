@@ -27,7 +27,11 @@ pub struct DockerDriver {
 impl Drivers {
     // A host with Docker or the host runtime may lack Firecracker; any
     // other host needs it.
-    pub fn discover(executable: PathBuf, docker: Option<Docker>, host: Option<Host>) -> Result<Self> {
+    pub fn discover(
+        executable: PathBuf,
+        docker: Option<Docker>,
+        host: Option<Host>,
+    ) -> Result<Self> {
         if host.is_some() {
             Host::probe()?;
         }

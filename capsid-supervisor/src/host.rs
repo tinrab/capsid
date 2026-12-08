@@ -17,7 +17,11 @@ use capsid_task::{Invocation, Task};
 
 // Makes sure the instance has its root, unpacking the image the first time.
 // The unpacking runs as a task of its own, inside a user namespace.
-pub(crate) fn prepare(state: &Path, config: &SupervisorConfig, launch: &LaunchSpec<'_>) -> Result<()> {
+pub(crate) fn prepare(
+    state: &Path,
+    config: &SupervisorConfig,
+    launch: &LaunchSpec<'_>,
+) -> Result<()> {
     let directory = state.instance(config.instance);
     let root = directory.host_root();
     if !root.try_exists()? {
@@ -31,9 +35,12 @@ pub(crate) fn prepare(state: &Path, config: &SupervisorConfig, launch: &LaunchSp
         let staging = directory.host_root_staging();
         host::remove_root(&staging)?;
         capsid_host::private_directory(&staging)?;
-        let output = Invocation::new(state, Task::UnpackHostRoot {
-            attempt: config.attempt,
-        })
+        let output = Invocation::new(
+            state,
+            Task::UnpackHostRoot {
+                attempt: config.attempt,
+            },
+        )
         .reexec()
         .stdin(Stdio::null())
         .output()?;
