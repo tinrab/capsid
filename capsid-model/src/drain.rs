@@ -64,6 +64,16 @@ pub enum Blocker {
         request: RequestId,
     },
 
+    // A replica the drain moves once its workload's disruption budget
+    // allows.
+    Budget {
+        workload: WorkloadId,
+
+        instance: InstanceId,
+
+        reason: String,
+    },
+
     Service {
         workload: WorkloadId,
 

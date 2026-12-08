@@ -142,6 +142,7 @@ fn moving() -> MoveRequest {
     MoveRequest {
         request_id: RequestId::new(),
         node: None,
+        force: false,
     }
 }
 

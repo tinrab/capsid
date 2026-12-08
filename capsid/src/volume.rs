@@ -267,6 +267,7 @@ async fn move_volume(
     let request = MoveRequest {
         request_id: request.announce("volume move", json),
         node,
+        force: false,
     };
     let new: Volume = client.post(&route::volume_move(selector), &request).await?;
     // The new allocation imports the data, then the old one is deleted.

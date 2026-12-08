@@ -50,6 +50,10 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
         writeln!(out, "change\t{path}")?;
     }
 
+    for warning in &plan.warnings {
+        writeln!(out, "warning\t{warning}")?;
+    }
+
     // An update replaces its canaries first, in this order.
     let mut canaries = usize::from(plan.update.canary);
     for replica in &plan.replicas {
@@ -271,6 +275,17 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
             http.active.values().sum::<u32>(),
             http.accepting,
             http.policy_generation
+        )?;
+    }
+
+    if let Some(allowance) = &inspection.disruption {
+        writeln!(
+            out,
+            "disruption\t{}\tready={}\trequired={}\tallowed={}",
+            allowance.budget,
+            allowance.ready,
+            allowance.required,
+            allowance.spare()
         )?;
     }
 

@@ -110,6 +110,11 @@ pub(crate) enum Command {
         #[arg(short = 'd', long)]
         detach: bool,
 
+        // Moves a replica even when its workload's disruption budget does
+        // not allow taking it down.
+        #[arg(long)]
+        force: bool,
+
         #[command(flatten)]
         request: RequestArgs,
     },
@@ -184,11 +189,13 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             target,
             node,
             detach,
+            force,
             request,
         } => {
             let request = MoveRequest {
                 request_id: request.announce("move", json),
                 node,
+                force,
             };
             let path = route::instance_move(route::selector(&target)?);
             let record: Relocation = client.post(&path, &request).await?;

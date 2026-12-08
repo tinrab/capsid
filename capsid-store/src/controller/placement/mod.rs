@@ -26,7 +26,7 @@ use crate::{
         job_groups, management,
         projects::{policy, within},
         volumes::{self, find_volume},
-        workloads::{self, claims, scaling},
+        workloads::{self, budget, claims, scaling},
     },
     scope::Scope,
 };
@@ -423,6 +423,7 @@ pub(crate) fn preview(
         };
         if let Some(preemption) = &preemption {
             for &victim in &preemption.victims {
+                spend(&mut inputs, victim);
                 retire(&mut inputs, Some(victim));
             }
         }
@@ -438,6 +439,7 @@ pub(crate) fn preview(
                 worker,
                 project,
                 workload: Some(workload),
+                budget: None,
                 demand: demand.clone(),
                 standing: Standing::Fixed,
             });
@@ -450,6 +452,18 @@ pub(crate) fn preview(
         placed.push(Planned { choice, preemption });
     }
     Ok(placed)
+}
+
+// Takes one disruption from the budget of the workload `victim` belongs to.
+fn spend(inputs: &mut Inputs<'_>, victim: InstanceId) {
+    let budget = inputs
+        .residents
+        .iter()
+        .find(|resident| resident.id == Some(victim))
+        .and_then(|resident| resident.budget);
+    if let Some(spare) = budget.and_then(|workload| inputs.spare.get_mut(&workload)) {
+        *spare = spare.saturating_sub(1);
+    }
 }
 
 fn retire(inputs: &mut Inputs<'_>, instance: Option<InstanceId>) {
@@ -489,6 +503,7 @@ fn gather<'a>(
         .map(|record| Ok(serde_json::from_str::<Instance>(&record?)?))
         .collect::<Result<Vec<_>>>()?;
     let mut residents = Vec::new();
+    let mut spare = BTreeMap::new();
     for instance in instances {
         let Some(worker) = instance.worker.filter(|worker| on_candidate(*worker)) else {
             continue;
@@ -497,12 +512,19 @@ fn gather<'a>(
             continue;
         }
 
+        let standing = standing(connection, &instance, subject.restarting)?;
+        let budget = if standing == Standing::Displaceable {
+            budgeted(connection, &instance, &mut spare)?
+        } else {
+            None
+        };
         residents.push(Resident {
             id: Some(instance.id),
             worker,
             project: instance.project,
             workload: instance.publisher,
-            standing: standing(connection, &instance, subject.restarting)?,
+            budget,
+            standing,
             demand: Demand::from(&instance.spec),
         });
     }
@@ -518,6 +540,7 @@ fn gather<'a>(
             worker: hold.node,
             project: hold.project,
             workload: None,
+            budget: None,
             demand: hold.demand,
             standing: Standing::Held,
         });
@@ -527,7 +550,27 @@ fn gather<'a>(
         nodes,
         residents,
         siblings: None,
+        spare,
     })
+}
+
+// The workload whose disruption budget covers `instance`, with what that
+// budget spares recorded in `spare`.
+fn budgeted(
+    connection: &Connection,
+    instance: &Instance,
+    spare: &mut BTreeMap<WorkloadId, u16>,
+) -> Result<Option<WorkloadId>> {
+    let Some(workload) = workloads::owner(connection, instance.id)? else {
+        return Ok(None);
+    };
+    if !spare.contains_key(&workload.id) {
+        let Some(allowance) = budget::allowance(connection, &workload)? else {
+            return Ok(None);
+        };
+        spare.insert(workload.id, allowance.spare());
+    }
+    Ok(Some(workload.id))
 }
 
 // Whether an instance counts against its worker and whether preemption may

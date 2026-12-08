@@ -129,6 +129,11 @@ pub(crate) enum WorkloadCommand {
         #[arg(short = 'd', long)]
         detach: bool,
 
+        // Moves a replica even when its workload's disruption budget does
+        // not allow taking it down.
+        #[arg(long)]
+        force: bool,
+
         #[command(flatten)]
         request: RequestArgs,
     },
@@ -335,11 +340,13 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
             target,
             node,
             detach,
+            force,
             request,
         } => {
             let request = MoveRequest {
                 request_id: request.announce("service move", json),
                 node,
+                force,
             };
             let path = route::workload_move(route::selector(&target)?);
             let record: Relocation = client.post(&path, &request).await?;

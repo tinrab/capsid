@@ -20,7 +20,7 @@ use crate::controller::{
     instances::{find_instance, get_intent, update_intent},
     workload_sources,
     workloads::{
-        cleanup_request, created,
+        budget, cleanup_request, created,
         deploy::insert_revision,
         find, find_by_id, manual_stop, progress, revision,
         scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
@@ -351,6 +351,7 @@ impl ControllerStore {
         start_rollout(&tx, &mut workload, wall)?;
         progress::revert(&tx, &mut workload, wall)?;
         start_node_migration(&tx, &mut workload, wall)?;
+        budget::mark(&tx, &mut workload)?;
         update_workload(&tx, &workload, wall)?;
         tx.commit()?;
         Ok(())

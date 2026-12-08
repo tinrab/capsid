@@ -63,6 +63,7 @@ fn start_moves(
         let request = MoveRequest {
             request_id: RequestId::new(),
             node: None,
+            force: false,
         };
         match context
             .store

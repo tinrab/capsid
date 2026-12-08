@@ -127,6 +127,9 @@ pub struct Resident {
     pub worker: NodeId,
     pub project: ProjectId,
     pub workload: Option<WorkloadId>,
+    // The workload whose disruption budget limits how many of its replicas
+    // preemption stops.
+    pub budget: Option<WorkloadId>,
     pub demand: Demand,
     pub standing: Standing,
 }
@@ -139,6 +142,8 @@ pub struct Inputs<'a> {
     // A stateful workload's replicas by worker, counted by the volumes its
     // ordinals own there rather than by running instances.
     pub siblings: Option<BTreeMap<NodeId, usize>>,
+    // How many replicas each budgeted workload may lose now.
+    pub spare: BTreeMap<WorkloadId, u16>,
 }
 
 // The instances to stop so that a worker takes the request.
@@ -211,7 +216,17 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
             )
         });
         let mut victims = Vec::new();
+        let mut taken: BTreeMap<WorkloadId, u16> = BTreeMap::new();
         for resident in eligible {
+            if let Some(workload) = resident.budget {
+                let used = taken.entry(workload).or_default();
+                if *used >= inputs.spare.get(&workload).copied().unwrap_or_default() {
+                    continue;
+                }
+
+                *used += 1;
+            }
+
             victims.extend(resident.id);
             if evaluate(inputs, node, request, &victims).is_err() {
                 continue;

@@ -39,7 +39,8 @@ pub enum Action {
     // A new revision of the template, which replaces the replicas.
     Update,
 
-    // The same template at another replica count or failover policy.
+    // The same template at another replica count, failover policy, or
+    // disruption budget.
     Scale,
 
     Unchanged,
@@ -116,4 +117,7 @@ pub struct DeployPlan {
 
     // The template names an image a deploy resolves; the plan did not pull it.
     pub image_unresolved: bool,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }

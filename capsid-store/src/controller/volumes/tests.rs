@@ -178,6 +178,7 @@ fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it
     let request = capsid_model::relocation::MoveRequest {
         request_id: RequestId::new(),
         node: Some(target),
+        force: false,
     };
     let new = f.source.move_volume("data", &request, target, None)?;
     assert_eq!(
@@ -225,6 +226,7 @@ fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
         &capsid_model::relocation::MoveRequest {
             request_id: RequestId::new(),
             node: Some(target),
+            force: false,
         },
         target,
         None,

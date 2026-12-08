@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackupId, CheckpointId, InstanceId, NodeId, RelocationId, RequestId, VolumeId, WorkloadId,
+    is_default,
     time::UnixMillis,
 };
 
@@ -12,6 +13,10 @@ pub struct MoveRequest {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
+
+    // Moves a replica even past its workload's disruption budget.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

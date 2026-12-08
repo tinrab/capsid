@@ -121,6 +121,7 @@ fn moving_volumes(
                     let request = MoveRequest {
                         request_id: volume.request_id,
                         node: Some(node),
+                        force: false,
                     };
                     context
                         .store

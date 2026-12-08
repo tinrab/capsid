@@ -565,6 +565,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
         &MoveRequest {
             request_id: RequestId::new(),
             node: Some(other),
+            force: false,
         },
         None,
     )?;
@@ -641,6 +642,7 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
         &MoveRequest {
             request_id: RequestId::new(),
             node: Some(to),
+            force: false,
         },
         None,
     )?;
@@ -657,6 +659,7 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
         &MoveRequest {
             request_id: record.volumes[0].request_id,
             node: Some(to),
+            force: false,
         },
         to,
         Some(replica.id),
@@ -753,6 +756,7 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
         &MoveRequest {
             request_id: RequestId::new(),
             node: Some(other),
+            force: false,
         },
         None,
     )?;

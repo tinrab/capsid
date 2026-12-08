@@ -139,6 +139,17 @@ impl ControllerStore {
             }
         }
 
+        let mut warnings = Vec::new();
+        if let Some(budget) = after.disruption
+            && after.desired_replicas > 0
+            && budget.required(after.desired_replicas) >= after.desired_replicas
+        {
+            warnings.push(format!(
+                "disruption budget {budget} allows no disruption of {} replicas; drains, moves, and preemption wait on it",
+                after.desired_replicas
+            ));
+        }
+
         // Dropping the transaction rolls the deploy back; nothing replicates.
         drop(tx);
         Ok(DeployPlan {
@@ -155,6 +166,7 @@ impl ControllerStore {
             update: after.update.clone(),
             replicas,
             image_unresolved: resolved.is_none(),
+            warnings,
         })
     }
 }

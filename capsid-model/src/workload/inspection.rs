@@ -6,7 +6,7 @@ use crate::{
     job::Run,
     publication::Publication,
     run::{RunSource, RunStage},
-    workload::{DesiredSelection, Replica, Revision, Workload},
+    workload::{Allowance, DesiredSelection, Replica, Revision, Workload},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +54,9 @@ pub enum AcquisitionState {
 pub struct Inspection {
     #[serde(default)]
     pub autoscale: Option<autoscale::Inspection>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disruption: Option<Allowance>,
 
     pub source: Acquisition,
 

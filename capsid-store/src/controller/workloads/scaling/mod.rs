@@ -18,7 +18,7 @@ use crate::controller::{
     failure,
     instances::{find_instance, get_intent, update_instance, update_intent},
     workloads::{
-        cleanup_request, created, manual_stop, progress, revision,
+        budget, cleanup_request, created, manual_stop, progress, revision,
         rollout::{begin_rollout, insert_launch},
     },
 };
@@ -427,6 +427,15 @@ pub(crate) fn start_rollout(
         room = room.min(usize::from(settings.canary).saturating_sub(started));
     }
 
+    // A rollout that stops a ready replica before replacing it spends the
+    // workload's disruption budget.
+    let mut spare = match settings.strategy {
+        UpdateStrategy::StopBeforeStart => {
+            budget::allowance(tx, workload)?.map(|allowance| allowance.spare())
+        }
+        UpdateStrategy::Rolling => None,
+    };
+
     // A stateful workload updates its highest ordinal first.
     let mut order: Vec<&Replica> = workload.replicas.iter().collect();
     if revision(tx, workload.revision)?.spec.stateful() {
@@ -447,6 +456,16 @@ pub(crate) fn start_rollout(
             let instance = find_instance(tx, instance)?;
             if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
                 continue;
+            }
+
+            if let Some(spare) = &mut spare
+                && budget::instance_ready(tx, &instance)?
+            {
+                if *spare == 0 {
+                    continue;
+                }
+
+                *spare -= 1;
             }
 
             eligible.push(replica.id);

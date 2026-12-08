@@ -205,12 +205,16 @@ fn redeclare(tx: &Transaction<'_>, mut workload: Workload, spec: &Spec) -> Resul
         workload.template_generation = increment(workload.template_generation)?;
         workload.generation = increment(workload.generation)?;
         workload.update = spec.template.effective_update();
-    } else if workload.desired_replicas != replicas || workload.failover != spec.failover {
+    } else if workload.desired_replicas != replicas
+        || workload.failover != spec.failover
+        || workload.disruption != spec.disruption
+    {
         workload.generation = increment(workload.generation)?;
     }
 
     workload.desired_replicas = replicas;
     workload.failover = spec.failover;
+    workload.disruption = spec.disruption;
     Ok(workload)
 }
 
@@ -229,6 +233,7 @@ fn declare(
         generation: 1,
         template_generation: 1,
         update: spec.template.effective_update(),
+        disruption: spec.disruption,
         id: WorkloadId::new(),
         name: spec.template.name.clone(),
         revision: RevisionId::new(),

@@ -433,6 +433,7 @@ fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() 
         template: store.find_workload_revision(workload.revision)?.spec,
         replicas: 2,
         autoscale: None,
+        disruption: None,
     };
     store.deploy_workload(
         RequestId::new(),

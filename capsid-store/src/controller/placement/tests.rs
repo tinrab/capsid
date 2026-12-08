@@ -1234,6 +1234,61 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
 }
 
 #[test]
+fn test_preemption_spares_a_replica_its_disruption_budget_keeps() -> Result {
+    let mut store = testing::store()?;
+    let workers = [candidate(1)];
+    let (batch, _) = deploy(
+        &mut store,
+        serde_json::json!({
+            "name": "batch", "priority": 10, "placement": {"mode": "cluster"},
+            "disruption": {"min_ready": 1},
+        }),
+    )?;
+    let (run, mut spec) = input("batch-0")?;
+    spec.priority = 10.try_into()?;
+    let victim = store
+        .create_instance(
+            NewInstance::new(batch.replicas[0].run_request, spec)
+                .run(run)
+                .scheduled(&workers),
+        )?
+        .instance;
+    store.observe_instance(
+        victim.id,
+        victim.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+            sidecars: Vec::new(),
+        },
+    )?;
+    store.observe_replica(
+        batch.id,
+        batch.replicas[0].id,
+        &State::Pending,
+        State::Bound {
+            instance: victim.id,
+        },
+        UnixMillis::now(),
+    )?;
+
+    let (run, mut spec) = input("urgent")?;
+    spec.priority = 90.try_into()?;
+    assert!(matches!(
+        store.create_instance(
+            NewInstance::new(RequestId::new(), spec)
+                .run(run)
+                .scheduled(&workers)
+        ),
+        Err(StoreError::Unplaced(_))
+    ));
+    let replicas = store.find_workload("batch")?.replicas;
+    assert_eq!(replicas.len(), 1);
+    assert!(matches!(replicas[0].state, State::Bound { .. }));
+    Ok(())
+}
+
+#[test]
 fn test_preemption_stops_a_bare_instance_only_when_it_is_preemptible() -> Result {
     let mut store = testing::store()?;
     let workers = [candidate(2)];

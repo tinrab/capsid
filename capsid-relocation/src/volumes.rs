@@ -21,6 +21,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
         let request = MoveRequest {
             request_id: RequestId::new(),
             node: Some(target),
+            force: false,
         };
         match context.store.move_volume(volume.id, &request, target, None) {
             Err(error) if matches!(error.category(), Category::Busy | Category::QuotaExceeded) => {}

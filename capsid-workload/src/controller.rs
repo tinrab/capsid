@@ -48,8 +48,10 @@ pub fn inspect(store: &ControllerStore, root: &Path, workload: Workload) -> Resu
         .get_autoscale(workload.id)?
         .map(|control| inspect_autoscale(store, &workload, control))
         .transpose()?;
+    let disruption = store.workload_allowance(&workload)?;
     Ok(Inspection {
         autoscale,
+        disruption,
         source: store.find_revision_source(workload.revision)?,
         replicas,
         job: workload

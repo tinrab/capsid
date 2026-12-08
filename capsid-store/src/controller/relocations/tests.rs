@@ -80,6 +80,7 @@ fn test_a_move_checkpoints_the_source_and_hands_its_name_to_the_replacement() ->
     let request = MoveRequest {
         request_id: RequestId::new(),
         node: Some(to),
+        force: false,
     };
     let record = store.create_relocation("session", &request, None)?;
     assert_eq!(store.create_relocation("session", &request, None)?, record);
@@ -94,6 +95,7 @@ fn test_a_move_checkpoints_the_source_and_hands_its_name_to_the_replacement() ->
                 &MoveRequest {
                     request_id: RequestId::new(),
                     node: None,
+                    force: false,
                 },
                 None,
             )
@@ -136,6 +138,7 @@ fn test_a_reverted_move_gives_the_source_its_name_back_after_the_replacement_is_
         &MoveRequest {
             request_id: RequestId::new(),
             node: None,
+            force: false,
         },
         None,
     )?;
@@ -185,6 +188,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
         &MoveRequest {
             request_id: RequestId::new(),
             node: None,
+            force: false,
         },
         Some(drain),
     )?;
@@ -254,6 +258,7 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
         &MoveRequest {
             request_id: RequestId::new(),
             node: Some(to),
+            force: false,
         },
         None,
     )?;
@@ -279,6 +284,7 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
     let request = MoveRequest {
         request_id: record.volumes[0].request_id,
         node: Some(to),
+        force: false,
     };
     let new = store.move_volume("data", &request, to, Some(source.id))?;
     store.observe_volume(new.id, volume::State::Ready)?;
@@ -339,6 +345,7 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move()
         &MoveRequest {
             request_id: RequestId::new(),
             node: None,
+            force: false,
         },
         None,
     )?;
@@ -366,6 +373,7 @@ fn test_a_move_passes_at_the_project_quota() -> Result {
     let request = MoveRequest {
         request_id: RequestId::new(),
         node: Some(to),
+        force: false,
     };
     let record = store.create_relocation("session", &request, None)?;
     let checkpoint = captured(&mut store, &record)?;

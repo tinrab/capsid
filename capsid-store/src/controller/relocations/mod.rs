@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, ObservedState, RelocationId, RequestId,
+    WorkloadId,
     checkpoint::CreateRequest,
     drain::Mode,
     relocation::{MoveRequest, Relocation, State, VolumeMove},
@@ -13,7 +16,7 @@ use crate::{
     controller::{
         ControllerStore, checkpoints, durables, failure,
         instances::{find_instance, update_instance},
-        workloads::{self, moves},
+        workloads::{self, budget, moves},
     },
     named,
     scope::Scope,
@@ -174,10 +177,12 @@ fn replayed(
 }
 
 impl ControllerStore {
-    // The standalone sandboxes that draining workers still have to move,
-    // with the drain that moves each.
+    // The sandboxes and replicas with volumes that draining workers still
+    // have to move, with the drain that moves each; a workload's replicas
+    // move only as far as its disruption budget allows.
     pub fn drain_moves(&self) -> Result<Vec<(RequestId, Instance)>> {
         let mut moves = Vec::new();
+        let mut taken: BTreeMap<WorkloadId, u16> = BTreeMap::new();
         for policy in self.list_node_policies()? {
             if !matches!(policy.mode, Mode::Draining { .. }) {
                 continue;
@@ -186,11 +191,22 @@ impl ControllerStore {
             let instances: Vec<Instance> =
                 records::list(&self.connection, ON_WORKER, [policy.node])?;
             for instance in instances {
-                if moving(&self.connection, &instance)?.is_none()
-                    && drain_pending(&self.connection, &instance, policy.request_id)?
+                if moving(&self.connection, &instance)?.is_some()
+                    || !drain_pending(&self.connection, &instance, policy.request_id)?
                 {
-                    moves.push((policy.request_id, instance));
+                    continue;
                 }
+
+                if let Some(workload) = workloads::owner(&self.connection, instance.id)? {
+                    let used = taken.entry(workload.id).or_default();
+                    if budget::holds(&self.connection, &workload, &instance, *used)?.is_some() {
+                        continue;
+                    }
+
+                    *used += 1;
+                }
+
+                moves.push((policy.request_id, instance));
             }
         }
         Ok(moves)
@@ -241,6 +257,10 @@ impl ControllerStore {
         let workload = workloads::owner(&tx, instance.id)?;
         if let Some(workload) = &workload {
             moves::check_movable(&tx, workload, &instance, lost)?;
+            // A lost worker's replica is down already.
+            if !lost && !request.force {
+                budget::admit(&tx, workload, &instance)?;
+            }
         }
 
         let (checkpoint, volumes, state) = first_step(&tx, &instance, workload.as_ref(), lost)?;

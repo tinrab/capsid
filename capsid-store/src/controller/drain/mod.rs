@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, failure, relocations},
+    controller::{ControllerStore, failure, relocations, workloads::budget},
     receipts::{self, RequestKind},
 };
 
@@ -278,8 +278,19 @@ impl ControllerStore {
             });
         }
 
-        // A single-replica service with volumes moves as a sandbox does.
+        // A service replica with volumes moves as a sandbox does, once its
+        // workload's disruption budget allows.
         if relocations::drain_pending(&self.connection, instance, drain.request)? {
+            if relocations::moving(&self.connection, instance)?.is_none()
+                && let Some(allowance) = budget::holds(&self.connection, &workload, instance, 0)?
+            {
+                return Ok(Blocker::Budget {
+                    workload: workload.id,
+                    instance: instance.id,
+                    reason: allowance.reason(),
+                });
+            }
+
             return Ok(Blocker::Moving {
                 instance: instance.id,
             });

@@ -1,3 +1,4 @@
+mod disruption;
 mod inspection;
 mod plan;
 mod rollout;
@@ -23,6 +24,7 @@ use crate::{
 };
 
 pub use self::{
+    disruption::{Allowance, BUDGET_REASON, Budget},
     inspection::{
         Acquisition, AcquisitionState, Inspection, ReplicaInspection, RevisionInspection,
     },
@@ -80,6 +82,9 @@ pub struct Spec {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoscale: Option<autoscale::Policy>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disruption: Option<Budget>,
 
     #[serde(default = "one")]
     pub replicas: u16,
@@ -160,6 +165,14 @@ impl Validate for Spec {
                     "initial replicas must lie within autoscale bounds",
                 ));
             }
+        }
+
+        if let Some(budget) = self.disruption {
+            if self.template.kind == Kind::Job {
+                return Err(Error::invalid("jobs take no disruption budget"));
+            }
+
+            budget.validate()?;
         }
 
         if self.template.kind == Kind::Job && self.replicas != 1 {
@@ -464,6 +477,9 @@ pub struct Workload {
 
     #[serde(default)]
     pub update: UpdateSettings,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disruption: Option<Budget>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobRunId>,

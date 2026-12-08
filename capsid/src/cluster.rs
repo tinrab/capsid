@@ -445,7 +445,12 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
             Blocker::PendingRun { request } => {
                 format!("run request {request} remains assigned to this node")
             }
-            Blocker::Service {
+            Blocker::Budget {
+                workload,
+                instance,
+                reason,
+            }
+            | Blocker::Service {
                 workload,
                 instance,
                 reason,
