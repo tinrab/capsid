@@ -10,7 +10,6 @@ import socket
 import ssl
 import struct
 import subprocess
-import time
 import traceback
 import uuid
 from pathlib import Path
@@ -122,33 +121,6 @@ def lab(args):
             ignored=(OSError, http.client.HTTPException),
         )
 
-    def node_session(index):
-        record = json.loads((workers[index].root / "agent-status.json").read_bytes())
-        assert record["state"]["kind"] == "connected", record["state"]
-        return {
-            "cluster": record["cluster"],
-            "node": record["node"],
-            "agent": record["agent"],
-            "controller_epoch": record["state"]["controller_epoch"],
-        }
-
-    def control(index, body, expected=200):
-        connection = http.client.HTTPSConnection(
-            control_host, control_port, context=contexts[index], timeout=5
-        )
-        try:
-            connection.request("POST", "/worker/v1/private", json.dumps(body))
-            response = connection.getresponse()
-            data = response.read()
-            assert (
-                response.status != 200
-                if expected is None
-                else response.status == expected
-            ), (response.status, data)
-            return json.loads(data) if expected == 200 else data
-        finally:
-            connection.close()
-
     # cluster_fixture.start_worker cannot run the worker inside its own network
     # namespace through nsenter, so this suite keeps its own launcher.
     def start_agent(index, ingress=True):
@@ -210,7 +182,7 @@ def lab(args):
 
         return wait(inspect)
 
-    def run(name, index, image, *options, argv=()):
+    def run(name, index, image, *options, argv=(), network="app"):
         session.command(
             "run",
             "-d",
@@ -225,7 +197,7 @@ def lab(args):
             "--writable-mib",
             "128",
             "--network",
-            "app",
+            network,
             *options,
             image,
             "--",
@@ -271,7 +243,8 @@ def lab(args):
             header, body = response.split(b"\r\n\r\n", 1)
             return int(header.split(b" ")[1]), body.decode()
 
-    def denied_plan(plan, index=0):
+    # Sends the backend's worker a call as worker INDEX's gateway would.
+    def call(body, index=0):
         try:
             with socket.create_connection(
                 (backend_host, ingress_port), timeout=5
@@ -279,12 +252,21 @@ def lab(args):
                 with contexts[index].wrap_socket(
                     raw, server_hostname=f"worker-{ids[1]}.capsid.invalid"
                 ) as stream:
-                    frame(stream, plan)
-                    assert not receive(stream)["accepted"], (
-                        "stale private plan was accepted"
-                    )
+                    frame(stream, body)
+                    return receive(stream)["accepted"]
         except (OSError, ConnectionError):
-            pass
+            return False
+
+    def refused_call(body, index=0):
+        assert not call(body, index), f"private call was accepted: {body}"
+
+    # Whether the backend at ADDRESS answers NAME with any HTTP response; the
+    # gate below has no database, so it answers 503.
+    def answered(name, address):
+        result = session.execute(
+            "exec", name, "--", "/app/private-network", "http", address, expected=None
+        )
+        return "HTTP/1.1 " in result.stdout + result.stderr
 
     clean, cleanup_complete = False, False
     try:
@@ -458,14 +440,20 @@ def lab(args):
             "address": vip,
             "port": 5432,
         }
-        plan = control(
-            0, {"kind": "connect", "session": node_session(0), "source": source}
-        )
-        denied_plan(plan, index=1)
-        denied_plan({**plan, "expires_ms": 0})
-        denied_plan({**plan, "attempt": str(uuid.uuid4())})
+        database = next(s["id"] for s in network["services"] if s["name"] == "db")
+        db_call = {
+            "source": source,
+            "service": database,
+            "backend": backend["id"],
+            "attempt": backend["attempt"],
+        }
+        assert call(db_call), "the caller's own worker was refused"
+        refused_call(db_call, index=1)
+        refused_call({**db_call, "attempt": str(uuid.uuid4())})
+        refused_call({**db_call, "source": {**source, "attempt": str(uuid.uuid4())}})
+        refused_call({**db_call, "source": {**source, "port": 5433}})
         checked(
-            "worker_certificate_expired_permission_and_destination_attempt_mismatches_are_denied"
+            "destination_worker_admits_only_callers_its_routes_name_from_their_own_worker"
         )
         assert probe("api", "query", f"{vip}:5432") == "capsid-private\n"
         probe("api", "query", f"{vip}:5433", expected=1)
@@ -473,19 +461,15 @@ def lab(args):
             "outsider", 0, "api", "--entrypoint", "/bin/sleep", argv=("3600",)
         )
         probe("outsider", "query", f"{vip}:5432", expected=1)
-        control(
-            1,
-            {"kind": "connect", "session": node_session(1), "source": source},
-            expected=None,
-        )
         checked(
-            "direct_addresses_unauthorized_ports_membership_and_foreign_worker_callers_cannot_bypass_policy"
+            "direct_addresses_unauthorized_ports_and_membership_cannot_bypass_policy"
         )
         session.command(
             "exec", "db", "--", "/bin/rm", "/var/lib/postgresql/data/.capsid-ready"
         )
         wait(lambda: not session.inspect("db")["observed"].get("application_ready"))
-        assert fetch(api)[0] == 503
+        # Each worker learns of the change at its next poll.
+        wait(lambda: fetch(api)[0] == 503)
         session.command(
             "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.capsid-ready"
         )
@@ -493,14 +477,13 @@ def lab(args):
         checked("remote_readiness_changes_withdraw_and_restore_private_connections")
 
         session.stop_daemon()
-        assert fetch(api)[0] == 503
         assert all(worker.daemon.poll() is None for worker in workers)
+        for _ in range(5):
+            assert fetch(api) == (200, "capsid-private\n")
         session.start()
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
-        denied_plan(plan)
-        checked(
-            "controller_loss_denies_new_connections_and_old_epoch_plans_after_recovery"
-        )
+        refused_call({**db_call, "attempt": str(uuid.uuid4())})
+        checked("new_private_connections_keep_working_while_no_controller_answers")
         workers[1].daemon.terminate()
         workers[1].daemon.wait(timeout=20)
         assert fetch(api)[0] == 503
@@ -539,7 +522,7 @@ def lab(args):
         assert backend2["attempt"] != backend["attempt"]
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
         assert probe("api", "resolve").strip() == vip
-        denied_plan({**plan, "expires_ms": int(time.time() * 1000) + 5000})
+        refused_call(db_call)
         checked(
             "remote_backend_replacement_preserves_dns_and_cannot_restore_old_routes"
         )
@@ -561,10 +544,8 @@ def lab(args):
         assert (
             restarted_api["spec"]["private_network"] == api["spec"]["private_network"]
         )
-        control(
-            0,
-            {"kind": "connect", "session": node_session(0), "source": source},
-            expected=None,
+        refused_call(
+            {**db_call, "backend": backend2["id"], "attempt": backend2["attempt"]}
         )
         api = restarted_api
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
@@ -594,11 +575,45 @@ def lab(args):
             "declarative_cluster_job_uses_the_same_private_name_and_permission_contract"
         )
 
+        session.json("network", "create", "rules", "--service", "gate:8080")
+        run(
+            "gate",
+            1,
+            "api",
+            "--private-service",
+            "gate:8080",
+            "--allow-caller",
+            "instance/allowed",
+            "--entrypoint",
+            "/app/private-network",
+            argv=("serve", "db:5432"),
+            network="rules",
+        )
+        for name in ("allowed", "refused"):
+            run(
+                name,
+                0,
+                "api",
+                "--allow-service",
+                "gate:8080",
+                "--entrypoint",
+                "/bin/sleep",
+                argv=("3600",),
+                network="rules",
+            )
+        wait(lambda: answered("allowed", "gate:8080"))
+        assert not answered("refused", "gate:8080")
+        members = session.json("network", "inspect", "rules")["members"]
+        refused = next(m for m in members if m["name"] == "refused")
+        assert refused["connections"][0]["denial"] == "not_a_caller", refused
+        checked("a_backend_on_another_worker_admits_only_the_callers_it_lists")
+
         session.command("network", "rm", "app", expected=1)
         for instance in session.json("ps"):
             session.command("stop", instance["id"])
             session.command("rm", instance["id"])
         session.command("network", "rm", "app")
+        session.command("network", "rm", "rules")
         replacement = session.json("network", "create", "app", "--service", "db:5432")
         assert replacement["id"] != network["id"]
         assert replacement["services"][0]["address"] != vip

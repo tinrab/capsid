@@ -363,6 +363,63 @@ def lab(args):
         )
         probe("other", "query", f"{vip}:5432", expected=1)
         checked("same_service_name_in_another_network_cannot_reach_this_backend")
+        session.json("network", "create", "rules", "--service", "gate:8080")
+        run(
+            "gate",
+            "api",
+            "--network",
+            "rules",
+            "--private-service",
+            "gate:8080",
+            "--allow-caller",
+            "instance/allowed",
+            "--entrypoint",
+            "/app/private-network",
+            argv=("serve", "db:5432"),
+        )
+        for name in ("allowed", "refused"):
+            run(
+                name,
+                "api",
+                "--network",
+                "rules",
+                "--allow-service",
+                "gate:8080",
+                "--entrypoint",
+                "/bin/sleep",
+                argv=("3600",),
+            )
+
+        # The gate has no database, so any answer it gives is a 503.
+        def answered(name):
+            result = session.execute(
+                "exec",
+                name,
+                "--",
+                "/app/private-network",
+                "http",
+                "gate:8080",
+                expected=None,
+            )
+            return "HTTP/1.1 " in result.stdout + result.stderr
+
+        assert answered("allowed")
+        assert not answered("refused")
+        members = session.json("network", "inspect", "rules")["members"]
+        refused = next(m for m in members if m["name"] == "refused")
+        assert refused["connections"][0]["denial"] == "not_a_caller", refused
+        session.command(
+            "run",
+            "--name",
+            "bad",
+            "--network",
+            "rules",
+            "--allow-caller",
+            "instance/allowed",
+            "api",
+            expected=1,
+        )
+        checked("a_backend_admits_only_the_callers_it_lists")
         for address in (
             "1.1.1.1:80",
             "169.254.169.254:80",
@@ -680,6 +737,7 @@ def lab(args):
             session.command("rm", instance["id"])
         session.command("network", "rm", "app")
         session.command("network", "rm", "other")
+        session.command("network", "rm", "rules")
         replacement = session.json("network", "create", "app", "--service", "db:5432")
         assert replacement["id"] != network["id"]
         assert replacement["services"][0]["address"] != vip

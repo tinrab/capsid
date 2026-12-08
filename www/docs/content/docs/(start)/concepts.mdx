@@ -98,6 +98,24 @@ A host reads each secret when it loads the version and keeps that value while th
 After a time with no host, only the latest missed slot runs.
 Each invocation writes one JSON line to its host's output, with its outcome, its CPU and wall time, its `console` output, and its exception, and `capsid script logs` reads those lines for one script.
 
+## Private services
+
+A private network gives a project's instances names to reach each other by, without publishing a port.
+`capsid network create app --service db:5432` declares the service `db` and gives it an address in the network, which `db` resolves to in each member allowed to call it.
+An instance joins with `--network app`, offers a service with `--private-service db:5432`, and may call one only with `--allow-service db:5432`.
+A manifest declares the same in its `[private_network]` table, with `network`, `provide`, `allow`, and `callers`.
+
+A backend can also name its callers: `--allow-caller workload/web` admits the replicas of the workload `web`, and `--allow-caller instance/worker` the instance named `worker`.
+A backend that names none admits every caller that allows its service.
+A caller may connect only to backends whose egress its own egress covers, so a connection never gives an instance a way out it did not have.
+A stopped instance neither calls nor serves, a backend serves once it is ready, and of a workload's replicas only the promoted one serves while a rollout's candidate may only call.
+
+In a cluster, the controller compiles for each worker the routes of the instances on it: which backends each caller there may reach, and which callers each backend there admits.
+A worker receives its routes on its poll of the controller, only when they changed, and both workers of a connection check it against their own copy.
+New connections therefore keep working while no controller answers, and a change reaches each worker at its next poll, within a fraction of a second.
+The caller's worker tries the backends in a random order and moves to the next when one is stopped or does not answer.
+`capsid network inspect app` lists each member with the backends it may reach now, or why it may reach none.
+
 ## Projects
 
 Projects form a tree.
