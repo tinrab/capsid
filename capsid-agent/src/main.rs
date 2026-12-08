@@ -71,6 +71,10 @@ fn run() -> Result<()> {
         root.configure_dns()?;
     }
 
+    if boot.platform == Platform::Vm {
+        root.ensure_machine_id(boot.attempt)?;
+    }
+
     guest::start(&transport)?;
 
     let mut agent = Agent::create(&boot, root, transport.clone())?;

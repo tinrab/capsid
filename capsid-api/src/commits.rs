@@ -2,6 +2,7 @@ use std::{
     fs::File,
     io::{Seek, SeekFrom},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
@@ -63,7 +64,7 @@ pub(crate) async fn commit(
     )
     .await??;
 
-    let root = state.root.clone();
+    let root = Arc::clone(&state.root);
     let directory = scratch.path().to_owned();
     let object =
         tokio::task::spawn_blocking(move || compose(&root, &directory, &base, &digest, bytes))
@@ -235,7 +236,12 @@ fn compose(
         },
     )?;
 
-    let mut archive = File::create(directory.join(ARCHIVE_FILE))?;
+    // Read back for its digest after packing.
+    let mut archive = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(directory.join(ARCHIVE_FILE))?;
     pack_layout(&layout, &mut archive, MAX_SOURCE_BYTES)?;
     archive.sync_all()?;
     let bytes = archive.seek(SeekFrom::End(0))?;

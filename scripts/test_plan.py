@@ -48,7 +48,7 @@ def main():
 
     def write(memory_mib):
         manifest.write_text(
-            'name = "web"\nkind = "service"\nimage = "base"\negress = "none"\n'
+            'name = "web"\nkind = "service"\nimage = "base"\nentrypoint = ""\negress = "none"\n'
             "replicas = 2\n"
             'argv = ["/bin/sh", "-c", "touch /ready; sleep 3600"]\n'
             'readiness = { kind = "file", path = "/ready" }\n'

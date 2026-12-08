@@ -11,12 +11,18 @@ fn tree() -> Result<tempfile::TempDir> {
     fs::hard_link(root.path().join("a/b.txt"), root.path().join("c"))?;
     symlink("a/b.txt", root.path().join("link"))?;
     fs::create_dir_all(root.path().join("etc"))?;
-    fs::write(root.path().join("etc/resolv.conf"), b"nameserver 192.0.2.1\n")?;
+    fs::write(
+        root.path().join("etc/resolv.conf"),
+        b"nameserver 192.0.2.1\n",
+    )?;
     fs::create_dir_all(root.path().join("run/capsid"))?;
     Ok(root)
 }
 
-fn entries(bytes: &[u8]) -> Result<Vec<(String, EntryType, Option<String>, Vec<u8>)>> {
+// An entry's path, type, link target, and data.
+type Listed = (String, EntryType, Option<String>, Vec<u8>);
+
+fn entries(bytes: &[u8]) -> Result<Vec<Listed>> {
     let mut found = Vec::new();
     for entry in Archive::new(bytes).entries()? {
         let mut entry = entry?;

@@ -13,7 +13,12 @@ const MAX_LOCATION_BYTES: usize = 8 * 1024;
 
 impl RegistrySession {
     // Uploads a blob in one request unless the repository already holds it.
-    pub async fn push_blob(&mut self, digest: &ContentDigest, path: &Path, size: u64) -> Result<()> {
+    pub async fn push_blob(
+        &mut self,
+        digest: &ContentDigest,
+        path: &Path,
+        size: u64,
+    ) -> Result<()> {
         let blob = self.url(Endpoint::Blobs, &digest.to_string())?;
         let found = self.write(Method::HEAD, blob, None).await?;
         match found.status() {

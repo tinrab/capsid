@@ -505,22 +505,17 @@ mod tests {
 
     #[test]
     fn test_declarations_need_an_image_and_reject_unknown_fields() -> Result {
-        for source in [serde_json::json!({"image":"cached"})] {
-            let mut value =
-                serde_json::json!({"name":"job","kind":"job","egress":"none","replicas":1});
-            let fields = value.as_object_mut().ok_or_else(|| {
-                <serde_json::Error as serde::de::Error>::custom("expected object")
-            })?;
-            fields.extend(source.as_object().cloned().unwrap_or_default());
-            let spec: Spec = serde_json::from_value(value.clone())?;
-            assert!(spec.validate().is_ok());
-            assert_eq!(
-                serde_json::from_value::<Spec>(serde_json::to_value(&spec)?)?,
-                spec
-            );
-            value["typo"] = serde_json::json!(true);
-            assert!(serde_json::from_value::<Spec>(value).is_err());
-        }
+        let mut value = serde_json::json!(
+            {"name":"job","kind":"job","egress":"none","replicas":1,"image":"cached"}
+        );
+        let spec: Spec = serde_json::from_value(value.clone())?;
+        assert!(spec.validate().is_ok());
+        assert_eq!(
+            serde_json::from_value::<Spec>(serde_json::to_value(&spec)?)?,
+            spec
+        );
+        value["typo"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Spec>(value).is_err());
         for source in [
             serde_json::json!({}),
             serde_json::json!({"image":"cached","template":"python"}),

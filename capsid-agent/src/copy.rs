@@ -402,13 +402,17 @@ fn send_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
     if platform::current() != Platform::Vm {
         return respond(
             wire,
-            &rejected("commit takes a Firecracker sandbox; a container's agent cannot see its changes"),
+            &rejected(
+                "commit takes a Firecracker sandbox; a container's agent cannot see its changes",
+            ),
         );
     }
 
     respond(wire, &Response::Ready)?;
     let mut pause = Pause::default();
-    let result = pause.stop_all().and_then(|()| stream_layer(wire, request_id));
+    let result = pause
+        .stop_all()
+        .and_then(|()| stream_layer(wire, request_id));
     let released = pause.release();
     result.and(released)
 }
@@ -438,7 +442,9 @@ fn stream_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
     let entries = layer::write(upper, &mut sent, bytes)?;
     sent.flush()?;
     if sent.length() != bytes || sent.digest() != digest {
-        return Err(Error::Conflict("the sandbox's files changed while they were committed"));
+        return Err(Error::Conflict(
+            "the sandbox's files changed while they were committed",
+        ));
     }
 
     drop(sent);

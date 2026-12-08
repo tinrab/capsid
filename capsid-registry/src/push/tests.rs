@@ -48,12 +48,16 @@ impl Registry {
         match seen.method.as_str() {
             "HEAD" => {
                 let digest = path.rsplit('/').next().unwrap_or_default();
-                (if self.present.contains(digest) { 200 } else { 404 }, Vec::new())
+                (
+                    if self.present.contains(digest) {
+                        200
+                    } else {
+                        404
+                    },
+                    Vec::new(),
+                )
             }
-            "POST" => (
-                202,
-                vec![("Location", "/upload/1?session=kept".to_owned())],
-            ),
+            "POST" => (202, vec![("Location", "/upload/1?session=kept".to_owned())]),
             "PUT" if path == "/upload/1" => {
                 let digest = seen
                     .target
@@ -175,7 +179,11 @@ async fn test_a_push_skips_present_blobs_and_asks_for_a_push_token() -> Result {
         .iter()
         .find(|seen| seen.target.starts_with("/token"))
         .ok_or("no token request")?;
-    assert!(token.target.contains("scope=repository%3Atest%2Fapp%3Apull%2Cpush"));
+    assert!(
+        token
+            .target
+            .contains("scope=repository%3Atest%2Fapp%3Apull%2Cpush")
+    );
     let uploads: Vec<_> = seen
         .iter()
         .filter(|seen| seen.method == "PUT" && seen.target.starts_with("/upload/1"))
@@ -185,7 +193,11 @@ async fn test_a_push_skips_present_blobs_and_asks_for_a_push_token() -> Result {
     assert!(uploads[0].target.contains("session=kept"));
     let put = seen.last().ok_or("no requests")?;
     assert_eq!(
-        (put.method.as_str(), put.target.as_str(), put.body.as_slice()),
+        (
+            put.method.as_str(),
+            put.target.as_str(),
+            put.body.as_slice()
+        ),
         ("PUT", "/v2/test/app/manifests/pushed", &manifest[..])
     );
     Ok(())

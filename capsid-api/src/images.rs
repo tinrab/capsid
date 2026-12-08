@@ -135,8 +135,14 @@ pub(crate) async fn export_archive(state: ApiState, Path(name): Path<String>) ->
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/x-tar"),
             ),
-            (header::CONTENT_LENGTH, HeaderValue::from(source.archive.bytes)),
-            (header::HeaderName::from_static(ARCHIVE_DIGEST_HEADER), digest),
+            (
+                header::CONTENT_LENGTH,
+                HeaderValue::from(source.archive.bytes),
+            ),
+            (
+                header::HeaderName::from_static(ARCHIVE_DIGEST_HEADER),
+                digest,
+            ),
         ],
         Body::from_stream(ReaderStream::new(file)),
     )

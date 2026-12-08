@@ -7,12 +7,7 @@ use capsid_oci_spec::{
 };
 use capsid_protocol::ContentDigest;
 
-use crate::{
-    Result, blob_path,
-    error::invalid,
-    layout::Layout,
-    layout_files, selection,
-};
+use crate::{Result, blob_path, error::invalid, layout::Layout, layout_files, selection};
 
 const HISTORY: &str = "capsid commit";
 
@@ -162,4 +157,3 @@ fn oci_digest(digest: &ContentDigest) -> Result<Digest> {
 fn size(bytes: u64) -> Result<DescriptorSize> {
     Ok(DescriptorSize::try_from(bytes).map_err(capsid_oci_spec::Error::from)?)
 }
-

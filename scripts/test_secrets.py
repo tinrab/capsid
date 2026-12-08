@@ -154,7 +154,7 @@ def main():
         session.command("image", "import", args.layout, "--name", "base", timeout=300)
         manifest = base / "web.toml"
         manifest.write_text(
-            'name = "web"\nkind = "service"\nimage = "base"\negress = "none"\n'
+            'name = "web"\nkind = "service"\nimage = "base"\nentrypoint = ""\negress = "none"\n'
             'argv = ["/bin/sh", "-c", "echo $TOKEN > /tmp/token; touch /ready; sleep 600"]\n'
             'readiness = { kind = "file", path = "/ready" }\n'
             "[resources]\nmemory_mib = 128\nwritable_mib = 64\n"

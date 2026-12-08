@@ -278,10 +278,11 @@ def main():
             "two of four accepted jobs hold slots while the other two wait",
             before["occupied"] == 2 and before["queued"] == 2,
         )
-        pins = [lab.pinned(value[2]["workload"]["id"]) for value in submissions]
+        # A queued job resolves its image when it starts.
+        pins = [lab.pinned(member["workload"]) for member in active]
         report["pins"] = pins
         check(
-            "queued and active jobs pin the committed image and its manifest",
+            "active jobs pin the committed image and its manifest",
             all(pinned == image and manifest for pinned, manifest in pins),
         )
         identities = {
@@ -308,7 +309,8 @@ def main():
                 if m["workload"] in identities
             },
         )
-        session.command("--json", "image", "prune", "--all", timeout=120)
+        # The queued jobs have not resolved the image yet, so keep its name.
+        session.command("--json", "image", "prune", timeout=120)
         released = set()
 
         def batch_finished():
@@ -348,6 +350,12 @@ def main():
             return False
 
         session.wait(batch_finished, timeout=120)
+        pins = [lab.pinned(value[2]["workload"]["id"]) for value in submissions]
+        report["pins"] = pins
+        check(
+            "queued jobs pin the same committed image once they start",
+            all(pinned == image and manifest for pinned, manifest in pins),
+        )
         final = session.json("job-group", "wait", group, "--timeout-seconds", "30")
         report["batch"] = final
         session.wait(lambda: terminal(root, ["attempts", "management"]), timeout=40)

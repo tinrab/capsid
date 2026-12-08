@@ -359,6 +359,9 @@ def main():
         collect(busy)
         final = wait(lambda value: queue.retirement(value, "quiescing"))
         assert final["target"]["instance"] == busy
+        # The source resolves its image after the deploy, so compare with
+        # what it was when the daemon stopped.
+        before = queue.inspect()["source"]
         session.crash_daemon()
         session.start()
         recovered = queue.inspect()
@@ -366,7 +369,7 @@ def main():
         wait(fresh_after_restart)
         check(
             "final retirement recovers its exact identity after daemon restart",
-            recovered["source"] == initial["source"],
+            recovered["source"] == before,
         )
         queue.acknowledge(final, "acknowledge_idle")
         sleeping = wait(asleep)

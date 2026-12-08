@@ -245,7 +245,11 @@ impl Request for Archive {
     fn run(self, context: Context<'_>) -> Result<ArchiveSource> {
         let project = context.store.project();
         let lineage = context.store.lineage(project)?;
-        let preparation = context.images.inspection(&lineage, &self.name)?.entry.preparation;
+        let preparation = context
+            .images
+            .inspection(&lineage, &self.name)?
+            .entry
+            .preparation;
         let State::Ready { image, .. } = &preparation.state else {
             return Err(Error::conflict("the image is not ready"));
         };

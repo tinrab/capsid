@@ -72,8 +72,9 @@ impl Agent {
             .ok_or(Error::NotFound("guest has no checkpoint barrier"))?;
         barrier.bind(checkpoint, attempt)?;
         set_realtime(realtime_ns)?;
-        // A fork must not keep the capturing attempt's identity.
-        if fork {
+        // A fork, or a sandbox restored from a boot snapshot that others
+        // share, must not keep the capturing attempt's identity.
+        if fork || barrier.before_launch() {
             self.root.initialize_clone(attempt)?;
         }
 

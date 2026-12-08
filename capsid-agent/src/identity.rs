@@ -8,7 +8,7 @@ use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF, read_boun
 use nix::unistd::{Gid, Uid};
 use rustix::{
     fd::OwnedFd,
-    fs::{Mode, OFlags, ResolveFlags},
+    fs::{AtFlags, Mode, OFlags, ResolveFlags},
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,16 @@ impl ApplicationRoot {
     pub(crate) fn initialize_clone(&self, attempt: AttemptId) -> Result<()> {
         let machine = format!("{}\n", attempt.as_uuid().simple());
         write_atomic(self.etc()?, "machine-id", machine.as_bytes(), 0o444)
+    }
+
+    // Gives a sandbox whose image has no machine ID its own, as systemd does
+    // on a first boot; a commit leaves the file out of the image again.
+    pub(crate) fn ensure_machine_id(&self, attempt: AttemptId) -> Result<()> {
+        match rustix::fs::statat(self.etc()?, "machine-id", AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if stat.st_size > 0 => Ok(()),
+            Ok(_) | Err(Errno::NOENT) => self.initialize_clone(attempt),
+            Err(error) => Err(io::Error::from(error).into()),
+        }
     }
 
     pub(crate) fn configure_dns(&self) -> Result<()> {
@@ -351,6 +361,28 @@ mod tests {
         symlink("/../../etc/passwd", temporary.path().join("etc/passwd"))?;
         assert!(root.resolve("root").is_err());
         assert_eq!(root.resolve("1234:5678")?.uid.as_raw(), 1234);
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_missing_or_empty_machine_identity_is_written_and_a_present_one_kept() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = ApplicationRoot::open(temporary.path())?;
+        let first = AttemptId::new();
+        root.ensure_machine_id(first)?;
+        let path = temporary.path().join("etc/machine-id");
+        let written = format!("{}\n", first.as_uuid().simple());
+        assert_eq!(fs::read_to_string(&path)?, written);
+        root.ensure_machine_id(AttemptId::new())?;
+        assert_eq!(fs::read_to_string(&path)?, written);
+        fs::remove_file(&path)?;
+        fs::write(&path, b"")?;
+        let second = AttemptId::new();
+        root.ensure_machine_id(second)?;
+        assert_eq!(
+            fs::read_to_string(&path)?,
+            format!("{}\n", second.as_uuid().simple())
+        );
         Ok(())
     }
 

@@ -65,16 +65,16 @@ def main():
     def running(name):
         return session.json("inspect", name)["observed"]["kind"] == "running"
 
-    def start(name, image, *extra):
+    def start(name, image, *extra, argv=()):
         session.command(
             "run", "-d", "--name", name, "--memory-mib", 128, "--writable-mib", 64,
-            "--egress", "none", *extra, image,
+            "--egress", "none", *extra, image, *argv,
             timeout=300,
         )  # fmt: skip
         session.wait(lambda: running(name), 120)
 
     def idle(name, image, *extra):
-        start(name, image, *extra, "--entrypoint", "/bin/sh", "--", "-c", IDLE)
+        start(name, image, *extra, "--entrypoint", "/bin/sh", argv=("--", "-c", IDLE))
 
     def remove(name, expected=0):
         session.execute("stop", name, expected=None, timeout=120)

@@ -254,7 +254,9 @@ impl<W: Write> Layer<W> {
         if let Some(mut file) = data {
             let copied = io::copy(&mut (&mut file).take(entry.size), &mut Counted(self))?;
             if copied != entry.size {
-                return Err(Error::Conflict("a file changed size while it was committed"));
+                return Err(Error::Conflict(
+                    "a file changed size while it was committed",
+                ));
             }
 
             self.pad()?;
@@ -290,7 +292,9 @@ impl<W: Write> Layer<W> {
             .written
             .checked_add(bytes.len() as u64)
             .filter(|written| *written <= self.limit)
-            .ok_or(Error::Invalid("the sandbox's changes exceed the largest layer"))?;
+            .ok_or(Error::Invalid(
+                "the sandbox's changes exceed the largest layer",
+            ))?;
         self.out.write_all(bytes)?;
         Ok(())
     }

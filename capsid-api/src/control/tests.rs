@@ -52,9 +52,9 @@ use serde_json::json;
 use crate::{
     access::{Rule, rule},
     control::{
-        access, bundles, checkpoints, commits, durables, egress, events, groups, images, instances, issuers,
-        ledgers, networks, pools, profiles, projects, registry_logins, relocations, scripts,
-        secrets, tokens, usage, volumes, workloads, workspaces,
+        access, bundles, checkpoints, commits, durables, egress, events, groups, images, instances,
+        issuers, ledgers, networks, pools, profiles, projects, registry_logins, relocations,
+        scripts, secrets, tokens, usage, volumes, workloads, workspaces,
     },
     testing::{self, Result},
 };

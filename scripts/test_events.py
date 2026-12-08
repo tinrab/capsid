@@ -53,7 +53,7 @@ def main():
 
     def write(replicas, release):
         manifest.write_text(
-            'name = "web"\nkind = "service"\nimage = "base"\negress = "none"\n'
+            'name = "web"\nkind = "service"\nimage = "base"\nentrypoint = ""\negress = "none"\n'
             f"replicas = {replicas}\n"
             'argv = ["/bin/sh", "-c", "touch /ready; sleep 3600"]\n'
             'readiness = { kind = "file", path = "/ready" }\n'

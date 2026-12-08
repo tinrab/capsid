@@ -260,13 +260,14 @@ def main():
                 )
             )
         )
+        before = queue.inspect()["source"]
         session.crash_daemon()
         session.start()
         recovered = queue.inspect()
         check(
             "daemon restart retains the pinned revision and pending retirement identity",
             recovered["autoscale"]["queue"]["retirement"]["id"] == retirement["id"]
-            and recovered["source"] == initial["source"],
+            and recovered["source"] == before,
         )
         queue.tick()
         queue.acknowledge(retirement, "acknowledge_idle")
@@ -318,7 +319,7 @@ def main():
         check(
             "accepted deployment replay retains its workload and source",
             replay["workload"]["id"] == initial["workload"]["id"]
-            and replay["source"] == initial["source"],
+            and replay["source"]["revision"] == first["source"]["revision"],
         )
         session.command("--json", "scale", "workers", "--replicas", "2", timeout=90)
         wait(lambda value: settled(value, 2, revision))
@@ -348,21 +349,21 @@ def main():
         report["rollback"] = restored
         check(
             "rollback selects the historical image and preserves the desired replica count",
-            response()["version"] == "v1" and restored["source"] == initial["source"],
+            response()["version"] == "v1" and restored["source"] == first["source"],
         )
         deploy(definition(port, "python-v2", fail_ready=True))
-        # Another update must wait until both replica replacements finish aborting.
-        failed = wait(
-            lambda value: (
-                value
-                if all(
-                    (entry["replica"].get("rollout") or {}).get("phase", {}).get("kind")
-                    == "failed"
-                    for entry in value["replicas"]
-                )
-                else None
-            )
-        )
+
+        # Updates go in batches, so the first failed replacement stops the
+        # rollout; another update must wait until no replacement is mid-way.
+        def stopped(value):
+            phases = [
+                (entry["replica"].get("rollout") or {}).get("phase", {}).get("kind")
+                for entry in value["replicas"]
+            ]
+            settled = all(phase in (None, "failed", "succeeded") for phase in phases)
+            return value if "failed" in phases and settled else None
+
+        failed = wait(stopped)
         report["failed_readiness"] = failed
         check(
             "failed readiness leaves the prior revision serving",
