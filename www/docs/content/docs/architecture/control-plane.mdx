@@ -28,8 +28,10 @@ In rough order:
 1. Move image pulls and conversions along.
 2. Try again to start runs that are waiting for an image or for room.
 3. Move deploys, jobs, checkpoints, and sandbox moves one step further.
-4. Compare each instance on this host with what it should be doing, and start or stop it.
-5. Look at autoscaling, restarts, usage, and budgets.
+4. Look at autoscaling, restarts, usage, and budgets.
+
+The loop never starts or stops an instance itself.
+It writes down what should run, and the [workers](/docs/architecture/workers) ask for that and report back, the one in this daemon included.
 
 Each item is a small step, not a long procedure.
 A rolling update, for example, isn't a function that runs for ten minutes.
@@ -48,8 +50,8 @@ Secret values are in there too, encrypted.
 
 A change and its side records are written in one transaction, so an instance and the event that says it was created either both exist or neither does.
 
-Files that describe one attempt, such as its logs and its supervisor's status, stay outside the database, in a directory of their own.
-The supervisor writes those, and the daemon reads them.
+Files that describe one attempt, such as its logs and its supervisor's status, stay outside the database, in a directory of their own on the worker.
+The supervisor writes those, and the worker reads them.
 
 Even on a single host, changes go through the same replicated log that a cluster uses, with one member.
 [Replication](/docs/architecture/replication) explains how that works, and why adding a second controller doesn't need a migration.

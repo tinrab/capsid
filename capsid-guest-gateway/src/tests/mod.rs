@@ -32,7 +32,7 @@ fn execute(
     root: &StateRoot,
     store: &mut ControllerStore,
     keyring: &Keyring,
-    node: Option<NodeId>,
+    node: NodeId,
     call: &GuestCall,
     now: UnixMillis,
 ) -> capsid_error::Result<GuestReply> {

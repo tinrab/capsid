@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::collections::BTreeSet;
 
 use capsid_core::{Category, testing::Result};
@@ -11,11 +12,11 @@ use capsid_placement::node::{Capability, Scheduling};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{NewInstance, testing};
+use crate::testing;
 
 fn worker(memory_mib: u64) -> Candidate {
     let mut report = testing::reporting(&[Capability::Execution]);
-    report.capacity.logical_cpus = 8;
+    report.capacity.vcpus = 8;
     report.capacity.memory_total_mib = memory_mib;
     report.capacity.memory_available_mib = memory_mib;
     report.capacity.storage_total_bytes = 64 << 30;
@@ -39,7 +40,6 @@ fn service(fields: Value) -> Result<Valid<Spec>> {
         "kind": "service",
         "image": "hello",
         "egress": "none",
-        "placement": {"mode": "cluster"},
         "resources": {"memory_mib": 512},
     });
     if let (Some(spec), Some(fields)) = (spec.as_object_mut(), fields.as_object()) {
@@ -54,7 +54,7 @@ fn test_a_plan_for_a_new_service_spreads_its_replicas_and_writes_nothing() -> Re
     let workers = [worker(4096), worker(4096)];
     let plan = store.plan_workload(
         service(json!({"replicas": 3}))?,
-        Some(&workers),
+        &workers,
         UnixMillis::now(),
     )?;
     assert_eq!(plan.action, Action::Create);
@@ -82,7 +82,7 @@ fn test_a_plan_says_why_each_worker_refuses_a_replica() -> Result {
     let workers = [worker(1024), worker(1024)];
     let plan = store.plan_workload(
         service(json!({"resources": {"memory_mib": 2048}}))?,
-        Some(&workers),
+        &workers,
         UnixMillis::now(),
     )?;
     let blocked = plan.replicas[0]
@@ -112,7 +112,7 @@ fn test_a_plan_names_the_replicas_a_higher_priority_launch_would_preempt() -> Re
     spec.resources.memory_mib = 1280;
     spec.priority = 10.try_into()?;
     let victim = store
-        .create_instance(NewInstance::new(batch.replicas[0].run_request, spec).scheduled(&workers))?
+        .create_instance(new_instance(batch.replicas[0].run_request, spec).scheduled(&workers))?
         .instance;
     store.observe_replica(
         batch.id,
@@ -125,7 +125,7 @@ fn test_a_plan_names_the_replicas_a_higher_priority_launch_would_preempt() -> Re
     )?;
     let plan = store.plan_workload(
         service(json!({"priority": 90, "resources": {"memory_mib": 1024}}))?,
-        Some(&workers),
+        &workers,
         UnixMillis::now(),
     )?;
     let replica = &plan.replicas[0];
@@ -134,7 +134,7 @@ fn test_a_plan_names_the_replicas_a_higher_priority_launch_would_preempt() -> Re
     assert_eq!(replica.preempts, vec![victim.id]);
     let equal = store.plan_workload(
         service(json!({"priority": 10, "resources": {"memory_mib": 1024}}))?,
-        Some(&workers),
+        &workers,
         UnixMillis::now(),
     )?;
     assert_eq!(equal.replicas[0].preempts, []);
@@ -148,7 +148,7 @@ fn test_a_plan_tells_an_update_from_a_scale_and_from_no_change() -> Result {
     let deployed =
         store.deploy_workload(RequestId::new(), service(json!({}))?, UnixMillis::now())?;
     let plan = |store: &mut ControllerStore, fields: Value| -> Result<DeployPlan> {
-        Ok(store.plan_workload(service(fields)?, Some(&[]), UnixMillis::now())?)
+        Ok(store.plan_workload(service(fields)?, &[], UnixMillis::now())?)
     };
 
     let unchanged = plan(&mut store, json!({}))?;

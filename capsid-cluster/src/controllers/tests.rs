@@ -6,15 +6,18 @@ use std::{
 };
 
 use capsid_authority::Authority;
-use capsid_core::{Category, testing::Result, thread::JoinExt as _};
+use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_database::StoreError;
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_model::{
-    InstanceSpec, LeaseToken, RequestId, Valid,
+    LeaseToken, RequestId, Valid,
     ledger::{AppendRequest, LeaseRequest, Query, Spec, Writer},
     time::UnixMillis,
 };
-use capsid_store::{ControllerStore, NewInstance, testing::valid_name};
+use capsid_store::{
+    ControllerStore,
+    testing::{new_instance, spec, valid_name},
+};
 use serde_json::json;
 use tokio::time;
 
@@ -98,7 +101,7 @@ async fn join(leader: &Controller) -> Result<Controller> {
     let node = NodeId::new();
     join_cluster(&StateRoot::new(root.path()), &grant, node, address()?, None).await?;
     let controller = Controller::start(root)?;
-    controller.service()?.resume(node).await?;
+    controller.service()?.start(node).await?;
     Ok(controller)
 }
 
@@ -229,7 +232,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
         &StateRoot::new(a.root.path()).cluster().identity(),
     )?)
     .node;
-    a.service()?.resume(node).await?;
+    a.service()?.start(node).await?;
     // Whether it still claims its old term or already follows, it refuses
     // writes with a certain answer and never leads from its stale state.
     let refused = append_leased(
@@ -320,28 +323,15 @@ async fn test_a_change_larger_than_a_member_request_replicates() -> Result {
     Ok(())
 }
 
-fn local_spec() -> Result<InstanceSpec> {
-    Ok(serde_json::from_value(json!({
-        "name": "local", "image": format!("sha256:{}", "a".repeat(64)), "argv": ["/bin/true"], "environment": {},
-        "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
-    }))?)
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn test_local_execution_and_more_controllers_exclude_each_other() -> Result {
+async fn test_a_controller_whose_host_runs_instances_takes_another_controller() -> Result {
     let mut a = first().await?;
-    // A local instance runs on this host, which another leader cannot reach.
     a.store_mut()?
-        .create_instance(NewInstance::new(RequestId::new(), local_spec()?))?;
-    assert!(join(&a).await.is_err());
-    a.stop().await;
-
-    let mut a = first().await?;
+        .create_instance(new_instance(RequestId::new(), spec("before")))?;
     let mut b = join(&a).await?;
-    let refused = a
-        .store_mut()?
-        .create_instance(NewInstance::new(RequestId::new(), local_spec()?));
-    assert!(matches!(refused, Err(ref error) if error.category() == Category::Conflict));
+    a.store_mut()?
+        .create_instance(new_instance(RequestId::new(), spec("after")))?;
+    wait(|| Ok(b.store()?.list_instances().is_ok_and(|all| all.len() == 2))).await?;
     for controller in [&mut a, &mut b] {
         controller.stop().await;
     }

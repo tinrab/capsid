@@ -1,3 +1,4 @@
+use crate::testing::{new_instance, node};
 use capsid_core::{Category, testing::Result};
 use capsid_database::records;
 use capsid_model::{
@@ -11,7 +12,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ControllerStore, NewInstance,
+    ControllerStore,
     controller::projects::quota,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
@@ -131,10 +132,9 @@ fn test_a_restriction_only_lowers_the_profile() -> Result {
     let terms = store.project_terms(team.id)?;
     assert_eq!(terms.limit(Limit::Vcpus), Some(2));
     assert_eq!(terms.ceiling(Ceiling::JobAttempts), 3);
-    store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("a")))?;
-    let message = refused(
-        store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("b"))),
-    )?;
+    store.create_instance(new_instance(RequestId::new(), testing::small_spec("a")))?;
+    let message =
+        refused(store.create_instance(new_instance(RequestId::new(), testing::small_spec("b"))))?;
     assert!(
         message.contains(
             "a project admin can change it with `capsid --project team-a project restrict --instances`"
@@ -166,11 +166,11 @@ fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
         gid: 0,
     };
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
-    let default = store.create_volume(RequestId::new(), Valid::create(spec.clone())?)?;
+    let default = store.create_volume(RequestId::new(), Valid::create(spec.clone())?, node())?;
     store.set_scope(Scope::Project(team.id));
-    let owned = store.create_volume(RequestId::new(), Valid::create(spec.clone())?)?;
+    let owned = store.create_volume(RequestId::new(), Valid::create(spec.clone())?, node())?;
     assert!(matches!(
-        store.create_volume(RequestId::new(), Valid::create(spec)?),
+        store.create_volume(RequestId::new(), Valid::create(spec)?, node()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_volume("data")?.id, owned.id);
@@ -201,23 +201,23 @@ fn test_a_request_id_replayed_from_another_project_conflicts_without_detail() ->
     };
     let reused = RequestId::new();
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
-    let created = store.create_volume(reused, Valid::create(spec.clone())?)?;
+    let created = store.create_volume(reused, Valid::create(spec.clone())?, node())?;
     assert_eq!(
         store
-            .create_volume(reused, Valid::create(spec.clone())?)?
+            .create_volume(reused, Valid::create(spec.clone())?, node())?
             .id,
         created.id
     );
     let mut other = spec.clone();
     other.name = testing::valid_name("other");
-    let Err(different) = store.create_volume(reused, Valid::create(other)?) else {
+    let Err(different) = store.create_volume(reused, Valid::create(other)?, node()) else {
         return Err("a different request under a used ID was accepted".into());
     };
     assert_eq!(different.category(), Category::Conflict);
     let different = different.to_string();
 
     store.set_scope(Scope::Project(team.id));
-    let Err(foreign) = store.create_volume(reused, Valid::create(spec)?) else {
+    let Err(foreign) = store.create_volume(reused, Valid::create(spec)?, node()) else {
         return Err("another project's request ID was replayed".into());
     };
     assert_eq!(foreign.category(), Category::Conflict);
@@ -242,6 +242,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
             uid: 0,
             gid: 0,
         })?,
+        node(),
     )?;
     let network = store.create_private_network(
         RequestId::new(),
@@ -273,7 +274,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
     };
     for spec in [mounted, attached] {
         assert!(matches!(
-            store.create_instance(NewInstance::new(RequestId::new(), spec)),
+            store.create_instance(new_instance(RequestId::new(), spec)),
             Err(ref error) if error.is_not_found()
         ));
     }
@@ -324,14 +325,10 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
     )?;
     store.set_scope(Scope::Project(team.id));
     for name in ["a", "b"] {
-        store.create_instance(NewInstance::new(
-            RequestId::new(),
-            testing::small_spec(name),
-        ))?;
+        store.create_instance(new_instance(RequestId::new(), testing::small_spec(name)))?;
     }
-    let message = refused(
-        store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c"))),
-    )?;
+    let message =
+        refused(store.create_instance(new_instance(RequestId::new(), testing::small_spec("c"))))?;
     assert_eq!(
         message,
         "project team-a uses 2 of 2 vCPUs; this needs 1; the provider can raise it with `capsid profile set team-a --vcpus` or give the project another profile"
@@ -340,7 +337,7 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
 
     // Another project's instances do not count.
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
-    store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c")))?;
+    store.create_instance(new_instance(RequestId::new(), testing::small_spec("c")))?;
 
     set_limits(&mut store, "team-a", vec![(Limit::Vcpus, Some(1))])?;
     store.set_scope(Scope::Project(team.id));
@@ -371,9 +368,9 @@ fn test_volumes_and_backups_count_toward_disk_and_snapshots() -> Result {
         uid: 0,
         gid: 0,
     };
-    let volume = store.create_volume(RequestId::new(), Valid::create(spec("data", 64))?)?;
-    refused(store.create_volume(RequestId::new(), Valid::create(spec("more", 64))?))?;
-    store.create_volume(RequestId::new(), Valid::create(spec("small", 36))?)?;
+    let volume = store.create_volume(RequestId::new(), Valid::create(spec("data", 64))?, node())?;
+    refused(store.create_volume(RequestId::new(), Valid::create(spec("more", 64))?, node()))?;
+    store.create_volume(RequestId::new(), Valid::create(spec("small", 36))?, node())?;
     assert_eq!(store.project_usage(team.id)?.disk_mib, 100);
 
     store.observe_volume(volume.id, volume::State::Ready)?;
@@ -465,17 +462,17 @@ fn test_an_instance_creation_is_not_replayed_for_another_project() -> Result {
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
     let reused = RequestId::new();
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
-    let created = store.create_instance(NewInstance::new(reused, testing::spec("app")))?;
+    let created = store.create_instance(new_instance(reused, testing::spec("app")))?;
     assert_eq!(
         store
-            .create_instance(NewInstance::new(reused, testing::spec("app")))?
+            .create_instance(new_instance(reused, testing::spec("app")))?
             .instance
             .id,
         created.instance.id
     );
 
     store.set_scope(Scope::Project(team.id));
-    let Err(message) = store.create_instance(NewInstance::new(reused, testing::spec("app"))) else {
+    let Err(message) = store.create_instance(new_instance(reused, testing::spec("app"))) else {
         return Err("another project's creation was replayed".into());
     };
     assert_eq!(message.category(), Category::Conflict);
@@ -672,13 +669,13 @@ fn test_a_suspended_project_admits_no_compute_until_resumed() -> Result {
     };
     store.set_suspension(team.id, Some(suspension))?;
     store.set_scope(Scope::Project(team.id));
-    let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("app")));
+    let refused = store.create_instance(new_instance(RequestId::new(), testing::spec("app")));
     assert!(
         matches!(&refused, Err(error) if error.category() == Category::Conflict && error.to_string().contains("suspended")),
         "{refused:?}"
     );
     store.set_suspension(team.id, None)?;
-    store.create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?;
+    store.create_instance(new_instance(RequestId::new(), testing::spec("app")))?;
     assert!(store.set_suspension(ProjectId::DEFAULT, None).is_err());
     Ok(())
 }
@@ -689,7 +686,7 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
     let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
     store.set_scope(Scope::Project(team.id));
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?
+        .create_instance(new_instance(RequestId::new(), testing::spec("app")))?
         .instance;
     store.observe_instance(
         instance.id,
@@ -715,7 +712,7 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
 }
 
 fn purge_pass(store: &mut ControllerStore, at: u64) -> Result<Vec<Project>> {
-    Ok(store.advance_project_removals(UnixMillis::from_ms(at), &testing::boot(), |_| false)?)
+    Ok(store.advance_project_removals(UnixMillis::from_ms(at), &testing::boot())?)
 }
 
 #[test]
@@ -724,7 +721,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
     let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
     store.set_scope(Scope::Project(team.id));
     let app = store
-        .create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?
+        .create_instance(new_instance(RequestId::new(), testing::spec("app")))?
         .instance;
     store.observe_instance(
         app.id,
@@ -764,7 +761,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
     );
     assert!(store.remove_project(team.id).is_err());
     store.set_scope(Scope::Project(team.id));
-    let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("new")));
+    let refused = store.create_instance(new_instance(RequestId::new(), testing::spec("new")));
     assert!(
         matches!(&refused, Err(error) if error.category() == Category::Conflict && error.to_string().contains("purged")),
         "{refused:?}"
@@ -816,7 +813,7 @@ fn test_a_purge_records_what_holds_it_up() -> Result {
         ..testing::spec("reader")
     };
     let reader = store
-        .create_instance(NewInstance::new(RequestId::new(), bound))?
+        .create_instance(new_instance(RequestId::new(), bound))?
         .instance;
     store.set_scope(Scope::All);
     store.begin_project_removal(team.id, RequestId::new(), UnixMillis::from_ms(2))?;
@@ -903,12 +900,11 @@ fn test_a_limit_counts_the_whole_subtree_and_hides_levels_above_the_caller() -> 
     let acme = child(&mut store, "x/acme", None)?;
     let shop = child(&mut store, "x/acme/shop", None)?;
     store.set_scope(Scope::Project(x.id));
-    store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("a")))?;
+    store.create_instance(new_instance(RequestId::new(), testing::small_spec("a")))?;
     store.set_scope(Scope::Project(shop.id));
-    store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("b")))?;
-    let message = refused(
-        store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c"))),
-    )?;
+    store.create_instance(new_instance(RequestId::new(), testing::small_spec("b")))?;
+    let message =
+        refused(store.create_instance(new_instance(RequestId::new(), testing::small_spec("c"))))?;
     assert!(
         message.contains("project x uses 2 of 2 instances, counting the projects below it"),
         "{message}"
@@ -918,9 +914,8 @@ fn test_a_limit_counts_the_whole_subtree_and_hides_levels_above_the_caller() -> 
 
     // A caller in `x/acme` learns that a parent is full, not which or how.
     store.set_home(Some(acme.id));
-    let message = refused(
-        store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c"))),
-    )?;
+    let message =
+        refused(store.create_instance(new_instance(RequestId::new(), testing::small_spec("c"))))?;
     assert!(
         message.starts_with("a parent project has no room"),
         "{message}"
@@ -980,14 +975,14 @@ fn test_suspending_a_project_suspends_its_subtree() -> Result {
     let acme = child(&mut store, "x/acme", None)?;
     store.set_scope(Scope::Project(acme.id));
     let app = store
-        .create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?
+        .create_instance(new_instance(RequestId::new(), testing::spec("app")))?
         .instance;
     store.set_scope(Scope::All);
     let transition = store.suspend_project(x.id, UnixMillis::from_ms(2), None)?;
     assert_eq!(transition.changed, ["app"]);
     assert_eq!(store.find_instance(app.id)?.desired, DesiredState::Stopped);
     store.set_scope(Scope::Project(acme.id));
-    let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("other")));
+    let refused = store.create_instance(new_instance(RequestId::new(), testing::spec("other")));
     assert!(
         matches!(&refused, Err(error) if error.category() == Category::Conflict && error.to_string().contains("suspended")),
         "{refused:?}"

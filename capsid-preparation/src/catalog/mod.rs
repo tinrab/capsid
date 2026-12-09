@@ -63,6 +63,7 @@ impl Controller {
     ) -> Result<Self> {
         files::private_directory(&root.preparations())?;
         files::private_directory(&root.conversions())?;
+        files::private_directory(&root.jails())?;
         let catalog = ImageCatalog::open(root)?;
         Ok(Self {
             root: root.to_owned(),

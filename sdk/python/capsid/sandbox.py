@@ -129,13 +129,13 @@ class Checkpoint:
         *,
         names: Iterable[str] | None = None,
         node: str | None = None,
-        spread: bool | None = None,
+        spread: bool = True,
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this checkpoint and return them running.
 
-        When the source runs on a cluster worker, the forks spread over every
-        worker that can restore the checkpoint, unless `spread=False` keeps
-        them beside the source or `node` names one worker.
+        The forks spread over every worker that can restore the checkpoint,
+        unless `spread=False` keeps them beside the source or `node` names one
+        worker.
         """
         names = list(
             names or [f"{self.source.name}-{uuid.uuid4().hex[:8]}" for _ in range(n)]
@@ -145,7 +145,7 @@ class Checkpoint:
         placement = []
         if node is not None:
             placement = ["--node", node]
-        elif spread or (spread is None and self.source._worker() is not None):
+        elif spread:
             placement = ["--anywhere"]
         from concurrent.futures import ThreadPoolExecutor
 
@@ -203,6 +203,7 @@ class Sandbox:
         secret_files: Mapping[str, str] | None = None,
         workdir: str | None = None,
         node: str | None = None,
+        labels: Mapping[str, str] | None = None,
         lifetime: float | None = None,
         cli: Cli | None = None,
     ) -> Self:
@@ -211,7 +212,8 @@ class Sandbox:
         `secrets` maps environment names, and `secret_files` file names under
         /run/capsid/secrets, to secrets of the project by name (`NAME`, or
         `NAME@REVISION` to keep one revision). `lifetime` (seconds) stops the
-        sandbox even if this process dies; `node` places it on a cluster worker.
+        sandbox even if this process dies. It runs on a worker that has every
+        label of `labels`, or on `node`.
         """
         cli = cli or Cli()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
@@ -229,6 +231,8 @@ class Sandbox:
             command += ["--workdir", workdir]
         if node is not None:
             command += ["--node", node]
+        for key, value in (labels or {}).items():
+            command += ["--label", f"{key}={value}"]
         if lifetime is not None:
             command += ["--lifetime", f"{max(1, int(lifetime))}s"]
         command += [image, "--", "-c", IDLE]
@@ -369,7 +373,7 @@ class Sandbox:
         *,
         names: Iterable[str] | None = None,
         node: str | None = None,
-        spread: bool | None = None,
+        spread: bool = True,
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this one's current state, and keep this one running.
 
@@ -396,9 +400,6 @@ class Sandbox:
         if node is not None:
             command += ["--node", node]
         self.cli.output(*command, timeout=MOVE_TIMEOUT)
-
-    def _worker(self):
-        return self.cli.json("inspect", self.name).get("worker")
 
     def stop(self) -> None:
         """Stop the sandbox; its files stay until `remove`."""

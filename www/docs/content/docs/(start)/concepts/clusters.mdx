@@ -8,11 +8,11 @@ Your commands and manifests stay the same.
 
 ## Roles
 
-| Role       | Runs                                                                      | How many            |
-| ---------- | ------------------------------------------------------------------------- | ------------------- |
-| Controller | The daemon. It keeps the records and decides what runs where              | One, or three       |
-| Worker     | Instances                                                                 | As many as you need |
-| Proxy      | Published ports of a service, for example on a host with a public address | Optional            |
+| Role       | Runs                                                                                       | How many            |
+| ---------- | ------------------------------------------------------------------------------------------ | ------------------- |
+| Controller | The daemon. It keeps the records and decides what runs where, and its host is a worker too | One, or three       |
+| Worker     | Instances                                                                                  | As many as you need |
+| Proxy      | Published ports of a service, for example on a host with a public address                  | Optional            |
 
 With three controllers, you can lose one and go on.
 With two, you can't, so don't use two.
@@ -21,18 +21,24 @@ With two, you can't, so don't use two.
 
 ## Where things run
 
-With one controller, `capsid run` uses the controller's own host, unless you name a worker with `--node`.
+Capsid picks a worker for everything you start, whether it's a single `capsid run`, a job, or a replica of a service.
+It takes one that has room, and spreads the replicas of a service out.
 
-A workload does too, until you tell it to use the cluster:
+With `--node`, you name the worker yourself:
 
-```toml
-[placement]
-mode = "cluster"
+```sh
+capsid run -d --name box --node NODE docker.io/library/alpine:3.22 -- sleep infinity
 ```
 
-Then Capsid picks a worker for each replica, one that has room, and spreads the replicas out.
+`capsid cluster nodes` lists the workers and their IDs.
 
-With three controllers, nothing runs on the controllers themselves, so you always use workers.
+A controller's host is a worker like the others.
+If you want the controllers to do nothing else, start their daemons with `--no-worker`.
+
+A worker promises four times as many vCPUs as it has CPUs, because most programs wait more than they compute.
+When they're all busy at once, each gets its share.
+`--cpu-overcommit 1` turns that off.
+Memory is never promised twice.
 
 ## Steering the choice
 
@@ -42,11 +48,13 @@ Workers can have **labels**:
 capsid worker --state-dir /var/lib/capsid-worker --label zone=a --label disk=ssd
 ```
 
+`capsid daemon` takes `--label` too, for the controller's host.
+
+`capsid run --label disk=ssd` uses only workers with that label.
 A workload can require labels, prefer them, or spread over them:
 
 ```toml
 [placement]
-mode = "cluster"
 spread = "zone"
 max_per_worker = 1
 avoid = ["cache"]

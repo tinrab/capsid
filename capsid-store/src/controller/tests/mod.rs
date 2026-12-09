@@ -7,7 +7,7 @@ use capsid_model::{
     Launch, NamedCreation, NodeId, ObservedState, OperationKind, PreparationId, RequestId, RunSpec,
     VolumeMount, VolumeMountRequest,
     run::RunSource,
-    volume::{self, Volume},
+    volume::{self},
 };
 
 use crate::{
@@ -20,7 +20,6 @@ fn named(name: &str) -> Result<NamedCreation> {
         run: RunSpec {
             name: valid_name(name),
             auto_remove: false,
-            tolerate: Default::default(),
             launch: Launch::new("local-name".to_owned()),
         },
         manifest: capsid_protocol::ContentDigest::read(b"original manifest".as_slice())?,

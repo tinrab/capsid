@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Lose the leading controller of three during dispatch, rollout, and cleanup.
 
-One enrolled worker runs every workload. Each fault case pauses the leader at
+The controllers' own workers carry a taint, so one enrolled worker runs every
+workload but one sandbox, which runs on a controller's host and keeps running
+while that controller loses the lead and gets it back. Each fault case pauses the leader at
 a named seam, kills it, and checks that a new leader finishes the work without
 a duplicate launch or lost cleanup, and that the worker follows it. The killed
 controller then restarts as a follower. A bundle that no workload names yet
@@ -26,7 +28,12 @@ from committed_image import commit
 from registry_fixture import RegistryFixture
 
 COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
+HOST_TAINT = "host=controller"
+TICK = "n=0; while :; do n=$((n+1)); echo $n > /tmp/ticks; sleep 1; done"
 LOOP = "while :; do sleep 1; done"
+# Two candidates are left when a leader dies, so this many elections without the
+# host winning one is a 1 in 1024 chance.
+MAX_ELECTIONS = 10
 WEB = (
     "mkdir -p /tmp/www && echo {body} > /tmp/www/data && "
     "exec /bin/busybox httpd -f -p 8080 -h /tmp/www"
@@ -81,6 +88,8 @@ def main():
                 daemon_args=(
                     "--registry-http-loopback",
                     registry.authority,
+                    "--taint",
+                    HOST_TAINT,
                     *(("--seal-file", seal) if index == 0 else ()),
                 ),
             )
@@ -168,7 +177,7 @@ def main():
                 f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(command)}]\n'
                 'user = "0:0"\negress = "none"\n' + extra + "\n"
                 "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n\n"
-                '[placement]\nmode = "cluster"\n\n' + tables
+                + tables
             )
             return path
 
@@ -769,6 +778,74 @@ def main():
         assert not leftover, leftover
         rejoin(old, current)
         report.check("a_purge_one_leader_started_finishes_on_the_next")
+
+        host = leader()
+        host_node = host.json("whoami")["controller"]
+        host.command(
+            "run",
+            "-d",
+            "--node",
+            host_node,
+            "--tolerate",
+            HOST_TAINT,
+            "--name",
+            "resident",
+            "--memory-mib",
+            128,
+            "--writable-mib",
+            32,
+            "--egress",
+            "none",
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "--",
+            "-c",
+            TICK,
+            timeout=300,
+        )
+
+        def resident(controller):
+            value = controller.json("inspect", "resident")
+            return value["observed"]["kind"] == "running" and value
+
+        def ticks(controller):
+            return int(
+                controller.command("exec", "resident", "--", "cat", "/tmp/ticks")
+            )
+
+        placed = host.wait(lambda: resident(host), 120)
+        assert placed["worker"] == host_node, placed
+        host.wait(lambda: (host.root / "attempts" / placed["attempt"]).exists(), 30)
+        remember(host.root, identities, ("attempts",))
+        before = host.wait(lambda: ticks(host), 60, ignored=(AssertionError,))
+        # The host's controller and worker die together; its VM does not.
+        host.crash_daemon()
+        current = leader(excluding=host)
+        rejoin(host, current)
+
+        def counting(controller, past):
+            return (value := ticks(controller)) > past and value
+
+        after = current.wait(
+            lambda: counting(current, before), 120, ignored=(AssertionError,)
+        )
+        assert resident(current)["attempt"] == placed["attempt"]
+        for _ in range(MAX_ELECTIONS):
+            if current is host:
+                break
+            old = current
+            old.crash_daemon()
+            current = leader(excluding=old)
+            rejoin(old, current)
+        assert current is host, "the host's controller never led again"
+        host.wait(lambda: counting(host, after), 120, ignored=(AssertionError,))
+        assert resident(host)["attempt"] == placed["attempt"]
+        host.command("stop", "resident", timeout=120)
+        host.command("rm", "resident", timeout=120)
+        report.check(
+            "a_sandbox_on_a_controllers_host_runs_on_while_it_loses_and_regains_the_lead"
+        )
 
         port, public = unused_port(), unused_port()
 

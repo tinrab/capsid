@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     IdempotentRequest, InstanceSpec, RequestId, Runtime,
@@ -7,7 +8,6 @@ use capsid_model::{
 use serde_json::{Value, json};
 
 use crate::{
-    NewInstance,
     controller::ledgers::*,
     testing::{self, valid_name},
 };
@@ -265,13 +265,13 @@ fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() ->
     let mut store = testing::store()?;
     store.create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?;
     assert!(matches!(
-        store.create_instance(NewInstance::new(
+        store.create_instance(new_instance(
             RequestId::new(),
             bound_spec("missing", vec![binding("absent", Access::Read)])
         )),
         Err(ref error) if error.is_not_found()
     ));
-    store.create_instance(NewInstance::new(
+    store.create_instance(new_instance(
         RequestId::new(),
         bound_spec("agent", vec![binding("tasks", Access::Read)]),
     ))?;

@@ -1,3 +1,4 @@
+use crate::testing::node;
 use std::num::NonZeroU64;
 
 use capsid_authority::Authority;
@@ -38,7 +39,7 @@ impl Fixture {
         let mut source = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
         let (worker, session) = enrolled_journal(&state.worker_db())?;
         let cluster = session.cluster;
-        let volume = source.create_volume_on(
+        let volume = source.create_volume(
             RequestId::new(),
             Valid::create(Spec {
                 runtime: Default::default(),
@@ -48,7 +49,7 @@ impl Fixture {
                 uid: 0,
                 gid: 0,
             })?,
-            Some(session.node),
+            session.node,
         )?;
         Ok(Self {
             root,
@@ -111,10 +112,10 @@ fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurre
         .observe_volumes(&deleting, &f.worker.volume_report()?)?;
     let removed = f.snapshot()?;
     f.worker.accept_volumes(f.session, &removed)?;
-    let next = f.source.create_volume_on(
+    let next = f.source.create_volume(
         RequestId::new(),
         Valid::create(f.volume.spec.clone())?,
-        Some(f.session.node),
+        f.session.node,
     )?;
     assert_ne!(next.id, f.volume.id);
     f.worker.accept_volumes(f.session, &f.snapshot()?)?;
@@ -159,7 +160,7 @@ fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> 
     changed.volumes[0].spec.uid = 1000;
     assert!(f.worker.accept_volumes(f.session, &changed).is_err());
     let mut report = f.worker.volume_report()?;
-    report.volumes[0].worker = Some(NodeId::new());
+    report.volumes[0].worker = NodeId::new();
     assert!(f.source.observe_volumes(&original, &report).is_err());
     assert_eq!(f.source.find_volume("data")?.state, State::Creating);
     let mut oversized = original;
@@ -341,6 +342,7 @@ fn test_a_failed_backup_clears_the_volume_and_docker_volumes_are_refused() -> Re
             name: valid_name("engine"),
             ..f.volume.spec.clone()
         })?,
+        node(),
     )?;
     f.source.observe_volume(docker.id, State::Ready)?;
     assert!(
@@ -420,7 +422,7 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
     };
     assert!(
         f.source
-            .restore_volume("data", &request, Some(f.session.node), None)
+            .restore_volume("data", &request, f.session.node, None)
             .is_err()
     );
     f.source.finish_backup(taken.id, UnixMillis::from_ms(2))?;
@@ -431,7 +433,7 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
             name: valid_name("copy"),
             ..f.volume.spec.clone()
         })?,
-        Some(f.session.node),
+        f.session.node,
         Some(taken.id),
         None,
     )?;
@@ -445,10 +447,10 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
 
     let new = f
         .source
-        .restore_volume("data", &request, Some(f.session.node), None)?;
+        .restore_volume("data", &request, f.session.node, None)?;
     assert_eq!(
         f.source
-            .restore_volume("data", &request, Some(f.session.node), None)?
+            .restore_volume("data", &request, f.session.node, None)?
             .id,
         new.id
     );

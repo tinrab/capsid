@@ -695,11 +695,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_system_workloads_need_cluster_placement_and_no_count() -> Result {
+    fn test_system_workloads_take_labels_and_no_count() -> Result {
         let system = |extra: serde_json::Value| -> Result<Spec> {
             let mut value = serde_json::json!({
                 "name": "agent", "kind": "system", "image": "python", "egress": "none",
-                "placement": {"mode": "cluster", "labels": {"zone": "a"}},
+                "placement": {"labels": {"zone": "a"}},
                 "update": {"max_parallel": 2},
                 "actions": {"flush": {"argv": ["/bin/flush"]}},
             });
@@ -715,9 +715,8 @@ mod tests {
         assert_eq!(update.max_parallel, 2);
 
         for refused in [
-            serde_json::json!({"placement": {"mode": "local"}}),
             serde_json::json!({"replicas": 2}),
-            serde_json::json!({"placement": {"mode": "cluster", "max_per_worker": 1}}),
+            serde_json::json!({"placement": {"max_per_worker": 1}}),
             serde_json::json!({"http": {}}),
             serde_json::json!({"actions": {"flush": {"argv": []}}}),
         ] {
@@ -733,17 +732,16 @@ mod tests {
     }
 
     #[test]
-    fn test_workloads_accept_local_autoscaling_and_cluster_jobs() -> Result {
+    fn test_workloads_accept_queue_autoscaling_and_jobs() -> Result {
         let spec: Spec = serde_json::from_value(serde_json::json!({
             "name":"workers", "kind":"service", "image":"python", "egress":"none",
             "readiness":{"kind":"file", "path":"/tmp/ready"},
             "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}
         }))?;
         spec.validate()?;
-        let mut job: Spec = serde_json::from_value(serde_json::json!({
+        let job: Spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"python", "egress":"none", "replicas":1
         }))?;
-        job.template.placement = Placement::Cluster(Rules::default());
         job.validate()?;
         Ok(())
     }
@@ -783,7 +781,6 @@ mod tests {
             serde_json::json!({"http":null}),
             serde_json::json!({"published_ports":[]}),
             serde_json::json!({"published_ports":["0.0.0.0:8080:80"]}),
-            serde_json::json!({"placement":{"mode":"cluster","labels":{}}}),
             serde_json::json!({"http":{"max_waiting":0}}),
             serde_json::json!({"http":{"body_bytes":4096,"buffer_bytes":2048}}),
             serde_json::json!({"autoscale":{"min_replicas":0,"source":{"kind":"http","concurrency_per_replica":0}}}),
@@ -844,9 +841,6 @@ mod tests {
         let mut job = spec.clone();
         job.template.kind = Kind::Job;
         assert!(job.validate().is_err());
-        let mut cluster = spec.clone();
-        cluster.template.placement = Placement::Cluster(Rules::default());
-        assert!(cluster.validate().is_err());
         let mut unpublished = spec;
         unpublished.template.launch.published_ports.clear();
         assert!(unpublished.validate().is_err());

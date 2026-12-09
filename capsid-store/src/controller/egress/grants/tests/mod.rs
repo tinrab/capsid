@@ -1,5 +1,6 @@
 mod inspection;
 
+use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
@@ -12,7 +13,6 @@ use capsid_host::StateRoot;
 use capsid_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
 use crate::{
-    NewInstance,
     controller::egress::grants::*,
     testing::{
         self,
@@ -123,7 +123,7 @@ fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_la
         ..testing::spec("late-grant")
     };
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
     let owner = Scope {
         instance: instance.id,
@@ -662,7 +662,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         ..testing::spec("with-api")
     };
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
     let issued = store.issue_egress_grant(
         Issue {

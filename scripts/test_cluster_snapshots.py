@@ -30,6 +30,7 @@ def main():
             True,
             args.assets.resolve(),
             daemon_args=("--seal-file", seal),
+            worker=False,
         )
         capsid = session.capsid
         cluster = Cluster(report, session, 1, cpus=None)

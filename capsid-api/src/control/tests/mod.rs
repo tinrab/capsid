@@ -13,6 +13,7 @@ mod volumes_cases;
 mod workloads_cases;
 mod workspaces_cases;
 
+use capsid_store::testing::{new_instance, node};
 use std::{collections::BTreeSet, fs, num::NonZeroU16};
 
 use axum::http::Method;
@@ -67,7 +68,7 @@ use capsid_preparation::{self as preparation, BuilderConcurrency, testing::guest
 use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::testing::drivers;
 use capsid_store::{
-    ClassSource, NewInstance, Scope,
+    ClassSource, Scope,
     testing::{boot, keyring, spec, valid_name},
 };
 use serde_json::json;
@@ -285,7 +286,7 @@ impl World {
         let creation_request = RequestId::new();
         let created = core
             .store
-            .create_instance(NewInstance::new(creation_request, spec("app")))?;
+            .create_instance(new_instance(creation_request, spec("app")))?;
         core.store.observe_instance(
             created.instance.id,
             created.instance.attempt,
@@ -300,6 +301,7 @@ impl World {
         let data = core.store.create_volume(
             data_request,
             Valid::create(volume_spec("data", Filesystem::Ext4))?,
+            node(),
         )?;
         core.store.observe_volume(data.id, volume::State::Ready)?;
         let data = core.store.find_volume(data.id)?;
@@ -394,10 +396,11 @@ impl World {
             UnixMillis::now(),
         )?;
         core.store
-            .activate_durable("chat", "room-1", UnixMillis::now(), |_| true)?;
+            .activate_durable("chat", "room-1", UnixMillis::now(), &[])?;
         let shared = core.store.create_volume(
             RequestId::new(),
             Valid::create(volume_spec("shared", Filesystem::Ext4Quota))?,
+            node(),
         )?;
         core.store.observe_volume(shared.id, volume::State::Ready)?;
         let mut storage_spec = spec("storage");
@@ -408,7 +411,7 @@ impl World {
         });
         let storage = core
             .store
-            .create_instance(NewInstance::new(RequestId::new(), storage_spec))?
+            .create_instance(new_instance(RequestId::new(), storage_spec))?
             .instance;
         let workspace = core.store.create_workspace(workspace::CreateRequest {
             request_id: RequestId::new(),
@@ -423,7 +426,7 @@ impl World {
             .observe_workspace_ready(workspace.id, storage.attempt)?;
         let client = core
             .store
-            .create_instance(NewInstance::new(RequestId::new(), spec("client")))?
+            .create_instance(new_instance(RequestId::new(), spec("client")))?
             .instance;
         let attachment = core.store.attach_workspace(
             "files",

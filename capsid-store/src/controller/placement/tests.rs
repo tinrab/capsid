@@ -1,3 +1,5 @@
+use crate::testing::new_instance;
+use capsid_core::len_u64;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, result, slice,
@@ -17,7 +19,7 @@ use capsid_model::{
     run::RunSource,
     time::UnixMillis,
     versions,
-    workload::{Placement, Spec, Workload},
+    workload::{Spec, Workload},
 };
 use capsid_placement::{
     labels_match,
@@ -26,7 +28,7 @@ use capsid_placement::{
 };
 
 use crate::{
-    ControllerStore, NewInstance,
+    ControllerStore,
     controller::placement::*,
     testing::{self, valid_name},
 };
@@ -44,11 +46,11 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
     let source = RunSource::Preparation {
         preparation: PreparationId::new(),
     };
-    store.begin_run_on(request, named.run.clone(), source.clone(), Some(target))?;
+    store.begin_run(request, named.run.clone(), source.clone())?;
     for _ in 0..2 {
         assert!(matches!(
             store.create_instance(
-                NewInstance::new(request, spec.clone())
+                new_instance(request, spec.clone())
                     .run(named.clone())
                     .targeted(target, &candidates)
             ),
@@ -58,18 +60,17 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
         drop(store);
         store = ControllerStore::open(&Authority::isolated(&path)?)?;
         let intent = store.get_run_intent(request)?.ok_or("lost queued target")?;
-        assert_eq!(intent.worker, Some(target));
         assert_eq!(intent.source, source);
     }
-    candidates[0].report.capacity.logical_cpus = 1;
+    candidates[0].report.capacity.vcpus = 1;
     let created = store.create_instance(
-        NewInstance::new(request, spec.clone())
+        new_instance(request, spec.clone())
             .run(named.clone())
             .targeted(target, &candidates),
     )?;
-    assert_eq!(created.instance.worker, Some(target));
+    assert_eq!(created.instance.worker, target);
     let replay = store.create_instance(
-        NewInstance::new(request, spec.clone())
+        new_instance(request, spec.clone())
             .run(named.clone())
             .targeted(target, &[]),
     )?;
@@ -87,7 +88,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
     );
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(request, spec)
+            new_instance(request, spec)
                 .run(named)
                 .targeted(alternative, &[])
         ),
@@ -108,7 +109,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
     });
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(RequestId::new(), spec)
+            new_instance(RequestId::new(), spec)
                 .run(named)
                 .targeted(target.node, slice::from_ref(&target))
         ),
@@ -132,7 +133,7 @@ fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> R
     let (named, spec) = input("peer-budget")?;
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(request, spec)
+            new_instance(request, spec)
                 .run(named)
                 .scheduled(slice::from_ref(&worker))
         ),
@@ -142,11 +143,11 @@ fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> R
     worker.report.peer_network = None;
     let (named, spec) = input("peer-budget")?;
     let created = store.create_instance(
-        NewInstance::new(request, spec)
+        new_instance(request, spec)
             .run(named)
             .scheduled(slice::from_ref(&worker)),
     )?;
-    assert_eq!(created.instance.worker, Some(worker.node));
+    assert_eq!(created.instance.worker, worker.node);
     Ok(())
 }
 
@@ -194,7 +195,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     worker.report.capacity.memory_total_mib = 800;
     worker.report.capacity.memory_available_mib = 800;
     let creation = store.create_instance(
-        NewInstance::new(replica.run_request, spec)
+        new_instance(replica.run_request, spec)
             .run(named)
             .scheduled(slice::from_ref(&worker)),
     )?;
@@ -394,11 +395,11 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
     let (input, spec) = input("placed")?;
     let request = RequestId::new();
     let selected = store.create_instance(
-        NewInstance::new(request, spec.clone())
+        new_instance(request, spec.clone())
             .run(input.clone())
             .scheduled(&workers),
     )?;
-    assert_eq!(selected.instance.worker, Some(workers[1].node));
+    assert_eq!(selected.instance.worker, workers[1].node);
     store.drain_node(
         workers[1].node,
         DrainRequest {
@@ -409,11 +410,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
     )?;
     assert_eq!(
         store
-            .create_instance(
-                NewInstance::new(request, spec)
-                    .run(input)
-                    .scheduled(&workers)
-            )?
+            .create_instance(new_instance(request, spec).run(input).scheduled(&workers))?
             .instance
             .id,
         selected.instance.id
@@ -422,7 +419,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
     let blocked = RequestId::new();
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(blocked, spec.clone())
+            new_instance(blocked, spec.clone())
                 .run(input.clone())
                 .scheduled(&workers)
         ),
@@ -432,14 +429,10 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
     store.resume_node(workers[0].node, RequestId::new(), UnixMillis::now())?;
     assert_eq!(
         store
-            .create_instance(
-                NewInstance::new(blocked, spec)
-                    .run(input)
-                    .scheduled(&workers)
-            )?
+            .create_instance(new_instance(blocked, spec).run(input).scheduled(&workers))?
             .instance
             .worker,
-        Some(workers[0].node)
+        workers[0].node
     );
     Ok(())
 }
@@ -459,10 +452,10 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         uid: 0,
         gid: 0,
     };
-    let volume = store.create_volume_on(
+    let volume = store.create_volume(
         RequestId::new(),
         Valid::create(volume_spec.clone())?,
-        Some(workers[0].node),
+        workers[0].node,
     )?;
     let connection = Connection::open(&path)?;
     let (_, mut spec) = input("volume-placement")?;
@@ -481,13 +474,13 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         select_worker(&connection, RequestId::new(), &spec, &workers[1..]),
         Err(StoreError::Unplaced(_))
     ));
-    let second = store.create_volume_on(
+    let second = store.create_volume(
         RequestId::new(),
         Valid::create(volume::Spec {
             name: valid_name("other"),
-            ..volume_spec.clone()
+            ..volume_spec
         })?,
-        Some(workers[1].node),
+        workers[1].node,
     )?;
     store.observe_volume(second.id, volume::State::Ready)?;
     spec.mounts.push(VolumeMount {
@@ -499,20 +492,6 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         select_worker(&connection, RequestId::new(), &spec, &workers),
         Err(ref error) if error.category() == Category::Conflict
     ));
-    let local = store.create_volume(
-        RequestId::new(),
-        Valid::create(volume::Spec {
-            name: valid_name("local"),
-            ..volume_spec
-        })?,
-    )?;
-    store.observe_volume(local.id, volume::State::Ready)?;
-    spec.mounts.truncate(1);
-    spec.mounts[0].volume = local.id;
-    assert!(matches!(
-        select_worker(&connection, RequestId::new(), &spec, &workers),
-        Err(ref error) if error.category() == Category::Conflict
-    ));
     Ok(())
 }
 
@@ -520,12 +499,16 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
 fn test_published_services_require_an_active_data_route_with_the_supported_protocol() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
-    let _store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    let (workload, _) = deploy(
+        &mut store,
+        serde_json::json!({"name": "published", "published_ports": ["127.0.0.1:18080:8080"]}),
+    )?;
+    let request = workload.replicas[0].run_request;
     let connection = Connection::open(state.controller_db())?;
     let (_, mut spec) = input("published")?;
     spec.published_ports = vec!["127.0.0.1:18080:8080".parse()?];
     let mut worker = candidate(2);
-    let request = RequestId::new();
     assert!(select_worker(&connection, request, &spec, slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER_PROTOCOL,
@@ -595,6 +578,7 @@ fn candidate(cpu: usize) -> Candidate {
             }),
             capacity: Capacity {
                 logical_cpus: cpu,
+                vcpus: len_u64(cpu),
                 memory_total_mib: 4096,
                 memory_available_mib: 4096,
                 storage_total_bytes: 8 << 30,
@@ -628,14 +612,14 @@ fn test_stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_n
     let request = RequestId::new();
     let (run, spec) = input("first")?;
     let first = store.create_instance(
-        NewInstance::new(request, spec.clone())
+        new_instance(request, spec.clone())
             .run(run.clone())
             .scheduled(&candidates),
     )?;
     let (other, second) = input("second")?;
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(RequestId::new(), second.clone())
+            new_instance(RequestId::new(), second.clone())
                 .run(other.clone())
                 .scheduled(&candidates)
         ),
@@ -647,14 +631,14 @@ fn test_stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_n
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store
-            .create_instance(NewInstance::new(request, spec).run(run).scheduled(&[]))?
+            .create_instance(new_instance(request, spec).run(run).scheduled(&[]))?
             .instance
             .id,
         first.instance.id
     );
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(RequestId::new(), second)
+            new_instance(RequestId::new(), second)
                 .run(other)
                 .scheduled(&candidates)
         ),
@@ -670,7 +654,7 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
     let (run, spec) = input("first")?;
     let first = store
         .create_instance(
-            NewInstance::new(RequestId::new(), spec)
+            new_instance(RequestId::new(), spec)
                 .run(run)
                 .scheduled(&candidates),
         )?
@@ -686,7 +670,7 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
     assert!(
         store
             .create_instance(
-                NewInstance::new(RequestId::new(), pending)
+                new_instance(RequestId::new(), pending)
                     .run(waiting)
                     .scheduled(&candidates)
             )
@@ -702,7 +686,7 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
     assert!(
         store
             .create_instance(
-                NewInstance::new(RequestId::new(), spec.clone())
+                new_instance(RequestId::new(), spec.clone())
                     .run(run.clone())
                     .scheduled(&candidates)
             )
@@ -713,7 +697,7 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
     assert!(
         store
             .create_instance(
-                NewInstance::new(RequestId::new(), spec.clone())
+                new_instance(RequestId::new(), spec.clone())
                     .run(run.clone())
                     .scheduled(&candidates)
             )
@@ -723,13 +707,13 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
     assert_eq!(
         store
             .create_instance(
-                NewInstance::new(RequestId::new(), spec)
+                new_instance(RequestId::new(), spec)
                     .run(run)
                     .scheduled(&candidates)
             )?
             .instance
             .worker,
-        Some(candidates[0].node)
+        candidates[0].node
     );
     Ok(())
 }
@@ -760,7 +744,7 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
         worker.report = candidate(1).report;
         let mut requested = spec.clone();
         match axis {
-            "cpu" => worker.report.capacity.logical_cpus = 0,
+            "cpu" => worker.report.capacity.vcpus = 0,
             "memory" => worker.report.capacity.memory_total_mib = 767,
             "available" => worker.report.capacity.memory_available_mib = 767,
             "disk" => worker.report.capacity.storage_available_bytes = (512 + 31) * 1024 * 1024,
@@ -777,7 +761,7 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
         assert!(
             store
                 .create_instance(
-                    NewInstance::new(RequestId::new(), requested)
+                    new_instance(RequestId::new(), requested)
                         .run(run)
                         .scheduled(slice::from_ref(&worker))
                 )
@@ -795,7 +779,7 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
         let (mut run, _) = input("blocked")?;
         run.run.launch.egress = requested.egress;
         match store.create_instance(
-            NewInstance::new(RequestId::new(), requested.clone())
+            new_instance(RequestId::new(), requested.clone())
                 .run(run)
                 .scheduled(workers),
         ) {
@@ -808,7 +792,7 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
     };
     let full = || {
         let mut worker = candidate(1);
-        worker.report.capacity.logical_cpus = 0;
+        worker.report.capacity.vcpus = 0;
         worker
     };
     let incapable = || {
@@ -868,37 +852,101 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
     assert!(blocked(&gpu, &[docker_worker()])?.contains("enough GPUs"));
     let mut with_gpu = docker_worker();
     with_gpu.report.capacity.gpus = 1;
-    with_gpu.report.capacity.logical_cpus = 0;
+    with_gpu.report.capacity.vcpus = 0;
     assert!(blocked(&gpu, &[with_gpu])?.contains("waiting for capacity"));
     let mut capable = full();
     capable.report.capabilities.insert(Capability::Gvisor);
     assert!(blocked(&gvisor, &[capable])?.contains("waiting for capacity"));
-    assert!(blocked(&spec, &[])?.contains("no online enrolled worker"));
+    assert!(blocked(&spec, &[])?.contains("no worker is online"));
     Ok(())
 }
 
 #[test]
-fn test_spreading_accounts_for_already_reserved_manual_instances() -> Result {
+fn test_runs_go_where_their_image_is_until_they_would_share_cpus() -> Result {
     let mut store = testing::store()?;
     let candidates = [candidate(2), candidate(2)];
-    let (run, spec) = input("manual")?;
-    store.create_instance(
-        NewInstance::new(RequestId::new(), spec)
-            .run(run)
-            .on(candidates[0].node),
-    )?;
-    let (run, spec) = input("placed")?;
-    assert_eq!(
-        store
+    let mut place = |name: &str, image: char| -> Result<NodeId> {
+        let (run, mut spec) = input(name)?;
+        spec.image = testing::image_id(image);
+        let creation = store.create_instance(
+            new_instance(RequestId::new(), spec)
+                .run(run)
+                .scheduled(&candidates),
+        )?;
+        Ok(creation.instance.worker)
+    };
+    let first = place("first", 'a')?;
+    let other = place("other", 'b')?;
+    assert_ne!(other, first);
+    assert_eq!(place("second", 'a')?, first);
+    assert_eq!(place("third", 'a')?, other);
+    Ok(())
+}
+
+#[test]
+fn test_a_worker_promises_more_vcpus_than_it_has_and_keeps_memory() -> Result {
+    let mut store = testing::store()?;
+    let mut worker = candidate(1);
+    worker.report.capacity.vcpus = 2;
+    let place = |store: &mut ControllerStore,
+                 name: &str,
+                 memory_mib: u32|
+     -> Result<capsid_database::Result<Instance>> {
+        let (mut run, mut spec) = input(name)?;
+        spec.resources.memory_mib = memory_mib;
+        run.run.launch.resources = spec.resources.clone();
+        Ok(store
             .create_instance(
-                NewInstance::new(RequestId::new(), spec)
+                new_instance(RequestId::new(), spec)
                     .run(run)
-                    .scheduled(&candidates)
-            )?
-            .instance
-            .worker,
-        Some(candidates[1].node)
-    );
+                    .scheduled(slice::from_ref(&worker)),
+            )
+            .map(|creation| creation.instance))
+    };
+    let short = |result, resource| {
+        matches!(
+            result,
+            Err(StoreError::Unplaced(ref refusal))
+                if refusal.workers[0].rejection == Rejection::Capacity { resource }
+        )
+    };
+    let first = place(&mut store, "first", 128)??;
+    assert!(short(place(&mut store, "large", 8192)?, Shortage::Memory));
+    place(&mut store, "second", 128)??;
+    assert!(short(place(&mut store, "third", 128)?, Shortage::Cpu));
+
+    // One that stopped for good gives its CPU and memory back.
+    store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
+    store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
+    place(&mut store, "third", 128)??;
+    Ok(())
+}
+
+#[test]
+fn test_a_host_port_is_published_once_on_each_worker() -> Result {
+    let mut store = testing::store()?;
+    let candidates = [candidate(4), candidate(4)];
+    let mut place = |name: &str, port: &str| -> Result<capsid_database::Result<NodeId>> {
+        let (mut run, mut spec) = input(name)?;
+        spec.published_ports = vec![port.parse()?];
+        run.run.launch.published_ports = spec.published_ports.clone();
+        Ok(store
+            .create_instance(
+                new_instance(RequestId::new(), spec)
+                    .run(run)
+                    .scheduled(&candidates),
+            )
+            .map(|creation| creation.instance.worker))
+    };
+    let first = place("first", "127.0.0.1:8080:80")??;
+    let second = place("second", "0.0.0.0:8080:80")??;
+    assert_ne!(first, second);
+    assert!(matches!(
+        place("third", "8080:81")?,
+        Err(StoreError::Unplaced(ref refusal))
+            if refusal.workers.iter().all(|worker| worker.rejection == Rejection::HostPort)
+    ));
+    place("fourth", "8081:80")??;
     Ok(())
 }
 
@@ -908,7 +956,7 @@ fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
     let candidates = [candidate(4), candidate(4)];
     let declaration: Spec = serde_json::from_value(serde_json::json!({
         "name":"distributed", "kind":"service", "image":"test", "replicas":2,
-        "egress":"none", "placement":{"mode":"cluster"}
+        "egress":"none"
     }))?;
     let workload = store.deploy_workload(
         RequestId::new(),
@@ -917,14 +965,14 @@ fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
     )?;
     let (run, spec) = input("sibling-one")?;
     store.create_instance(
-        NewInstance::new(workload.replicas[0].run_request, spec)
+        new_instance(workload.replicas[0].run_request, spec)
             .run(run)
             .scheduled(&candidates[..1]),
     )?;
     for name in ["other-one", "other-two"] {
         let (run, spec) = input(name)?;
         store.create_instance(
-            NewInstance::new(RequestId::new(), spec)
+            new_instance(RequestId::new(), spec)
                 .run(run)
                 .on(candidates[1].node),
         )?;
@@ -933,31 +981,14 @@ fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
     assert_eq!(
         store
             .create_instance(
-                NewInstance::new(workload.replicas[1].run_request, spec)
+                new_instance(workload.replicas[1].run_request, spec)
                     .run(run)
                     .scheduled(&candidates)
             )?
             .instance
             .worker,
-        Some(candidates[1].node)
+        candidates[1].node
     );
-    Ok(())
-}
-
-#[test]
-fn test_omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publications_and_restarts()
--> Result {
-    let legacy =
-        serde_json::json!({"name":"legacy", "kind":"service", "image":"test", "egress":"none"});
-    let spec: Spec = serde_json::from_value(legacy.clone())?;
-    assert_eq!(spec.template.placement, Placement::Local);
-    assert!(serde_json::to_value(&spec)?.get("placement").is_none());
-    let mut value = legacy;
-    value["placement"] = serde_json::json!({"mode":"cluster"});
-    value["published_ports"] = serde_json::json!(["127.0.0.1:8080:80"]);
-    Valid::create(serde_json::from_value::<Spec>(value.clone())?)?;
-    value["restart"] = serde_json::json!("on_failure");
-    Valid::create(serde_json::from_value::<Spec>(value)?)?;
     Ok(())
 }
 
@@ -981,8 +1012,8 @@ fn place_with(
 ) -> Result<result::Result<NodeId, Refusal>> {
     let (run, mut spec) = input(name)?;
     spec.placement = rules.clone();
-    match store.create_instance(NewInstance::new(request, spec).run(run).scheduled(workers)) {
-        Ok(creation) => Ok(Ok(creation.instance.worker.ok_or("placed locally")?)),
+    match store.create_instance(new_instance(request, spec).run(run).scheduled(workers)) {
+        Ok(creation) => Ok(Ok(creation.instance.worker)),
         Err(StoreError::Unplaced(refusal)) => Ok(Err(*refusal)),
         Err(error) => Err(error.into()),
     }
@@ -995,7 +1026,7 @@ fn pinned(worker: &Candidate) -> Candidate {
     }
 }
 
-// Deploys a cluster service with `fields` added to a small one, and returns
+// Deploys a service with `fields` added to a small one, and returns
 // it with the rules its replicas are placed with.
 fn deploy(store: &mut ControllerStore, fields: serde_json::Value) -> Result<(Workload, Rules)> {
     let mut value = serde_json::json!({"kind": "service", "image": "test", "egress": "none"});
@@ -1003,9 +1034,7 @@ fn deploy(store: &mut ControllerStore, fields: serde_json::Value) -> Result<(Wor
         value.extend(fields.clone());
     }
     let declaration: Spec = serde_json::from_value(value)?;
-    let Placement::Cluster(rules) = declaration.template.placement.clone() else {
-        return Err("a cluster workload".into());
-    };
+    let rules = declaration.template.launch.placement.clone();
     let workload = store.deploy_workload(
         RequestId::new(),
         Valid::create(declaration)?,
@@ -1063,7 +1092,7 @@ fn test_preferences_rank_before_spread_and_spread_before_siblings() -> Result {
     ];
     let fields = serde_json::json!({
         "name": "spread", "replicas": 4,
-        "placement": {"mode": "cluster", "spread": "zone", "max_per_worker": 2}
+        "placement": {"spread": "zone", "max_per_worker": 2}
     });
     let mut store = testing::store()?;
     let (workload, spread) = deploy(&mut store, fields.clone())?;
@@ -1116,7 +1145,7 @@ fn test_max_per_worker_and_avoid_refuse_workers_by_name() -> Result {
     let workers = [candidate(8), candidate(8)];
     let (cache, rules) = deploy(
         &mut store,
-        serde_json::json!({"name": "cache", "replicas": 3, "placement": {"mode": "cluster"}}),
+        serde_json::json!({"name": "cache", "replicas": 3}),
     )?;
     let first = [pinned(&workers[0])];
     let request = cache.replicas[0].run_request;
@@ -1128,7 +1157,7 @@ fn test_max_per_worker_and_avoid_refuse_workers_by_name() -> Result {
         &mut store,
         serde_json::json!({
             "name": "web", "replicas": 3,
-            "placement": {"mode": "cluster", "avoid": ["cache"], "max_per_worker": 1}
+            "placement": {"avoid": ["cache"], "max_per_worker": 1}
         }),
     )?;
     let request = web.replicas[0].run_request;
@@ -1164,7 +1193,7 @@ fn bind_batch(
     spec.priority = 10.try_into()?;
     let victim = store
         .create_instance(
-            NewInstance::new(batch.replicas[0].run_request, spec)
+            new_instance(batch.replicas[0].run_request, spec)
                 .run(run)
                 .scheduled(workers),
         )?
@@ -1187,7 +1216,7 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
     let workers = [candidate(1)];
     let (batch, _) = deploy(
         &mut store,
-        serde_json::json!({"name": "batch", "priority": 10, "placement": {"mode": "cluster"}}),
+        serde_json::json!({"name": "batch", "priority": 10}),
     )?;
     let victim = bind_batch(&mut store, &batch, &workers)?;
     let urgent = |name: &str, priority: u8| -> Result<(NamedCreation, InstanceSpec)> {
@@ -1201,7 +1230,7 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
     let (run, spec) = urgent("equal", 10)?;
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(RequestId::new(), spec)
+            new_instance(RequestId::new(), spec)
                 .run(run)
                 .scheduled(&workers)
         ),
@@ -1212,7 +1241,7 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
     let (run, spec) = urgent("urgent", 90)?;
     let create = |store: &mut ControllerStore| {
         store.create_instance(
-            NewInstance::new(request, spec.clone())
+            new_instance(request, spec.clone())
                 .run(run.clone())
                 .scheduled(&workers),
         )
@@ -1227,7 +1256,7 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
     // victim stops, and takes the preemptor once it is gone.
     let (other, other_spec) = urgent("other", 90)?;
     let refused = store.create_instance(
-        NewInstance::new(RequestId::new(), other_spec)
+        new_instance(RequestId::new(), other_spec)
             .run(other)
             .scheduled(&workers),
     );
@@ -1240,7 +1269,7 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
     )?;
     store.request_operation(victim.id, RequestId::new(), OperationKind::Remove)?;
     store.observe_instance(victim.id, victim.attempt, ObservedState::Removed)?;
-    assert_eq!(create(&mut store)?.instance.worker, Some(workers[0].node));
+    assert_eq!(create(&mut store)?.instance.worker, workers[0].node);
     Ok(())
 }
 
@@ -1251,7 +1280,7 @@ fn test_preemption_spares_a_replica_its_disruption_budget_keeps() -> Result {
     let (batch, _) = deploy(
         &mut store,
         serde_json::json!({
-            "name": "batch", "priority": 10, "placement": {"mode": "cluster"},
+            "name": "batch", "priority": 10,
             "disruption": {"min_ready": 1},
         }),
     )?;
@@ -1270,7 +1299,7 @@ fn test_preemption_spares_a_replica_its_disruption_budget_keeps() -> Result {
     spec.priority = 90.try_into()?;
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(RequestId::new(), spec)
+            new_instance(RequestId::new(), spec)
                 .run(run)
                 .scheduled(&workers)
         ),
@@ -1288,7 +1317,7 @@ fn test_preemption_never_picks_a_system_replica() -> Result {
     let workers = [candidate(1)];
     let (batch, _) = deploy(
         &mut store,
-        serde_json::json!({"name": "batch", "priority": 10, "placement": {"mode": "cluster"}}),
+        serde_json::json!({"name": "batch", "priority": 10}),
     )?;
     bind_batch(&mut store, &batch, &workers)?;
     // Deploying a system workload needs enrolled workers, so the replica
@@ -1305,7 +1334,7 @@ fn test_preemption_never_picks_a_system_replica() -> Result {
     spec.priority = 90.try_into()?;
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(RequestId::new(), spec)
+            new_instance(RequestId::new(), spec)
                 .run(run)
                 .scheduled(&workers)
         ),
@@ -1326,7 +1355,7 @@ fn test_preemption_stops_a_bare_instance_only_when_it_is_preemptible() -> Result
         spec.priority = 0.try_into()?;
         spec.preemptible = preemptible;
         store.create_instance(
-            NewInstance::new(RequestId::new(), spec)
+            new_instance(RequestId::new(), spec)
                 .run(run)
                 .scheduled(&workers),
         )?;
@@ -1335,7 +1364,7 @@ fn test_preemption_stops_a_bare_instance_only_when_it_is_preemptible() -> Result
     spec.priority = 100.try_into()?;
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(RequestId::new(), spec)
+            new_instance(RequestId::new(), spec)
                 .run(run)
                 .scheduled(&workers)
         ),

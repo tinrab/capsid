@@ -45,8 +45,8 @@ With `idle = "checkpoint"`, Capsid saves the memory too, and they continue where
 
 ## Where they run
 
-A class runs on the controller's host, or on a worker that you name.
-A sandbox's volume is on that host as well.
+Capsid picks a worker for each sandbox when it first starts, as it does for everything else.
+If the class has a volume, the sandbox stays on the worker that holds it.
 
 If that worker is lost for good, the sandboxes come back on another one from their last backup.
 So if the data matters, set `backups` on the volume.

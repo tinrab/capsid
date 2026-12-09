@@ -1,9 +1,10 @@
+use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{NamedCreation, Valid, time::UnixMillis, workload::Spec};
 
-use crate::{NewInstance, controller::workload_sources::*, testing};
+use crate::{controller::workload_sources::*, testing};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -96,7 +97,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
     };
     assert!(matches!(
         store.create_instance(
-            NewInstance::new(workload.replicas[0].run_request, *resolved).run(NamedCreation {
+            new_instance(workload.replicas[0].run_request, *resolved).run(NamedCreation {
                 run: revision.spec.run(revision.id),
                 manifest
             })

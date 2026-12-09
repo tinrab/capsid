@@ -1,3 +1,4 @@
+use capsid_store::testing::new_instance;
 use std::{
     os::unix::fs::MetadataExt,
     time::{Duration, Instant},
@@ -16,7 +17,7 @@ use capsid_model::{
 };
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::{Firecracker, Purpose, RuntimeConfig, testing};
-use capsid_store::{NewInstance, testing::valid_name};
+use capsid_store::testing::valid_name;
 
 use super::*;
 use crate::BuilderConcurrency;
@@ -53,7 +54,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     let state_root = StateRoot::new(root.path());
     let (id, object) = image(&state_root, &cache)?;
     let mut store = ControllerStore::open(&Authority::isolated(&state_root.controller_db())?)?;
-    let created = store.create_instance(NewInstance::new(
+    let created = store.create_instance(new_instance(
         RequestId::new(),
         InstanceSpec {
             lifetime_ms: None,

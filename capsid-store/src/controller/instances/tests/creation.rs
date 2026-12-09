@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_core::Category;
 
 use super::*;
@@ -10,7 +11,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> R
     let request = RequestId::new();
     let input = named("original")?;
     let original =
-        store.create_instance(NewInstance::new(request, spec("original")).run(input.clone()))?;
+        store.create_instance(new_instance(request, spec("original")).run(input.clone()))?;
     store.observe_instance(
         original.instance.id,
         original.instance.attempt,
@@ -42,7 +43,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> R
     let mut changed_selection = input.clone();
     changed_selection.manifest = capsid_protocol::ContentDigest::read(b"new manifest".as_slice())?;
     let retried = reopened
-        .create_instance(NewInstance::new(request, changed_resolution).run(changed_selection))?;
+        .create_instance(new_instance(request, changed_resolution).run(changed_selection))?;
     assert_eq!(retried.instance.spec, original.instance.spec);
     assert_eq!(retried.instance.creation_input.as_ref(), Some(&input));
     let mut different = input.run.clone();
@@ -65,9 +66,9 @@ fn test_creation_retry_survives_database_reopen_without_allocating_another_attem
     let path = StateRoot::new(dir.path()).controller_db();
     let request = RequestId::new();
     let first = ControllerStore::open(&Authority::isolated(&path)?)?
-        .create_instance(NewInstance::new(request, spec("hello")))?;
+        .create_instance(new_instance(request, spec("hello")))?;
     let mut reopened = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let retry = reopened.create_instance(NewInstance::new(request, spec("hello")))?;
+    let retry = reopened.create_instance(new_instance(request, spec("hello")))?;
     assert_eq!(
         (
             first.instance.id,
@@ -82,7 +83,7 @@ fn test_creation_retry_survives_database_reopen_without_allocating_another_attem
     );
     assert_eq!(reopened.list_instances()?.len(), 1);
     assert!(matches!(
-        reopened.create_instance(NewInstance::new(request, spec("other"))),
+        reopened.create_instance(new_instance(request, spec("other"))),
         Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())

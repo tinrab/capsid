@@ -41,7 +41,7 @@ impl Fixture {
         let mut store = cluster.store()?;
         let spec: workload::Spec = serde_json::from_value(
             serde_json::json!({"name":"web","kind":"service","image":"base","egress":"none",
-            "published_ports":["127.0.0.1:8000:8080"],"placement":{"mode":"cluster"}}),
+            "published_ports":["127.0.0.1:8000:8080"]}),
         )?;
         let workload = store
             .deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?

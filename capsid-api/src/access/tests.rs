@@ -59,7 +59,10 @@ fn test_routes_need_the_action_their_method_implies() {
         rule(&Method::POST, route::CLAIM_RELEASE),
         Some(act(ObjectKind::Pool, Verb::Write, Some(Param::Claim)))
     );
-    assert_eq!(rule(&Method::POST, route::GUEST), Some(Rule::Internal));
+    assert_eq!(
+        rule(&Method::POST, route::CLUSTER_RECOVER),
+        Some(Rule::Internal)
+    );
     assert_eq!(rule(&Method::GET, route::HEALTH), Some(Rule::Open));
     assert_eq!(rule(&Method::GET, route::IDENTITY_JWKS), Some(Rule::Open));
     assert_eq!(

@@ -1,85 +1,23 @@
+use crate::testing::{new_instance, node};
 use capsid_authority::Authority;
 use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
-    OperationKind, PreparationId, ReplicaId, Valid,
+    DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind,
+    PreparationId, ReplicaId, Valid,
     run::{self, RunSource, RunStage},
     time::UnixMillis,
     volume,
-    workload::{
-        AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase, UpdateStrategy,
-    },
+    workload::{AcquisitionState, MAX_WORKLOADS, Selection, UpdatePhase, UpdateStrategy},
 };
 use capsid_protocol::ContentDigest;
 use serde_json::Value;
 
 use crate::{
-    ClaimVolumes, NewInstance,
+    ClaimVolumes,
     controller::workloads::{rollout::insert_launch, scaling::desired, *},
     testing::{self, valid_name},
 };
-
-#[test]
-fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() -> Result {
-    let mut store = testing::store()?;
-    let local = store.create_volume(
-        RequestId::new(),
-        Valid::create(volume::Spec {
-            runtime: Default::default(),
-            filesystem: volume::Filesystem::Ext4,
-            name: valid_name("local"),
-            size_mib: 32,
-            uid: 0,
-            gid: 0,
-        })?,
-    )?;
-    store.observe_volume(local.id, volume::State::Ready)?;
-    let mut definition = spec()?;
-    definition.template.placement = Placement::Cluster(Default::default());
-    definition.template.launch.mounts = vec![capsid_model::VolumeMountRequest {
-        volume: local.id.to_string(),
-        target: "/data".into(),
-        read_only: false,
-    }];
-    assert!(matches!(
-        store.deploy_workload(
-            RequestId::new(),
-            Valid::create(definition.clone())?,
-            UnixMillis::now()
-        ),
-        Err(ref error) if error.category() == Category::Conflict
-    ));
-    assert_eq!(store.list_workloads()?, []);
-    let remote = store.create_volume_on(
-        RequestId::new(),
-        Valid::create(volume::Spec {
-            name: valid_name("remote"),
-            ..local.spec
-        })?,
-        Some(NodeId::new()),
-    )?;
-    store.observe_volume(remote.id, volume::State::Ready)?;
-    definition.template.launch.mounts[0].volume = remote.id.to_string();
-    definition.template.placement = Placement::Local;
-    assert!(matches!(
-        store.deploy_workload(
-            RequestId::new(),
-            Valid::create(definition.clone())?,
-            UnixMillis::now()
-        ),
-        Err(ref error) if error.category() == Category::Conflict
-    ));
-    assert_eq!(store.list_workloads()?, []);
-    definition.template.placement = Placement::Cluster(Default::default());
-    store.deploy_workload(
-        RequestId::new(),
-        Valid::create(definition)?,
-        UnixMillis::now(),
-    )?;
-    assert_eq!(store.list_workloads()?.len(), 1);
-    Ok(())
-}
 
 #[test]
 fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch() -> Result {
@@ -221,7 +159,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
         },
     )?;
     let created = store
-        .create_instance(NewInstance::new(request, resolved).run(NamedCreation {
+        .create_instance(new_instance(request, resolved).run(NamedCreation {
             run,
             manifest: ContentDigest::read(b"fixed manifest".as_slice())?,
         }))?
@@ -883,8 +821,8 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
         ClaimVolumes::Missing { existing } if existing.is_empty()
     ));
 
-    store.create_replica_volumes(workload.id, &revision.spec, 1, None)?;
-    store.create_replica_volumes(workload.id, &revision.spec, 1, None)?;
+    store.create_replica_volumes(workload.id, &revision.spec, 1, node())?;
+    store.create_replica_volumes(workload.id, &revision.spec, 1, node())?;
     let volumes = store.list_volumes()?;
     assert_eq!(volumes.len(), 1);
     let volume = &volumes[0];
@@ -955,6 +893,7 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
             uid: 0,
             gid: 0,
         })?,
+        node(),
     )?;
     assert!(matches!(
         store.deploy_workload(

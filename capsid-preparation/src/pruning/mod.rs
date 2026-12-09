@@ -345,6 +345,11 @@ fn prepare(
 
 // Configs also protect uncertain/orphan supervisors absent from normal listings.
 fn protect_supervisor_images(root: &StateRoot, roots: &mut Roots) -> Result<()> {
+    // A host without a worker has no attempts.
+    if !root.attempts().try_exists()? {
+        return Ok(());
+    }
+
     for entry in entries(&root.attempts())? {
         let Some(attempt) = entry
             .file_name()

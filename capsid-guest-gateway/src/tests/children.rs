@@ -1,12 +1,15 @@
 use capsid_authority::Authority;
+use capsid_cluster_registry::testing::online_worker;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{AttemptId, RequestId, Valid, ledger, time::UnixMillis};
+use capsid_placement::node::Capability;
 use capsid_store::{
     ChildDefinition, ControllerStore,
     testing::{
+        candidate,
         children::{bind, budget, child, parent},
-        valid_name,
+        node, valid_name,
     },
 };
 
@@ -30,6 +33,9 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         .spawn_child(&parent, RequestId::new(), definition, UnixMillis::now())?
         .workload;
     let instance = bind(&mut store, &worker, None)?;
+    let mut report = candidate(instance.worker).report;
+    report.capabilities.insert(Capability::Attachments);
+    online_worker(&state, &store, report)?;
     let command = |name: &str, attempt| GuestCall {
         instance: parent.id,
         attempt: parent.attempt,
@@ -45,7 +51,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         &state,
         store,
         &Keyring::default(),
-        None,
+        node(),
         call,
         UnixMillis::from_ms(1000),
     ) {

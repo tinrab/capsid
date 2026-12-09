@@ -78,6 +78,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
         minimum_isolation: Default::default(),
         capacity: Capacity {
             logical_cpus: 2,
+            vcpus: 2,
             memory_total_mib: 1024,
             memory_available_mib: 512,
             storage_total_bytes: 4096,
@@ -152,7 +153,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     assert_eq!(service.nodes().await?[0].availability, Availability::Online);
     service.shutdown().await;
     let restarted = Service::new(state.clone(), service.authority().clone());
-    restarted.resume(Identity::load(&state)?.node).await?;
+    restarted.start(Identity::load(&state)?.node).await?;
     assert!(client.tick(report.clone()).await.is_err());
     let second = client.tick(report.clone()).await?;
     assert!(second.session.controller_epoch > first.session.controller_epoch);

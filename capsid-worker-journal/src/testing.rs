@@ -83,6 +83,7 @@ impl Fixture {
     pub(crate) fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         fs::create_dir(root.path().join("worker"))?;
+        let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
         let spec = spec("accepted")?;
         let pending = ObservedState::Pending {
             stage: StartupStage::Admission,
@@ -92,7 +93,7 @@ impl Fixture {
             created_by: None,
             startup_workspaces: Vec::new(),
             job_group: None,
-            worker: None,
+            worker: session.node,
             publisher: None,
             pruned_attempts: 0,
             restart: Control::new(spec.restart),
@@ -113,7 +114,6 @@ impl Fixture {
             instance: instance.id,
             observed: pending,
         }];
-        let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
         let delivery = Delivery {
             session,
             command: Command {

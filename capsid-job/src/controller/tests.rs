@@ -1,5 +1,3 @@
-#[cfg(feature = "fault-injection")]
-use std::fs;
 use std::slice;
 
 use capsid_authority::Authority;
@@ -10,15 +8,17 @@ use capsid_egress::{
     grants::{Handle, Issue, Scope, Target},
 };
 use capsid_host::StateRoot;
-#[cfg(feature = "fault-injection")]
-use capsid_model::PendingReason;
 use capsid_model::{
-    EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
+    EgressPolicy, Instance, InstanceSpec, NamedCreation, OperationKind, PendingReason, Valid,
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
     workload,
 };
-use capsid_store::{NewInstance, Placement, WorkerPresence};
+use capsid_placement::node::Capability;
+use capsid_store::{
+    WorkerPresence,
+    testing::{candidate, new_instance},
+};
 
 use super::*;
 
@@ -39,10 +39,6 @@ fn boot_at(millis: u64) -> BootTime {
 
 impl Fixture {
     fn create() -> Result<Self> {
-        Self::on(None)
-    }
-
-    fn on(node: Option<NodeId>) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let state = StateRoot::new(root.path().join("node"));
         let mut core = testing::core(&state)?;
@@ -80,13 +76,12 @@ impl Fixture {
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32},"egress":run.launch.egress
         }))?;
         let instance = store
-            .create_instance(NewInstance {
-                placement: node.map_or(Placement::Local, Placement::Worker),
-                ..NewInstance::new(workload.replicas[0].run_request, resolved).run(NamedCreation {
+            .create_instance(
+                new_instance(workload.replicas[0].run_request, resolved).run(NamedCreation {
                     run,
                     manifest: capsid_protocol::ContentDigest::read(b"fixture".as_slice())?,
-                })
-            })?
+                }),
+            )?
             .instance;
         store.observe_replica(
             workload.id,
@@ -141,12 +136,15 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
 {
     let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
-    fixture.observe(ObservedState::Failed {
-        stage: StartupStage::Preparation,
-        category: Some(Category::PermissionDenied),
-        reason: "sanitized rejection".into(),
-    })?;
-    fixture.core.worker.reconcile(&mut fixture.core.store)?;
+    let instance = fixture.instance.clone();
+    fixture.core.store.end_attempt(
+        &instance,
+        ObservedState::Failed {
+            stage: StartupStage::Preparation,
+            category: Some(Category::PermissionDenied),
+            reason: "sanitized rejection".into(),
+        },
+    )?;
     fixture.poll(2000)?;
     fixture.poll(3000)?;
     let finished = fixture.run()?;
@@ -174,14 +172,14 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
 }
 
 #[test]
-#[cfg(feature = "fault-injection")]
-fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_start() -> Result {
+fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_spends_no_attempt() -> Result
+{
     let mut fixture = Fixture::create()?;
-    let flag = fixture.state.join("faults/worker_admission_busy");
-    fs::create_dir_all(flag.parent().ok_or("missing faults directory")?)?;
-    fs::write(&flag, b"busy")?;
     for millis in [1000, 61000, 121_000] {
-        fixture.core.worker.reconcile(&mut fixture.core.store)?;
+        fixture.observe(ObservedState::Pending {
+            stage: StartupStage::Admission,
+            reason: Some(PendingReason::ResourceCapacity),
+        })?;
         fixture.poll(millis)?;
         let run = fixture.run()?;
         assert_eq!(run.attempts, 0);
@@ -191,35 +189,15 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
                 attempt: fixture.instance.attempt
             }
         );
-        assert_eq!(
-            fixture
-                .core
-                .store
-                .find_instance(fixture.instance.id)?
-                .observed,
-            ObservedState::Pending {
-                stage: StartupStage::Admission,
-                reason: Some(PendingReason::ResourceCapacity),
-            }
-        );
-        assert!(!fixture.state.attempt(fixture.instance.attempt).exists());
     }
-    assert!(flag.with_extension("reached").exists());
     fixture.core.store.request_operation(
         fixture.instance.id,
         RequestId::new(),
         OperationKind::Stop,
     )?;
-    fixture.core.worker.reconcile(&mut fixture.core.store)?;
+    fixture.observe(ObservedState::Stopped { outcome: None })?;
     fixture.poll(122_000)?;
     assert_eq!(fixture.run()?.attempts, 0);
-    let stopped = fixture.core.store.find_instance(fixture.instance.id)?;
-    assert_eq!(stopped.observed, ObservedState::Stopped { outcome: None });
-    fs::remove_file(flag)?;
-    fixture.core.worker.reconcile(&mut fixture.core.store)?;
-    let retained = fixture.core.store.find_instance(fixture.instance.id)?;
-    assert_eq!(retained.attempt, stopped.attempt);
-    assert_eq!(retained.observed, stopped.observed);
     Ok(())
 }
 
@@ -321,11 +299,10 @@ fn test_unknown_preparation_is_charged_once_and_never_automatically_retried() ->
 
 #[test]
 fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Result {
-    let node = NodeId::new();
-    let mut fixture = Fixture::on(Some(node))?;
+    let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     let mut report = WorkerPresence {
-        node,
+        node: fixture.instance.worker,
         online: false,
         reported: true,
     };
@@ -372,7 +349,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     fixture.poll(1000)?;
     let scope = Scope {
         cluster: None,
-        node: NodeId::new(),
+        node: fixture.instance.worker,
         instance: fixture.instance.id,
         attempt: fixture.instance.attempt,
     };
@@ -455,11 +432,16 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     let State::Retrying { plan, .. } = &retry.state else {
         return Err("missing retry".into());
     };
+    let mut worker = candidate(instance.worker);
+    worker
+        .report
+        .capabilities
+        .insert(Capability::RestrictedEgress);
     assert!(
         fixture
             .core
             .store
-            .start_job(&retry, instance.id, plan, &boot_at(1100), &[])?
+            .start_job(&retry, instance.id, plan, &boot_at(1100), &[worker])?
     );
     let next = fixture.core.store.find_instance(instance.id)?;
     assert_ne!(next.attempt, instance.attempt);

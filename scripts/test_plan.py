@@ -49,7 +49,6 @@ def main():
                 "replicas = 2\n"
                 'argv = ["/bin/sh", "-c", "touch /ready; sleep 3600"]\n'
                 'readiness = { kind = "file", path = "/ready" }\n'
-                '[placement]\nmode = "cluster"\n'
                 f"[resources]\nmemory_mib = {memory_mib}\nwritable_mib = 64\n"
             )
 

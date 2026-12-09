@@ -95,7 +95,9 @@ def lab(args):
         )
         state = root / "c"
         state.mkdir(mode=0o700)
-        session = CliSession(args.capsid, state, args.report_dir, True, args.assets)
+        session = CliSession(
+            args.capsid, state, args.report_dir, True, args.assets, worker=False
+        )
         holders, namespaces, ids, contexts = [], [], [], []
         control_port, ingress_port = unused_port(), unused_port()
         control_host, backend_host = "10.44.1.1", "10.44.2.2"
@@ -560,7 +562,7 @@ def lab(args):
             'entrypoint = "/app/private-network"\nargv = ["query", "db:5432"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n"
             f'[private_network]\nnetwork = "{network["id"]}"\nallow = ["db:5432"]\n'
-            '[placement]\nmode = "cluster"\n[placement.labels]\npool = "worker0"\n'
+            '[placement.labels]\npool = "worker0"\n'
         )
         session.command("--json", "deploy", manifest)
         job = session.json("workload", "wait", "private-job")

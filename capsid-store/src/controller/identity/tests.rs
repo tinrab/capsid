@@ -1,13 +1,11 @@
+use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_host::secret::Keyring;
 use capsid_identity::workload::{Expected, verify_token};
 use capsid_model::RequestId;
 
 use super::*;
-use crate::{
-    NewInstance,
-    testing::{self, spec},
-};
+use crate::testing::{self, spec};
 
 const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
 
@@ -18,7 +16,7 @@ fn fixture() -> Result<(ControllerStore, SealingKey, Instance)> {
     spec.environment
         .insert(WORKLOAD_ENVIRONMENT.to_owned(), "api".to_owned());
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
     Ok((store, root, instance))
 }

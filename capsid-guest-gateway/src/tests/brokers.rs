@@ -6,12 +6,11 @@ use capsid_egress::{
 };
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
-use capsid_store::{
-    NewInstance,
-    testing::{
-        egress::{Fixture, fixture},
-        keyring, spec,
-    },
+use capsid_store::testing::new_instance;
+use capsid_store::testing::node;
+use capsid_store::testing::{
+    egress::{Fixture, fixture},
+    keyring, spec,
 };
 
 use super::*;
@@ -71,7 +70,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         ..spec("brokered")
     };
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
     let call = GuestCall {
         instance: instance.id,
@@ -84,7 +83,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
             &state,
             &mut store,
             &Keyring::default(),
-            None,
+            node(),
             &call,
             UnixMillis::from_ms(1000)
         )
@@ -115,7 +114,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         &state,
         &mut store,
         &Keyring::default(),
-        None,
+        node(),
         &call,
         UnixMillis::from_ms(1000),
     )?

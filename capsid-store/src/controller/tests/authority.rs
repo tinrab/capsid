@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::{
     env, fs,
     path::Path,
@@ -12,7 +13,7 @@ use capsid_host::StateRoot;
 use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
 use rusqlite::{Connection as Sqlite, backup::Backup};
 
-use crate::{ControllerStore, NewInstance, testing::spec};
+use crate::{ControllerStore, testing::spec};
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {
     let mut destination = Sqlite::open(path)?;
@@ -35,7 +36,7 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     let saved = root.path().join("old.db");
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let create = RequestId::new();
-    let created = store.create_instance(NewInstance::new(create, spec("recovery")))?;
+    let created = store.create_instance(new_instance(create, spec("recovery")))?;
     save_database(&store.connection, &saved)?;
     let stop = RequestId::new();
     let stopped = store.request_operation(created.instance.id, stop, OperationKind::Stop)?;
@@ -55,7 +56,7 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     );
     assert_eq!(
         store
-            .create_instance(NewInstance::new(create, spec("recovery")))?
+            .create_instance(new_instance(create, spec("recovery")))?
             .operation
             .id,
         created.operation.id
@@ -77,7 +78,7 @@ fn test_missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Resul
     let root = tempfile::tempdir()?;
     let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let created = store.create_instance(NewInstance::new(RequestId::new(), spec("retained")))?;
+    let created = store.create_instance(new_instance(RequestId::new(), spec("retained")))?;
     drop(store);
     fs::remove_file(&path)?;
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;
@@ -104,7 +105,7 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
     let request = RequestId::new();
     assert!(
         store
-            .create_instance(NewInstance::new(request, spec("accepted")))
+            .create_instance(new_instance(request, spec("accepted")))
             .is_err()
     );
     assert!(store.list_instances().is_err());
@@ -115,7 +116,7 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store
-            .create_instance(NewInstance::new(request, spec("accepted")))?
+            .create_instance(new_instance(request, spec("accepted")))?
             .instance
             .id,
         store.find_instance("accepted")?.id
@@ -146,7 +147,7 @@ fn test_stores_share_one_authority_and_another_owner_is_refused() -> Result {
         Err(StoreError::Authority(_))
     ));
     assert_eq!(first.authority_epoch()?, second.authority_epoch()?);
-    first.create_instance(NewInstance::new(RequestId::new(), spec("shared")))?;
+    first.create_instance(new_instance(RequestId::new(), spec("shared")))?;
     assert_eq!(second.find_instance("shared")?.spec.name, "shared");
     let status = Command::new(env::current_exe()?)
         .args([

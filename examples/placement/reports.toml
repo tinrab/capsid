@@ -21,6 +21,3 @@ argv = ["python3", "-m", "http.server", "8080"]
 [resources]
 vcpus = 2
 memory_mib = 1024
-
-[placement]
-mode = "cluster"

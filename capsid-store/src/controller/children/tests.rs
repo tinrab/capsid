@@ -94,7 +94,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
         mounted
     )));
     let mut published = child("published")?;
-    published.template.placement = Placement::Cluster(Default::default());
+    published.template.launch.placement = Rules::on(capsid_model::NodeId::new());
     assert!(denied(spawn(
         &mut store,
         &parent,

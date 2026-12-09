@@ -33,6 +33,7 @@ from capsid.options import (
     _image_name,
     _in_sandbox,
     _name,
+    _placement,
     _workload_stem,
 )
 from capsid.remote import RemoteError, _decode, _finished
@@ -276,6 +277,7 @@ class Function:
             "--writable-mib",
             options.writable_mib,
         ]
+        command += _flags("--label", [f"{k}={v}" for k, v in self.app.labels.items()])
         command += ["--workdir", CODE, "--", *RUNNER]
 
         def finish(stop):
@@ -314,6 +316,7 @@ class Function:
         command = ["exec", instance, "--attempt", attempt]
         command += _flags("--bundle", bundles)
         command += _flags("--env", [f"{k}={v}" for k, v in environment.items()])
+        command += _flags("--label", [f"{k}={v}" for k, v in self.app.labels.items()])
         command += ["--workdir", CODE, "--", *RUNNER]
 
         def finish(_stop):
@@ -518,13 +521,7 @@ def _job_definition(function, name, bundles, environment, schedule=None):
         f"memory_mib = {options.memory_mib}",
         f"writable_mib = {options.writable_mib}",
     ]
-    if app.cluster:
-        lines += [
-            "[placement]",
-            'mode = "cluster"',
-            "[placement.labels]",
-            *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in app.labels.items()),
-        ]
+    lines += _placement(app.labels)
     lines += [
         "[job]",
         f'retry = "{"on_failure" if options.retries else "never"}"',

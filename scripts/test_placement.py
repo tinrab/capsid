@@ -49,7 +49,6 @@ def manifest(name, replicas, placement, priority=None):
         "[update]",
         "ready_timeout_ms = 120000",
         "[placement]",
-        'mode = "cluster"',
         placement,
     ]
     return "\n".join(lines) + "\n"
@@ -64,7 +63,12 @@ def main():
         state = root / "s"
         state.mkdir(mode=0o700)
         session = CliSession(
-            args.capsid.resolve(), state, output, True, args.assets.resolve()
+            args.capsid.resolve(),
+            state,
+            output,
+            True,
+            args.assets.resolve(),
+            worker=False,
         )
         cluster = Cluster(report, session, len(WORKERS), cpus=CPUS_PER_WORKER)
 

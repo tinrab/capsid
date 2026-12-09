@@ -71,9 +71,6 @@ This goes in the manifest:
 
 ```toml
 failover = "replace_unreachable"
-
-[placement]
-mode = "cluster"
 ```
 
 The service then gets replacements on other workers as soon as the worker counts as offline.

@@ -68,6 +68,7 @@ def main():
             args.diagnostic_unjailed,
             args.assets,
             daemon_args=docker_args,
+            worker=not args.enrolled,
         )
         # Jailed VM sockets live below the state directory; keep it short.
         execution = root / "w" if args.enrolled else root
@@ -97,8 +98,6 @@ def main():
 
         def definition(source, name):
             text = header + (EXAMPLES / source).read_text()
-            if args.enrolled:
-                text += '\n[placement]\nmode = "cluster"\n'
             path = root / name
             path.write_text(text)
             return path
@@ -172,7 +171,6 @@ def main():
             + 'name = "chatty"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
             'argv = ["python", "-c", "import sys; sys.path.insert(0, \'/app\'); '
             "import capsid\\nfor _ in range(150): capsid.identity()\\nprint('done')\"]\n"
-            + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
         )
         session.command("deploy", chatty, timeout=300)
         assert wait("chatty")["state"]["result"]["outcome"] == {
@@ -190,7 +188,6 @@ def main():
             + 'name = "supervisor"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
             'argv = ["python", "/app/supervise.py", "ledger-examples"]\n'
             'children = { max = 1, vcpus = 1, memory_mib = 256, images = ["ledger-examples"] }\n'
-            + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
         )
         session.command("deploy", supervisor, timeout=300)
         run = wait("supervisor")

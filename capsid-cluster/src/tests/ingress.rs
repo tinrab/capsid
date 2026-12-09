@@ -14,7 +14,7 @@ use capsid_model::{
 use capsid_placement::node::Ingress;
 use capsid_proxy::ingress::{credentials::IngressGrant, *};
 
-use crate::bootstrap::initialize;
+use crate::testing::initialize;
 
 #[test]
 fn test_withdrawn_targets_release_private_credentials_while_current_routes_remain_usable() -> Result

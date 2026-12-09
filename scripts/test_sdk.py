@@ -476,9 +476,7 @@ class Sdk(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             tasks.add.remote(1, 2)
 
-    def test_cluster_apps_refuse_what_stays_on_one_host(self):
-        with self.assertRaises(ValueError):
-            capsid.App("labels", labels={"pool": "a"})
+    def test_cluster_apps_refuse_warm_pools(self):
         app = capsid.App("cluster", cluster=True, packages=["six==1.17.0"])
         app.function(egress="none")(len)
         app = capsid.App("cluster", cluster=True)
@@ -516,9 +514,7 @@ class Sdk(unittest.TestCase):
             definition["bundles"], [{"bundle": code, "target": "/srv/capsid"}]
         )
         self.assertEqual(definition["environment"]["CAPSID_FUNCTION"], "tasks:size")
-        self.assertEqual(
-            definition["placement"], {"mode": "cluster", "labels": {"pool": "batch"}}
-        )
+        self.assertEqual(definition["placement"], {"labels": {"pool": "batch"}})
         self.assertEqual(
             (definition["job"]["max_attempts"], definition["job"]["timeout_ms"]),
             (3, 30000),
@@ -562,9 +558,7 @@ class Sdk(unittest.TestCase):
     def test_deploying_an_app_builds_its_package_image(self):
         packages = self.module("packages", PACKAGES)
         self.assertEqual(packages.app.deploy(), {})
-        self.assertEqual(
-            len([call for call in self.calls() if call[0] == "commit"]), 1
-        )
+        self.assertEqual(len([call for call in self.calls() if call[0] == "commit"]), 1)
 
     def test_a_script_exchanges_its_own_classes_with_remote_calls(self):
         script = self.project / "script.py"

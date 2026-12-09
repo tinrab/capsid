@@ -29,6 +29,7 @@ use capsid_proxy::routes;
 use capsid_publication as publication;
 use capsid_store::{ControllerStore, OfflineDatabase};
 use capsid_worker::management;
+use capsid_worker_journal::offline_node;
 use rustix::process::getuid;
 use serde::Serialize;
 
@@ -301,7 +302,16 @@ fn publisher_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<(
 
 fn volume_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteVolume>> {
     let volumes = OfflineDatabase::open(&root.controller_db())?.volumes()?;
-    let known: HashSet<_> = volumes.iter().map(|volume| volume.id).collect();
+    let host = if root.worker_db().try_exists()? {
+        Some(offline_node(&root.worker_db())?)
+    } else {
+        None
+    };
+    let owned: HashSet<_> = volumes
+        .iter()
+        .filter(|volume| Some(volume.worker) == host)
+        .map(|volume| volume.id)
+        .collect();
     let mut remote_volumes = Vec::new();
     for volume in volumes {
         let node = volume.worker;
@@ -327,7 +337,7 @@ fn volume_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<Vec<
 
     for directory in capsid_host::sorted_entries(&root.volumes())? {
         let id: VolumeId = entry_id(&directory, "invalid volume directory")?;
-        if !known.contains(&id) {
+        if !owned.contains(&id) {
             blockers.push(Blocker::Volume { id });
         }
     }

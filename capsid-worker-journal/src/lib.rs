@@ -10,7 +10,7 @@ use std::{num::NonZeroU64, path::Path};
 
 use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, InstanceId, worker::WorkerRecord};
+use capsid_model::{AttemptId, InstanceId, NodeId, worker::WorkerRecord};
 use rusqlite::{Connection, params};
 
 pub use agent::StartedAgent;
@@ -91,6 +91,11 @@ impl WorkerJournal {
     pub fn list(&self) -> Result<Vec<WorkerRecord>> {
         records::list(&self.connection, LIST_ATTEMPTS, [])
     }
+}
+
+// The node ID of a stopped host, for recovery.
+pub fn offline_node(path: &Path) -> Result<NodeId> {
+    node::find_identity(&schema::open_offline(path)?)
 }
 
 // The attempts of a stopped worker, for recovery.

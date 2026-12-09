@@ -1,3 +1,4 @@
+use capsid_store::testing::new_instance;
 use std::{fs, num::NonZeroU64};
 
 use capsid_authority::Authority;
@@ -11,7 +12,7 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_store::{
-    ControllerStore, NewInstance,
+    ControllerStore,
     testing::{small_spec, valid_name},
 };
 
@@ -26,7 +27,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
     let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .create_instance(new_instance(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let first = crate::inspect(&state)?;
     assert!(!first.quiescent);
@@ -80,7 +81,7 @@ fn test_rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
     {
         let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
         store.create_instance(
-            NewInstance::new(RequestId::new(), small_spec("remote")).on(NodeId::new()),
+            new_instance(RequestId::new(), small_spec("remote")).on(NodeId::new()),
         )?;
     }
     fs::write(&path, &old)?;
@@ -100,7 +101,7 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
     let state_root = StateRoot::new(root.path());
     let mut store = ControllerStore::open(&Authority::isolated(&state_root.controller_db())?)?;
     let node = NodeId::new();
-    let volume = store.create_volume_on(
+    let volume = store.create_volume(
         RequestId::new(),
         Valid::create(Spec {
             runtime: Default::default(),
@@ -110,7 +111,7 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
             uid: 0,
             gid: 0,
         })?,
-        Some(node),
+        node,
     )?;
     assert!(!crate::inspect(&state_root)?.quiescent);
     store.observe_volume(volume.id, State::Ready)?;
@@ -140,7 +141,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
     let root = tests::node()?;
     let state_root = StateRoot::new(root.path());
     let mut store = ControllerStore::open(&Authority::isolated(&state_root.controller_db())?)?;
-    let volume = store.create_volume_on(
+    let volume = store.create_volume(
         RequestId::new(),
         Valid::create(Spec {
             runtime: Default::default(),
@@ -150,7 +151,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
             uid: 0,
             gid: 0,
         })?,
-        Some(NodeId::new()),
+        NodeId::new(),
     )?;
     store.observe_volume(
         volume.id,
@@ -178,7 +179,7 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
     let root = tests::node()?;
     let state = StateRoot::new(root.path());
     let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
-    let volume = store.create_volume_on(
+    let volume = store.create_volume(
         RequestId::new(),
         Valid::create(Spec {
             runtime: Default::default(),
@@ -188,7 +189,7 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
             uid: 0,
             gid: 0,
         })?,
-        Some(NodeId::new()),
+        NodeId::new(),
     )?;
     store.observe_volume(volume.id, State::Ready)?;
     let directory = root.path().join("volumes").join(volume.id.to_string());

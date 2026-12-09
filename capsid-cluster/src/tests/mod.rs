@@ -25,14 +25,10 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     versions,
 };
-use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 
 use super::*;
-use crate::{
-    bootstrap::initialize,
-    testing::{bootstrap, enrollment},
-};
+use crate::testing::{bootstrap, enrollment, initialize};
 
 fn endpoint() -> Result<Endpoint> {
     Ok(Endpoint::try_from(free_address()?)?)

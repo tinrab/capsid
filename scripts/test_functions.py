@@ -288,7 +288,7 @@ def cluster_commit(session, root, output, image, report):
             f'name="{name}"\nkind="job"\nimage="prepared"\negress="none"\n'
             'argv=["sh","-c","cat /root/state"]\n'
             "[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=256\n"
-            '[placement]\nmode="cluster"\n[placement.labels]\npool="functions"\n'
+            '[placement.labels]\npool="functions"\n'
             '[job]\nretry="never"\nmax_attempts=1\n'
         )
         session.json("job-group", "submit", "committed", path)

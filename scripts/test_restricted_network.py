@@ -228,6 +228,7 @@ def native_guest(root, report, options):
         daemon_args=daemon_args,
         default_egress=None,
         environment={"SSL_CERT_FILE": str(root / "ca.pem")} if broker else None,
+        worker=not enrolled,
     )
     created = None
     worker = None

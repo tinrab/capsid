@@ -11,16 +11,30 @@ use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image_id, valid_name};
 use capsid_model::{
     ClusterId, InstanceSpec, NodeId, RequestId, Resources, Runtime,
-    cluster::{Role, WorkerSession},
+    cluster::{Labels, Role, WorkerSession},
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
     time::{BootTime, UnixMillis},
 };
-use capsid_placement::node::{Capability, Capacity, Report};
+use capsid_placement::{
+    Candidate,
+    node::{Capability, Capacity, Report, Scheduling},
+};
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
+use uuid::Uuid;
 
-use crate::{ControllerStore, NewSeal};
+use crate::{ControllerStore, NewInstance, NewSeal};
+
+// The worker that has a fixture's instances and volumes, unless a test names
+// another.
+pub fn node() -> NodeId {
+    NodeId::from_uuid(Uuid::from_u128(1))
+}
+
+pub fn new_instance<'a>(request: RequestId, spec: InstanceSpec) -> NewInstance<'a> {
+    NewInstance::new(request, spec).on(node())
+}
 
 // A project under a profile of its own name that sets `limits`.
 pub fn limited_project(
@@ -152,6 +166,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         minimum_isolation: Default::default(),
         capacity: Capacity {
             logical_cpus: 1,
+            vcpus: 1,
             memory_total_mib: 1024,
             memory_available_mib: 1024,
             storage_total_bytes: 1 << 30,
@@ -159,4 +174,27 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
             gpus: Default::default(),
         },
     }
+}
+
+// A worker with room for what the fixtures create.
+pub fn candidate(node: NodeId) -> Candidate {
+    let mut report = reporting(&[Capability::Execution, Capability::Volumes]);
+    report.id = node;
+    report.capacity = Capacity {
+        logical_cpus: 8,
+        vcpus: 8,
+        memory_total_mib: 16 * 1024,
+        memory_available_mib: 16 * 1024,
+        storage_total_bytes: 64 << 30,
+        storage_available_bytes: 64 << 30,
+        gpus: 0,
+    };
+    report.scheduling = Some(Scheduling {
+        labels: Labels::default(),
+        taints: Labels::default(),
+        public_egress: true,
+        overhead_mib: 128,
+        public_egress_mib: 256,
+    });
+    Candidate { node, report }
 }

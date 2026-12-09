@@ -24,6 +24,11 @@ macro_rules! routes {
     };
 }
 
+// Served on the socket of a worker's egress authority, not by the API.
+pub const EGRESS_LOCAL: &str = "/v1/egress/local";
+
+pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
+
 // Collection prefixes that clients match paths against; no route mounts them.
 pub const ARTIFACTS: &str = "/v1/artifacts";
 
@@ -69,8 +74,6 @@ routes! {
         LEDGERS = "/v1/ledgers";
         EGRESS = "/v1/egress";
         EGRESS_REMOVE = "/v1/egress/remove";
-        EGRESS_LOCAL = "/v1/egress/local";
-        EGRESS_CREDENTIAL = "/v1/egress/credential";
         CLUSTER = "/v1/cluster";
         CLUSTER_CONTROLLERS = "/v1/cluster/controllers";
         CLUSTER_NETWORKING = "/v1/cluster/networking";

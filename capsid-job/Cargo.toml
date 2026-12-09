@@ -33,6 +33,7 @@ capsid-store.workspace = true
 [dev-dependencies]
 capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-authority.workspace = true
+capsid-cluster-registry = { workspace = true, features = ["testing"] }
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-egress.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }

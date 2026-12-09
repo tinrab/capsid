@@ -78,7 +78,9 @@ class Lab:
         os.environ["CAPSID_CONFIG_DIR"] = str(self.root / "client")
         state = self.root / "c"
         state.mkdir(mode=0o700)
-        self.session = CliSession(args.capsid, state, self.output, True, args.assets)
+        self.session = CliSession(
+            args.capsid, state, self.output, True, args.assets, worker=False
+        )
         self.workers = [
             SimpleNamespace(root=self.root / f"w{i}", daemon=None) for i in range(2)
         ]
@@ -241,7 +243,7 @@ class Lab:
             f'name={json.dumps(name)}\nkind="job"\nimage="group-input"\negress="none"\n'
             f'entrypoint="/bin/sh"\nargv={json.dumps(["-c", shell])}\n'
             "[resources]\nvcpus=1\nmemory_mib=128\nwritable_mib=32\n"
-            '[placement]\nmode="cluster"\n[placement.labels]\npool="jobs"\n'
+            '[placement.labels]\npool="jobs"\n'
             f"[job]\nretry={json.dumps(retry)}\nmax_attempts={attempts}\nbackoff_ms=100\ntimeout_ms={timeout_ms}\n"
         )
         request = str(request or uuid.uuid4())

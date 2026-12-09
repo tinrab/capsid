@@ -1,5 +1,6 @@
-use std::{collections::BTreeSet, net::SocketAddr};
+use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU8};
 
+use capsid_core::len_u64;
 use capsid_model::{
     ARCHITECTURE, Error, Isolation, NodeId, OPERATING_SYSTEM, Result, Runtime,
     checkpoint::Compatibility,
@@ -14,6 +15,11 @@ use crate::reservation::EGRESS_AUTHORITY_MEMORY_MIB;
 const MIN_SCHEDULING_OVERHEAD_MIB: u64 = 128;
 
 const MAX_LOGICAL_CPUS: usize = 4096;
+
+// Most sandboxes wait for a model, a person, or a network most of the time.
+pub const DEFAULT_CPU_OVERCOMMIT: NonZeroU8 = NonZeroU8::MIN.saturating_add(3);
+
+pub const MAX_CPU_OVERCOMMIT: u8 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,6 +123,9 @@ impl Report {
             || self.runtimes.is_empty()
             || capacity.logical_cpus == 0
             || capacity.logical_cpus > MAX_LOGICAL_CPUS
+            || capacity.vcpus < len_u64(capacity.logical_cpus)
+            || capacity.vcpus
+                > len_u64(capacity.logical_cpus).saturating_mul(u64::from(MAX_CPU_OVERCOMMIT))
             || capacity.memory_total_mib == 0
             || capacity.memory_available_mib > capacity.memory_total_mib
             || capacity.storage_total_bytes == 0
@@ -260,6 +269,9 @@ pub struct Scheduling {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Capacity {
     pub logical_cpus: usize,
+
+    // The vCPUs it may promise, which can be more than it has.
+    pub vcpus: u64,
 
     pub memory_total_mib: u64,
 

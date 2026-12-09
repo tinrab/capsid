@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -8,7 +9,7 @@ use capsid_model::{
     workload::{Spec, State as ReplicaState},
 };
 
-use crate::{NewInstance, controller::autoscale_queue::*, testing};
+use crate::{controller::autoscale_queue::*, testing};
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -63,12 +64,10 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
     run.name = Name::workload_run(replica.run_request.as_uuid());
     let spec: InstanceSpec = testing::small_spec(run.name.as_str());
     let instance = store
-        .create_instance(
-            NewInstance::new(replica.run_request, spec).run(NamedCreation {
-                run,
-                manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
-            }),
-        )?
+        .create_instance(new_instance(replica.run_request, spec).run(NamedCreation {
+            run,
+            manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
+        }))?
         .instance;
     store.observe_instance(
         instance.id,

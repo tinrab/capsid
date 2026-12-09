@@ -1,5 +1,6 @@
 mod declarations;
 
+use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
@@ -12,7 +13,6 @@ use capsid_model::{
 use capsid_protocol::workspace::RequiredMount;
 
 use crate::{
-    NewInstance,
     controller::workspaces::*,
     scope::Scope,
     testing::{valid_name, workspace::Fixture},
@@ -301,7 +301,7 @@ fn test_backing_volume_prevents_competing_storage_and_preserves_uid_lineage() ->
     replacement.name = valid_name("replacement");
     let replacement = f
         .store
-        .create_instance(NewInstance::new(RequestId::new(), replacement))?
+        .create_instance(new_instance(RequestId::new(), replacement))?
         .instance;
     let input = CreateRequest {
         request_id: RequestId::new(),

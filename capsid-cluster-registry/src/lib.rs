@@ -7,6 +7,8 @@ mod recovery;
 mod registry;
 pub mod relay;
 mod sessions;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod tokens;
 
 pub use bindings::authorize_peer;

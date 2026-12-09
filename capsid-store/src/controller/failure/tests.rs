@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::{fs, slice};
 
 use capsid_authority::Authority;
@@ -70,7 +71,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Resul
         spec.mounts = revision.mounts.clone();
         let created = store
             .create_instance(
-                NewInstance::new(replica.run_request, spec)
+                new_instance(replica.run_request, spec)
                     .run(NamedCreation {
                         run,
                         manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
@@ -106,7 +107,7 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
 -> Result {
     let mut store = testing::store()?;
     let spec: Spec = serde_json::from_value(
-        serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable","placement":{"mode":"cluster"}}),
+        serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable"}),
     )?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
@@ -148,7 +149,7 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let id = NodeId::new();
     let spec: Spec = serde_json::from_value(
-        serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable","placement":{"mode":"cluster"}}),
+        serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable"}),
     )?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
@@ -215,7 +216,7 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
 fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution() -> Result {
     let mut store = testing::store()?;
     let id = NodeId::new();
-    let volume = store.create_volume_on(
+    let volume = store.create_volume(
         RequestId::new(),
         Valid::create(volume::Spec {
             runtime: Default::default(),
@@ -225,7 +226,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
             uid: 0,
             gid: 0,
         })?,
-        Some(id),
+        id,
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     let mut owners = Vec::new();
@@ -239,7 +240,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
         ("stopped", "service", vec![]),
     ] {
         let spec: Spec = serde_json::from_value(
-            serde_json::json!({"name":name,"kind":kind,"image":"base","egress":"none","failover":if kind == "service" { "replace_unreachable" } else { "retain" },"placement":{"mode":"cluster"},"mounts":mounts}),
+            serde_json::json!({"name":name,"kind":kind,"image":"base","egress":"none","failover":if kind == "service" { "replace_unreachable" } else { "retain" },"mounts":mounts}),
         )?;
         let workload =
             store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
@@ -274,8 +275,7 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let id = NodeId::new();
     let spec: Spec = serde_json::from_value(serde_json::json!({
-        "name":"retained", "kind":"service", "image":"base", "egress":"none",
-        "placement":{"mode":"cluster"}
+        "name":"retained", "kind":"service", "image":"base", "egress":"none"
     }))?;
     assert_eq!(spec.failover, FailoverPolicy::Retain);
     let workload =
@@ -323,17 +323,12 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
 }
 
 #[test]
-fn test_replacement_policy_requires_a_cluster_service_and_rejects_unknown_choices() -> Result {
-    for (kind, placement) in [
-        ("service", serde_json::json!({"mode":"local"})),
-        ("job", serde_json::json!({"mode":"cluster"})),
-    ] {
-        let spec: Spec = serde_json::from_value(serde_json::json!({
-            "name":"invalid", "kind":kind, "image":"base", "egress":"none",
-            "placement":placement, "failover":"replace_unreachable"
-        }))?;
-        assert!(Valid::create(spec).is_err());
-    }
+fn test_replacement_policy_requires_a_service_and_rejects_unknown_choices() -> Result {
+    let job: Spec = serde_json::from_value(serde_json::json!({
+        "name":"invalid", "kind":"job", "image":"base", "egress":"none",
+        "failover":"replace_unreachable"
+    }))?;
+    assert!(Valid::create(job).is_err());
     assert!(
         serde_json::from_value::<Spec>(serde_json::json!({
             "name":"invalid", "kind":"service", "image":"base", "failover":"always"
@@ -348,8 +343,7 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
     let mut store = testing::store()?;
     let id = NodeId::new();
     let original: Spec = serde_json::from_value(serde_json::json!({
-        "name":"retained", "kind":"service", "image":"base", "egress":"none",
-        "placement":{"mode":"cluster"}
+        "name":"retained", "kind":"service", "image":"base", "egress":"none"
     }))?;
     let request = RequestId::new();
     let workload =
@@ -407,7 +401,7 @@ fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<I
     let instance = store
         .create_instance(NewInstance {
             placement: crate::Placement::Worker(node),
-            ..NewInstance::new(RequestId::new(), testing::spec(name))
+            ..new_instance(RequestId::new(), testing::spec(name))
         })?
         .instance;
     store.observe_instance(
@@ -427,7 +421,7 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
     let mut store = testing::store()?;
     let node = NodeId::new();
     let running = running_on(&mut store, node, "running")?;
-    let volume = store.create_volume_on(
+    let volume = store.create_volume(
         RequestId::new(),
         Valid::create(volume::Spec {
             runtime: Default::default(),
@@ -437,7 +431,7 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
             uid: 0,
             gid: 0,
         })?,
-        Some(node),
+        node,
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     assert!(!store.restart_ready(&running)?);
@@ -469,13 +463,13 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
     assert!(admit(&store.connection, node).is_err());
     assert!(
         store
-            .create_volume_on(
+            .create_volume(
                 RequestId::new(),
                 Valid::create(volume::Spec {
                     name: valid_name("more"),
                     ..volume.spec.clone()
                 })?,
-                Some(node),
+                node
             )
             .is_err()
     );
@@ -496,7 +490,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
 
     let mut store = testing::store()?;
     let (lost, other) = (NodeId::new(), NodeId::new());
-    let data = store.create_volume_on(
+    let data = store.create_volume(
         RequestId::new(),
         Valid::create(volume::Spec {
             runtime: Default::default(),
@@ -506,7 +500,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
             uid: 0,
             gid: 0,
         })?,
-        Some(lost),
+        lost,
     )?;
     store.observe_volume(data.id, volume::State::Ready)?;
     let backup = store.create_backup(
@@ -528,8 +522,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     ] {
         let spec: Spec = serde_json::from_value(serde_json::json!({
             "name":name,"kind":"service","image":"base","egress":"none",
-            "update":{"strategy":"stop_before_start"},
-            "placement":{"mode":"cluster"},"mounts":mounts
+            "update":{"strategy":"stop_before_start"},"mounts":mounts
         }))?;
         let workload =
             store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
@@ -582,7 +575,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
             backup: backup.id.to_string(),
             node: Some(other),
         },
-        Some(other),
+        other,
         Some(replica.id),
     )?;
     store.observe_volume(restored.id, volume::State::Ready)?;
@@ -611,7 +604,7 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
 
     let mut store = testing::store()?;
     let (from, to) = (NodeId::new(), NodeId::new());
-    let data = store.create_volume_on(
+    let data = store.create_volume(
         RequestId::new(),
         Valid::create(volume::Spec {
             runtime: Default::default(),
@@ -621,14 +614,13 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
             uid: 0,
             gid: 0,
         })?,
-        Some(from),
+        from,
     )?;
     store.observe_volume(data.id, volume::State::Ready)?;
     let data = store.find_volume(data.id)?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name":"stateful","kind":"service","image":"base","egress":"none",
-        "update":{"strategy":"stop_before_start"},
-        "placement":{"mode":"cluster"},"mounts":[{"volume":"data","target":"/data"}]
+        "update":{"strategy":"stop_before_start"},"mounts":[{"volume":"data","target":"/data"}]
     }))?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
@@ -692,15 +684,14 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
     let mut store = testing::store()?;
     let (lost, other) = (NodeId::new(), NodeId::new());
     let spec: Spec = serde_json::from_value(serde_json::json!({
-        "name":"db","kind":"service","image":"base","egress":"none","replicas":2,
-        "placement":{"mode":"cluster"},"volumes":{"data":{"size_mib":32,"path":"/data"}}
+        "name":"db","kind":"service","image":"base","egress":"none","replicas":2,"volumes":{"data":{"size_mib":32,"path":"/data"}}
     }))?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let revision = store.find_workload_revision(workload.revision)?;
     let mut instances = Vec::new();
     for replica in &workload.replicas {
-        store.create_replica_volumes(workload.id, &revision.spec, replica.ordinal, Some(lost))?;
+        store.create_replica_volumes(workload.id, &revision.spec, replica.ordinal, lost)?;
         let name = format!("db-data-{}", replica.ordinal);
         store.observe_volume(store.find_volume(name.as_str())?.id, volume::State::Ready)?;
         let backup = store.create_backup(
@@ -726,7 +717,7 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
         spec.mounts = mounts;
         let created = store
             .create_instance(
-                NewInstance::new(replica.run_request, spec)
+                new_instance(replica.run_request, spec)
                     .run(NamedCreation {
                         run,
                         manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
@@ -771,7 +762,7 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
             backup: backup.id.to_string(),
             node: Some(other),
         },
-        Some(other),
+        other,
         Some(instance.id),
     )?;
     store.observe_volume(restored.id, volume::State::Ready)?;

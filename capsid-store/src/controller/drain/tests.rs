@@ -1,19 +1,18 @@
+use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::{StateRoot, boot_time};
 use capsid_model::{
-    DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
+    DesiredState, Instance, NamedCreation, OperationKind, Valid,
     job::{self, Outcome, RetryRequest},
-    run::RunSource,
     time::UnixMillis,
     volume,
     workload::{Spec, State, UpdatePhase, Workload},
 };
 
 use crate::{
-    NewInstance,
     controller::drain::*,
     testing::{self, small_spec, valid_name},
 };
@@ -89,7 +88,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     let node = NodeId::new();
     let request = RequestId::new();
     let spec = small_spec("accepted");
-    let first = store.create_instance(NewInstance::new(request, spec.clone()).on(node))?;
+    let first = store.create_instance(new_instance(request, spec.clone()).on(node))?;
     let volume_request = RequestId::new();
     let volume_spec = volume::Spec {
         runtime: Default::default(),
@@ -99,11 +98,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         uid: 0,
         gid: 0,
     };
-    let volume = store.create_volume_on(
-        volume_request,
-        Valid::create(volume_spec.clone())?,
-        Some(node),
-    )?;
+    let volume = store.create_volume(volume_request, Valid::create(volume_spec.clone())?, node)?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     store.drain_node(
         node,
@@ -115,49 +110,26 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     )?;
     assert_eq!(
         store
-            .create_instance(NewInstance::new(request, spec).on(node))?
+            .create_instance(new_instance(request, spec).on(node))?
             .instance
             .id,
         first.instance.id
     );
     assert_eq!(
         store
-            .create_volume_on(
-                volume_request,
-                Valid::create(volume_spec.clone())?,
-                Some(node)
-            )?
+            .create_volume(volume_request, Valid::create(volume_spec.clone())?, node)?
             .id,
         volume.id
     );
     assert!(matches!(
-        store.create_instance(NewInstance::new(RequestId::new(), small_spec("new")).on(node)),
+        store.create_instance(new_instance(RequestId::new(), small_spec("new")).on(node)),
         Err(ref error) if error.is_busy()
     ));
     assert!(matches!(
-        store.create_volume_on(
-            RequestId::new(),
-            Valid::create(volume::Spec {
+        store.create_volume(RequestId::new(), Valid::create(volume::Spec {
                 name: valid_name("new"),
                 ..volume_spec
-            })?,
-            Some(node)
-        ),
-        Err(ref error) if error.is_busy()
-    ));
-    let run: RunSpec = serde_json::from_value(
-        serde_json::json!({"name":"pending","image":"hello","resources":small_spec("pending").resources}),
-    )?;
-    assert!(matches!(
-        store.begin_run_on(
-            RequestId::new(),
-            run,
-            RunSource::Registry {
-                reference: "hello".parse()?,
-                pull_request: RequestId::new()
-            },
-            Some(node)
-        ),
+            })?, node),
         Err(ref error) if error.is_busy()
     ));
     assert!(matches!(
@@ -194,7 +166,7 @@ fn bound_workload(
     kind: &str,
 ) -> Result<(Workload, Instance)> {
     let spec: Spec = serde_json::from_value(
-        serde_json::json!({"name":"service","kind":kind,"image":"hello","egress":"none","placement":{"mode":"cluster"}}),
+        serde_json::json!({"name":"service","kind":kind,"image":"hello","egress":"none"}),
     )?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
@@ -205,7 +177,7 @@ fn bound_workload(
     resolved.resources = run.launch.resources.clone();
     let instance = store
         .create_instance(
-            NewInstance::new(workload.replicas[0].run_request, resolved)
+            new_instance(workload.replicas[0].run_request, resolved)
                 .run(NamedCreation {
                     run,
                     manifest: format!("sha256:{}", "b".repeat(64)).parse()?,

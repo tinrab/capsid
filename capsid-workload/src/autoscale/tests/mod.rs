@@ -6,7 +6,8 @@ use capsid_host::StateRoot;
 use capsid_model::{
     Name, ObservedState, ProcessIdentity, Valid, WorkloadId, autoscale::Policy, time::UnixMillis,
 };
-use capsid_store::{NewInstance, testing};
+use capsid_store::testing;
+use capsid_store::testing::new_instance;
 
 use super::*;
 
@@ -149,7 +150,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         let resolved: InstanceSpec = testing::small_spec(run.name.as_str());
         let instance = store
             .create_instance(
-                NewInstance::new(replica.run_request, resolved).run(NamedCreation {
+                new_instance(replica.run_request, resolved).run(NamedCreation {
                     run,
                     manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
                 }),

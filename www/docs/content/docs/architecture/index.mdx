@@ -38,7 +38,7 @@ It's a single thread that handles one request at a time and writes the result to
 Between requests, about 20 times a second, it compares what should be running with what is, and does something about the difference.
 
 The **worker** does the work on this host.
-It checks that there's room for an instance, starts it, and keeps track of it.
+It asks the control loop what should run here, checks that there's room for an instance, starts it, and keeps track of it.
 
 Each attempt, which is one boot of an instance, gets its own **supervisor** process.
 The supervisor prepares the disk and the network, starts Firecracker, talks to the guest, and writes down what happened.
@@ -64,7 +64,7 @@ Only the box around the agent changes: a container, or a set of namespaces, in p
 
 ## Many hosts
 
-A cluster splits the daemon's two jobs.
+In a cluster, more hosts take on the daemon's two jobs.
 **Controllers** decide, and **workers** run things.
 
 ```mermaid
@@ -89,7 +89,8 @@ A worker runs `capsid worker` instead of `capsid daemon`.
 It connects to the controllers, not the other way around, and asks what it should be running.
 From there it does the same as the worker on a single host: one supervisor for each attempt.
 
-A controller can still run instances on its own host, the way a single daemon does.
+A controller's daemon still has its own worker, unless it runs with `--no-worker`.
+That worker finds the leader like any other, so it doesn't matter which controller leads.
 
 ## Two ideas that come up everywhere
 

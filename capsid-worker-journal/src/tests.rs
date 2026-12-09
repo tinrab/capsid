@@ -1,12 +1,9 @@
 use std::{
     fs::{self, File},
     num::NonZeroU64,
-    path::Path,
 };
 
-use capsid_authority::{Authority, ReplicatedConnection, log_path};
 use capsid_core::{Category, testing::Result};
-use capsid_database::{AuthorityEpoch, StoreError};
 use capsid_host::StateRoot;
 use capsid_model::{
     Attempt, AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, OperationId,
@@ -30,18 +27,6 @@ use crate::{
 
 fn next(sequence: NonZeroU64) -> Result<NonZeroU64> {
     Ok(sequence.checked_add(1).ok_or("sequence exhausted")?)
-}
-
-fn epoch() -> AuthorityEpoch {
-    AuthorityEpoch::generate()
-}
-
-// Opens the controller authority at `path` and returns its epoch.
-fn controller_epoch(path: &Path) -> Result<AuthorityEpoch> {
-    let authority = Authority::isolated(path)?;
-    Ok(ReplicatedConnection::open_controller(&authority)?
-        .epoch()
-        .clone())
 }
 
 #[test]
@@ -199,7 +184,7 @@ fn test_secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_comman
         let mut other = instance.clone();
         match mismatch {
             0 => other.attempt = AttemptId::new(),
-            1 => other.worker = Some(NodeId::new()),
+            1 => other.worker = NodeId::new(),
             2 => {
                 other
                     .spec

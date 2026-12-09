@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::num::NonZeroU16;
 
 use capsid_core::testing::Result;
@@ -11,7 +12,6 @@ use capsid_model::{
 };
 
 use crate::{
-    NewInstance,
     controller::workspaces::tests::RequestId,
     testing::{self, spec, valid_name, workspace::Fixture},
 };
@@ -34,10 +34,10 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
     let request = RequestId::new();
     let first = f
         .store
-        .create_instance(NewInstance::new(request, selected.clone()))?;
+        .create_instance(new_instance(request, selected.clone()))?;
     let replay = f
         .store
-        .create_instance(NewInstance::new(request, selected.clone()))?;
+        .create_instance(new_instance(request, selected.clone()))?;
     assert_eq!(first.instance.id, replay.instance.id);
     assert_eq!(
         first.instance.startup_workspaces,
@@ -62,7 +62,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
     let rejected = RequestId::new();
     assert!(matches!(
         f.store
-            .create_instance(NewInstance::new(rejected, selected)),
+            .create_instance(new_instance(rejected, selected)),
         Err(ref error) if error.is_busy()
     ));
     assert!(f.store.get_creation(rejected)?.is_none());

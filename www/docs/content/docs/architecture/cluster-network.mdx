@@ -4,7 +4,9 @@ description: How a host joins a Capsid cluster and proves who it is, why workers
 ---
 
 A cluster is a group of hosts that trust the same certificate authority.
-`capsid cluster init` creates that authority on the first controller, and every connection between hosts uses certificates it signed, in both directions.
+The first daemon creates that authority when it first starts, for itself and its own worker.
+`capsid cluster init` opens the cluster to other hosts.
+From then on, every connection between hosts uses certificates it signed, in both directions.
 
 ## Joining
 
@@ -38,6 +40,8 @@ So a worker can be behind a firewall or NAT, as long as it can reach the control
 
 A worker that hasn't reported for 10 seconds is shown as offline.
 
+The worker inside a daemon does the same, over a Unix socket in the state directory.
+
 Each worker has a session with the current leader.
 When another controller becomes the leader, the old sessions end and the workers start new ones.
 A late message from an old session is then easy to recognize, and is refused.
@@ -55,6 +59,10 @@ You choose how when you start the worker:
 | `--control-only`             | Not at all                                            |
 
 A worker with `--control-only` still runs instances, but can't take part in private networks.
+
+The worker inside a daemon has no such option.
+Others reach it through the controller's own address.
+If the controllers talk over libp2p, only its own host can reach it, so services there can't be published from another controller.
 
 Being able to reach a worker isn't permission to use it.
 For each `exec`, copy, or forwarded port, the controller hands out a short-lived certificate for that one operation, and the worker checks it.

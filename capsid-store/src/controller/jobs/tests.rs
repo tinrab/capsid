@@ -1,14 +1,16 @@
+use crate::testing::new_instance;
+use crate::testing::{candidate, node};
 use std::num;
 
+use capsid_authority::Authority;
 use capsid_core::{Category, len_u64, testing::Result};
 use capsid_model::{
-    Instance, OperationKind, Valid, drain, execution, job::group, time::UnixMillis, worker,
-    workload::Spec,
+    Instance, OperationKind, OperationState, StartupStage, Valid, drain, execution, job::group,
+    time::UnixMillis, worker, workload::Spec,
 };
 use capsid_placement::node::Capability;
 
 use crate::{
-    NewInstance, Placement,
     controller::jobs::*,
     scope::Scope,
     testing::{self, valid_name},
@@ -21,7 +23,7 @@ fn capacity(node: capsid_model::NodeId, cpu: usize, memory: u64) -> Result<Vec<C
             "id":node,"boot_id":"test","architecture":"x86_64","operating_system":"linux",
             "runtimes":["firecracker"],"diagnostic_unjailed":true,"capabilities":["execution"],
             "scheduling":{"labels":{},"public_egress":false,"overhead_mib":128,"public_egress_mib":256},
-            "capacity":{"logical_cpus":cpu,"memory_total_mib":memory,"memory_available_mib":memory,"storage_total_bytes":8u64<<30,"storage_available_bytes":8u64<<30}
+            "capacity":{"logical_cpus":cpu,"vcpus":cpu,"memory_total_mib":memory,"memory_available_mib":memory,"storage_total_bytes":8u64<<30,"storage_available_bytes":8u64<<30}
         }))?,
     }])
 }
@@ -86,7 +88,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         let mut spec = instance.spec.clone();
         spec.name = valid_name("competing");
         let peer = store
-            .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+            .create_instance(new_instance(RequestId::new(), spec).on(node))?
             .instance;
         let retry = store.retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)?;
         let current = store.find_job_run("batch", retry.job.ok_or("missing retry")?)?;
@@ -216,15 +218,14 @@ fn setup_spec(
     let run = revision.spec.run(revision.id);
     let resolved = testing::small_spec(run.name.as_str());
     let instance = store
-        .create_instance(NewInstance {
-            placement: worker.map_or(Placement::Local, Placement::Worker),
-            ..NewInstance::new(workload.replicas[0].run_request, resolved).run(
-                capsid_model::NamedCreation {
+        .create_instance(
+            new_instance(workload.replicas[0].run_request, resolved)
+                .run(capsid_model::NamedCreation {
                     run,
                     manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
-                },
-            )
-        })?
+                })
+                .on(worker.unwrap_or_else(node)),
+        )?
         .instance;
     store.observe_replica(
         workload.id,
@@ -302,7 +303,7 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry plan".into());
     };
-    assert!(!store.start_job(&run, instance.id, plan, &boot, &[])?);
+    assert!(!store.start_job(&run, instance.id, plan, &boot, &[candidate(node())])?);
     let remove = RequestId::new();
     let removed = store.request_operation(instance.id, remove, OperationKind::Remove)?;
     assert_eq!(
@@ -332,7 +333,7 @@ fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacin
         return Err("missing retry plan".into());
     };
     store.cancel_job_group("group", RequestId::new(), UnixMillis::now())?;
-    assert!(!store.start_job(&run, instance.id, plan, &boot, &[])?);
+    assert!(!store.start_job(&run, instance.id, plan, &boot, &[candidate(node())])?);
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     assert_eq!(store.inspect_job_group("group")?.occupied, 1);
     assert_eq!(store.list_job_runs("batch")?.len(), 2);
@@ -464,10 +465,10 @@ fn test_retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry plan".into());
     };
-    assert!(store.start_job(&run, instance.id, plan, &boot, &[])?);
+    assert!(store.start_job(&run, instance.id, plan, &boot, &[candidate(node())])?);
     let started = store.find_instance(instance.id)?;
     assert_ne!(started.attempt, instance.attempt);
-    assert!(!store.start_job(&run, instance.id, plan, &boot, &[])?);
+    assert!(!store.start_job(&run, instance.id, plan, &boot, &[candidate(node())])?);
     assert_eq!(store.find_instance(instance.id)?.attempt, started.attempt);
     assert_eq!(store.find_job_run("batch", run.id)?.attempts, 0);
     assert_eq!(
@@ -494,7 +495,7 @@ fn test_an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -
         return Err("missing retry".into());
     };
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(!store.start_job(&run, instance.id, plan, &boot, &[])?);
+    assert!(!store.start_job(&run, instance.id, plan, &boot, &[candidate(node())])?);
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     Ok(())
 }
@@ -535,7 +536,7 @@ fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Resul
         return Err("missing retry".into());
     };
     assert!(matches!(plan.previous, ObservedState::Unknown { .. }));
-    assert!(store.start_job(&next, instance.id, plan, &boot, &[])?);
+    assert!(store.start_job(&next, instance.id, plan, &boot, &[candidate(node())])?);
     assert_eq!(
         store.find_job_run("batch", unknown.id)?.state,
         unknown.state
@@ -594,7 +595,7 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry".into());
     };
-    store.start_job(&run, instance.id, plan, &boot, &[])?;
+    store.start_job(&run, instance.id, plan, &boot, &[candidate(node())])?;
     let instance = store.find_instance(instance.id)?;
     store.observe_instance(
         instance.id,
@@ -643,7 +644,7 @@ fn test_a_schedule_starts_one_run_for_missed_slots_and_a_new_controller_does_not
 -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let workload = scheduled(&mut store, "skip")?;
     let boot = capsid_host::boot_time()?;
     store.schedule_job(workload.id, minute(0), &boot)?;
@@ -662,7 +663,7 @@ fn test_a_schedule_starts_one_run_for_missed_slots_and_a_new_controller_does_not
 
     // A controller that takes over at the same moment sees the slot handled.
     drop(store);
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     store.schedule_job(workload.id, minute(5), &boot)?;
     assert_eq!(runs(&store)?, 2);
 
@@ -700,5 +701,34 @@ fn test_a_queued_slot_starts_when_the_running_job_finishes() -> Result {
         .schedule
         .ok_or("no schedule")?;
     assert_eq!((runs(&store)?, state.started, state.pending), (3, 2, false));
+    Ok(())
+}
+
+#[test]
+fn test_a_startup_rejection_keeps_its_category_after_the_operation_and_a_reopen() -> Result {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("controller.db");
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
+    let creation =
+        store.create_instance(new_instance(RequestId::new(), testing::spec("refused")))?;
+    let instance = &creation.instance;
+    let category = Category::PermissionDenied;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Failed {
+            stage: StartupStage::Preparation,
+            reason: "sanitized rejection".into(),
+            category: Some(category),
+        },
+    )?;
+    drop(store);
+    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
+    assert!(matches!(store.find_operation(creation.operation.id)?.state,
+        OperationState::Failed { category: Some(retained), .. } if retained == category));
+    assert!(matches!(job::known(&store.find_instance(instance.id)?),
+        Some(Outcome::Failed { category: Some(retained), .. }) if retained == category));
+    assert!(matches!(store.list_attempts("refused")?[0].observed,
+        ObservedState::Failed { category: Some(retained), .. } if retained == category));
     Ok(())
 }

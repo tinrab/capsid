@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
@@ -9,7 +10,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use crate::{ControllerStore, NewInstance, controller::pools::*, testing::image_id};
+use crate::{ControllerStore, controller::pools::*, testing::image_id};
 
 struct Fixture {
     directory: tempfile::TempDir,
@@ -58,12 +59,10 @@ impl Fixture {
         };
         let instance = self
             .store
-            .create_instance(
-                NewInstance::new(member.run_request, *spec).run(NamedCreation {
-                    run: intent.run,
-                    manifest,
-                }),
-            )?
+            .create_instance(new_instance(member.run_request, *spec).run(NamedCreation {
+                run: intent.run,
+                manifest,
+            }))?
             .instance;
         self.store.observe_instance(
             instance.id,

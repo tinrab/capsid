@@ -120,8 +120,6 @@ def run(
             "resources": {"vcpus": cpu, "memory_mib": 512, "writable_mib": 128},
             "environment": {"CAPSID_FIXTURE_VERSION": version},
         }
-        if worker is not None:
-            value["placement"] = {"mode": "cluster"}
         if kind == "job":
             value["job"] = {
                 "retry": "on_failure",

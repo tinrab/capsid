@@ -251,14 +251,13 @@ mod tests {
 
     use capsid_artifact::testing::manifest;
     use capsid_controller::testing;
-    use capsid_core::{procfs, testing::Result};
+    use capsid_core::testing::Result;
     use capsid_host::StateRoot;
     use capsid_model::{
         RequestId, Valid,
         time::UnixMillis,
         workload::{AcquisitionState, Kind, Spec},
     };
-    use capsid_placement::reservation::Reservations;
     use capsid_store::testing::{image_id, spec};
 
     use super::launch;
@@ -303,10 +302,6 @@ mod tests {
             root.image(&resolved.image).manifest(),
             manifest("unopened.ext4", &image_id('0'), 1, "/bin/true")?,
         )?;
-        core.worker.reserve_auxiliary(Some(Reservations {
-            memory_mib: procfs::meminfo()?.total_mib,
-            disk_bytes: 0,
-        }));
         let replica = job.replicas.first().ok_or("missing replica")?;
         let run_request = replica.run_request;
         for _ in 0..2 {
@@ -323,7 +318,7 @@ mod tests {
         if let Some(run) = job.job {
             assert_eq!(store.find_job_run(job.id, run)?.attempts, 0);
         }
-        assert_eq!(fs::read_dir(root.attempts())?.count(), 0);
+        assert!(!root.attempts().exists());
         Ok(())
     }
 }

@@ -30,6 +30,8 @@ curl http://127.0.0.1:8080
 ```
 
 The port is on `127.0.0.1` unless you give an address, as in `-p 0.0.0.0:8080:80`.
+In a cluster, it's on the worker that runs the instance, and Capsid doesn't pick a worker where the port is taken by another instance.
+A service's port is on the leading controller's host instead, wherever its replicas are.
 It works without `--egress`, since answering isn't the same as calling out.
 
 For a quick look, you don't need to publish anything.

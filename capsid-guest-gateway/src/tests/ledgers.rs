@@ -1,3 +1,5 @@
+use capsid_store::testing::new_instance;
+use capsid_store::testing::node;
 use std::result;
 
 use capsid_host::StateRoot;
@@ -13,7 +15,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_store::{
-    ControllerStore, NewInstance,
+    ControllerStore,
     testing::{self, store, valid_name},
 };
 use serde_json::{Value, json};
@@ -90,7 +92,7 @@ fn guest(instance: &Instance, ledger: LedgerId, operation: LedgerOperation) -> G
 
 fn execute(
     store: &mut ControllerStore,
-    node: Option<NodeId>,
+    node: NodeId,
     call: &GuestCall,
     now: u64,
 ) -> capsid_error::Result<LedgerReply> {
@@ -121,7 +123,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
         .create_ledger(RequestId::new(), Valid::create(spec("other"))?)?
         .id;
     let instance = store
-        .create_instance(NewInstance::new(
+        .create_instance(new_instance(
             RequestId::new(),
             bound_spec(
                 "agent",
@@ -136,7 +138,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
 
     let reply = execute(
         &mut store,
-        None,
+        node(),
         &guest(
             &instance,
             results,
@@ -161,13 +163,13 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
     // A read binding cannot append, and an unbound ledger is invisible.
     assert!(denied(execute(
         &mut store,
-        None,
+        node(),
         &guest(&instance, tasks, LedgerOperation::Append(append(json!(1)))),
         5,
     )));
     assert!(denied(execute(
         &mut store,
-        None,
+        node(),
         &guest(
             &instance,
             other,
@@ -181,7 +183,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
     assert!(matches!(
         execute(
             &mut store,
-            None,
+            node(),
             &guest(
                 &instance,
                 tasks,
@@ -198,7 +200,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
     assert!(
         execute(
             &mut store,
-            Some(NodeId::new()),
+            NodeId::new(),
             &guest(
                 &instance,
                 results,
@@ -221,7 +223,7 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
         .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
         .id;
     let instance = store
-        .create_instance(NewInstance::new(
+        .create_instance(new_instance(
             RequestId::new(),
             bound_spec("agent", vec![binding("tasks", Access::Append)]),
         ))?
@@ -229,13 +231,13 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
     let mut stale = guest(&instance, ledger, LedgerOperation::Append(append(json!(1))));
     stale.attempt = AttemptId::new();
     assert!(
-        execute(&mut store, None, &stale, 5)
+        execute(&mut store, node(), &stale, 5)
             .is_err_and(|error| error.category() == Category::Conflict)
     );
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(conflicted(execute(
         &mut store,
-        None,
+        node(),
         &guest(&instance, ledger, LedgerOperation::Append(append(json!(2)))),
         5
     )));
@@ -253,13 +255,13 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
         .create_ledger(RequestId::new(), Valid::create(spec("leader"))?)?
         .id;
     let first = store
-        .create_instance(NewInstance::new(
+        .create_instance(new_instance(
             RequestId::new(),
             bound_spec("first", vec![binding("leader", Access::Append)]),
         ))?
         .instance;
     let second = store
-        .create_instance(NewInstance::new(
+        .create_instance(new_instance(
             RequestId::new(),
             bound_spec("second", vec![binding("leader", Access::Append)]),
         ))?
@@ -270,7 +272,7 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
     };
     let LedgerReply::Lease(Some(held)) = execute(
         &mut store,
-        None,
+        node(),
         &guest(&first, ledger, LedgerOperation::Lease(lease(1000))),
         10,
     )?
@@ -280,13 +282,13 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
     // Another writer cannot take the lease or append without its token.
     assert!(conflicted(execute(
         &mut store,
-        None,
+        node(),
         &guest(&second, ledger, LedgerOperation::Lease(lease(1000))),
         20
     )));
     assert!(conflicted(execute(
         &mut store,
-        None,
+        node(),
         &guest(&second, ledger, LedgerOperation::Append(append(json!("x")))),
         20
     )));
@@ -294,14 +296,14 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
     owned.lease = Some(held.token);
     execute(
         &mut store,
-        None,
+        node(),
         &guest(&first, ledger, LedgerOperation::Append(owned)),
         30,
     )?;
     // Renewal keeps the token.
     let LedgerReply::Lease(Some(renewed)) = execute(
         &mut store,
-        None,
+        node(),
         &guest(&first, ledger, LedgerOperation::Lease(lease(1000))),
         40,
     )?
@@ -315,7 +317,7 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
     store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
     let LedgerReply::Lease(Some(taken)) = execute(
         &mut store,
-        None,
+        node(),
         &guest(&second, ledger, LedgerOperation::Lease(lease(1000))),
         50,
     )?

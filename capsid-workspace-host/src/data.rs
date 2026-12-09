@@ -233,8 +233,8 @@ mod tests {
             attachment: mount.id,
             grant: mount.execution.id,
         };
-        assert!(data::authorize(&f.store, source, None, Phase::Opening).is_ok());
-        assert!(data::authorize(&f.store, source, Some(NodeId::new()), Phase::Opening).is_err());
+        assert!(data::authorize(&f.store, source, f.client.worker, Phase::Opening).is_ok());
+        assert!(data::authorize(&f.store, source, NodeId::new(), Phase::Opening).is_err());
         for forged in [
             Source {
                 grant: WorkspaceGrantId::new(),
@@ -249,11 +249,11 @@ mod tests {
                 ..source
             },
         ] {
-            assert!(data::authorize(&f.store, forged, None, Phase::Opening).is_err());
+            assert!(data::authorize(&f.store, forged, f.client.worker, Phase::Opening).is_err());
         }
         f.store
             .begin_workspace_revocation(mount.id, mount.execution.id)?;
-        assert!(data::authorize(&f.store, source, None, Phase::Opening).is_err());
+        assert!(data::authorize(&f.store, source, f.client.worker, Phase::Opening).is_err());
         Ok(())
     }
 
@@ -285,14 +285,14 @@ mod tests {
                 reason: "control partition".into(),
             },
         )?;
-        assert!(data::authorize(&f.store, source, None, Phase::Serving).is_ok());
-        assert!(data::authorize(&f.store, source, None, Phase::Opening).is_err());
+        assert!(data::authorize(&f.store, source, f.client.worker, Phase::Serving).is_ok());
+        assert!(data::authorize(&f.store, source, f.client.worker, Phase::Opening).is_err());
         f.store.request_operation(
             f.client.id,
             RequestId::new(),
             capsid_model::OperationKind::Stop,
         )?;
-        assert!(data::authorize(&f.store, source, None, Phase::Serving).is_err());
+        assert!(data::authorize(&f.store, source, f.client.worker, Phase::Serving).is_err());
         Ok(())
     }
 }

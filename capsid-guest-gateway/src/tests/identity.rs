@@ -3,10 +3,9 @@ use capsid_core::testing::Result;
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::identity::{CertificateRequest, TokenRequest};
-use capsid_store::{
-    NewInstance,
-    testing::{keyring, spec},
-};
+use capsid_store::testing::new_instance;
+use capsid_store::testing::node;
+use capsid_store::testing::{keyring, spec};
 
 use super::*;
 
@@ -20,7 +19,7 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
     let sealed = Keyring::default();
     let unsealed = keyring(&mut store)?;
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("api")))?
+        .create_instance(new_instance(RequestId::new(), spec("api")))?
         .instance;
     let call = GuestCall {
         instance: instance.id,
@@ -32,11 +31,12 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
     };
 
     // Sealed, the controller cannot open its signing keys.
-    let refused = execute(&state, &mut store, &sealed, None, &call, NOW);
+    let refused = execute(&state, &mut store, &sealed, node(), &call, NOW);
     assert!(matches!(refused, Err(error) if error.is_busy()));
 
     store.maintain_identity(&unsealed.root()?, NOW)?;
-    let GuestReply::Token(token) = execute(&state, &mut store, &unsealed, None, &call, NOW)? else {
+    let GuestReply::Token(token) = execute(&state, &mut store, &unsealed, node(), &call, NOW)?
+    else {
         unreachable!()
     };
     assert_eq!(token.expires_at_ms, (NOW.as_secs() + 60) * 1000);
@@ -46,7 +46,7 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
         ..call.clone()
     };
     let GuestReply::Certificate(issued) =
-        execute(&state, &mut store, &unsealed, None, &certificate, NOW)?
+        execute(&state, &mut store, &unsealed, node(), &certificate, NOW)?
     else {
         unreachable!()
     };
@@ -56,11 +56,11 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
         attempt: AttemptId::new(),
         ..call.clone()
     };
-    assert!(execute(&state, &mut store, &unsealed, None, &replaced, NOW).is_err());
-    let elsewhere = Some(NodeId::new());
+    assert!(execute(&state, &mut store, &unsealed, node(), &replaced, NOW).is_err());
+    let elsewhere = NodeId::new();
     assert!(execute(&state, &mut store, &unsealed, elsewhere, &call, NOW).is_err());
 
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(execute(&state, &mut store, &unsealed, None, &call, NOW).is_err());
+    assert!(execute(&state, &mut store, &unsealed, node(), &call, NOW).is_err());
     Ok(())
 }

@@ -103,7 +103,7 @@ fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Resul
         &state,
         &Authority::isolated(&state.controller_db())?,
         initial.node,
-        initial.endpoint,
+        initial.endpoint.ok_or("missing endpoint")?,
         ControlTransport::Tcp,
     )?;
     assert_eq!(resumed.info.id, initial.info.id);
@@ -120,7 +120,7 @@ fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Resul
 }
 
 #[test]
-fn test_libp2p_control_without_a_profile_rejects_before_bootstrap_persistence() -> Result {
+fn test_libp2p_control_without_a_profile_leaves_the_cluster_closed() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
     let result = initialize(
@@ -134,6 +134,6 @@ fn test_libp2p_control_without_a_profile_rejects_before_bootstrap_persistence() 
         result.err().map(|e| e.category()),
         Some(Category::InvalidInput)
     );
-    assert!(!root.path().join("cluster").exists());
+    assert_eq!(capsid_identity::Identity::load(&state)?.endpoint, None);
     Ok(())
 }

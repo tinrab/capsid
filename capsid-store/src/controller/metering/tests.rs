@@ -1,3 +1,4 @@
+use crate::testing::{new_instance, node};
 use capsid_core::{Category, testing::Result, units::HOUR_MS};
 use capsid_model::{
     RequestId, Valid,
@@ -8,7 +9,7 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::{NewInstance, scope::Scope, testing};
+use crate::{scope::Scope, testing};
 
 const START: u64 = 100 * HOUR_MS;
 
@@ -29,7 +30,7 @@ fn team(store: &mut ControllerStore) -> Result<ProjectId> {
 
 fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
     let created = store
-        .create_instance(NewInstance::new(RequestId::new(), testing::spec(name)))?
+        .create_instance(new_instance(RequestId::new(), testing::spec(name)))?
         .instance;
     store.observe_instance(
         created.id,
@@ -135,7 +136,7 @@ fn test_a_spent_budget_refuses_new_work_and_a_stopping_one_suspends() -> Result 
         ..LimitsUpdate::default()
     };
     store.restrict_project(&update)?;
-    let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("more")));
+    let refused = store.create_instance(new_instance(RequestId::new(), testing::spec("more")));
     assert!(
         matches!(&refused, Err(error) if error.category() == Category::QuotaExceeded && error.to_string().contains("budget")),
         "{refused:?}"
@@ -173,7 +174,7 @@ fn test_stored_volumes_bill_whether_or_not_anything_runs() -> Result {
         uid: 0,
         gid: 0,
     };
-    store.create_volume(RequestId::new(), Valid::create(spec)?)?;
+    store.create_volume(RequestId::new(), Valid::create(spec)?, node())?;
     store.sample_usage(at(0))?;
     store.sample_usage(at(60_000))?;
     let query = Query {

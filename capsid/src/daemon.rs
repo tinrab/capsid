@@ -1,5 +1,6 @@
 use std::{
     net::{Ipv4Addr, SocketAddr},
+    num::NonZeroU8,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -8,9 +9,12 @@ use capsid_client::DEFAULT_SOCKET;
 use capsid_cluster::agent::Settings;
 use capsid_daemon::{
     BuilderConcurrency, daemon,
-    host::{self, DEFAULT_DNS_UPSTREAM, RuntimeOptions, WorkerConfig},
+    host::{
+        self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, MAX_CPU_OVERCOMMIT, RuntimeOptions,
+        WorkerConfig,
+    },
 };
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::Connectivity;
 use capsid_model::{
@@ -52,6 +56,26 @@ pub(crate) struct RuntimeArgs {
 
     #[arg(long)]
     egress_deny: Vec<Ipv4Addr>,
+
+    #[arg(
+        long,
+        default_value_t = DEFAULT_CPU_OVERCOMMIT,
+        value_parser = overcommit,
+        help = "How many vCPUs to promise for each CPU of this host; 1 gives every instance its full CPUs. Memory is never promised twice"
+    )]
+    cpu_overcommit: NonZeroU8,
+}
+
+fn overcommit(value: &str) -> Result<NonZeroU8> {
+    value
+        .parse()
+        .ok()
+        .filter(|factor: &NonZeroU8| factor.get() <= MAX_CPU_OVERCOMMIT)
+        .ok_or_else(|| {
+            Error::invalid(format!(
+                "CPU overcommit is a whole number from 1 to {MAX_CPU_OVERCOMMIT}"
+            ))
+        })
 }
 
 impl From<RuntimeArgs> for RuntimeOptions {
@@ -66,6 +90,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
             allow_host_runtime: args.allow_host_runtime,
             dns_upstream: args.dns_upstream,
             egress_deny: args.egress_deny,
+            cpu_overcommit: args.cpu_overcommit,
         }
     }
 }

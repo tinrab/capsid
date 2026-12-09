@@ -4,8 +4,8 @@ use capsid_model::{
     workspace::{Access, AttachRequest},
 };
 use capsid_protocol::workspace;
-use capsid_runtime::Channel;
-use capsid_store::{NewInstance, testing::valid_name};
+use capsid_store::testing::new_instance;
+use capsid_store::testing::valid_name;
 
 use super::*;
 use crate::controller::tests::fixture as workspace_fixture;
@@ -17,7 +17,7 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
     client_spec.name = valid_name("client");
     client_spec.mounts.clear();
     let client = store
-        .create_instance(NewInstance::new(RequestId::new(), client_spec))?
+        .create_instance(new_instance(RequestId::new(), client_spec))?
         .instance;
     let value = store.attach_workspace(
         "shared",
@@ -36,9 +36,11 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
         storage: storage.id,
         current_storage_attempt: storage.attempt,
         issued_storage_attempt: storage.attempt,
-        route: Route::Local(Channel::Vsock {
-            socket: Default::default(),
-        }),
+        target: Target {
+            node: storage.worker,
+            instance: storage.id,
+            attempt: storage.attempt,
+        },
         action: Action::Grant,
     };
     Ok((root, store, work))

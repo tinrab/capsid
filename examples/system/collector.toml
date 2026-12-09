@@ -17,9 +17,6 @@ vcpus = 1
 memory_mib = 128
 writable_mib = 64
 
-[placement]
-mode = "cluster"
-
 [placement.labels]
 role = "edge"
 

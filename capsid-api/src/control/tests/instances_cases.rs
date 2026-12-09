@@ -10,7 +10,6 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             instances::Create {
                 request: CreateRequest {
-                    worker: None,
                     request_id: world.creation_request,
                     spec: spec("app"),
                 },
@@ -65,12 +64,10 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             instances::Run {
                 request: RunRequest {
-                    worker: None,
                     request_id: world.creation_request,
                     run: RunSpec {
                         name: valid_name("app"),
                         auto_remove: false,
-                        tolerate: Default::default(),
                         launch: Launch::new("local".to_owned()),
                     },
                 },

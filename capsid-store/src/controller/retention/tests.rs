@@ -1,10 +1,10 @@
+use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
 
 use crate::{
-    NewInstance,
     controller::{instances::request_in_transaction, retention::*},
     testing,
 };
@@ -18,7 +18,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories() -> Resul
             "resources":capsid_model::Resources::default()
         }))?;
         let instance = store
-            .create_instance(NewInstance::new(RequestId::new(), spec))?
+            .create_instance(new_instance(RequestId::new(), spec))?
             .instance;
         for _ in 0..(HISTORY_CAPACITY + len_u64(COLLECTION_BATCH)) {
             let attempt = Attempt {
@@ -55,7 +55,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
         "name":"history", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},
         "resources":capsid_model::Resources::default(), "restart":"on_failure"
     }))?;
-    let creation = store.create_instance(NewInstance::new(RequestId::new(), spec))?;
+    let creation = store.create_instance(new_instance(RequestId::new(), spec))?;
     let id = creation.instance.id;
     let stopped = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(17)),

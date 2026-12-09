@@ -146,6 +146,15 @@ def _in_sandbox(app):
     return app._code is None and "CAPSID_CODE_BUNDLE" in os.environ
 
 
+def _placement(labels):
+    if not labels:
+        return []
+    return [
+        "[placement.labels]",
+        *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in labels.items()),
+    ]
+
+
 def _flags(flag, values):
     return [part for value in values for part in (flag, value)]
 

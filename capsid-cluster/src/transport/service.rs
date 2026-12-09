@@ -80,6 +80,17 @@ impl Service {
     }
 
     #[cfg(test)]
+    pub(crate) async fn initialize(
+        &self,
+        node: NodeId,
+        endpoint: Endpoint,
+        control_transport: ControlTransport,
+    ) -> Result<Info> {
+        self.start(node).await?;
+        self.open(endpoint, control_transport).await
+    }
+
+    #[cfg(test)]
     pub(crate) fn authority(&self) -> &Authority {
         &self.authority
     }

@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
@@ -15,7 +16,7 @@ use capsid_protocol::copy;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
-    ControllerStore, ManagementLease, NewInstance,
+    ControllerStore, ManagementLease,
     testing::{enrolled_journal, image_id, small_spec},
 };
 
@@ -39,7 +40,7 @@ impl Fixture {
             ..small_spec("managed")
         };
         let parent = source
-            .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+            .create_instance(new_instance(RequestId::new(), spec).on(node))?
             .instance;
         source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
         let command = source
@@ -94,6 +95,7 @@ impl Fixture {
             capacity: Capacity {
                 storage_total_bytes: 8 * 1024 * 1024 * 1024,
                 logical_cpus: 1,
+                vcpus: 1,
                 memory_total_mib: 4096,
                 memory_available_mib: 4096,
                 storage_available_bytes: 8 * 1024 * 1024 * 1024,

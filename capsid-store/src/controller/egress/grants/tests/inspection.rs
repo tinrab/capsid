@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::result;
 
 use capsid_authority::Authority;
@@ -10,7 +11,6 @@ use capsid_host::StateRoot;
 use capsid_model::{EgressPolicy, InstanceSpec, OperationKind, Valid, time::UnixMillis};
 
 use crate::{
-    NewInstance,
     controller::egress::grants::{
         inspection::operation_query,
         tests::{
@@ -185,7 +185,7 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
         ..testing::spec("other")
     };
     let other = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
     let foreign = store.issue_egress_grant(
         Issue {
@@ -301,7 +301,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
         ..testing::spec("with-api")
     };
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
     let issued = store.issue_egress_grant(
         Issue {

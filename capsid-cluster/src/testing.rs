@@ -19,12 +19,24 @@ use capsid_model::{
 use capsid_placement::node::Report;
 use capsid_store::ControllerStore;
 
-use crate::bootstrap::initialize;
+use crate::bootstrap;
+
+// Creates the cluster of `state` and opens it to other hosts at `endpoint`.
+pub(crate) fn initialize(
+    state: &StateRoot,
+    authority: &Authority,
+    node: NodeId,
+    endpoint: Endpoint,
+    transport: ControlTransport,
+) -> Result<Identity, Error> {
+    bootstrap::initialize(state, authority, node)?;
+    bootstrap::open(state, authority, endpoint, transport)
+}
 
 pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity, Error> {
     Ok(capsid_identity::bootstrap(
         node,
-        endpoint,
+        Some(endpoint),
         UnixMillis::now(),
     )?)
 }

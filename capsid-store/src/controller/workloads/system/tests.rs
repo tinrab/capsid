@@ -67,10 +67,7 @@ fn nodes(workload: &Workload) -> Vec<NodeId> {
 #[test]
 fn test_a_system_workload_runs_one_replica_on_each_covered_worker() -> Result {
     let mut store = testing::store()?;
-    let workload = deploy(
-        &mut store,
-        serde_json::json!({"mode": "cluster", "labels": {"zone": "a"}}),
-    )?;
+    let workload = deploy(&mut store, serde_json::json!({"labels": {"zone": "a"}}))?;
     assert!(workload.system);
     assert_eq!(workload.replicas, []);
 
@@ -101,10 +98,7 @@ fn test_a_system_workload_runs_one_replica_on_each_covered_worker() -> Result {
 #[test]
 fn test_a_system_workload_tolerates_the_taints_it_names() -> Result {
     let mut store = testing::store()?;
-    deploy(
-        &mut store,
-        serde_json::json!({"mode": "cluster", "tolerate": {"gpu": "yes"}}),
-    )?;
+    deploy(&mut store, serde_json::json!({"tolerate": {"gpu": "yes"}}))?;
     let workers = [
         worker(Labels::default(), Labels::default()),
         worker(Labels::default(), labels(&[("gpu", "yes")])?),
@@ -120,10 +114,7 @@ fn test_a_system_workload_tolerates_the_taints_it_names() -> Result {
 #[test]
 fn test_system_replicas_follow_workers_but_stay_through_drains_and_outages() -> Result {
     let mut store = testing::store()?;
-    deploy(
-        &mut store,
-        serde_json::json!({"mode": "cluster", "labels": {"zone": "a"}}),
-    )?;
+    deploy(&mut store, serde_json::json!({"labels": {"zone": "a"}}))?;
     let zone = labels(&[("zone", "a")])?;
     let mut workers = vec![
         worker(zone.clone(), Labels::default()),

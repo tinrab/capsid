@@ -47,8 +47,6 @@ capsid deploy db.toml
 `stop_signal = 2` is SIGINT, which tells PostgreSQL to close connections and shut down cleanly.
 It gets 30 seconds for that.
 
-If the volume is on a worker, also add a `[placement]` table with `mode = "cluster"`.
-
 ## Use it
 
 Capsid names the instance itself, so get its ID first:

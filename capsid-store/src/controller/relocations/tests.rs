@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_model::{
     DesiredState, InstanceSpec, NodeId, OperationKind, VolumeMount,
@@ -25,7 +26,7 @@ fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<I
     let instance = store
         .create_instance(NewInstance {
             placement: Placement::Worker(node),
-            ..NewInstance::new(RequestId::new(), spec)
+            ..new_instance(RequestId::new(), spec)
         })?
         .instance;
     store.observe_instance(
@@ -67,7 +68,7 @@ fn replacement(
     Ok(store
         .create_instance(NewInstance {
             placement: Placement::Worker(node),
-            ..NewInstance::new(record.replacement_request, source.spec.clone())
+            ..new_instance(record.replacement_request, source.spec.clone())
                 .fork(checkpoint.id)
                 .replaces(source.id)
         })?
@@ -215,7 +216,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
 fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
     let mut store = testing::store()?;
     let (from, to) = (NodeId::new(), NodeId::new());
-    let volume = store.create_volume_on(
+    let volume = store.create_volume(
         RequestId::new(),
         capsid_model::Valid::create(volume::Spec {
             runtime: Default::default(),
@@ -225,7 +226,7 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
             uid: 0,
             gid: 0,
         })?,
-        Some(from),
+        from,
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     let volume = store.find_volume(volume.id)?;
@@ -242,7 +243,7 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
     let source = store
         .create_instance(NewInstance {
             placement: Placement::Worker(from),
-            ..NewInstance::new(RequestId::new(), spec)
+            ..new_instance(RequestId::new(), spec)
         })?
         .instance;
     store.observe_instance(
@@ -296,7 +297,7 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
     let moved = store
         .create_instance(NewInstance {
             placement: Placement::Worker(to),
-            ..NewInstance::new(record.replacement_request, spec).replaces(source.id)
+            ..new_instance(record.replacement_request, spec).replaces(source.id)
         })?
         .instance;
     assert_eq!(store.find_instance("session")?.id, moved.id);
@@ -308,7 +309,7 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
 fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move() -> Result {
     let mut store = testing::store()?;
     let node = NodeId::new();
-    let data = store.create_volume_on(
+    let data = store.create_volume(
         RequestId::new(),
         capsid_model::Valid::create(volume::Spec {
             runtime: Default::default(),
@@ -318,7 +319,7 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move()
             uid: 0,
             gid: 0,
         })?,
-        Some(node),
+        node,
     )?;
     store.observe_volume(data.id, volume::State::Ready)?;
     let spec = InstanceSpec {
@@ -333,7 +334,7 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move()
     let instance = store
         .create_instance(NewInstance {
             placement: Placement::Worker(node),
-            ..NewInstance::new(RequestId::new(), spec)
+            ..new_instance(RequestId::new(), spec)
         })?
         .instance;
     assert_eq!(store.recovery_moves()?, []);

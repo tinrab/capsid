@@ -12,6 +12,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     env::consts::{ARCH, OS},
     fs,
+    num::NonZeroU8,
     path::{Path, PathBuf},
     process::Child,
     sync::OnceLock,
@@ -21,7 +22,7 @@ use std::{
 
 use capsid_attempt::network::NetworkOptions;
 use capsid_checkpoint as checkpoint;
-use capsid_core::{ErrorReport, diagnostic, files, procfs};
+use capsid_core::{ErrorReport, diagnostic, files, len_u64, procfs};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -30,7 +31,7 @@ use capsid_model::{
 };
 use capsid_network::{self as network, Budget, protection};
 use capsid_placement::{
-    node::{Capability, Capacity, Report, Scheduling},
+    node::{Capability, Capacity, DEFAULT_CPU_OVERCOMMIT, Report, Scheduling},
     reservation::SUPERVISOR_MEMORY_MIB,
 };
 use capsid_runtime::{DockerDriver, Drivers};
@@ -87,6 +88,9 @@ pub struct Host {
     pub drivers: Drivers,
 
     pub network: NetworkOptions,
+
+    // How many vCPUs to promise for each CPU of the host.
+    pub cpu_overcommit: NonZeroU8,
 }
 
 impl Host {
@@ -96,6 +100,7 @@ impl Host {
             mode,
             drivers,
             network: NetworkOptions::default(),
+            cpu_overcommit: DEFAULT_CPU_OVERCOMMIT,
         }
     }
 }
@@ -150,6 +155,7 @@ pub struct Worker {
     // Hashing the Firecracker binary on every node report would cost a read of
     // it per poll.
     compatibility: OnceLock<Option<Compatibility>>,
+    cpu_overcommit: NonZeroU8,
 }
 
 impl Worker {
@@ -198,6 +204,11 @@ impl Worker {
             .clone()
     }
 
+    pub(crate) fn vcpus(&self) -> Result<u64> {
+        Ok(len_u64(thread::available_parallelism()?.get())
+            .saturating_mul(u64::from(self.cpu_overcommit.get())))
+    }
+
     pub fn inspect_node(&self) -> Result<Report> {
         let memory = procfs::meminfo()?;
         let filesystem = statvfs(&*self.root)?;
@@ -223,6 +234,7 @@ impl Worker {
             minimum_isolation: self.drivers.minimum_isolation(),
             capacity: Capacity {
                 logical_cpus: thread::available_parallelism()?.get(),
+                vcpus: self.vcpus()?,
                 memory_total_mib: memory.total_mib,
                 memory_available_mib: memory.available_mib,
                 storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
@@ -240,6 +252,7 @@ impl Worker {
                     mode,
                     mut drivers,
                     network,
+                    cpu_overcommit,
                 },
             workspace_gateway,
             guest_gateway,
@@ -298,6 +311,7 @@ impl Worker {
             history_cursor: None,
             admission: Admission::default(),
             network,
+            cpu_overcommit,
             compatibility: OnceLock::new(),
         };
         worker.publish_reservations()?;

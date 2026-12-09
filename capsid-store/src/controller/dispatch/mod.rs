@@ -517,6 +517,46 @@ impl ControllerStore {
         Ok(())
     }
 
+    // Plays the worker's report that the attempt ended and its resources went.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn end_attempt(&mut self, instance: &Instance, observed: ObservedState) -> Result<()> {
+        self.observe_instance(instance.id, instance.attempt, observed.clone())?;
+        let sequence = NonZeroU64::MIN;
+        let tx = self.connection.write()?;
+        let entry = Assignment {
+            collection: None,
+            command: sequence,
+            fingerprint: String::new(),
+            observation: Some(Observed {
+                sequence,
+                digest: String::new(),
+                observation: Observation {
+                    management: Vec::new(),
+                    checkpoints: Vec::new(),
+                    collected: Vec::new(),
+                    sequence,
+                    command_sequence: sequence,
+                    instance: instance.clone(),
+                    ownership: Some(WorkerRecord {
+                        instance: instance.id,
+                        attempt: instance.attempt,
+                        host_boot_id: "test".into(),
+                        supervisor: None,
+                        observed,
+                        cleanup: CleanupState::ResourcesRemoved,
+                    }),
+                    completion: Some(Default::default()),
+                },
+            }),
+        };
+        records::execute(
+            &tx,
+            PUT_ASSIGNMENT,
+            params![instance.id, records::encode(&entry)?],
+        )?;
+        tx.commit()
+    }
+
     pub fn restart_ready(&self, instance: &Instance) -> Result<bool> {
         terminated(&self.connection, instance)
     }
@@ -563,9 +603,6 @@ impl ControllerStore {
     }
 }
 
-// Moves an instance whose worker was lost to another worker; its next
-// attempt starts there from its image. The old worker's attempts are gone
-// with it.
 // Places a restarted instance on another worker. Its earlier attempts and
 // their disks stayed on the lost worker, so the new attempt starts fresh.
 pub(crate) fn rehome(connection: &Connection, id: InstanceId, node: NodeId) -> Result<()> {

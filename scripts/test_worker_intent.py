@@ -41,7 +41,7 @@ def main():
         probe = args.probe.resolve()
         report["guest_assets"] = json.loads(assets.read_bytes())
         report["probe_sha256"] = digest(probe)
-        session = CliSession(capsid, state, report_dir, True, assets)
+        session = CliSession(capsid, state, report_dir, True, assets, worker=False)
         cluster = Cluster(report, session, 1, cpus=None)
         worker = cluster.workers[0].root
         commands = []

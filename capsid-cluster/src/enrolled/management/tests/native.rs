@@ -1,3 +1,4 @@
+use capsid_store::testing::new_instance;
 use std::{
     env, fs, io,
     num::NonZeroU64,
@@ -25,7 +26,7 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::{Channel, Drivers, Firecracker};
-use capsid_store::{ControllerStore, NewInstance};
+use capsid_store::ControllerStore;
 use capsid_worker::{Host, WorkerConfig};
 use tokio::{io::duplex, runtime};
 use tokio_util::io::SyncIoBridge;
@@ -258,14 +259,11 @@ fn native_drivers() -> Result<Drivers> {
 }
 
 fn start_runtime(worker_root: &StateRoot, drivers: &Drivers) -> error::Result<Enrolled> {
-    Enrolled::start(
-        Worker::open(WorkerConfig::new(Host::new(
-            worker_root.clone(),
-            RuntimeMode::DiagnosticUnjailed,
-            drivers.clone(),
-        )))?,
-        Default::default(),
-    )
+    Enrolled::start(Worker::open(WorkerConfig::new(Host::new(
+        worker_root.clone(),
+        RuntimeMode::DiagnosticUnjailed,
+        drivers.clone(),
+    )))?)
 }
 
 // Starts a guest exec and polls its status until it leaves `Running`.
@@ -388,7 +386,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":64}}),
     )?;
     let parent = source
-        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+        .create_instance(new_instance(RequestId::new(), spec).on(node))?
         .instance;
     let command = source
         .worker_command(node, None)?

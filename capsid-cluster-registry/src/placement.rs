@@ -66,9 +66,8 @@ pub fn worker_inventory(
 }
 
 pub fn placement_candidates(root: &StateRoot, store: &ControllerStore) -> Result<Vec<Candidate>> {
-    let (_, nodes) = worker_inventory(root, store)?.ok_or_else(|| {
-        Error::busy("cluster placement requires capsid cluster init and an enrolled online worker")
-    })?;
+    let (_, nodes) = worker_inventory(root, store)?
+        .ok_or_else(|| Error::busy("the controller is starting; no worker can connect yet"))?;
     Ok(nodes
         .into_iter()
         .filter_map(|node| {

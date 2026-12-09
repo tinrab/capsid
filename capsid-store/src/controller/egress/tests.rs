@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
@@ -12,7 +13,7 @@ use capsid_model::{
     workload::{AcquisitionState, Spec},
 };
 
-use crate::{NewInstance, controller::egress::*, testing};
+use crate::{controller::egress::*, testing};
 
 fn policy(host: &str) -> Result<Definition> {
     Ok(Definition::Policy(Policy {
@@ -318,12 +319,11 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
         run,
         manifest: capsid_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
     };
-    let created =
-        store.create_instance(NewInstance::new(request, spec.clone()).run(input.clone()))?;
+    let created = store.create_instance(new_instance(request, spec.clone()).run(input.clone()))?;
     assert_eq!(created.instance.spec.egress, selection);
     assert_eq!(
         store
-            .create_instance(NewInstance::new(request, spec.clone()).run(input))?
+            .create_instance(new_instance(request, spec.clone()).run(input))?
             .instance
             .id,
         created.instance.id

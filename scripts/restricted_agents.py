@@ -66,6 +66,7 @@ def run(root, report, image, assets, enrolled):
         ],
         default_egress=None,
         environment={"SSL_CERT_FILE": str(root / "ca.pem")},
+        worker=not enrolled,
     )
     execution = root / "worker" if enrolled else state
     worker = None
@@ -160,7 +161,6 @@ def run(root, report, image, assets, enrolled):
             f'children = {{ max = 1, vcpus = {ANSWERERS}, memory_mib = {ANSWERERS * 256}, images = ["ledger-examples"] }}\n\n'
             "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n\n"
             "[job]\ntimeout_ms = 300000\n"
-            + ('\n[placement]\nmode = "cluster"\n' if enrolled else "")
         )
         started = time.monotonic()
         session.command(

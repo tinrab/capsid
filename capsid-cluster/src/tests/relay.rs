@@ -51,6 +51,7 @@ impl Fixture {
         });
         report.capacity = Capacity {
             logical_cpus: 2,
+            vcpus: 2,
             memory_total_mib: 1024,
             memory_available_mib: 512,
             storage_total_bytes: 4096,

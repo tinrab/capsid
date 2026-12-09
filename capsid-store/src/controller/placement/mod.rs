@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use capsid_core::units::MINUTE_MS;
 use capsid_database::{Result, StoreError, records};
@@ -21,7 +21,9 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{
-    ControllerStore, drain, events, failure,
+    ControllerStore,
+    dispatch::terminated,
+    drain, events, failure,
     instances::{self, request_in_transaction, update_instance},
     job_groups, management,
     projects::{policy, within},
@@ -501,9 +503,18 @@ fn gather<'a>(
     let instances: Vec<Instance> = records::list(connection, LIST_INSTANCES, [])?;
     let mut residents = Vec::new();
     let mut spare = BTreeMap::new();
+    let mut images: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for instance in instances {
         let worker = instance.worker;
-        if !on_candidate(worker) || instance.observed == ObservedState::Removed {
+        if !on_candidate(worker) {
+            continue;
+        }
+
+        images
+            .entry(worker)
+            .or_default()
+            .insert(instance.spec.image.clone());
+        if instance.observed == ObservedState::Removed {
             continue;
         }
 
@@ -546,6 +557,7 @@ fn gather<'a>(
         residents,
         siblings: None,
         spare,
+        images,
     })
 }
 
@@ -573,6 +585,21 @@ fn budgeted(
     Ok(Some(workload.id))
 }
 
+// Whether the instance stays as it is until someone starts it again. Its
+// worker keeps its disk, and checks for room again when it starts.
+fn ended(connection: &Connection, instance: &Instance) -> Result<bool> {
+    let stopped = matches!(
+        instance.observed,
+        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+    );
+    let restarts = instance.desired == DesiredState::Running
+        && matches!(
+            instance.restart.phase,
+            Phase::Watching { .. } | Phase::Backoff { .. }
+        );
+    Ok(stopped && !restarts && terminated(connection, instance)?)
+}
+
 // Whether an instance counts against its worker and whether preemption may
 // stop it: a running service replica, or an instance marked preemptible,
 // that keeps no volume and no management operation on it.
@@ -581,7 +608,9 @@ fn standing(
     instance: &Instance,
     restarting: Option<InstanceId>,
 ) -> Result<Standing> {
-    if Some(instance.id) != restarting && job_groups::dormant(connection, instance)? {
+    if Some(instance.id) != restarting
+        && (job_groups::dormant(connection, instance)? || ended(connection, instance)?)
+    {
         return Ok(Standing::Dormant);
     }
 

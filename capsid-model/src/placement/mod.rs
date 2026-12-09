@@ -54,6 +54,8 @@ pub enum Rejection {
 
     Avoided,
 
+    HostPort,
+
     RestrictedEgress,
 
     PublicEgress,
@@ -94,6 +96,7 @@ impl fmt::Display for Rejection {
             Self::PublicEgress => formatter.write_str("public egress is not permitted"),
             Self::PrivateNetwork => formatter.write_str("no private networks"),
             Self::Ingress => formatter.write_str("no published ports"),
+            Self::HostPort => formatter.write_str("another instance publishes the host port"),
             Self::Workspaces => formatter.write_str("no workspace data"),
             Self::Storage => formatter.write_str("does not hold the mounted volumes"),
             Self::Execution => formatter.write_str("no compatible execution platform"),
@@ -149,6 +152,9 @@ impl fmt::Display for Refusal {
             ),
             Rejection::Avoided => formatter.write_str(
                 "placement blocked: every worker runs a workload this one avoids",
+            ),
+            Rejection::HostPort => formatter.write_str(
+                "placement blocked: other instances publish the host port on every compatible worker",
             ),
             Rejection::RestrictedEgress => formatter.write_str(
                 "placement blocked: no online worker supports restricted egress through an authenticated network authority",

@@ -4,19 +4,28 @@ description: How a Capsid worker decides whether it has room, starts a superviso
 ---
 
 A worker turns records into running VMs.
-Every daemon has one for its own host, and in a cluster, each `capsid worker` is one.
+Each `capsid worker` is one, and every daemon runs one for its own host, unless you start it with `--no-worker`.
+
+The daemon's own worker gets no shortcuts.
+It has a certificate of the cluster, opens a session with the leader, and asks what to run, the same as a worker on another host.
+It only tries its own controller first, over a Unix socket, so it needs no network.
+If another controller leads, the worker goes to that one, and its instances stay up.
 
 ## Checking for room
 
 Before it starts an attempt, a worker checks that the host can take it:
 
-- **CPU:** the vCPUs of everything it runs, added up, can't be more than the host has.
-- **Memory:** the same, plus what the supervisor and the instance's network helpers need.
+- **CPU:** the vCPUs of everything it runs, added up, can't be more than it promises, which is four for each CPU of the host unless `--cpu-overcommit` says otherwise.
+- **Memory:** everything it runs has to fit in the host's memory, plus what the supervisors and network helpers need. It's never promised twice.
 - **Disk:** the whole writable disk has to fit, because Capsid reserves all of it up front.
 
 It counts what you asked for, not what your programs use.
 A host with ten idle VMs can be full.
-In return, an instance that starts gets what it asked for, and ten busy neighbors can't push it out of memory.
+In return, ten busy neighbors can't push an instance out of memory.
+They can slow it down: when all CPUs are busy, each instance gets time in proportion to its vCPUs.
+
+A daemon also builds images and runs publishers.
+It and its worker count against one budget for the host, so they can't both take the last gigabyte.
 
 If there's no room, the attempt stays pending with a reason, and the worker tries again on the next pass.
 

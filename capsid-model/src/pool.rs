@@ -366,6 +366,7 @@ mod tests {
         Ok(Spec {
             name: Name::create("builders")?,
             image: "base".into(),
+            placement: Rules::default(),
             ready: 1,
             max_total: default_max_total(),
             lease_ms: default_lease_ms(),

@@ -1,3 +1,4 @@
+use capsid_store::testing::new_instance;
 use std::slice;
 
 use capsid_core::testing::Result;
@@ -15,7 +16,7 @@ use capsid_model::{
     time::{BootTime, UnixMillis},
     workload::{self, Spec, State},
 };
-use capsid_store::{ControllerStore, NewInstance, testing};
+use capsid_store::{ControllerStore, testing};
 
 use crate::{autoscale::Controller, controller::queue_lifecycle};
 
@@ -176,7 +177,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
     let resolved: InstanceSpec = testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(
-            NewInstance::new(replica.run_request, resolved).run(NamedCreation {
+            new_instance(replica.run_request, resolved).run(NamedCreation {
                 run,
                 manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
             }),

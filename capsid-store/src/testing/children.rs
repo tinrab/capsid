@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::result;
 
 use capsid_core::testing::Result;
@@ -9,7 +10,7 @@ use capsid_model::{
 use serde_json::json;
 
 use crate::{
-    ControllerStore, NewInstance,
+    ControllerStore,
     testing::{image_id, valid_name},
 };
 
@@ -60,7 +61,7 @@ pub fn parent_on(
         preemptible: false,
     };
     Ok(store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance)
 }
 
@@ -104,7 +105,7 @@ pub fn bind(
         },
     )?;
     let created = store
-        .create_instance(NewInstance::new(request, resolved).run(NamedCreation { run, manifest }))?
+        .create_instance(new_instance(request, resolved).run(NamedCreation { run, manifest }))?
         .instance;
     Ok(store.find_instance(created.id)?)
 }

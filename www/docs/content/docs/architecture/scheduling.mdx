@@ -1,32 +1,38 @@
 ---
 title: Scheduling
-description: How Capsid picks a worker for each replica, and how updates, autoscaling, preemption, and drains build on that choice.
+description: How Capsid picks a worker for each instance, and how updates, autoscaling, preemption, and drains build on that choice.
 ---
 
-When you deploy a workload to a cluster, the leader decides which worker runs each replica.
-A plain `capsid run` isn't scheduled: it runs on the controller's own host, or on the worker you name with `--node`.
+The leader decides which worker runs each instance: a plain `capsid run`, a job, or a replica of a service.
+On a single host, there's only one worker to pick, but the decision is made in the same place.
 
 ## Picking a worker
 
-First, Capsid crosses out the workers that can't take the replica:
+First, Capsid crosses out the workers that can't take the instance:
 
 - no room for its CPU, memory, disk, or GPUs;
 - a missing feature, such as the runtime, gVisor, or private networks;
-- a label the workload requires and the worker doesn't have;
-- a taint on the worker that the workload doesn't tolerate;
+- a label the instance requires and the worker doesn't have;
+- a taint on the worker that the instance doesn't tolerate;
+- a published port that another instance on the worker already has;
 - a rule of the workload, such as a maximum number of replicas on one worker, or another workload to stay away from;
-- the worker is offline or draining, or the replica's volume is on another one.
+- the worker is offline or draining, or the instance's volume is on another one.
 
 Then it ranks what's left, in this order:
 
 1. the highest total weight of your preferences that it meets;
 2. the fewest replicas of this workload in the same group, if you spread by a label such as `zone`;
 3. the fewest replicas of this workload on the worker;
-4. the least CPU already promised to others.
+4. whether the instance gets CPUs of its own, or has to share them;
+5. whether the worker already has the image;
+6. the smallest part of its vCPUs already promised to others.
 
 A later step only breaks a tie in the ones before it, and the same situation always gives the same answer.
 
-If no worker is left, the replica waits, and `capsid workload inspect` tells you why each worker was crossed out.
+A worker counts four vCPUs for each CPU it has, unless it was started with another `--cpu-overcommit`.
+An instance that stopped and won't start again by itself takes no CPU or memory, only its disk.
+
+If no worker is left, the instance waits, and `capsid workload inspect` tells you why each worker was crossed out.
 
 The controller decides from what the workers last reported, so it can be wrong by a moment.
 The worker checks for room again before it starts anything, and has the last word.
@@ -51,9 +57,6 @@ From that it works out how many replicas the service should have.
 
 It adds replicas after about 5 seconds of high load, and removes them after a minute of low load.
 Being slow to remove is on purpose, because a quiet moment in a busy hour isn't worth a round of stopping and starting.
-
-Autoscaling works only for services on the controller's own host today.
-For a service on workers, change the number yourself with `capsid scale`.
 
 ## Preemption
 

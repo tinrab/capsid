@@ -587,7 +587,8 @@ mod tests {
     use capsid_attachment::Target;
     use capsid_core::{Category, testing::Result as TestResult};
     use capsid_model::{NodeId, execution::Delivery, logs::LogStream};
-    use capsid_store::{NewInstance, testing};
+    use capsid_store::testing;
+    use capsid_store::testing::new_instance;
 
     use super::*;
 
@@ -604,8 +605,7 @@ mod tests {
             accepted.push(
                 source
                     .create_instance(
-                        NewInstance::new(RequestId::new(), testing::small_spec(name))
-                            .on(session.node),
+                        new_instance(RequestId::new(), testing::small_spec(name)).on(session.node),
                     )?
                     .instance,
             );

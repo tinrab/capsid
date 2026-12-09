@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_core::Category;
 
 use super::*;
@@ -6,7 +7,7 @@ use super::*;
 fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation() -> Result {
     let mut store = testing::store()?;
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("known-exit")))?
+        .create_instance(new_instance(RequestId::new(), spec("known-exit")))?
         .instance;
     let known = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(19)),
@@ -37,7 +38,7 @@ fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation() -
 fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery() -> Result {
     let mut store = testing::store()?;
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("known-failure")))?
+        .create_instance(new_instance(RequestId::new(), spec("known-failure")))?
         .instance;
     let known = ObservedState::Failed {
         category: None,
@@ -62,7 +63,7 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
     let request = RequestId::new();
     let mut input = spec("ephemeral");
     input.auto_remove = true;
-    let created = store.create_instance(NewInstance::new(request, input.clone()))?;
+    let created = store.create_instance(new_instance(request, input.clone()))?;
     let id = created.instance.id;
     let attempt = created.instance.attempt;
     let observed = ObservedState::Stopped {
@@ -100,12 +101,12 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
     );
     store.observe_instance(id, attempt, ObservedState::Removed)?;
     let replacement = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("ephemeral")))?
+        .create_instance(new_instance(RequestId::new(), spec("ephemeral")))?
         .instance;
     assert_ne!(replacement.id, id);
     assert_eq!(
         store
-            .create_instance(NewInstance::new(request, input.clone()))?
+            .create_instance(new_instance(request, input.clone()))?
             .instance
             .id,
         id
@@ -119,11 +120,7 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
         OperationState::Complete
     );
     input.auto_remove = false;
-    assert!(
-        store
-            .create_instance(NewInstance::new(request, input))
-            .is_err()
-    );
+    assert!(store.create_instance(new_instance(request, input)).is_err());
     Ok(())
 }
 
@@ -133,7 +130,7 @@ fn test_receipt_and_removal_intent_roll_back_together_when_the_transaction_fails
     let mut input = spec("atomic");
     input.auto_remove = true;
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), input))?
+        .create_instance(new_instance(RequestId::new(), input))?
         .instance;
     store.observe_instance(
         instance.id,
@@ -184,7 +181,7 @@ fn test_unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbid
     let mut input = spec("unknown");
     input.auto_remove = true;
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), input))?
+        .create_instance(new_instance(RequestId::new(), input))?
         .instance;
     assert!(!store.begin_auto_remove(
         instance.id,
@@ -245,7 +242,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
         let mut input = spec(format!("bounded-{index}"));
         input.auto_remove = true;
         let instance = store
-            .create_instance(NewInstance::new(RequestId::new(), input))?
+            .create_instance(new_instance(RequestId::new(), input))?
             .instance;
         if first.is_none() {
             first = Some(instance.id);
@@ -295,7 +292,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
     let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let original = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("restart")))?
+        .create_instance(new_instance(RequestId::new(), spec("restart")))?
         .instance;
     assert!(matches!(
         store.request_operation(original.id, RequestId::new(), OperationKind::Start),
@@ -362,7 +359,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
     store.request_operation(third.id, RequestId::new(), OperationKind::Remove)?;
     store.observe_instance(third.id, third.attempt, ObservedState::Removed)?;
     let replacement = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("restart")))?
+        .create_instance(new_instance(RequestId::new(), spec("restart")))?
         .instance;
     assert!(matches!(
         store.request_operation(replacement.id, request, OperationKind::Start),
@@ -383,7 +380,7 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
     let path = StateRoot::new(dir.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("hello")))?
+        .create_instance(new_instance(RequestId::new(), spec("hello")))?
         .instance;
     let request = RequestId::new();
     let stop = store.request_operation(instance.id, request, OperationKind::Stop)?;
@@ -430,7 +427,7 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
 fn test_removal_preserves_request_tombstone_while_allowing_name_reuse() -> Result {
     let mut store = testing::store()?;
     let request = RequestId::new();
-    let creation = store.create_instance(NewInstance::new(request, spec("hello")))?;
+    let creation = store.create_instance(new_instance(request, spec("hello")))?;
     let old = creation.instance;
     store.observe_instance(
         old.id,
@@ -444,10 +441,10 @@ fn test_removal_preserves_request_tombstone_while_allowing_name_reuse() -> Resul
     );
     store.observe_instance(old.id, old.attempt, ObservedState::Removed)?;
     let new = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("hello")))?
+        .create_instance(new_instance(RequestId::new(), spec("hello")))?
         .instance;
     assert_ne!(old.id, new.id);
-    let retry = store.create_instance(NewInstance::new(request, spec("hello")))?;
+    let retry = store.create_instance(new_instance(request, spec("hello")))?;
     assert_eq!(retry.instance.observed, ObservedState::Removed);
     assert_eq!(retry.operation.id, creation.operation.id);
     assert_eq!(
@@ -485,7 +482,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
 #[test]
 fn test_repeated_stop_requests_all_complete_and_do_not_leave_creation_pending() -> Result {
     let mut store = testing::store()?;
-    let creation = store.create_instance(NewInstance::new(RequestId::new(), spec("hello")))?;
+    let creation = store.create_instance(new_instance(RequestId::new(), spec("hello")))?;
     let instance = creation.instance;
     let first = store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     let second = store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;

@@ -10,10 +10,8 @@ use capsid_model::{
     RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis, versions,
 };
 use capsid_placement::node::{Capability, Capacity};
-use capsid_store::{
-    NewInstance,
-    testing::{reporting, spec, valid_name},
-};
+use capsid_store::testing::new_instance;
+use capsid_store::testing::{reporting, spec, valid_name};
 
 use super::*;
 use crate::testing::Cluster;
@@ -35,6 +33,7 @@ impl Fixture {
         report.boot_id = capsid_host::boot_id()?;
         report.capacity = Capacity {
             logical_cpus: 2,
+            vcpus: 2,
             memory_total_mib: 2048,
             memory_available_mib: 1024,
             storage_total_bytes: 4096,
@@ -69,7 +68,7 @@ impl Fixture {
             ..spec("agent")
         };
         let instance = store
-            .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+            .create_instance(new_instance(RequestId::new(), spec).on(node))?
             .instance;
         let command = store.worker_command(node, None)?.ok_or("missing command")?;
         Ok(Self {
@@ -187,7 +186,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     spec.name = valid_name("replacement");
     fixture.instance = fixture
         .store
-        .create_instance(NewInstance::new(RequestId::new(), spec).on(fixture.session.node))?
+        .create_instance(new_instance(RequestId::new(), spec).on(fixture.session.node))?
         .instance;
     fixture.command = fixture
         .store

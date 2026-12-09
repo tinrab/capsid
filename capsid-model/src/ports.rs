@@ -15,6 +15,16 @@ pub struct PublishedPort {
     pub guest_port: NonZeroU16,
 }
 
+impl PublishedPort {
+    // Whether one host can listen for only one of the two.
+    pub fn collides(&self, other: &Self) -> bool {
+        self.host_port == other.host_port
+            && (self.bind_address == other.bind_address
+                || self.bind_address.is_unspecified()
+                || other.bind_address.is_unspecified())
+    }
+}
+
 impl FromStr for PublishedPort {
     type Err = Error;
 

@@ -261,7 +261,6 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use std::{
-        fs,
         path::Path,
         process::{self, Child, Command},
     };

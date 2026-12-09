@@ -37,19 +37,19 @@ const LIST_MEMBERS: &str =
     "SELECT id, role, revoked FROM nodes WHERE role <> 'controller' ORDER BY id";
 
 #[derive(Serialize, Deserialize)]
-struct Receipt {
-    sequence: NonZeroU64,
+pub(crate) struct Receipt {
+    pub(crate) sequence: NonZeroU64,
 
-    sha: ContentDigest,
+    pub(crate) sha: ContentDigest,
 
-    seen_ms: u64,
+    pub(crate) seen_ms: u64,
 
-    report: Report,
+    pub(crate) report: Report,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum Phase {
+pub(crate) enum Phase {
     Connected {
         last: Option<Receipt>,
     },
@@ -60,11 +60,11 @@ enum Phase {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Stored {
-    agent: AgentTag,
-    boot_id: BootId,
-    controller_epoch: NonZeroU64,
-    phase: Phase,
+pub(crate) struct Stored {
+    pub(crate) agent: AgentTag,
+    pub(crate) boot_id: BootId,
+    pub(crate) controller_epoch: NonZeroU64,
+    pub(crate) phase: Phase,
 }
 
 fn execution_pending(error: Error) -> Error {
@@ -80,7 +80,7 @@ fn load(connection: &Connection, node: NodeId) -> Result<Option<Stored>> {
     Ok(record.map(|v| serde_json::from_str(&v)).transpose()?)
 }
 
-fn save(connection: &Connection, node: NodeId, stored: &Stored) -> Result<()> {
+pub(crate) fn save(connection: &Connection, node: NodeId, stored: &Stored) -> Result<()> {
     records::execute(
         connection,
         PUT_WORKER_SESSION,

@@ -46,6 +46,8 @@ tokio = { workspace = true, features = [
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 
 [dev-dependencies]
+capsid-cluster-registry = { workspace = true, features = ["testing"] }
+capsid-placement.workspace = true
 capsid-database.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }

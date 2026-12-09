@@ -57,7 +57,8 @@ Meanwhile the CLI prints what the run is waiting for.
 
 ## The daemon finds room
 
-Now the daemon knows what to run, and checks that the host has the memory, CPU, and disk for it.
+Now the daemon knows what to run, and looks for a worker with the memory, CPU, and disk for it.
+On a single host, that's the worker in the daemon itself.
 If there's no room, the run waits, and the CLI tells you why.
 
 Once there's room, the daemon records the instance and its first attempt in the database, and the worker takes over.
@@ -100,11 +101,11 @@ Because of `--rm`, the daemon also removes the instance and its writable disk.
 
 ## What's different on a cluster
 
-`capsid run` uses the controller's own host unless you name a worker with `--node`, which also needs `-d`.
-The scheduler picks workers for services and jobs that ask for it in their manifest.
+Not much.
+The scheduler has more than one worker to pick from, and the one it picks may be on another host.
 
-When a worker runs the instance, the controller doesn't start the supervisor.
-The worker asks the controller several times a second what it should be running, and starts the supervisor itself.
+That worker asks the controller several times a second what it should be running, as the one in the daemon does.
 It fetches the converted disk from the controller, so each worker doesn't have to convert the image again.
+The CLI's connection to the program goes through the controller to the worker.
 
 Everything from the supervisor on is the same.

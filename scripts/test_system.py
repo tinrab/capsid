@@ -29,7 +29,7 @@ def manifest(path, value="one"):
         'entrypoint = "/bin/busybox"\nargv = ["sleep", "3600"]\n'
         f'[environment]\nVALUE = "{value}"\n'
         "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-        '[placement]\nmode = "cluster"\n[placement.labels]\nrole = "edge"\n'
+        '[placement.labels]\nrole = "edge"\n'
         "[update]\nready_timeout_ms = 120000\nmax_parallel = 3\n"
         '[actions.value]\nargv = ["/bin/busybox", "sh", "-c", "echo $VALUE"]\n'
     )
@@ -45,7 +45,12 @@ def main():
         state = root / "s"
         state.mkdir(mode=0o700)
         session = CliSession(
-            args.capsid.resolve(), state, output, True, args.assets.resolve()
+            args.capsid.resolve(),
+            state,
+            output,
+            True,
+            args.assets.resolve(),
+            worker=False,
         )
         cluster = Cluster(report, session, len(LABELS), cpus=CPUS_PER_WORKER)
 

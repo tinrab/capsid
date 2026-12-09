@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
@@ -8,7 +9,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ControllerStore, NewInstance,
+    ControllerStore,
     controller::workloads::{self, scaling::*},
     testing,
 };
@@ -32,7 +33,7 @@ fn bind(
     resolved.restart = revision.spec.launch.restart;
     let created = store
         .create_instance(
-            NewInstance::new(replica.run_request, resolved).run(NamedCreation {
+            new_instance(replica.run_request, resolved).run(NamedCreation {
                 run,
                 manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
             }),

@@ -1,32 +1,26 @@
-use std::fs;
+use capsid_store::testing::new_instance;
 
 use capsid_artifact::ArtifactCache;
 use capsid_controller::{Core, Request, execute, testing};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::{
     access::{Definition, Destination, Operation},
-    grants::{
-        self, Action, Handle, Issue, OperationFilter, OperationState, Outcome, Reply, Scope, Target,
-    },
+    grants::{Handle, Issue, OperationFilter, Outcome, Scope, Target},
 };
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
-    EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState, OperationKind,
-    RequestId, RunSpec, Valid, access,
+    EgressPolicy, InstanceSpec, Launch, NamedCreation, ObservedState, OperationKind, RequestId,
+    RunSpec, Valid, access,
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
     time,
 };
-use capsid_store::{
-    NewInstance,
-    testing::{image_id, spec, valid_name},
-};
-use capsid_worker_journal::WorkerJournal;
+use capsid_store::testing::{image_id, spec, valid_name};
 use serde_json::json;
 
 use crate::control::{
-    egress::{InspectGrant, Local, Operations, Status},
+    egress::{InspectGrant, Operations, Status},
     instances::{Create, Run},
 };
 
@@ -63,12 +57,11 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
     };
     let original = core
         .store
-        .create_instance(NewInstance::new(request_id, spec.clone()))?;
+        .create_instance(new_instance(request_id, spec.clone()))?;
     remove(&mut core, &original)?;
     let retry = dispatch(
         Create {
             request: CreateRequest {
-                worker: None,
                 request_id,
                 spec: spec.clone(),
             },
@@ -83,7 +76,6 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
         dispatch(
             Create {
                 request: CreateRequest {
-                    worker: None,
                     request_id: RequestId::new(),
                     spec,
                 },
@@ -97,7 +89,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
         core.store.list_instances()?,
         [] as [capsid_model::Instance; 0]
     );
-    assert!(fs::read_dir(root.attempts())?.next().is_none());
+    assert!(!root.attempts().exists());
     Ok(())
 }
 
@@ -113,7 +105,6 @@ fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -
     };
     let create = |spec: &InstanceSpec| Create {
         request: CreateRequest {
-            worker: None,
             request_id: RequestId::new(),
             spec: spec.clone(),
         },
@@ -156,11 +147,10 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
     let run = RunSpec {
         name: valid_name("named-retry"),
         auto_remove: false,
-        tolerate: Default::default(),
         launch: Launch::new("alias-no-longer-present".to_owned()),
     };
     let original = core.store.create_instance(
-        NewInstance::new(
+        new_instance(
             request_id,
             InstanceSpec {
                 name: run.name.clone(),
@@ -181,7 +171,6 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
     let value = dispatch(
         Run {
             request: RunRequest {
-                worker: None,
                 request_id,
                 run: run.clone(),
             },
@@ -197,7 +186,6 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
     let busy = dispatch(
         Run {
             request: RunRequest {
-                worker: None,
                 request_id: RequestId::new(),
                 run: run.clone(),
             },
@@ -210,7 +198,6 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
     let conflict = dispatch(
         Run {
             request: RunRequest {
-                worker: None,
                 request_id,
                 run: changed,
             },
@@ -226,11 +213,10 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
 }
 
 #[test]
-fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() -> Result {
+fn test_grant_inspection_shows_what_a_stopped_instance_left_uncertain() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = StateRoot::new(temporary.path().join("node"));
     let mut core = testing::core(&root)?;
-    let node = WorkerJournal::open(&root.worker_db())?.node_id()?;
     let definition: Definition = serde_json::from_value(json!({
         "kind":"policy", "spec":{
             "permissions":[{"destination":{"host":"example.com","port":443},"operation":"connect"}],
@@ -247,7 +233,7 @@ fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() 
     };
     let instance = core
         .store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
     let now = time::UnixMillis::now();
     let grant = core.store.issue_egress_grant(
@@ -255,7 +241,7 @@ fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() 
             request_id: RequestId::new(),
             scope: Scope {
                 cluster: None,
-                node,
+                node: instance.worker,
                 instance: instance.id,
                 attempt: instance.attempt,
             },
@@ -281,22 +267,13 @@ fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() 
     core.store
         .request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
 
-    let mut forged = handle.clone();
-    forged.scope.node = NodeId::new();
-    let close = |handle| Local {
-        request: grants::Request {
-            handle,
-            action: Action::Close {
-                id,
-                outcome: Outcome::Uncertain,
-            },
-        },
-    };
-    assert!(dispatch(close(forged), &mut core).is_err());
-    let response = dispatch(close(handle.clone()), &mut core)?;
-    assert!(response.now_ms >= i64::try_from(now.as_ms())?);
+    core.store
+        .close_egress_operation(id, &handle, Outcome::Uncertain)?;
     let details = serde_json::to_value(dispatch(InspectGrant { id: grant.id }, &mut core)?)?;
-    assert_eq!(details["grant"]["scope"]["node"], node.to_string());
+    assert_eq!(
+        details["grant"]["scope"]["node"],
+        instance.worker.to_string()
+    );
     assert_eq!(details["remaining"]["bytes"], 1017);
     let grant_id = grant.id.to_string();
     let current = serde_json::to_value(dispatch(
@@ -335,27 +312,5 @@ fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() 
         json!({"kind":"closed", "outcome":"uncertain"})
     );
     assert!("unknown".parse::<OperationFilter>().is_err());
-    let Reply::Reservation(reservation) = response.reply else {
-        return Err("cleanup reply was not a reservation".into());
-    };
-    assert_eq!(reservation.bytes, 7);
-    assert_eq!(
-        reservation.state,
-        OperationState::Closed {
-            outcome: Outcome::Uncertain
-        }
-    );
-    assert!(
-        dispatch(
-            Local {
-                request: grants::Request {
-                    handle,
-                    action: Action::Check,
-                },
-            },
-            &mut core,
-        )
-        .is_err()
-    );
     Ok(())
 }

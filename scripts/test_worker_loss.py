@@ -27,7 +27,12 @@ def main():
         state = root / "s"
         state.mkdir(mode=0o700)
         session = CliSession(
-            args.capsid.resolve(), state, output, True, args.assets.resolve()
+            args.capsid.resolve(),
+            state,
+            output,
+            True,
+            args.assets.resolve(),
+            worker=False,
         )
         cluster = Cluster(report, session, 2, cpus=4)
 
@@ -72,8 +77,7 @@ def main():
                 f'name = "{name}"\nkind = "{kind}"\nimage = "base"\nuser = "0:0"\negress = "none"\n'
                 f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(command)}]\n'
                 "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-                '[placement]\nmode = "cluster"\n[placement.labels]\npool = "compute"\n'
-                + extra
+                '[placement.labels]\npool = "compute"\n' + extra
             )
             return path
 

@@ -1,5 +1,6 @@
 mod native;
 
+use capsid_store::testing::new_instance;
 use std::{fs, num::NonZeroU64, thread, time::Instant};
 
 use capsid_core::testing::Result;
@@ -13,10 +14,7 @@ use capsid_model::{
 };
 use capsid_protocol::copy;
 use capsid_runtime::{Drivers, testing};
-use capsid_store::{
-    NewInstance,
-    testing::{enrolled_journal, small_spec, store},
-};
+use capsid_store::testing::{enrolled_journal, small_spec, store};
 use capsid_worker::{Host, WorkerConfig};
 
 use super::*;
@@ -27,7 +25,7 @@ fn drivers() -> Drivers {
 }
 
 fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {
-    let mut worker = Worker::open(WorkerConfig::new(Host::new(
+    let worker = Worker::open(WorkerConfig::new(Host::new(
         root.clone(),
         RuntimeMode::DiagnosticUnjailed,
         drivers,
@@ -40,7 +38,7 @@ fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal,
         ..small_spec("managed")
     };
     let parent = source
-        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+        .create_instance(new_instance(RequestId::new(), spec).on(node))?
         .instance;
     source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
     source.observe_instance(
@@ -59,8 +57,6 @@ fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     })?;
-    // The runtime owns another connection to this exact journal.
-    worker.reserve_auxiliary(Some(Default::default()));
     Ok((worker, journal, delivery))
 }
 
@@ -105,7 +101,7 @@ fn test_never_launched_grant_is_released_on_recovery_without_creating_execution_
     let (worker, mut journal, mut delivery) =
         stopped(&StateRoot::new(root.path().join("node")), drivers())?;
     let intent = grant(&mut journal, &mut delivery)?;
-    let runtime = Enrolled::start(worker, Default::default())?;
+    let runtime = Enrolled::start(worker)?;
     assert!(Coordinator::fact(&journal, &intent)?.released());
     assert!(!journal.management_busy(intent.instance)?);
     assert!(
@@ -131,7 +127,7 @@ fn test_lost_recovery_metadata_after_launch_marker_refuses_startup_without_relea
         stopped(&StateRoot::new(root.path().join("node")), drivers())?;
     let intent = grant(&mut journal, &mut delivery)?;
     journal.start_management(intent.id)?;
-    assert!(Enrolled::start(worker, Default::default()).is_err());
+    assert!(Enrolled::start(worker).is_err());
     assert!(!Coordinator::fact(&journal, &intent)?.terminated());
     assert!(journal.management_busy(intent.instance)?);
     Ok(())
@@ -148,7 +144,7 @@ fn test_execution_artifacts_contradict_a_never_launched_grant_and_keep_the_disk_
             .join("node/attempts")
             .join(intent.id.to_string()),
     )?;
-    assert!(Enrolled::start(worker, Default::default()).is_err());
+    assert!(Enrolled::start(worker).is_err());
     assert!(journal.management_busy(intent.instance)?);
     assert!(!journal.management_started(intent.id)?);
     Ok(())
@@ -159,7 +155,7 @@ fn test_cancelled_body_cannot_activate_a_pending_grant_and_source_close_releases
     let root = tempfile::tempdir()?;
     let (worker, mut journal, mut delivery) =
         stopped(&StateRoot::new(root.path().join("node")), drivers())?;
-    let runtime = Enrolled::start(worker, Default::default())?;
+    let runtime = Enrolled::start(worker)?;
     let intent = grant(&mut journal, &mut delivery)?;
     let cancel = CancellationToken::new();
     cancel.cancel();

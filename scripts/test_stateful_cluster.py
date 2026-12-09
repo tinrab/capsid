@@ -31,7 +31,12 @@ def main():
         state = root / "s"
         state.mkdir(mode=0o700)
         session = CliSession(
-            args.capsid.resolve(), state, output, True, args.assets.resolve()
+            args.capsid.resolve(),
+            state,
+            output,
+            True,
+            args.assets.resolve(),
+            worker=False,
         )
         cluster = Cluster(report, session, 2)
 
@@ -85,7 +90,7 @@ def main():
             f'egress = "none"\nreplicas = 2\nentrypoint = "/bin/sh"\n'
             f'argv = ["-c", {json.dumps(PROGRAM)}]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-            '[placement]\nmode = "cluster"\n[placement.labels]\npool = "compute"\n'
+            '[placement.labels]\npool = "compute"\n'
             '[volumes.data]\nsize_mib = 32\npath = "/data"\n'
             "[update]\nready_timeout_ms = 120000\n"
         )

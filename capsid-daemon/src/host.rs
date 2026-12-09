@@ -1,4 +1,4 @@
-use std::{net::Ipv4Addr, path::PathBuf};
+use std::{net::Ipv4Addr, num::NonZeroU8, path::PathBuf};
 
 pub use capsid_attempt::network::DEFAULT_DNS_UPSTREAM;
 use capsid_attempt::network::NetworkOptions;
@@ -8,6 +8,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::Connectivity;
 use capsid_model::{Isolation, RuntimeMode};
+pub use capsid_placement::node::{DEFAULT_CPU_OVERCOMMIT, MAX_CPU_OVERCOMMIT};
 use capsid_preparation as preparation;
 use capsid_runtime::{Drivers, Host as HostRuntime, docker::Docker};
 use capsid_worker::Host;
@@ -31,6 +32,8 @@ pub struct RuntimeOptions {
     pub dns_upstream: Ipv4Addr,
 
     pub egress_deny: Vec<Ipv4Addr>,
+
+    pub cpu_overcommit: NonZeroU8,
 }
 
 pub(crate) struct Runtime {
@@ -88,6 +91,7 @@ impl RuntimeOptions {
                     dns_upstream: self.dns_upstream,
                     protected_addresses: self.egress_deny,
                 },
+                cpu_overcommit: self.cpu_overcommit,
             },
             guest_assets,
         })

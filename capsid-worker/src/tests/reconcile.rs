@@ -4,7 +4,8 @@ use super::*;
 
 #[test]
 fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() -> Result {
-    let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
+    let (_files, mut worker, _controller, instance, mut snapshot) =
+        uncreated_attempt(EgressPolicy::Public)?;
     let mut isolated_spec = instance.spec.clone();
     isolated_spec.egress = EgressPolicy::None;
     let isolated = reserved_memory_mib(&isolated_spec)?;
@@ -22,7 +23,6 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     private.egress = EgressPolicy::Public;
     assert_eq!(reserved_memory_mib(&private)? - public, 64);
 
-    let mut store = open_store(&worker.root.controller_db())?;
     let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
     snapshot.supervisor = capsid_host::process_identity(process.0.id())?;
     snapshot.runtime = ProcessState::Running {
@@ -33,7 +33,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     };
     let path = worker.root.attempt(instance.attempt).status();
     capsid_host::atomic_json(&path, &snapshot)?;
-    worker.reconcile(&mut store)?;
+    worker.reconcile()?;
     // An application exit does not prove its VMM or DNS workers have ended.
     assert_eq!(
         worker
@@ -45,14 +45,14 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     process.0.wait()?;
     snapshot.runtime = ProcessState::Exited { code: Some(0) };
     capsid_host::atomic_json(&path, &snapshot)?;
-    worker.reconcile(&mut store)?;
+    worker.reconcile()?;
     assert_eq!(
         worker
             .reservations(slice::from_ref(&instance), None)?
             .memory_mib,
         0
     );
-    worker.reconcile(&mut store)?;
+    worker.reconcile()?;
     assert_eq!(
         worker
             .reservations(slice::from_ref(&instance), None)?
@@ -66,10 +66,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
             .map(|record| record.cleanup),
         Some(CleanupState::TerminationConfirmed)
     );
-    assert_eq!(
-        store.find_instance(instance.id)?.observed,
-        snapshot.observed
-    );
+    assert_eq!(observed(&worker, instance.id)?, snapshot.observed);
     Ok(())
 }
 
@@ -83,13 +80,17 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         }),
         Some(ProcessState::Exited { code: None }),
     ] {
-        let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
+        let (_files, mut worker, _controller, instance, mut snapshot) =
+            uncreated_attempt(EgressPolicy::Public)?;
         let terminated = matches!(vmm, Some(ProcessState::Exited { .. }));
         snapshot.observed = ObservedState::Unknown {
             reason: "network owner interrupted application execution".into(),
         };
-        let mut store = open_store(&worker.root.controller_db())?;
-        store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
+        worker.journal.observe_execution(
+            instance.id,
+            instance.attempt,
+            snapshot.observed.clone(),
+        )?;
         let directory = worker.root.attempt(instance.attempt);
         if let Some(vmm) = vmm {
             if matches!(vmm, ProcessState::Running { .. }) {
@@ -110,8 +111,8 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
                 cleanup: CleanupState::Pending,
             })?;
         }
-        worker.reconcile(&mut store)?;
-        let retained = store.find_instance(instance.id)?;
+        worker.reconcile()?;
+        let retained = worker.journal.find_execution_instance(instance.id)?;
         assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
         let record = worker
             .journal
@@ -139,11 +140,8 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         assert!(worker.children.is_empty());
         if terminated {
             assert_eq!(retained.observed, snapshot.observed);
-            worker.reconcile(&mut store)?;
-            assert_eq!(
-                store.find_instance(instance.id)?.observed,
-                snapshot.observed
-            );
+            worker.reconcile()?;
+            assert_eq!(observed(&worker, instance.id)?, snapshot.observed);
         }
     }
     Ok(())
@@ -151,7 +149,8 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
 
 #[test]
 fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outcome() -> Result {
-    let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
+    let (_files, mut worker, _controller, instance, mut snapshot) =
+        uncreated_attempt(EgressPolicy::Public)?;
     let mut child = TestProcess(Command::new("sleep").arg("30").spawn()?);
     snapshot.runtime = ProcessState::Running {
         process: capsid_host::process_identity(child.0.id())?,
@@ -161,13 +160,14 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
         readiness: None,
         sidecars: Vec::new(),
     };
-    let mut store = open_store(&worker.root.controller_db())?;
-    store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
+    worker
+        .journal
+        .observe_execution(instance.id, instance.attempt, snapshot.observed.clone())?;
     let directory = worker.root.attempt(instance.attempt);
     capsid_host::atomic_json(&directory.status(), &snapshot)?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        worker.reconcile(&mut store)?;
+        worker.reconcile()?;
         if child.0.try_wait()?.is_some() && worker.instance_terminated(&instance)? {
             break;
         }
@@ -176,7 +176,7 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let retained = store.find_instance(instance.id)?;
+    let retained = worker.journal.find_execution_instance(instance.id)?;
     assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
     assert_eq!(retained.desired, DesiredState::Running);
     assert_eq!(retained.attempt, instance.attempt);
@@ -195,8 +195,8 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
 // worker reading the status and checking the supervisor.
 #[test]
 fn test_a_supervisor_that_exited_after_the_status_was_read_keeps_its_final_outcome() -> Result {
-    let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::None)?;
-    let mut store = open_store(&worker.root.controller_db())?;
+    let (_files, mut worker, _controller, instance, mut snapshot) =
+        uncreated_attempt(EgressPolicy::None)?;
     let stale = Snapshot {
         runtime: ProcessState::Starting,
         ..snapshot.clone()
@@ -209,18 +209,16 @@ fn test_a_supervisor_that_exited_after_the_status_was_read_keeps_its_final_outco
     };
     let directory = worker.root.attempt(instance.attempt);
     capsid_host::atomic_json(&directory.status(), &snapshot)?;
-    worker.adopt(&instance, &directory, &stale, None, &mut store)?;
-    assert_eq!(
-        store.find_instance(instance.id)?.observed,
-        snapshot.observed
-    );
+    worker.adopt(&instance, &directory, &stale, None)?;
+    assert_eq!(observed(&worker, instance.id)?, snapshot.observed);
     Ok(())
 }
 
 #[test]
 fn test_group_cpu_reservation_requires_current_attempt_termination_proof() -> Result {
-    let (_files, mut worker, mut instance, _snapshot) = uncreated_attempt(EgressPolicy::None)?;
-    instance.worker = Some(worker.journal.node_id()?);
+    let (_files, mut worker, _controller, mut instance, _snapshot) =
+        uncreated_attempt(EgressPolicy::None)?;
+    instance.worker = worker.journal.node_id()?;
     instance.job_group = Some(JobGroupId::new());
     instance.observed = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
@@ -258,14 +256,16 @@ fn test_group_cpu_reservation_requires_current_attempt_termination_proof() -> Re
 
 #[test]
 fn test_not_started_snapshot_proves_no_vmm_was_created() -> Result {
-    let (_files, mut worker, instance, snapshot) = uncreated_attempt(Default::default())?;
+    let (_files, mut worker, _controller, instance, snapshot) =
+        uncreated_attempt(Default::default())?;
     worker.confirm_stopped(&instance, Some(&snapshot))?;
     Ok(())
 }
 
 #[test]
 fn test_starting_without_a_child_identity_retains_uncertain_execution() -> Result {
-    let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
+    let (_files, mut worker, _controller, instance, mut snapshot) =
+        uncreated_attempt(Default::default())?;
     snapshot.runtime = ProcessState::Starting;
     assert!(worker.confirm_stopped(&instance, Some(&snapshot)).is_err());
     Ok(())
@@ -273,7 +273,8 @@ fn test_starting_without_a_child_identity_retains_uncertain_execution() -> Resul
 
 #[test]
 fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal() -> Result {
-    let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
+    let (_files, mut worker, _controller, instance, mut snapshot) =
+        uncreated_attempt(Default::default())?;
     snapshot.runtime = ProcessState::Running {
         process: snapshot.supervisor.clone(),
     };
@@ -281,9 +282,10 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
         outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
     };
     capsid_host::atomic_json(&worker.root.attempt(instance.attempt).status(), &snapshot)?;
-    let mut store = open_store(&worker.root.controller_db())?;
-    store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
-    worker.reconcile(&mut store)?;
+    worker
+        .journal
+        .observe_execution(instance.id, instance.attempt, snapshot.observed.clone())?;
+    worker.reconcile()?;
     assert_eq!(
         worker
             .journal
@@ -292,25 +294,22 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
             .observed,
         snapshot.observed
     );
-    assert_eq!(
-        store.find_instance(instance.id)?.observed,
-        snapshot.observed
-    );
+    assert_eq!(observed(&worker, instance.id)?, snapshot.observed);
     Ok(())
 }
 
 #[test]
 fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result {
     for action in [OperationKind::Stop, OperationKind::Remove] {
-        let (_files, mut worker, instance, _snapshot) = uncreated_attempt(EgressPolicy::None)?;
+        let (_files, mut worker, mut controller, instance, _snapshot) =
+            uncreated_attempt(EgressPolicy::None)?;
         let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
-        let mut store = open_store(&worker.root.controller_db())?;
         let directory = worker.root.attempt(instance.attempt);
         fs::remove_file(directory.launch_intent())?;
         let private = worker.root.join("instances").join(instance.id.to_string());
         files::private_directory(&private)?;
         fs::write(private.join("private.ext4"), "retain execution data")?;
-        worker.journal.put(&WorkerRecord {
+        let mut record = WorkerRecord {
             instance: instance.id,
             attempt: instance.attempt,
             host_boot_id: worker.boot.clone(),
@@ -319,21 +318,27 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
                 reason: "supervisor metadata disappeared".into(),
             },
             cleanup: CleanupState::Pending,
-        })?;
+        };
         if action == OperationKind::Remove {
-            store.observe_instance(
+            // The controller asks for a removal only after this proof, which
+            // the worker then loses.
+            record.cleanup = CleanupState::TerminationConfirmed;
+            worker.journal.observe_execution(
                 instance.id,
                 instance.attempt,
                 ObservedState::Stopped { outcome: None },
             )?;
         }
-        store.request_operation(instance.id, RequestId::new(), action)?;
+        worker.journal.put(&record)?;
+        controller.request(&mut worker, instance.id, action)?;
+        record.cleanup = CleanupState::Pending;
+        worker.journal.put(&record)?;
         for supervisor_live in [true, false] {
             if !supervisor_live {
                 process.0.kill()?;
                 process.0.wait()?;
             }
-            worker.reconcile(&mut store)?;
+            worker.reconcile()?;
             assert_eq!(
                 worker
                     .journal
@@ -346,10 +351,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
                 fs::read_to_string(private.join("private.ext4"))?,
                 "retain execution data"
             );
-            assert_ne!(
-                store.find_instance(instance.id)?.observed,
-                ObservedState::Removed
-            );
+            assert_ne!(observed(&worker, instance.id)?, ObservedState::Removed);
         }
     }
     Ok(())
@@ -360,48 +362,57 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let temporary = tempfile::tempdir()?;
     let root = StateRoot::new(temporary.path().join("owned"));
     let mut worker = testing::worker(&root)?;
-    let mut store = open_store(&root.controller_db())?;
-    let instance = store
-        .create_instance(NewInstance::new(
-            RequestId::new(),
-            InstanceSpec {
-                lifetime_ms: None,
-                isolation: Default::default(),
-                runtime: InstanceRuntime::Firecracker,
-                workspaces: Vec::new(),
-                private_network: None,
-                secrets: Default::default(),
-                ledgers: Default::default(),
-                children: None,
-                restart: Default::default(),
-                auto_remove: false,
-                mounts: Vec::new(),
-                bundles: Vec::new(),
-                egress: Default::default(),
-                published_ports: Vec::new(),
-                exposed_ports: Vec::new(),
-                script_host: false,
-                events: Default::default(),
-                name: valid_name("cleanup"),
-                image: image_id('0'),
-                argv: vec!["/app/hello".to_owned()],
-                environment: Default::default(),
-                process: Default::default(),
-                resources: Resources::default(),
-                identity: Default::default(),
-                placement: Default::default(),
-                priority: Default::default(),
-                preemptible: false,
-            },
-        ))?
-        .instance;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    store.observe_instance(
+    let mut controller = Controller::enroll(&worker)?;
+    let instance = controller.create(
+        &mut worker,
+        InstanceSpec {
+            lifetime_ms: None,
+            isolation: Default::default(),
+            runtime: InstanceRuntime::Firecracker,
+            workspaces: Vec::new(),
+            private_network: None,
+            secrets: Default::default(),
+            ledgers: Default::default(),
+            children: None,
+            restart: Default::default(),
+            auto_remove: false,
+            mounts: Vec::new(),
+            bundles: Vec::new(),
+            egress: Default::default(),
+            published_ports: Vec::new(),
+            exposed_ports: Vec::new(),
+            script_host: false,
+            events: Default::default(),
+            name: valid_name("cleanup"),
+            image: image_id('0'),
+            argv: vec!["/app/hello".to_owned()],
+            environment: Default::default(),
+            process: Default::default(),
+            resources: Resources::default(),
+            identity: Default::default(),
+            placement: Default::default(),
+            priority: Default::default(),
+            preemptible: false,
+        },
+    )?;
+    controller.request(&mut worker, instance.id, OperationKind::Stop)?;
+    worker.journal.observe_execution(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
+    let mut record = WorkerRecord {
+        instance: instance.id,
+        attempt: instance.attempt,
+        host_boot_id: worker.boot.clone(),
+        supervisor: None,
+        observed: ObservedState::Stopped { outcome: None },
+        cleanup: CleanupState::TerminationConfirmed,
+    };
+    worker.journal.put(&record)?;
+    controller.request(&mut worker, instance.id, OperationKind::Remove)?;
+    record.cleanup = CleanupState::Pending;
+    worker.journal.put(&record)?;
     let directory = root.attempt(instance.attempt);
     files::private_directory(&directory)?;
     fs::write(
@@ -414,21 +425,15 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let unrelated = root.join("instances/unrelated");
     fs::write(&unrelated, "preserve")?;
     // No proof means an uncertain launch must retain its storage.
-    worker.reconcile(&mut store)?;
+    worker.reconcile()?;
     assert!(private.exists());
-    assert_eq!(store.list_instances()?.len(), 1);
-    worker.journal.put(&WorkerRecord {
-        instance: instance.id,
-        attempt: instance.attempt,
-        host_boot_id: worker.boot.clone(),
-        supervisor: None,
-        observed: ObservedState::Stopped { outcome: None },
-        cleanup: CleanupState::TerminationConfirmed,
-    })?;
+    assert_ne!(observed(&worker, instance.id)?, ObservedState::Removed);
+    record.cleanup = CleanupState::TerminationConfirmed;
+    worker.journal.put(&record)?;
     drop(worker);
     let mut reopened = testing::worker(&root)?;
-    reopened.reconcile(&mut store)?;
-    assert_eq!(store.list_instances()?, [] as [Instance; 0]);
+    reopened.reconcile()?;
+    assert_eq!(observed(&reopened, instance.id)?, ObservedState::Removed);
     assert!(!directory.exists());
     assert!(!private.exists());
     assert_eq!(fs::read_to_string(unrelated)?, "preserve");

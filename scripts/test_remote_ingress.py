@@ -56,6 +56,7 @@ def main():
             report_dir,
             args.diagnostic_unjailed,
             guest_assets,
+            worker=False,
         )
         capsid = session.capsid
         cluster = Cluster(report, session, 2, cpus=2, shared=True)
@@ -123,7 +124,7 @@ def main():
         def definition(value):
             file = root / f"web-{value}.toml"
             file.write_text(
-                f'name = "web"\nkind = "service"\nimage = "base"\nreplicas = 1\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(SERVER)}]\npublished_ports = ["127.0.0.1:{port}:8080"]\n[environment]\nVALUE = "{value}"\n[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n[placement]\nmode = "cluster"\n[placement.labels]\npool = "compute"\n[update]\nready_timeout_ms = 120000\ndrain_timeout_ms = 10000\n'
+                f'name = "web"\nkind = "service"\nimage = "base"\nreplicas = 1\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(SERVER)}]\npublished_ports = ["127.0.0.1:{port}:8080"]\n[environment]\nVALUE = "{value}"\n[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n[placement.labels]\npool = "compute"\n[update]\nready_timeout_ms = 120000\ndrain_timeout_ms = 10000\n'
             )
             return file
 

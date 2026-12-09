@@ -1,3 +1,4 @@
+use capsid_store::testing::new_instance;
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_cluster_protocol::Claim;
@@ -15,10 +16,7 @@ use capsid_protocol::{
     GuestAction, copy,
     workspace::{self, GrantSpec, StorageRequest},
 };
-use capsid_store::{
-    NewInstance,
-    testing::{management::Fixture, reporting, small_spec, store},
-};
+use capsid_store::testing::{management::Fixture, reporting, small_spec, store};
 use tokio::{
     io::{self, AsyncReadExt as _},
     task, time,
@@ -408,7 +406,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
     let node = NodeId::new();
     let spec: InstanceSpec = small_spec("remote");
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+        .create_instance(new_instance(RequestId::new(), spec).on(node))?
         .instance;
     store.observe_instance(
         instance.id,
@@ -465,7 +463,7 @@ fn test_attempt_checks_reject_an_attempt_of_another_instance() -> Result {
     let mut running = Vec::new();
     for name in ["owned", "foreign"] {
         let instance = store
-            .create_instance(NewInstance::new(RequestId::new(), small_spec(name)).on(node))?
+            .create_instance(new_instance(RequestId::new(), small_spec(name)).on(node))?
             .instance;
         store.observe_instance(
             instance.id,
@@ -496,7 +494,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
     let node = NodeId::new();
     let spec = small_spec("booting");
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+        .create_instance(new_instance(RequestId::new(), spec).on(node))?
         .instance;
     store.observe_instance(
         instance.id,

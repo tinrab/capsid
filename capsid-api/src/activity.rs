@@ -217,7 +217,7 @@ mod tests {
         assert!(recorded(Method::POST, route::VOLUMES));
         assert!(recorded(Method::POST, route::PROJECTS));
         assert!(!recorded(Method::GET, route::VOLUMES));
-        assert!(!recorded(Method::POST, route::GUEST));
+        assert!(!recorded(Method::POST, route::CLUSTER_RECOVER));
         assert!(!recorded(Method::POST, "/v1/unlisted"));
     }
 

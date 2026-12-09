@@ -33,7 +33,12 @@ def main():
         state = root / "s"
         state.mkdir(mode=0o700)
         session = CliSession(
-            args.capsid.resolve(), state, output, True, args.assets.resolve()
+            args.capsid.resolve(),
+            state,
+            output,
+            True,
+            args.assets.resolve(),
+            worker=False,
         )
         report["guest_assets"] = json.loads(session.guest_assets.read_bytes())
         cluster = Cluster(report, session, 2, shared=True)
@@ -73,7 +78,7 @@ def main():
                 f'published_ports = ["127.0.0.1:{port}:8080"]\n' if port else ""
             )
             path.write_text(
-                f'name = "{name}"\nkind = "{kind}"\nimage = "base"\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\nargv = {json.dumps(command)}\n{publication}[environment]\nVALUE = "drain"\n[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n[placement]\nmode = "cluster"\n[placement.labels]\npool = "compute"\n'
+                f'name = "{name}"\nkind = "{kind}"\nimage = "base"\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\nargv = {json.dumps(command)}\n{publication}[environment]\nVALUE = "drain"\n[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n[placement.labels]\npool = "compute"\n'
                 + (f'host = "{host}"\n' if host else "")
                 + (
                     "[update]\nready_timeout_ms = 120000\ndrain_timeout_ms = 10000\n"

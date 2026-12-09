@@ -162,7 +162,7 @@ There can be at most 32 rules.
 ### `[http]`
 
 Makes the published ports speak HTTP, so that Capsid can hold a request while a replica starts.
-It's for services that run on the controller's host and publish on a loopback address.
+It's for services that publish on a loopback address.
 
 | Field                   | Default | Range                  |
 | ----------------------- | ------- | ---------------------- |
@@ -244,11 +244,12 @@ There can be at most 4.
 
 ## Placement
 
-Without a `[placement]` table, a workload runs on the controller's own host.
+Capsid picks a worker with room for each replica.
+`[placement]` narrows the choice.
 
 | Field            | Meaning                                                   |
 | ---------------- | --------------------------------------------------------- |
-| `mode`           | `local` or `cluster`. The other fields need `cluster`     |
+| `node`           | The ID of the one worker to use                           |
 | `labels`         | Labels a worker must have                                 |
 | `prefer`         | Up to 8 tables with `labels` and a `weight` from 1 to 100 |
 | `spread`         | A label, such as `zone`, to spread the replicas over      |
@@ -271,7 +272,7 @@ Changing only this table doesn't start an update.
 
 ### System workloads
 
-With `kind = "system"`, `[placement]` takes only `mode = "cluster"`, `labels`, and `tolerate`.
+With `kind = "system"`, `[placement]` takes only `labels` and `tolerate`.
 These aren't allowed: `replicas`, `[autoscale]`, `[volumes]`, `[http]`, and published ports.
 
 If no worker matches, the workload's state is `no-workers`, and it starts when one does.
@@ -298,7 +299,7 @@ System workloads also stop the old replica first.
 
 ## Autoscaling
 
-`[autoscale]` is for services on the controller's own host, without volumes.
+`[autoscale]` is for services without volumes.
 
 | Field                  | Default | Meaning                                               |
 | ---------------------- | ------- | ----------------------------------------------------- |

@@ -1,12 +1,13 @@
+use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     grants::{Grant, Handle, Issue, Scope},
 };
-use capsid_model::{EgressPolicy, InstanceSpec, NodeId, RequestId, Valid, time::UnixMillis};
+use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
 
-use crate::{ControllerStore, NewInstance, testing::spec};
+use crate::{ControllerStore, testing::spec};
 
 pub struct Fixture {
     pub store: ControllerStore,
@@ -45,12 +46,12 @@ pub fn fixture_with_requests(authority: &Authority, requests: u64) -> Result<Fix
         egress: EgressPolicy::Restricted(policy.reference),
         ..spec("agent")
     };
-    let creation = store.create_instance(NewInstance::new(RequestId::new(), spec))?;
+    let creation = store.create_instance(new_instance(RequestId::new(), spec))?;
     let issue = Issue {
         request_id: RequestId::new(),
         scope: Scope {
             cluster: None,
-            node: NodeId::new(),
+            node: creation.instance.worker,
             instance: creation.instance.id,
             attempt: creation.instance.attempt,
         },

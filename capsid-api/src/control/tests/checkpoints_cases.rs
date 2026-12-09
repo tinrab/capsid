@@ -42,8 +42,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                 request: ForkRequest {
                     request_id: RequestId::new(),
                     name: valid_name("fork"),
-                    node: None,
-                    labels: None,
+                    placement: None,
                 },
             },
             &mut world.core,

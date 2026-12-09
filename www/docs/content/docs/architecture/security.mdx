@@ -58,7 +58,7 @@ Cut the host off with `capsid cluster revoke`, then change the secrets that its 
 ## Someone with a controller
 
 That's the whole cluster.
-Don't run untrusted instances on the controllers' hosts.
+Don't run untrusted instances on the controllers' hosts: start their daemons with `--no-worker`, or with a `--taint` that only trusted projects tolerate.
 
 The daemon's Unix socket has no login, and whoever can open it is an administrator.
 Capsid puts it in a directory that only the daemon's user can enter.

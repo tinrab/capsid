@@ -1,3 +1,4 @@
+use capsid_store::testing::new_instance;
 use std::{
     fs::{self, OpenOptions},
     os::unix::fs::{PermissionsExt, symlink},
@@ -14,7 +15,7 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_store::{
-    ControllerStore, NewInstance,
+    ControllerStore,
     testing::{self, management::Fixture},
 };
 use rusqlite::Connection;
@@ -102,7 +103,6 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
     worker.put(&record)?;
     let database_before = fs::read(state.worker_db())?;
     let wal_before = fs::read(root.path().join("worker.db-wal"))?;
-    assert!(check_worker_history(&state).is_err());
     let report = inspect(&state)?;
     assert!(!report.quiescent);
     assert!(report.blockers.iter().any(|blocker| matches!(blocker, Blocker::UnrecognizedAttempt { attempt, .. } if *attempt == record.attempt)));
@@ -174,7 +174,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let instance = controller
-        .create_instance(NewInstance::new(capsid_model::RequestId::new(), spec))?
+        .create_instance(new_instance(capsid_model::RequestId::new(), spec))?
         .instance;
     let mut worker = capsid_worker_journal::WorkerJournal::open(&state.worker_db())?;
     worker.put(&WorkerRecord {
@@ -185,17 +185,21 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
         observed: capsid_model::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     })?;
-    assert!(inspect(&state)?.quiescent);
-    check_worker_history(&state)?;
+    assert!(
+        !inspect(&state)?
+            .blockers
+            .iter()
+            .any(|blocker| matches!(blocker, Blocker::UnrecognizedAttempt { .. }))
+    );
     Ok(())
 }
 
 #[test]
-fn test_a_new_node_does_not_require_an_existing_worker_database() -> Result {
-    let root = tempfile::tempdir()?;
+fn test_a_missing_worker_journal_is_not_created() -> Result {
+    let root = node()?;
     let state = StateRoot::new(root.path());
-    ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
-    check_worker_history(&state)?;
+    fs::remove_file(state.worker_db())?;
+    assert!(inspect(&state)?.quiescent);
     assert!(!state.worker_db().exists());
     Ok(())
 }

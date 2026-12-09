@@ -1,19 +1,25 @@
-use std::{cmp::Reverse, collections::BTreeMap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use capsid_core::{len_u64, units::mib};
 use capsid_model::{
-    EgressPolicy, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ProjectId, Resources,
-    Runtime, WorkloadId,
+    EgressPolicy, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort,
+    Resources, Runtime, WorkloadId,
     cluster::Labels,
     execution::ACTIVE_CAPACITY,
     placement::{Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
 };
+use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     node::{Capability, Ingress, Report, Scheduling},
     reservation::{Footprint, Reservations},
 };
+
+const PER_MILLE: u64 = 1000;
 
 pub struct Candidate {
     pub node: NodeId,
@@ -31,7 +37,13 @@ pub struct Demand {
     pub runtime: Runtime,
     pub isolation: Isolation,
     pub workspaces: bool,
-    pub published_ports: bool,
+    // Bound on the worker's own host, unless the instance is a service's
+    // replica, whose service listens for it.
+    #[serde(default)]
+    pub published_ports: Vec<PublishedPort>,
+    // `None` until an image reference is resolved.
+    #[serde(default)]
+    pub image: Option<ContentDigest>,
     // Volumes the first placement of a stateful replica creates on the worker.
     #[serde(default)]
     pub volumes_mib: u64,
@@ -50,7 +62,8 @@ impl From<&InstanceSpec> for Demand {
             runtime: spec.runtime,
             isolation: spec.isolation,
             workspaces: !spec.workspaces.is_empty(),
-            published_ports: !spec.published_ports.is_empty(),
+            published_ports: spec.published_ports.clone(),
+            image: Some(spec.image.clone()),
             volumes_mib: 0,
             priority: spec.priority,
             preemptible: spec.preemptible,
@@ -67,7 +80,8 @@ impl From<&Launch> for Demand {
             runtime: launch.runtime,
             isolation: launch.isolation,
             workspaces: !launch.workspaces.is_empty(),
-            published_ports: !launch.published_ports.is_empty(),
+            published_ports: launch.published_ports.clone(),
+            image: None,
             volumes_mib: 0,
             priority: launch.priority,
             preemptible: launch.preemptible,
@@ -136,6 +150,9 @@ pub struct Inputs<'a> {
     pub siblings: Option<BTreeMap<NodeId, usize>>,
     // How many replicas each budgeted workload may lose now.
     pub spare: BTreeMap<WorkloadId, u16>,
+    // The images that instances of each worker ran of late, which it likely
+    // still has.
+    pub images: BTreeMap<NodeId, BTreeSet<ContentDigest>>,
 }
 
 // The instances to stop so that a worker takes the request.
@@ -146,12 +163,16 @@ pub struct Preemption {
 }
 
 // How a worker ranks once the hard rules accept it; lower is better.
-type Rank = (Reverse<u32>, usize, usize, u64, NodeId);
+type Rank = (Reverse<u32>, usize, usize, Load, NodeId);
+
+// A worker whose CPUs would not be shared goes first, then one that has the
+// image, then the one that promised the smallest share of its CPUs.
+type Load = (bool, bool, u64);
 
 // Queued work explains, worker by worker, whether it waits for capacity or
 // for a capable worker. The ranking is lexicographic: the preferences the
 // worker satisfies, then the replicas in its spread value, then the replicas
-// on the worker, then its committed CPU.
+// on the worker, then its load.
 pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refusal> {
     let mut choices = Vec::new();
     let mut rejected = Vec::new();
@@ -273,6 +294,13 @@ fn evaluate(
         return Err(missing);
     }
 
+    if request.workload.is_some()
+        && !request.demand.published_ports.is_empty()
+        && !report.serves_ingress()
+    {
+        return Err(Rejection::Ingress);
+    }
+
     let siblings = siblings(inputs, node.candidate.node, request, excluded);
     // The rules choose where an instance goes, so one that restarts where it
     // is stays even after its worker gains a taint or loses a label.
@@ -286,12 +314,24 @@ fn evaluate(
         rules(inputs, node, capabilities, request, excluded, siblings)?;
     }
 
+    host_ports(inputs, node.candidate.node, request, excluded)?;
     let cpu = load(inputs, node, capabilities, peer_memory, request, excluded)?;
+    let capacity = &report.capacity;
+    let cached = request.demand.image.as_ref().is_some_and(|image| {
+        inputs
+            .images
+            .get(&node.candidate.node)
+            .is_some_and(|images| images.contains(image))
+    });
     Ok((
         Reverse(request.rules.preference(&capabilities.labels)),
         spread(inputs, node, request),
         siblings,
-        cpu,
+        (
+            cpu > len_u64(capacity.logical_cpus),
+            !cached,
+            cpu.saturating_mul(PER_MILLE) / capacity.vcpus.max(1),
+        ),
         node.candidate.node,
     ))
 }
@@ -310,6 +350,10 @@ pub fn covers(
     peer_memory(report)?;
     if let Some(missing) = missing_capability(report, capabilities, demand) {
         return Err(missing);
+    }
+
+    if !demand.published_ports.is_empty() && !report.serves_ingress() {
+        return Err(Rejection::Ingress);
     }
 
     if !capabilities.labels.contains(labels) {
@@ -366,6 +410,38 @@ fn rules(
     });
     if avoided {
         return Err(Rejection::Avoided);
+    }
+    Ok(())
+}
+
+// Whether the ports the request binds on the worker's host are free.
+fn host_ports(
+    inputs: &Inputs<'_>,
+    worker: NodeId,
+    request: &Request<'_>,
+    excluded: &[InstanceId],
+) -> Result<(), Rejection> {
+    if request.workload.is_some() || request.demand.published_ports.is_empty() {
+        return Ok(());
+    }
+
+    let taken = inputs.residents.iter().any(|resident| {
+        resident.worker == worker
+            && resident.workload.is_none()
+            && resident.standing != Standing::Dormant
+            && resident
+                .id
+                .is_none_or(|id| Some(id) != request.restarting && !excluded.contains(&id))
+            && resident.demand.published_ports.iter().any(|held| {
+                request
+                    .demand
+                    .published_ports
+                    .iter()
+                    .any(|wanted| wanted.collides(held))
+            })
+    });
+    if taken {
+        return Err(Rejection::HostPort);
     }
     Ok(())
 }
@@ -456,8 +532,6 @@ fn missing_capability(
         Some(Rejection::RestrictedEgress)
     } else if demand.egress.public() && !capabilities.public_egress {
         Some(Rejection::PublicEgress)
-    } else if demand.published_ports && !report.serves_ingress() {
-        Some(Rejection::Ingress)
     } else {
         None
     }
@@ -557,7 +631,7 @@ fn load(
         };
         if usage.active > ACTIVE_CAPACITY {
             Some(Resource::Instances)
-        } else if usage.cpu > len_u64(capacity.logical_cpus) {
+        } else if usage.cpu > capacity.vcpus {
             Some(Resource::Cpu)
         } else if usage.gpus > len_u64(capacity.gpus) {
             Some(Resource::Gpus)

@@ -1,3 +1,4 @@
+use crate::testing::{new_instance, node};
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
@@ -10,7 +11,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ControllerStore, GrantReport, NewInstance,
+    ControllerStore, GrantReport,
     testing::{spec, valid_name},
 };
 
@@ -38,6 +39,7 @@ impl Fixture {
                 gid: 0,
                 filesystem: Filesystem::Ext4Quota,
             })?,
+            node(),
         )?;
         store.observe_volume(volume.id, volume::State::Ready)?;
         let mut storage = spec("storage");
@@ -47,10 +49,10 @@ impl Fixture {
             read_only: false,
         });
         let storage = store
-            .create_instance(NewInstance::new(RequestId::new(), storage))?
+            .create_instance(new_instance(RequestId::new(), storage))?
             .instance;
         let client = store
-            .create_instance(NewInstance::new(RequestId::new(), spec("parent")))?
+            .create_instance(new_instance(RequestId::new(), spec("parent")))?
             .instance;
         let workspace = store.create_workspace(CreateRequest {
             request_id: RequestId::new(),

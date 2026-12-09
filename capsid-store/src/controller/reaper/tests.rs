@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::net::Ipv4Addr;
 
 use capsid_core::testing::Result;
@@ -9,10 +10,7 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::{
-    NewInstance,
-    testing::{self, valid_name},
-};
+use crate::testing::{self, valid_name};
 
 const START: u64 = 1_000_000;
 
@@ -22,7 +20,7 @@ fn at(ms: u64) -> UnixMillis {
 
 fn removed(store: &mut ControllerStore, name: &str) -> Result<(Instance, RequestId)> {
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), testing::spec(name)))?
+        .create_instance(new_instance(RequestId::new(), testing::spec(name)))?
         .instance;
     store.observe_instance(
         instance.id,
@@ -60,7 +58,7 @@ fn test_a_removed_instance_stays_a_day_then_goes_with_its_operations() -> Result
 fn test_a_live_instance_keeps_its_latest_operation() -> Result {
     let mut store = testing::store()?;
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?
+        .create_instance(new_instance(RequestId::new(), testing::spec("app")))?
         .instance;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     store.observe_instance(

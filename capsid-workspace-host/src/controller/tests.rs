@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
@@ -8,11 +6,8 @@ use capsid_model::{
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
-use capsid_runtime::Channel;
-use capsid_store::{
-    NewInstance,
-    testing::{self, valid_name},
-};
+use capsid_store::testing::{self, valid_name};
+use capsid_store::testing::{new_instance, node};
 
 use super::*;
 
@@ -31,10 +26,11 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
             gid: 0,
             filesystem: Filesystem::Ext4Quota,
         })?,
+        node(),
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     let instance = store
-        .create_instance(NewInstance::new(
+        .create_instance(new_instance(
             RequestId::new(),
             InstanceSpec {
                 lifetime_ms: None,
@@ -83,9 +79,11 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
     let work = Work {
         workspace,
         attempt: instance.attempt,
-        route: Route::Local(Channel::Vsock {
-            socket: PathBuf::new(),
-        }),
+        target: Target {
+            node: instance.worker,
+            instance: instance.id,
+            attempt: instance.attempt,
+        },
     };
     Ok((root, store, work, instance))
 }

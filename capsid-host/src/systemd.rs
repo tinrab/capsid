@@ -102,6 +102,11 @@ pub fn unit_environment() -> Vec<OsString> {
     arguments
 }
 
+const CPU_WEIGHT_PER_VCPU: u64 = 100;
+
+// The largest weight that cgroup v2 takes.
+const MAX_CPU_WEIGHT: u64 = 10_000;
+
 pub fn unit_name(attempt: AttemptId) -> String {
     format!("capsid-vm-{attempt}.service")
 }
@@ -124,6 +129,13 @@ pub fn run_command(attempt: AttemptId, memory_mib: u64, vcpus: u64, executable: 
         .arg(format!(
             "--property=CPUQuota={}%",
             vcpus.saturating_mul(100)
+        ))
+        // On a busy host, attempts share its CPUs in proportion to their vCPUs.
+        .arg(format!(
+            "--property=CPUWeight={}",
+            vcpus
+                .saturating_mul(CPU_WEIGHT_PER_VCPU)
+                .clamp(1, MAX_CPU_WEIGHT)
         ))
         .args(unit_environment())
         .arg(executable);

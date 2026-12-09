@@ -35,6 +35,7 @@ class CliSession:
         daemon_args=(),
         default_egress="none",
         environment=None,
+        worker=True,
     ):
         self.environment = {**os.environ, **(environment or {})}
         if default_egress is None:
@@ -55,6 +56,8 @@ class CliSession:
         self.guest_assets = guest_assets
         self.cache_limit_mib = cache_limit_mib
         self.daemon_args = tuple(daemon_args)
+        # Whether the daemon also runs a worker on this host.
+        self.worker = worker
         self.credentials = None
         self.daemon = None
         self.daemon_logs = []
@@ -190,6 +193,8 @@ class CliSession:
             argv += ["--guest-assets", str(self.guest_assets)]
         if self.cache_limit_mib is not None:
             argv += ["--cache-limit-mib", str(self.cache_limit_mib)]
+        if not self.worker:
+            argv.append("--no-worker")
         argv.extend(map(str, self.daemon_args))
         with path.open("wb") as log:
             self.daemon = subprocess.Popen(

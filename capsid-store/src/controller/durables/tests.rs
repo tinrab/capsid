@@ -1,3 +1,5 @@
+use crate::testing::new_instance;
+use crate::testing::{candidate, node};
 use capsid_core::testing::Result;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
@@ -9,7 +11,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 
 use crate::{
-    ControllerStore, NewInstance,
+    ControllerStore,
     controller::durables::ClassSource,
     testing::{image_id, store, valid_name},
 };
@@ -63,14 +65,17 @@ impl Fixture {
     }
 
     fn activate(&mut self, key: &str, now: u64) -> Result<Inspection> {
-        Ok(self
-            .store
-            .activate_durable("chat", key, UnixMillis::from_ms(now), |_| true)?)
+        Ok(self.store.activate_durable(
+            "chat",
+            key,
+            UnixMillis::from_ms(now),
+            &[candidate(node())],
+        )?)
     }
 
     fn advance(&mut self, now: u64) -> Result<Inspection> {
         self.store
-            .advance_durables(UnixMillis::from_ms(now), |_| true)?;
+            .advance_durables(UnixMillis::from_ms(now), &[candidate(node())])?;
         Ok(self.store.inspect_durable("chat", "room-1")?)
     }
 
@@ -98,7 +103,7 @@ impl Fixture {
         };
         Ok(self
             .store
-            .create_instance(NewInstance::new(request, *spec).run(NamedCreation {
+            .create_instance(new_instance(request, *spec).run(NamedCreation {
                 run: intent.run,
                 manifest,
             }))?
@@ -144,11 +149,9 @@ fn test_a_sandbox_starts_on_activation_and_stops_when_idle() -> Result {
     assert_eq!(stopping.durable.state, State::Stopping);
     let stopped_instance = fixture.store.find_instance(instance.id)?;
     assert_eq!(stopped_instance.desired, DesiredState::Stopped);
-    fixture.store.observe_instance(
-        instance.id,
-        stopped_instance.attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
+    fixture
+        .store
+        .end_attempt(&stopped_instance, ObservedState::Stopped { outcome: None })?;
     assert_eq!(
         fixture.advance(IDLE_MS + 2010)?.durable.state,
         State::Stopped
@@ -191,7 +194,7 @@ fn test_each_key_gets_its_own_sandbox_and_instance_name() -> Result {
     spec.name = durable::instance_name(&valid_name("chat"), "room-3")?;
     fixture
         .store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?;
+        .create_instance(new_instance(RequestId::new(), spec))?;
     let refused = fixture
         .activate("room-3", 10)
         .err()
@@ -290,7 +293,7 @@ fn test_a_class_is_removed_only_without_sandboxes() -> Result {
     assert_eq!(fixture.advance(10)?.durable.state, State::Removing);
     fixture
         .store
-        .advance_durables(UnixMillis::from_ms(20), |_| true)?;
+        .advance_durables(UnixMillis::from_ms(20), &[candidate(node())])?;
     assert!(fixture.store.inspect_durable("chat", "room-1").is_err());
     assert_eq!(fixture.store.list_durables("chat")?, []);
 
@@ -326,17 +329,14 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
     // Plays the worker: the capture finishes and the instance stops.
     record.state = checkpoint::State::Captured;
     fixture.store.observe_checkpoint(&record)?;
-    fixture.store.observe_instance(
-        instance.id,
-        instance.attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
+    fixture
+        .store
+        .end_attempt(&instance, ObservedState::Stopped { outcome: None })?;
     record.state = checkpoint::State::Ready;
     fixture.store.observe_checkpoint(&record)?;
     let stopped = fixture.advance(IDLE_MS + 20)?;
     assert_eq!(stopped.durable.state, State::Stopped);
     assert_eq!(stopped.durable.checkpoint, Some(id));
-    assert!(fixture.store.export_checkpoint(id).is_err());
 
     // The next request restores the same instance from the checkpoint.
     let woken = fixture.activate("room-1", 20_000)?;

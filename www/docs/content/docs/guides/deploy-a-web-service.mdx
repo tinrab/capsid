@@ -164,7 +164,6 @@ lower_connections = 2
 With more than 8 open connections per replica for 5 seconds, you get another one.
 With fewer than 2 for a minute, one goes away.
 
-For now, this works only for services on the controller's own host, so not with `mode = "cluster"`.
 You can stop it for a while with `capsid workload autoscale pause web`.
 
 ## Remove

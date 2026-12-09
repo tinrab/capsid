@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
@@ -8,7 +9,6 @@ use capsid_model::{
 };
 
 use crate::{
-    NewInstance,
     controller::job_groups::*,
     scope::Scope,
     testing::{self, valid_name},
@@ -560,7 +560,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
     assert!(
         store
             .create_instance(
-                NewInstance::new(launch, resolved).run(capsid_model::NamedCreation {
+                new_instance(launch, resolved).run(capsid_model::NamedCreation {
                     run,
                     manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
                 })

@@ -112,6 +112,11 @@ fn on_worker(
     })
 }
 
+fn running(instance: &Instance) -> bool {
+    instance.desired == DesiredState::Running
+        && matches!(instance.observed, ObservedState::Running { .. })
+}
+
 fn select_command(
     root: &StateRoot,
     store: &ControllerStore,
@@ -119,6 +124,13 @@ fn select_command(
     expected: Option<AttemptId>,
 ) -> Result<Selection> {
     check_expected(instance, expected)?;
+    if !running(instance) {
+        return Err(Error::conflict(format!(
+            "instance {} is not running",
+            instance.spec.name
+        )));
+    }
+
     let target = Target {
         node: instance.worker,
         instance: instance.id,
@@ -136,9 +148,7 @@ fn select_status(
     expected: Option<AttemptId>,
 ) -> Result<Selection> {
     check_expected(instance, expected)?;
-    if instance.desired != DesiredState::Running
-        || !matches!(instance.observed, ObservedState::Running { .. })
-    {
+    if !running(instance) {
         return Ok(Selection::Complete {
             result: GuestResult::Exec {
                 state: ExecState::Unknown,

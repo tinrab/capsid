@@ -15,7 +15,7 @@ const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
 
 fn identity() -> Result<Identity> {
     let endpoint = Endpoint::try_from("10.0.0.10:7000".parse::<SocketAddr>()?)?;
-    Ok(bootstrap(NodeId::new(), endpoint, NOW)?)
+    Ok(bootstrap(NodeId::new(), Some(endpoint), NOW)?)
 }
 
 #[test]

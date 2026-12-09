@@ -527,13 +527,17 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
     for memory_bound in [true, false] {
         let mut f = Fixture::create()?;
         let mut report = f.report.clone();
-        report.capacity.logical_cpus = 2;
+        (report.capacity.logical_cpus, report.capacity.vcpus) = (2, 2);
         if memory_bound {
             report.capacity.memory_total_mib = 512 + 600;
         } else {
             report.capacity.storage_available_bytes = (512 + 300) * 1024 * 1024;
         }
-        let spec = f.source.find_instance("managed")?.spec;
+        let mut spec = f.source.find_instance("managed")?.spec;
+        if memory_bound {
+            spec.resources.memory_mib += 256;
+        }
+
         let candidates = [Candidate {
             node: report.id,
             report: report.clone(),

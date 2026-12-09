@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_model::{
     ProjectId, TokenId,
@@ -129,7 +130,7 @@ fn test_records_name_the_principal_that_created_them() -> Result {
     };
     store.set_actor(Some(token.clone()));
     let created = store
-        .create_instance(crate::NewInstance::new(
+        .create_instance(new_instance(
             capsid_model::RequestId::new(),
             testing::small_spec("web"),
         ))?
@@ -137,7 +138,7 @@ fn test_records_name_the_principal_that_created_them() -> Result {
     assert_eq!(created.created_by, Some(token));
     store.set_actor(None);
     let automatic = store
-        .create_instance(crate::NewInstance::new(
+        .create_instance(new_instance(
             capsid_model::RequestId::new(),
             testing::small_spec("worker"),
         ))?

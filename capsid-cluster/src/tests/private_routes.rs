@@ -1,3 +1,4 @@
+use capsid_store::testing::new_instance;
 use std::collections::BTreeMap;
 
 use capsid_cluster_protocol::sessions::{Availability, Node};
@@ -9,7 +10,7 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::{Capability, Capacity, Ingress, Report};
-use capsid_store::{NewInstance, testing};
+use capsid_store::testing;
 
 use crate::private_services::RouteTable;
 
@@ -44,6 +45,7 @@ fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
             minimum_isolation: Default::default(),
             capacity: Capacity {
                 logical_cpus: 2,
+                vcpus: 2,
                 memory_total_mib: 1024,
                 memory_available_mib: 512,
                 storage_total_bytes: 4096,
@@ -73,12 +75,12 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_only_their_ingress()
         }))?)
     };
     store.create_instance(
-        NewInstance::new(RequestId::new(), make("caller", &[], &["db:5432"])?).on(caller_node),
+        new_instance(RequestId::new(), make("caller", &[], &["db:5432"])?).on(caller_node),
     )?;
     for (name, worker) in [("near", reachable), ("far", without_capability)] {
         let backend = store
             .create_instance(
-                NewInstance::new(RequestId::new(), make(name, &["db:5432"], &[])?).on(worker),
+                new_instance(RequestId::new(), make(name, &["db:5432"], &[])?).on(worker),
             )?
             .instance;
         store.observe_instance(

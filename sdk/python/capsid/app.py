@@ -18,8 +18,9 @@ an image committed with its packages installed, with the caller's code
 delivered as a bundle. With `warm=N`, `app.run()` keeps N sandboxes booted in
 a pool, and a call claims one, runs in it, and releases it for destruction.
 
-With `cluster=True`, calls run as members of job groups that the controller
-places on its workers.
+The cluster places each call on one of its workers, only on those with the
+app's `labels`. With `cluster=True`, calls run as members of job groups, which
+the controller limits and retries.
 """
 
 import contextlib
@@ -45,6 +46,7 @@ from capsid.options import (
     Options,
     _name,
     _package_image_name,
+    _placement,
     _published_url,
     _workload_stem,
 )
@@ -66,9 +68,7 @@ class App:
         labels: Mapping[str, str] | None = None,
         cli: Cli | None = None,
     ) -> None:
-        """`cluster=True` places calls on the controller's workers, which carry `labels`."""
-        if labels and not cluster:
-            raise ValueError("worker labels apply to cluster apps")
+        """Calls run only on workers that carry `labels`. `cluster=True` runs them as members of job groups."""
         self.name = name
         self.image = image
         self.packages = tuple(packages)
@@ -129,7 +129,7 @@ class App:
         packages = tuple(sorted({*self.packages, *packages}))
         if self.cluster and warm:
             raise ValueError(
-                "cluster functions take no warm pools yet: pools stay on one host"
+                "cluster functions take no warm pools: a job group starts its own sandboxes"
             )
         options = Options(
             image=image or self.image,
@@ -301,9 +301,6 @@ class App:
     # Installs the packages in a sandbox of the function's image and commits
     # the sandbox as the image the function's calls start from.
     def _build(self, name, options):
-        # A cluster app's image is built on one of its workers, since the
-        # controllers of a cluster may run nothing themselves.
-        node = self._builder_node() if self.cluster else None
         try:
             with Sandbox.create(
                 options.image,
@@ -311,7 +308,7 @@ class App:
                 memory_mib=max(options.memory_mib, 1024),
                 writable_mib=options.writable_mib,
                 egress="public",
-                node=node,
+                labels=self.labels,
                 cli=self.cli,
             ) as builder:
                 builder.exec(
@@ -325,23 +322,6 @@ class App:
                     "capsid.ImageBuild",
                     f"preparing {options.image} with {list(options.packages)} failed: {error}",
                 ) from error
-
-    def _builder_node(self):
-        for node in self.cli.json("cluster", "nodes"):
-            scheduling = (node.get("report") or {}).get("scheduling") or {}
-            labels = scheduling.get("labels") or {}
-            if (
-                node["role"] == "worker"
-                and node["availability"] == "online"
-                and not node.get("draining")
-                and all(labels.get(k) == v for k, v in self.labels.items())
-                and scheduling.get("public_egress")
-            ):
-                return node["id"]
-        raise RemoteError(
-            "capsid.ImageBuild",
-            f"no online worker with labels {self.labels} and public egress can install packages",
-        )
 
     def _pool(self, declared):
         options = declared.options
@@ -370,6 +350,7 @@ class App:
                 f"vcpus = {options.cpus}",
                 f"memory_mib = {options.memory_mib}",
                 f"writable_mib = {options.writable_mib}",
+                *_placement(self.labels),
                 "",
             ]
         )

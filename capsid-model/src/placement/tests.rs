@@ -38,7 +38,7 @@ fn test_a_refusal_is_summed_up_by_its_most_hopeful_reason() {
     );
     assert_eq!(
         Refusal::new(Vec::new()).to_string(),
-        "placement blocked: no online enrolled worker is available"
+        "placement blocked: no worker is online"
     );
 }
 

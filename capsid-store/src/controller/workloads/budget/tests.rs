@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_model::{
     Name, NamedCreation, ObservedState, RequestId, Valid,
@@ -5,7 +6,7 @@ use capsid_model::{
     workload::{Budget, Spec},
 };
 
-use crate::{ControllerStore, NewInstance, controller::workloads::budget::*, testing};
+use crate::{ControllerStore, controller::workloads::budget::*, testing};
 
 fn spec(count: u16, disruption: serde_json::Value) -> Result<Spec> {
     Ok(serde_json::from_value(serde_json::json!({
@@ -24,7 +25,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
     let resolved = testing::small_spec(run.name.as_str());
     let created = store
         .create_instance(
-            NewInstance::new(replica.run_request, resolved).run(NamedCreation {
+            new_instance(replica.run_request, resolved).run(NamedCreation {
                 run,
                 manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
             }),

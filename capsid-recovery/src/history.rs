@@ -35,7 +35,6 @@ pub(crate) fn worker_attempts(
     root: &StateRoot,
 ) -> Result<(Vec<WorkerRecord>, HashMap<AttemptId, InstanceId>)> {
     let attempts = controller_attempts(root)?;
-    // A controller started with `--no-worker` has no journal.
     let workers = if root.worker_db().try_exists()? {
         offline_attempts(&root.worker_db())?
     } else {

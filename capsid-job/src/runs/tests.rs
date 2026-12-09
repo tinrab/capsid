@@ -1,15 +1,14 @@
 use std::{fs, io};
 
 use capsid_artifact::testing::manifest;
+use capsid_cluster_registry::testing::online_worker;
 use capsid_controller::testing;
-use capsid_core::{procfs, testing::Result};
+use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_image_catalog::ImageCatalog;
-use capsid_model::{InstanceSpec, PreparationId, ProjectId, Runtime};
-use capsid_placement::reservation::Reservations;
+use capsid_model::{InstanceSpec, NodeId, PreparationId, ProjectId, Runtime};
 use capsid_protocol::ContentDigest;
-use capsid_store::testing::{image_id, valid_name};
-use capsid_worker::reserved_memory_mib;
+use capsid_store::testing::{candidate, image_id, node, valid_name};
 
 use super::*;
 
@@ -23,7 +22,7 @@ fn prepared_metadata(root: &StateRoot, id: &ContentDigest) -> io::Result<()> {
 }
 
 // An image run that waits before creation keeps its source and can be
-// cancelled; an offline target never falls back to local execution.
+// cancelled; one for an offline worker never goes to another worker.
 fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Result {
     let temporary = tempfile::tempdir()?;
     let state = temporary.path().join("node");
@@ -49,16 +48,13 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     transaction.insert_preparation(id, &cache_key, &preparation)?;
     transaction.put_name(ProjectId::DEFAULT, "cached", Runtime::Firecracker, id)?;
     transaction.commit()?;
-    core.worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: procfs::meminfo()?.total_mib,
-        disk_bytes: 0,
-    }));
     let request = RequestId::new();
-    let run: RunSpec = serde_json::from_value(serde_json::json!({
+    let mut run: RunSpec = serde_json::from_value(serde_json::json!({
         "name":"waiting","image":"cached","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
+    run.launch.placement.node = target;
     assert!(matches!(
-        start(&mut core.context()?, request, run.clone(), target)?,
+        start(&mut core.context()?, request, run.clone())?,
         RunResponse::Pending(_)
     ));
     preparation["state"] = prepared;
@@ -83,28 +79,28 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let cancelled = RequestId::new();
     let mut other = run.clone();
     other.name = valid_name("cancelled");
-    start(&mut core.context()?, cancelled, other, target)?;
+    start(&mut core.context()?, cancelled, other)?;
     cancel(&mut core.store, cancelled)?;
     let transaction = catalog.transaction()?;
     transaction.remove_names(id)?;
     transaction.commit()?;
     testing::reopen_store(&mut core)?;
     assert!(matches!(
-        start(&mut core.context()?, request, run, target)?,
+        start(&mut core.context()?, request, run)?,
         RunResponse::Pending(_)
     ));
-    core.worker.reserve_auxiliary(Some(Reservations::default()));
+    online_worker(root, &core.store, candidate(node()).report)?;
     poll(&mut core.context()?)?;
     if target.is_some() {
         assert!(
             core.store.get_creation(request)?.is_none(),
-            "offline target fell back to local execution"
+            "a run for an offline worker went to another one"
         );
         let retained = core
             .store
             .get_run_intent(request)?
             .ok_or("lost selected worker")?;
-        assert_eq!(retained.worker, target);
+        assert_eq!(retained.run.launch.placement.node, target);
         assert_eq!(retained.source, RunSource::Preparation { preparation: id });
         assert!(core.store.get_creation(cancelled)?.is_none());
         cancel(&mut core.store, request)?;
@@ -118,7 +114,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let created = core
         .store
         .get_creation(request)?
-        .ok_or("capacity release did not create original run")?;
+        .ok_or("an online worker did not get the waiting run")?;
     assert_eq!(created.instance.spec.image, image);
     assert_eq!(core.store.list_instances()?.len(), 1);
     assert!(core.store.get_creation(cancelled)?.is_none());
@@ -129,13 +125,8 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
             .state,
         State::Cancelled
     );
-    assert_eq!(
-        core.worker
-            .reservations(&core.store.list_instances()?, None)?
-            .memory_mib,
-        reserved_memory_mib(&created.instance.spec)?
-    );
-    assert_eq!(fs::read_dir(root.attempts())?.count(), 0);
+    assert_eq!(created.instance.worker, node());
+    assert!(!root.attempts().exists());
     Ok(())
 }
 
@@ -150,12 +141,12 @@ fn test_queued_image_run_waits_for_preparation_and_capacity_before_creation() ->
 }
 
 #[test]
-fn test_cached_image_run_for_an_offline_target_stays_pending() -> Result {
+fn test_cached_image_run_for_an_offline_worker_stays_pending() -> Result {
     image_run_waits_before_creation(true, Some(NodeId::new()))
 }
 
 #[test]
-fn test_queued_image_run_for_an_offline_target_stays_pending() -> Result {
+fn test_queued_image_run_for_an_offline_worker_stays_pending() -> Result {
     image_run_waits_before_creation(false, Some(NodeId::new()))
 }
 
@@ -183,11 +174,7 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
             spec: Box::new(spec),
         },
     )?;
-    // Charge all host RAM to another accepted owner. No large VM is started.
-    core.worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: procfs::meminfo()?.total_mib,
-        disk_bytes: 0,
-    }));
+    // No worker is online.
     poll(&mut core.context()?)?;
     testing::reopen_store(&mut core)?;
     poll(&mut core.context()?)?;
@@ -208,11 +195,11 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
         core.store.list_instances()?,
         [] as [capsid_model::Instance; 0]
     );
-    assert_eq!(fs::read_dir(root.attempts())?.count(), 0);
+    assert!(!root.attempts().exists());
     let mut conflicting = run;
     conflicting.name = valid_name("other");
     assert!(matches!(
-        start(&mut core.context()?, request, conflicting, None),
+        start(&mut core.context()?, request, conflicting),
         Err(Error::Store(ref error)) if error.category() == Category::Conflict
     ));
     Ok(())

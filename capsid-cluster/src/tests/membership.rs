@@ -131,8 +131,7 @@ async fn test_copied_credentials_cannot_replace_another_workers_journal_identity
 }
 
 #[test]
-fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_become_standalone()
--> Result {
+fn test_a_worker_journal_never_changes_its_cluster() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
     let mut journal = WorkerJournal::open(&state.worker_db())?;
@@ -140,15 +139,6 @@ fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_bec
     let ca = ContentDigest::of(b"test CA");
     journal.join_cluster(cluster, &ca, Role::Worker)?;
     journal.join_cluster(cluster, &ca, Role::Worker)?;
-    let controller_root = tempfile::tempdir()?;
-    let controller = ControllerStore::open(&Authority::isolated(
-        &StateRoot::new(controller_root.path()).controller_db(),
-    )?)?;
-    assert!(
-        journal
-            .bind_authority(&controller.authority_epoch()?)
-            .is_err()
-    );
     assert!(
         journal
             .join_cluster(ClusterId::new(), &ca, Role::Worker)
@@ -159,17 +149,6 @@ fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_bec
             .join_cluster(cluster, &ContentDigest::of(b"different CA"), Role::Worker)
             .is_err()
     );
-    drop(journal);
-    assert!(check_standalone(&state).is_err());
-    assert!(!state.controller_db().exists());
-    for damage in ["DELETE FROM node_cluster", "DROP TABLE node_cluster"] {
-        let temp = tempfile::tempdir()?;
-        let state_root = StateRoot::new(temp.path());
-        drop(WorkerJournal::open(&state_root.worker_db())?);
-        let connection = rusqlite::Connection::open(state_root.worker_db())?;
-        connection.execute_batch(damage)?;
-        assert!(check_standalone(&state_root).is_err());
-    }
     Ok(())
 }
 
@@ -231,7 +210,7 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     assert_ne!(rotated.certificate_sha256, member.certificate_sha256);
     service.shutdown().await;
     let restarted = Service::new(state_root.clone(), service.authority().clone());
-    restarted.resume(controller).await?;
+    restarted.start(controller).await?;
     assert_eq!(
         probe(&state, Role::Worker).await?.certificate_sha256,
         rotated.certificate_sha256

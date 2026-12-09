@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::Ipv4Addr,
@@ -19,7 +20,7 @@ use capsid_placement::{
     node::{Capability, Capacity, Report, Scheduling},
 };
 
-use crate::{ControllerStore, NewInstance, scope::Scope, testing};
+use crate::{ControllerStore, scope::Scope, testing};
 
 fn project(store: &mut ControllerStore) -> Result {
     store.put_profile(None, "plan", &ProfileUpdate::default())?;
@@ -50,7 +51,7 @@ fn update(store: &mut ControllerStore, policy: PolicyUpdate) -> Result {
 }
 
 fn create(store: &mut ControllerStore, spec: InstanceSpec) -> capsid_database::Result<()> {
-    store.create_instance(NewInstance::new(RequestId::new(), spec))?;
+    store.create_instance(new_instance(RequestId::new(), spec))?;
     Ok(())
 }
 
@@ -103,6 +104,7 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
             }),
             capacity: Capacity {
                 logical_cpus: 8,
+                vcpus: 8,
                 memory_total_mib: 4096,
                 memory_available_mib: 4096,
                 storage_total_bytes: 8 << 30,
@@ -188,7 +190,7 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
 }
 
 #[test]
-fn test_placement_labels_choose_workers_and_keep_the_project_off_the_controller() -> Result {
+fn test_placement_labels_choose_the_workers_a_project_may_use() -> Result {
     let mut store = testing::store()?;
     project(&mut store)?;
     update(
@@ -201,21 +203,18 @@ fn test_placement_labels_choose_workers_and_keep_the_project_off_the_controller(
             ..PolicyUpdate::default()
         },
     )?;
-    assert!(denied(create(&mut store, testing::small_spec("local")))?.contains("placement labels"));
-
     let candidates = [worker(&[])?, worker(&[("tenant", "a")])?];
     let refused = store.create_instance(
-        NewInstance::new(RequestId::new(), testing::small_spec("pinned"))
+        new_instance(RequestId::new(), testing::small_spec("pinned"))
             .targeted(candidates[0].node, &candidates),
     );
     assert!(matches!(refused, Err(ref error) if error.category() == Category::PermissionDenied));
     let placed = store
         .create_instance(
-            NewInstance::new(RequestId::new(), testing::small_spec("placed"))
-                .scheduled(&candidates),
+            new_instance(RequestId::new(), testing::small_spec("placed")).scheduled(&candidates),
         )?
         .instance;
-    assert_eq!(placed.worker, Some(candidates[1].node));
+    assert_eq!(placed.worker, candidates[1].node);
     Ok(())
 }
 
@@ -271,7 +270,7 @@ fn test_tolerations_come_from_the_policy_and_bound_what_a_spec_names() -> Result
     let candidates = [pool];
     let schedule = |store: &mut ControllerStore, spec: InstanceSpec| {
         store
-            .create_instance(NewInstance::new(RequestId::new(), spec).scheduled(&candidates))
+            .create_instance(new_instance(RequestId::new(), spec).scheduled(&candidates))
             .map(|creation| creation.instance.worker)
     };
     assert!(matches!(
@@ -295,9 +294,9 @@ fn test_tolerations_come_from_the_policy_and_bound_what_a_spec_names() -> Result
     )?;
     assert_eq!(
         schedule(&mut store, testing::small_spec("granted"))?,
-        Some(candidates[0].node)
+        candidates[0].node
     );
-    assert_eq!(schedule(&mut store, tolerant)?, Some(candidates[0].node));
+    assert_eq!(schedule(&mut store, tolerant)?, candidates[0].node);
     let mut other = testing::small_spec("other");
     other.placement.tolerate = "gpu=yes".parse()?;
     assert!(denied(schedule(&mut store, other).map(|_| ()))?.contains("--tolerations gpu=yes"));

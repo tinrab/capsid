@@ -103,7 +103,6 @@ capsid exec INSTANCE -- wget -qO- http://127.0.0.1:8080/
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
 | `the cluster's keyring is sealed`                            | The controller has no key for the secrets. See [The keyring](/docs/concepts/secrets-and-identity#the-keyring) |
 | `admission hook NAME of project PROJECT refused the request` | A [hook](/docs/guides/check-deploys-with-a-hook) said no. The reason follows                                  |
-| `local execution needs a single controller`                  | With [three controllers](/docs/guides/run-three-controllers), use `--node` or `mode = "cluster"`              |
 
 If a limit of the project is used up, `capsid project usage` shows how much is left.
 

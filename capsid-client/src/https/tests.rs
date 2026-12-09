@@ -26,7 +26,7 @@ use crate::Client;
 async fn controller() -> Result<(NodeId, SocketAddr, String)> {
     let node = NodeId::new();
     let endpoint = Endpoint::try_from("127.0.0.1:7000".parse::<SocketAddr>()?)?;
-    let identity = capsid_identity::bootstrap(node, endpoint, UnixMillis::now())?;
+    let identity = capsid_identity::bootstrap(node, Some(endpoint), UnixMillis::now())?;
     let config = capsid_identity::api_server(&identity, UnixMillis::now())?;
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -155,7 +155,7 @@ fn response(status: &str, headers: &str, body: &str) -> String {
 async fn test_a_refused_change_moves_to_the_leader_the_follower_names() -> Result {
     let leader_node = NodeId::new();
     let endpoint = Endpoint::try_from("127.0.0.1:7000".parse::<SocketAddr>()?)?;
-    let identity = capsid_identity::bootstrap(leader_node, endpoint, UnixMillis::now())?;
+    let identity = capsid_identity::bootstrap(leader_node, Some(endpoint), UnixMillis::now())?;
     let refusal = response(
         "503 Service Unavailable",
         &format!("{FOLLOWER_HEADER}: 127.0.0.1:7000\r\n{LEADER_NODE_HEADER}: {leader_node}\r\n"),

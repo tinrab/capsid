@@ -198,6 +198,10 @@ impl ArtifactCache {
         };
         files::private_directory(&root.cache())?;
         files::private_directory(&root.cache().leases())?;
+        for directory in [root.artifacts(), root.imports(), root.images()] {
+            files::private_directory(&directory)?;
+        }
+
         let guard = cache.lock()?;
         let path = root.cache().config();
         let existing = capsid_host::read_record_optional::<Config>(&path)?;

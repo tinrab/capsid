@@ -9,21 +9,9 @@ With three, the other two take over within seconds.
 This guide starts from a cluster with one controller and [at least one worker](/docs/guides/add-workers).
 The controllers are `10.0.0.10`, `10.0.0.12`, and `10.0.0.13`, and they need to reach each other on port 7000.
 
-## What changes
-
-Once there's more than one controller, the controllers don't run instances anymore.
-Everything runs on workers:
-
-- `capsid run` needs `-d` and `--node`.
-- Workloads need `mode = "cluster"` in `[placement]`.
-- Durable classes need a `node`.
-- With the Python SDK, use `App(cluster=True)`.
-
-A few things work only with a single controller for now: pools, autoscaling, and admission hooks that are scripts.
-Hooks with `--url` are fine.
-
-So first remove the instances on the controller's own host.
-Capsid won't let a second controller join before that.
+Your commands and manifests stay the same, and what's running keeps running.
+The new controllers' hosts become workers as well, so they also get instances.
+To keep them free, add `--no-worker` to their units.
 
 ## Add a controller
 

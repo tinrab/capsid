@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::collections::BTreeMap;
 
 use capsid_core::{Category, testing::Result};
@@ -13,7 +14,7 @@ use capsid_protocol::{
 };
 
 use crate::{
-    ControllerStore, CredentialStep, NewInstance,
+    ControllerStore, CredentialStep,
     testing::{self, keyring},
 };
 
@@ -54,7 +55,7 @@ fn bound(store: &mut ControllerStore, name: &str) -> Result<Instance> {
         },
     );
     Ok(store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance)
 }
 

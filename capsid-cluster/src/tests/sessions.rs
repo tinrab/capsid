@@ -107,6 +107,7 @@ impl Fixture {
                 minimum_isolation: Default::default(),
                 capacity: node::Capacity {
                     logical_cpus: 2,
+                    vcpus: 2,
                     memory_total_mib: 1024,
                     memory_available_mib: 512,
                     storage_total_bytes: 4096,
@@ -186,7 +187,7 @@ fn test_duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_repor
             .is_err()
     );
     let mut conflicting = second;
-    conflicting.report.capacity.logical_cpus = 3;
+    conflicting.report.capacity.vcpus = 3;
     assert!(
         registry
             .heartbeat(&fixture.peer, &conflicting, epoch, fixture.current, 20_003)

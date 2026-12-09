@@ -82,7 +82,8 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
             key: &key,
         }),
     )?;
-    let name = pki_types::ServerName::IpAddress(connection.identity.endpoint.address().ip().into());
+    let endpoint = connection.identity.endpoint.ok_or("missing endpoint")?;
+    let name = pki_types::ServerName::IpAddress(endpoint.address().ip().into());
     let (client, server) = io::duplex(4096);
     let serving = serve(server, acceptor, connection.clone());
     let requesting = async {

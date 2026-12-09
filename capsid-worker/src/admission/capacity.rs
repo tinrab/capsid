@@ -1,6 +1,6 @@
-use std::{fs, thread};
+use std::fs;
 
-use capsid_core::{IgnoreNotFound, len_u64, units::mib};
+use capsid_core::{IgnoreNotFound, units::mib};
 use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, StartupStage,
@@ -167,7 +167,7 @@ impl Worker {
         let cpus = self
             .reserved_cpus(all, exclude)?
             .saturating_add(u64::from(resources.vcpus));
-        if cpus > len_u64(thread::available_parallelism()?.get()) {
+        if cpus > self.vcpus()? {
             return Err(Error::from(PendingReason::CpuCapacity));
         }
         Ok(())

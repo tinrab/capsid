@@ -1,3 +1,5 @@
+use capsid_store::testing::new_instance;
+use capsid_store::testing::node;
 use std::{
     io,
     net::Ipv4Addr,
@@ -18,7 +20,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_store::{
-    NewInstance, Scope,
+    Scope,
     testing::{keyring, spec, store},
 };
 use serde_json::json;
@@ -63,7 +65,7 @@ fn test_a_guest_reads_only_its_projects_events_of_the_kinds_it_declares() -> Res
     let mut reader = |events: &[Kind], query: Query| -> Result<GuestReply> {
         readers += 1;
         let instance = store
-            .create_instance(NewInstance::new(
+            .create_instance(new_instance(
                 RequestId::new(),
                 InstanceSpec {
                     events: events.iter().copied().collect(),
@@ -80,7 +82,7 @@ fn test_a_guest_reads_only_its_projects_events_of_the_kinds_it_declares() -> Res
             &StateRoot::new(root.path()),
             &mut store,
             &key,
-            None,
+            node(),
             &call,
             UnixMillis::now(),
         )?)

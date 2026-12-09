@@ -132,7 +132,9 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             service
                 .initialize(
                     capsid_identity::Identity::load(&controller)?.node,
-                    capsid_identity::Identity::load(&controller)?.endpoint,
+                    capsid_identity::Identity::load(&controller)?
+                        .endpoint
+                        .ok_or("missing endpoint")?,
                     other,
                 )
                 .await
@@ -177,7 +179,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 capsid_cluster_protocol::connect(
                     &worker,
                     &unavailable,
-                    unavailable.primary()?,
+                    capsid_cluster_protocol::Controller::Remote(unavailable.primary()?),
                     Traffic::Control
                 )
                 .await
@@ -564,7 +566,9 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let retained = restarted
             .initialize(
                 capsid_identity::Identity::load(&controller)?.node,
-                capsid_identity::Identity::load(&controller)?.endpoint,
+                capsid_identity::Identity::load(&controller)?
+                    .endpoint
+                    .ok_or("missing endpoint")?,
                 ControlTransport::Libp2p,
             )
             .await?;

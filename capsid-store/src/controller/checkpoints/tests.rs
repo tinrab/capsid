@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
@@ -16,7 +17,7 @@ fn running(store: &mut ControllerStore, name: &str) -> capsid_database::Result<I
         ..spec(name)
     };
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
     store.observe_instance(
         instance.id,
@@ -154,7 +155,7 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
     let record = complete_capture(&mut store, created)?;
     let request = RequestId::new();
     let fork = store
-        .create_instance(NewInstance::new(request, spec("fork")).fork(record.id))?
+        .create_instance(new_instance(request, spec("fork")).fork(record.id))?
         .instance;
     assert_ne!(fork.id, source.id);
     let restore = store
@@ -169,7 +170,7 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
     );
     assert_eq!(
         store
-            .create_instance(NewInstance::new(request, spec("fork")).fork(record.id))?
+            .create_instance(new_instance(request, spec("fork")).fork(record.id))?
             .instance
             .id,
         fork.id
@@ -177,7 +178,7 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
 
     // A second fork does not wait for the first to start.
     let second = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("second")).fork(record.id))?
+        .create_instance(new_instance(RequestId::new(), spec("second")).fork(record.id))?
         .instance;
 
     // An observer that read the record before the forks keeps their restores.
@@ -192,7 +193,7 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
     let removing = store.remove_checkpoint("parked", RequestId::new())?;
     assert!(
         store
-            .create_instance(NewInstance::new(RequestId::new(), spec("late")).fork(removing.id))
+            .create_instance(new_instance(RequestId::new(), spec("late")).fork(removing.id))
             .is_err()
     );
     Ok(())
@@ -204,12 +205,12 @@ fn test_a_fork_on_another_worker_requests_one_export_that_the_source_finishes() 
     let (holder, other) = (NodeId::new(), NodeId::new());
     let on = |node, name| NewInstance {
         placement: Placement::Worker(node),
-        ..NewInstance::new(RequestId::new(), spec(name))
+        ..new_instance(RequestId::new(), spec(name))
     };
     let source = store
         .create_instance(NewInstance {
             placement: Placement::Worker(holder),
-            ..NewInstance::new(
+            ..new_instance(
                 RequestId::new(),
                 InstanceSpec {
                     argv: vec!["/app/session".into()],
@@ -259,25 +260,5 @@ fn test_a_fork_on_another_worker_requests_one_export_that_the_source_finishes() 
         store.export_checkpoint("parked")?.export,
         Some(Export::Ready)
     );
-    Ok(())
-}
-
-#[test]
-fn test_a_checkpoint_on_the_controller_host_is_never_exported() -> Result {
-    let mut store = testing::store()?;
-    running(&mut store, "local")?;
-    let created = store.create_checkpoint(&CreateRequest {
-        request_id: RequestId::new(),
-        instance: "local".into(),
-        name: Some("here".into()),
-    })?;
-    let record = complete_capture(&mut store, created)?;
-    assert!(store.export_checkpoint("here").is_err());
-    let away = NewInstance {
-        placement: Placement::Worker(NodeId::new()),
-        ..NewInstance::new(RequestId::new(), spec("away")).fork(record.id)
-    };
-    assert!(store.create_instance(away).is_err());
-    assert_eq!(store.find_checkpoint("here")?.export, None);
     Ok(())
 }

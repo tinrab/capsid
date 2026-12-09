@@ -227,7 +227,7 @@ impl Registry {
         Self::open(&store.authority(), Identity::load(root)?)
     }
 
-    // `None` on a host where `capsid cluster init` has not run.
+    // `None` until the daemon's first start creates the cluster.
     pub fn load_if_initialized(root: &StateRoot, store: &ControllerStore) -> Result<Option<Self>> {
         Identity::load_if_present(root)?
             .map(|identity| Self::open(&store.authority(), identity))

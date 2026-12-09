@@ -32,13 +32,13 @@ Keep the `if __name__ == "__main__"` line, because the sandbox imports your file
 
 ### `App(name="app", ...)`
 
-| Argument   | Default               | Meaning                                                |
-| ---------- | --------------------- | ------------------------------------------------------ |
-| `image`    | `python:VERSION-slim` | The image for all functions, for your Python's version |
-| `packages` | none                  | Packages to install with pip                           |
-| `cluster`  | `False`               | Run calls on the cluster's workers                     |
-| `labels`   | none                  | Labels those workers must have                         |
-| `cli`      | `Cli()`               | How to reach Capsid                                    |
+| Argument   | Default               | Meaning                                                                |
+| ---------- | --------------------- | ---------------------------------------------------------------------- |
+| `image`    | `python:VERSION-slim` | The image for all functions, for your Python's version                 |
+| `packages` | none                  | Packages to install with pip                                           |
+| `cluster`  | `False`               | Run calls as members of [job groups](/docs/guides/run-a-batch-of-jobs) |
+| `labels`   | none                  | Labels the workers that run calls must have                            |
+| `cli`      | `Cli()`               | How to reach Capsid                                                    |
 
 | Method             | Does                                                                                                  |
 | ------------------ | ----------------------------------------------------------------------------------------------------- |
@@ -104,19 +104,20 @@ finally:
 
 ### `Sandbox.create(image, ...)`
 
-| Argument       | Default               | Meaning                                                   |
-| -------------- | --------------------- | --------------------------------------------------------- |
-| `name`         | made up               |                                                           |
-| `cpus`         | 1                     |                                                           |
-| `memory_mib`   | 512                   |                                                           |
-| `writable_mib` | 1,024                 |                                                           |
-| `egress`       | `"none"`              | `"public"` for internet access                            |
-| `env`          | none                  | Variables                                                 |
-| `secrets`      | none                  | Variables from secrets                                    |
-| `secret_files` | none                  | Files from secrets, in `/run/capsid/secrets`              |
-| `workdir`      | the image's           | The directory for commands                                |
-| `node`         | the controller's host | A worker                                                  |
-| `lifetime`     | no limit              | Seconds until it's stopped, even if your program has died |
+| Argument       | Default     | Meaning                                                   |
+| -------------- | ----------- | --------------------------------------------------------- |
+| `name`         | made up     |                                                           |
+| `cpus`         | 1           |                                                           |
+| `memory_mib`   | 512         |                                                           |
+| `writable_mib` | 1,024       |                                                           |
+| `egress`       | `"none"`    | `"public"` for internet access                            |
+| `env`          | none        | Variables                                                 |
+| `secrets`      | none        | Variables from secrets                                    |
+| `secret_files` | none        | Files from secrets, in `/run/capsid/secrets`              |
+| `workdir`      | the image's | The directory for commands                                |
+| `node`         | any         | A worker                                                  |
+| `labels`       | none        | Labels the worker must have                               |
+| `lifetime`     | no limit    | Seconds until it's stopped, even if your program has died |
 
 `Sandbox.attach(name)` opens one that's already running.
 

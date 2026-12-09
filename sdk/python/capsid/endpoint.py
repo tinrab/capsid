@@ -15,6 +15,7 @@ from capsid.options import (
     STOP_TIMEOUT,
     _free_port,
     _image_name,
+    _placement,
     _published_url,
     _workload_stem,
 )
@@ -135,13 +136,5 @@ class Endpoint:
                 f"memory_mib = {self.children * max(f.memory_mib for f in functions)}",
                 f"images = {json.dumps(images)}",
             ]
-        if app.cluster:
-            # The controller publishes the port and routes to replicas on
-            # workers that serve ingress.
-            lines += [
-                "[placement]",
-                'mode = "cluster"',
-                "[placement.labels]",
-                *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in app.labels.items()),
-            ]
+        lines += _placement(app.labels)
         return "\n".join(lines) + "\n"

@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::{fs, num::NonZeroU64};
 
 use capsid_authority::Authority;
@@ -11,7 +12,6 @@ use capsid_model::{
 };
 
 use crate::{
-    NewInstance,
     controller::remote_logs::*,
     testing::{self, small_spec},
 };
@@ -33,7 +33,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let first = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .create_instance(new_instance(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let receipt = command.receipt()?;
@@ -149,10 +149,10 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
 fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result {
     let mut store = testing::store()?;
     let first = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("one")).on(NodeId::new()))?
+        .create_instance(new_instance(RequestId::new(), small_spec("one")).on(NodeId::new()))?
         .instance;
     let other = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("two")).on(NodeId::new()))?
+        .create_instance(new_instance(RequestId::new(), small_spec("two")).on(NodeId::new()))?
         .instance;
     let output = completion("retained")?;
     store.retain_remote_completion(first.id, first.attempt, &output)?;

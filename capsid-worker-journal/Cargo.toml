@@ -14,7 +14,6 @@ include.workspace = true
 
 [dependencies]
 capsid-core.workspace = true
-capsid-authority.workspace = true
 capsid-database.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }

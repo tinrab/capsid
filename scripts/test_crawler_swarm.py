@@ -188,6 +188,7 @@ def swarm(args):
             args.assets,
             default_egress=None,
             daemon_args=docker_args if docker else (),
+            worker=not args.enrolled,
         )
         report.defer(session.stop_daemon)
         # VMs run where the worker keeps its state.
@@ -290,7 +291,6 @@ def swarm(args):
             f'children = {{ max = 1, vcpus = {cpu}, memory_mib = {memory}, images = ["crawler"] }}\n\n'
             "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 128\n\n"
             "[job]\ntimeout_ms = 900000\n"
-            + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
         )
         if args.kill_worker:
             started = time.monotonic()

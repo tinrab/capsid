@@ -23,21 +23,21 @@ size_mib = 64
 path = "/data"
 ```
 
-| Field              | Default               | Meaning                                                                 |
-| ------------------ | --------------------- | ----------------------------------------------------------------------- |
-| `name`             | required              | At most 50 characters                                                   |
-| `image`            | required              | An image that's already here. A class never pulls                       |
-| `port`             | required              | The guest port that requests go to                                      |
-| `idle_ms`          | 300,000               | Stops a sandbox after this long without a request, 1 second to a day    |
-| `idle`             | `stop`                | `checkpoint` saves the memory too, so programs continue where they were |
-| `ready_timeout_ms` | 60,000                | How long a request waits for the sandbox to start, up to 600,000        |
-| `node`             | the controller's host | The ID of the worker that runs the sandboxes                            |
-| `argv`             | the image's           | The command                                                             |
-| `environment`      | empty                 | A table of variables                                                    |
-| `egress`           | `none`                | As in a [manifest](/docs/reference/manifest#network)                    |
-| `[resources]`      | as in a manifest      | `vcpus`, `memory_mib`, and `writable_mib`                               |
-| `[readiness]`      | none                  | A [check](/docs/reference/manifest#checks)                              |
-| `[volume]`         | none                  | A volume for each key: `size_mib`, `path`, `uid`, `gid`, and `backups`  |
+| Field              | Default          | Meaning                                                                                  |
+| ------------------ | ---------------- | ---------------------------------------------------------------------------------------- |
+| `name`             | required         | At most 50 characters                                                                    |
+| `image`            | required         | An image that's already here. A class never pulls                                        |
+| `port`             | required         | The guest port that requests go to                                                       |
+| `idle_ms`          | 300,000          | Stops a sandbox after this long without a request, 1 second to a day                     |
+| `idle`             | `stop`           | `checkpoint` saves the memory too, so programs continue where they were                  |
+| `ready_timeout_ms` | 60,000           | How long a request waits for the sandbox to start, up to 600,000                         |
+| `[placement]`      | any worker       | `node`, `labels`, and `tolerate`, as in a [manifest](/docs/reference/manifest#placement) |
+| `argv`             | the image's      | The command                                                                              |
+| `environment`      | empty            | A table of variables                                                                     |
+| `egress`           | `none`           | As in a [manifest](/docs/reference/manifest#network)                                     |
+| `[resources]`      | as in a manifest | `vcpus`, `memory_mib`, and `writable_mib`                                                |
+| `[readiness]`      | none             | A [check](/docs/reference/manifest#checks)                                               |
+| `[volume]`         | none             | A volume for each key: `size_mib`, `path`, `uid`, `gid`, and `backups`                   |
 
 A cluster can have 64 classes, and a class 4,096 sandboxes.
 

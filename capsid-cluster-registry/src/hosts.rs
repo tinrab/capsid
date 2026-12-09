@@ -10,7 +10,8 @@ use crate::{
     certificates::{DELETE_MEMBER_CERTIFICATES, Receipt, insert_certificate},
 };
 
-const ADD_WORKER_ROLE: &str = "INSERT OR IGNORE INTO nodes (id, role) VALUES (?1, 'worker')";
+pub(crate) const ADD_WORKER_ROLE: &str =
+    "INSERT OR IGNORE INTO nodes (id, role) VALUES (?1, 'worker')";
 
 const WORKER_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = 'worker'";
 

@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
@@ -7,7 +8,6 @@ use capsid_model::ProjectId;
 use rusqlite::ToSql;
 
 use crate::{
-    NewInstance,
     controller::secrets::*,
     scope::Scope,
     testing::{self, keyring},
@@ -510,7 +510,7 @@ fn bound_instance(
             .insert((*name).to_owned(), binding(text)?);
     }
     Ok(store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .create_instance(new_instance(RequestId::new(), spec))?
         .instance)
 }
 
@@ -670,12 +670,12 @@ fn test_removal_names_the_instances_that_bind_a_secret_until_they_are_removed() 
     unrelated
         .environment
         .insert("NAME".to_owned(), "database".to_owned());
-    store.create_instance(NewInstance::new(RequestId::new(), unrelated))?;
+    store.create_instance(new_instance(RequestId::new(), unrelated))?;
     let mut spec = testing::small_spec("web");
     spec.secrets
         .files
         .insert("db.conf".to_owned(), binding("database@1:SIGHUP")?);
-    store.create_instance(NewInstance::new(RequestId::new(), spec))?;
+    store.create_instance(new_instance(RequestId::new(), spec))?;
     let refused = store
         .remove_secret("database")
         .err()

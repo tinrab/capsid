@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::{Authority, CONTROLLER_SCHEMA};
@@ -12,7 +13,6 @@ use capsid_model::{
 };
 
 use crate::{
-    NewInstance,
     controller::dispatch::*,
     testing::{self, small_spec, valid_name},
 };
@@ -23,7 +23,7 @@ fn test_accepted_execution_requires_current_assignment_acknowledgement_and_runni
     let mut store = testing::store()?;
     let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .create_instance(new_instance(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     assert!(
         store
@@ -85,7 +85,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
     let mut store = testing::store()?;
     let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .create_instance(new_instance(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let proof = observation(
@@ -130,7 +130,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
         match mismatch {
             0 => other.instance.id = InstanceId::new(),
             1 => other.instance.attempt = AttemptId::new(),
-            2 => other.instance.worker = Some(NodeId::new()),
+            2 => other.instance.worker = NodeId::new(),
             3 => other.ownership = None,
             4 => other.ownership.as_mut().ok_or("missing proof")?.instance = InstanceId::new(),
             _ => other.ownership.as_mut().ok_or("missing proof")?.attempt = AttemptId::new(),
@@ -181,11 +181,10 @@ fn test_command_retries_and_controller_recovery_preserve_the_original_pending_pa
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let request = RequestId::new();
-    let created =
-        store.create_instance(NewInstance::new(request, small_spec("remote")).on(node))?;
+    let created = store.create_instance(new_instance(request, small_spec("remote")).on(node))?;
     assert!(
         store
-            .create_instance(NewInstance::new(request, small_spec("remote")).on(NodeId::new()))
+            .create_instance(new_instance(request, small_spec("remote")).on(NodeId::new()))
             .is_err()
     );
     let first = store.worker_command(node, None)?.ok_or("no command")?;
@@ -223,7 +222,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
     let mut store = testing::store()?;
     let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .create_instance(new_instance(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let running = observation(
@@ -312,7 +311,7 @@ fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof
     let mut spec = small_spec("remote");
     spec.auto_remove = true;
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+        .create_instance(new_instance(RequestId::new(), spec).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let receipt = command.receipt()?;
@@ -361,21 +360,21 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
         let mut value = small_spec("remote");
         value.name = valid_name(format!("assigned-{index}"));
         let request = RequestId::new();
-        let created = store.create_instance(NewInstance::new(request, value.clone()).on(node))?;
+        let created = store.create_instance(new_instance(request, value.clone()).on(node))?;
         if index == 0 {
             first = Some((request, value, created.instance));
         }
     }
     let request = RequestId::new();
     assert!(matches!(
-        store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
+        store.create_instance(new_instance(request, small_spec("remote")).on(node)),
         Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     assert!(store.get_creation(request)?.is_none());
     let (original, specification, instance) = first.ok_or("missing first instance")?;
     assert_eq!(
         store
-            .create_instance(NewInstance::new(original, specification).on(node))?
+            .create_instance(new_instance(original, specification).on(node))?
             .instance
             .id,
         instance.id
@@ -388,11 +387,11 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     )?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     assert!(matches!(
-        store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
+        store.create_instance(new_instance(request, small_spec("remote")).on(node)),
         Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
-    store.create_instance(NewInstance::new(request, small_spec("remote")).on(node))?;
+    store.create_instance(new_instance(request, small_spec("remote")).on(node))?;
     Ok(())
 }
 
@@ -403,7 +402,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
     let mut store = testing::store()?;
     let node = NodeId::new();
     let source = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .create_instance(new_instance(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let first = store.worker_command(node, None)?.ok_or("no command")?;
     store.observe_instance(
@@ -456,7 +455,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
     store.observe_checkpoint(&ready)?;
     let fork = store
         .create_instance(
-            NewInstance::new(RequestId::new(), small_spec("fork"))
+            new_instance(RequestId::new(), small_spec("fork"))
                 .on(node)
                 .fork(record.id),
         )?
@@ -486,7 +485,7 @@ fn test_a_fork_on_another_worker_sends_the_source_worker_an_export() -> Result {
     let mut store = testing::store()?;
     let (node, other) = (NodeId::new(), NodeId::new());
     let source = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .create_instance(new_instance(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let first = store.worker_command(node, None)?.ok_or("no command")?;
     store.observe_instance(
@@ -519,7 +518,7 @@ fn test_a_fork_on_another_worker_sends_the_source_worker_an_export() -> Result {
     drain(&mut store)?;
 
     store.create_instance(
-        NewInstance::new(RequestId::new(), small_spec("fork"))
+        new_instance(RequestId::new(), small_spec("fork"))
             .on(other)
             .fork(record.id),
     )?;
@@ -538,7 +537,7 @@ fn test_after_a_restore_a_worker_channel_adopts_its_receipt_and_names_strays() -
     let mut store = testing::store()?;
     let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .create_instance(new_instance(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let first = store.worker_command(node, None)?.ok_or("no command")?;
     store.worker_command(node, Some(&first.receipt()?))?;

@@ -1,3 +1,4 @@
+use crate::testing::new_instance;
 use std::io;
 
 use capsid_core::testing::Result;
@@ -17,7 +18,6 @@ fn input(name: &str) -> RunSpec {
     RunSpec {
         name: valid_name(name),
         auto_remove: false,
-        tolerate: Default::default(),
         launch: Launch::new("registry.example/team/app:latest".to_owned()),
     }
 }
@@ -108,12 +108,12 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     );
     assert!(
         store
-            .create_instance(NewInstance::new(RequestId::new(), spec(&run)))
+            .create_instance(new_instance(RequestId::new(), spec(&run)))
             .is_err()
     );
     assert!(
         store
-            .create_instance(NewInstance::new(request, spec(&input("different"))))
+            .create_instance(new_instance(request, spec(&input("different"))))
             .is_err()
     );
     let mut changed = run.clone();
@@ -121,7 +121,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     assert!(store.replay_create_run(request, &changed).is_err());
     assert!(store.begin_run(request, changed, source()).is_err());
     let existing =
-        store.create_instance(NewInstance::new(RequestId::new(), spec(&input("existing"))))?;
+        store.create_instance(new_instance(RequestId::new(), spec(&input("existing"))))?;
     assert!(
         store
             .request_operation(existing.instance.id, request, OperationKind::Stop)
@@ -130,8 +130,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     drop(store);
     let mut reopened = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(reopened.list_pending_runs()?, vec![original]);
-    let created =
-        reopened.create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))?;
+    let created = reopened.create_instance(new_instance(request, spec(&run)).run(named(&run)?))?;
     assert_eq!(reopened.list_pending_runs()?, []);
     assert_eq!(
         reopened
@@ -152,7 +151,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     );
     assert_eq!(
         reopened
-            .create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))?
+            .create_instance(new_instance(request, spec(&run)).run(named(&run)?))?
             .operation
             .id,
         created.operation.id
@@ -171,7 +170,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
     assert_eq!(store.cancel_run(request)?, cancelled);
     assert!(
         store
-            .create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))
+            .create_instance(new_instance(request, spec(&run)).run(named(&run)?))
             .is_err()
     );
     assert_eq!(store.begin_run(request, run.clone(), source())?, cancelled);
@@ -206,13 +205,13 @@ fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> 
     assert_eq!(store.begin_run(request, run.clone(), source())?, failed);
     assert!(
         store
-            .create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))
+            .create_instance(new_instance(request, spec(&run)).run(named(&run)?))
             .is_err()
     );
     assert!(store.cancel_run(request).is_err());
     let next = RequestId::new();
     store.begin_run(next, run.clone(), source())?;
-    let created = store.create_instance(NewInstance::new(next, spec(&run)).run(named(&run)?))?;
+    let created = store.create_instance(new_instance(next, spec(&run)).run(named(&run)?))?;
     assert!(store.cancel_run(next).is_err());
     assert_eq!(
         store

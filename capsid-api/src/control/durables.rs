@@ -146,6 +146,7 @@ impl Request for Activate {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
+        context.store.find_durable_class(self.class.as_str())?;
         let candidates = placement_candidates(context.root, context.store)?;
         Ok(context
             .store

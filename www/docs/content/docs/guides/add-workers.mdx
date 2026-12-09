@@ -4,7 +4,7 @@ description: Turn a single Capsid host into a cluster, join a second host as a w
 ---
 
 When one host isn't enough, you can add others as workers.
-In this guide, your first host becomes the controller, a second one joins it, and you run a service there.
+In this guide, a second host joins your first one, and Capsid spreads a service over both.
 
 You need:
 
@@ -13,13 +13,14 @@ You need:
 
 The second host must be able to reach the first on port 7000.
 
-## Turn the first host into a controller
+## Open the first host to others
 
 ```sh
 sudo capsid cluster init --endpoint 10.0.0.10:7000
 ```
 
-The endpoint is the address where workers will find this controller.
+The daemon on your first host is the cluster's controller, and its host is the first worker.
+The endpoint is the address where other workers will find it.
 What already runs on the host keeps running.
 
 ## Join the second host
@@ -69,7 +70,7 @@ If nothing can connect to the worker, use `--control-only`.
 `--label` is optional.
 You can use labels later to say where something should run.
 
-Back on the controller, the worker is in the list:
+Back on the controller, both hosts are in the list:
 
 ```sh
 sudo capsid cluster nodes
@@ -77,12 +78,14 @@ sudo capsid cluster nodes
 
 ```txt
 NODE                                  STATE   SCHEDULING  ARCH    CPUS  LABELS  TAINTS
+5d0c1c1e-3f0e-4a55-9a43-0f6f4f2b7f10  online  enabled     x86_64  16    -       -
 ea4b271b-5a42-4229-b6c5-76d5bd588640  online  enabled     x86_64  16    zone=a  -
 ```
 
 ## Run something there
 
-For a single sandbox, name the worker by its ID:
+From now on, Capsid picks a host for everything you start.
+To choose it yourself, name the worker by its ID:
 
 ```sh
 sudo capsid run -d --name box --node ea4b271b-5a42-4229-b6c5-76d5bd588640 \
@@ -90,19 +93,19 @@ sudo capsid run -d --name box --node ea4b271b-5a42-4229-b6c5-76d5bd588640 \
 sudo capsid exec box -- uname -a
 ```
 
-For a service, let Capsid choose.
-Add this to its manifest and deploy it:
-
-```toml
-[placement]
-mode = "cluster"
-```
+A service needs no changes.
+Deploy it with two replicas, and each host gets one:
 
 ```sh
 sudo capsid deploy web.toml
 ```
 
-Without that table, a workload stays on the controller's host.
+If a service should run only on some hosts, require a label in its manifest:
+
+```toml
+[placement.labels]
+zone = "a"
+```
 
 You don't need to pull images on the workers.
 They get them from the controller.
