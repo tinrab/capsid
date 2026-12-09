@@ -1,5 +1,5 @@
 use std::{
-    fs, mem,
+    env, fs, mem,
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -134,11 +134,11 @@ fn test_offline_inspection_requires_every_committed_change_to_be_applied() -> Re
 
 #[test]
 fn test_crash_child() -> Result {
-    let Some(path) = std::env::var_os("CAPSID_AUTHORITY_TEST_PATH") else {
+    let Some(path) = env::var_os("CAPSID_AUTHORITY_TEST_PATH") else {
         return Ok(());
     };
     let path = PathBuf::from(path);
-    let boundary = std::env::var("CAPSID_AUTHORITY_TEST_BOUNDARY")?;
+    let boundary = env::var("CAPSID_AUTHORITY_TEST_BOUNDARY")?;
     let mut store = probe(&path)?;
     let tx = store.write()?;
     tx.execute("INSERT INTO probe VALUES (1, 'accepted')", [])?;
@@ -159,7 +159,7 @@ fn test_sigkill_at_acceptance_boundaries_keeps_only_accepted_changes() -> Result
         let root = tempfile::tempdir()?;
         let path = StateRoot::new(root.path()).controller_db();
         drop(probe(&path)?);
-        let mut child = Command::new(std::env::current_exe()?)
+        let mut child = Command::new(env::current_exe()?)
             .args(["--exact", "tests::test_crash_child", "--nocapture"])
             .env("CAPSID_AUTHORITY_TEST_PATH", &path)
             .env("CAPSID_AUTHORITY_TEST_BOUNDARY", boundary)

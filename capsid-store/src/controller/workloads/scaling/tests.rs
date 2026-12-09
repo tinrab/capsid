@@ -2,12 +2,16 @@ use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, Name, NamedCreation, ObservedState, OperationKind, Valid,
+    DesiredState, Name, NamedCreation, ObservedState, OperationKind, Valid, restart,
     time::UnixMillis,
-    workload::{Spec, UpdatePhase},
+    workload::{self, Spec, UpdatePhase},
 };
 
-use crate::{ControllerStore, NewInstance, controller::workloads::scaling::*, testing};
+use crate::{
+    ControllerStore, NewInstance,
+    controller::workloads::{self, scaling::*},
+    testing,
+};
 
 fn spec(count: u16) -> Result<Spec> {
     Ok(serde_json::from_value(serde_json::json!({
@@ -84,7 +88,7 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
         }
     )));
     for replica in &zero.replicas {
-        assert!(!crate::controller::workloads::launch_allowed(
+        assert!(!workloads::launch_allowed(
             &store.connection,
             replica.run_request
         )?);
@@ -122,7 +126,7 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
 fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomically() -> Result {
     let mut store = testing::store()?;
     let mut definition = spec(1)?;
-    definition.template.launch.restart = capsid_model::restart::Policy::UnlessStopped;
+    definition.template.launch.restart = restart::Policy::UnlessStopped;
     let first = store.deploy_workload(
         RequestId::new(),
         Valid::create(definition)?,
@@ -215,7 +219,7 @@ fn test_a_failed_candidate_halts_the_update_and_count_changes_do_not_retry_it() 
     assert_eq!(scaled.template_generation, updated.template_generation);
     assert_eq!(
         scaled.replicas[0].rollout.as_ref(),
-        Some(&capsid_model::workload::Rollout {
+        Some(&workload::Rollout {
             phase: UpdatePhase::Failed {
                 reason: "readiness".into()
             },

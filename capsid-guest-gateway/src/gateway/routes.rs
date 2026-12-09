@@ -2,7 +2,7 @@ use std::{future::Future, io::Write, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    body::Body,
+    body::{self, Body},
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
@@ -36,7 +36,10 @@ use capsid_protocol::{
     },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use tokio::time::Instant;
+use tokio::{
+    task,
+    time::{self, Instant},
+};
 
 use crate::{
     Broker, ChildOperation, GuestOperation, GuestReply, MAX_DECISION_WAIT, ScriptOperation,
@@ -201,13 +204,9 @@ struct Posted {
 
 // The last result an attempt posts is the one its caller reads.
 async fn result(State(context): State<Arc<Context>>, body: Body) -> Reply<Posted> {
-    let bytes = axum::body::to_bytes(body, MAX_RESULT_BYTES)
-        .await
-        .map_err(|_| {
-            Error::invalid(
-                "a result holds at most 1 MiB; put larger output in a volume or a ledger",
-            )
-        })?;
+    let bytes = body::to_bytes(body, MAX_RESULT_BYTES).await.map_err(|_| {
+        Error::invalid("a result holds at most 1 MiB; put larger output in a volume or a ledger")
+    })?;
     let path = context
         .gateway
         .root
@@ -217,7 +216,7 @@ async fn result(State(context): State<Arc<Context>>, body: Body) -> Reply<Posted
         size_bytes: bytes.len(),
         digest: ContentDigest::of(&bytes),
     };
-    tokio::task::spawn_blocking(move || files::atomic_write(&path, |file| file.write_all(&bytes)))
+    task::spawn_blocking(move || files::atomic_write(&path, |file| file.write_all(&bytes)))
         .await??;
     Ok(Json(posted))
 }
@@ -688,7 +687,7 @@ where
         }
 
         if !pause.is_zero() {
-            tokio::time::sleep(pause).await;
+            time::sleep(pause).await;
         }
     }
 }
@@ -753,7 +752,7 @@ fn request_id(headers: &HeaderMap) -> Result<RequestId> {
 }
 
 async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str) -> Result<T> {
-    let body = axum::body::to_bytes(body, limit)
+    let body = body::to_bytes(body, limit)
         .await
         .map_err(|_| Error::invalid("request body exceeds its size limit"))?;
     serde_json::from_slice(&body)

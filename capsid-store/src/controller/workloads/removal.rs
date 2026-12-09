@@ -1,6 +1,6 @@
 use capsid_database::{Result, target::Target};
 use capsid_model::{
-    DesiredState, OperationKind, RequestId, WorkloadId,
+    DesiredState, OperationKind, RequestId, WorkloadId, run,
     time::{BootTime, UnixMillis},
     workload::{Lifecycle, State, Workload},
 };
@@ -82,9 +82,9 @@ impl ControllerStore {
                     cleanup_request(&tx, instance.id, stop, OperationKind::Stop)?;
                 }
                 if let Some(mut intent) = get_intent(&tx, request)?
-                    && matches!(intent.state, capsid_model::run::State::Pending { .. })
+                    && matches!(intent.state, run::State::Pending { .. })
                 {
-                    intent.state = capsid_model::run::State::Cancelled;
+                    intent.state = run::State::Cancelled;
                     update_intent(&tx, &intent)?;
                 }
             }

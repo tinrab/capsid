@@ -5,9 +5,11 @@ use std::fs;
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
-use capsid_model::workspace::{
-    Access, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota,
+use capsid_model::{
+    checkpoint,
+    workspace::{Access, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota},
 };
+use capsid_protocol::workspace::RequiredMount;
 
 use crate::{
     NewInstance,
@@ -38,7 +40,7 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
     assert_ne!(current.attempt, f.client.attempt);
     assert_eq!(
         current.startup_workspaces,
-        vec![capsid_protocol::workspace::RequiredMount {
+        vec![RequiredMount {
             attachment: value.id,
             target: value.target,
             access: Access::ReadOnly,
@@ -459,7 +461,7 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
     assert!(startup_mounts(&f.store.connection, f.client.id)?.is_empty());
     let error = f
         .store
-        .create_checkpoint(&capsid_model::checkpoint::CreateRequest {
+        .create_checkpoint(&checkpoint::CreateRequest {
             request_id: RequestId::new(),
             instance: f.client.id.to_string(),
             name: None,

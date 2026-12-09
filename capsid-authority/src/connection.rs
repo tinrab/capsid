@@ -8,6 +8,7 @@ use std::{
     },
 };
 
+use capsid_core::sync;
 use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema};
 use capsid_model::LedgerId;
 use capsid_raft::{BasicNode, ChangeMembers, MemberId, replicated_tables};
@@ -221,7 +222,7 @@ impl ReplicatedConnection {
             session.attach(Some(table.as_str()))?;
         }
 
-        let writer = capsid_core::sync::lock(&self.replica.writers[&self.database]);
+        let writer = sync::lock(&self.replica.writers[&self.database]);
         self.replica.settle()?;
         let transaction =
             rusqlite::Transaction::new_unchecked(&self.projection, TransactionBehavior::Immediate)?;

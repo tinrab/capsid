@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     admission::{Failure, Target},
     event::{Kind, MAX_LIMIT},
@@ -37,7 +38,7 @@ fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
 }
 
 #[test]
-fn test_hooks_run_from_the_project_up_mutating_first() -> capsid_core::testing::Result {
+fn test_hooks_run_from_the_project_up_mutating_first() -> Result {
     let mut store = testing::store()?;
     let platform = project(&mut store, "platform")?;
     let team = project(&mut store, "platform/team")?;
@@ -86,7 +87,7 @@ fn test_hooks_run_from_the_project_up_mutating_first() -> capsid_core::testing::
 }
 
 #[test]
-fn test_an_admission_keeps_its_spec_failures_and_an_event() -> capsid_core::testing::Result {
+fn test_an_admission_keeps_its_spec_failures_and_an_event() -> Result {
     let mut store = testing::store()?;
     let check = store.put_hook("check", hook(Mode::Validate))?;
     let request = RequestId::new();

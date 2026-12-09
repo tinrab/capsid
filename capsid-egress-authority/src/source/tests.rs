@@ -1,6 +1,6 @@
 use std::io;
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, sync, testing::Result};
 use capsid_model::{AgentId, AgentTag, NodeId, ObservedState, PendingReason, worker::CleanupState};
 
 use super::*;
@@ -74,7 +74,7 @@ impl Fixture {
     fn inject(&self, work: Work, result: capsid_error::Result<Vec<u8>>) -> Result {
         let (sender, reply) = oneshot::channel();
         sender.send(result).map_err(|_| "response channel closed")?;
-        capsid_core::sync::lock(&self.source.shared).pending.insert(
+        sync::lock(&self.source.shared).pending.insert(
             work.key(),
             Pending {
                 deadline: Instant::now() + PENDING_DEADLINE,
@@ -106,7 +106,7 @@ fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic
             .ok_or("rejection was lost")?;
         assert_eq!(rejected.typed_category(), Some(code));
         assert!(!rejected.to_string().contains("sensitive"));
-        let state = capsid_core::sync::lock(&fixture.source.shared);
+        let state = sync::lock(&fixture.source.shared);
         assert!(state.retry.is_empty() && state.pending.is_empty() && state.cleaned.is_empty());
     }
     Ok(())
@@ -134,9 +134,7 @@ fn test_temporary_launch_errors_recover_the_same_request_after_backoff() -> Resu
         );
         assert!(fixture.source.poll(fixture.launch()).is_err());
         assert!(fixture.jobs.try_recv().is_err());
-        capsid_core::sync::lock(&fixture.source.shared)
-            .retry
-            .clear();
+        sync::lock(&fixture.source.shared).retry.clear();
         assert!(fixture.source.poll(fixture.launch()).is_err());
         let request = fixture.jobs.try_recv()?;
         assert_eq!(request.work.key(), key);
@@ -159,7 +157,7 @@ fn test_cleanup_rejection_retains_work_until_positive_acknowledgement() -> Resul
     )?;
     assert!(fixture.source.poll(fixture.cleanup()).is_err());
     {
-        let mut state = capsid_core::sync::lock(&fixture.source.shared);
+        let mut state = sync::lock(&fixture.source.shared);
         assert!(state.cleaned.is_empty());
         assert!(state.retry.contains_key(&key));
         state.retry.clear();
@@ -229,7 +227,7 @@ fn test_termination_discards_ready_launch_replies_and_retry_backoff_even_without
     let fixture = Fixture::new();
     fixture.inject(fixture.launch(), Ok(b"ready grant".to_vec()))?;
     {
-        let mut state = capsid_core::sync::lock(&fixture.source.shared);
+        let mut state = sync::lock(&fixture.source.shared);
         state.session = None;
         state.retry.insert(
             fixture.launch().key(),
@@ -250,15 +248,10 @@ fn test_termination_discards_ready_launch_replies_and_retry_backoff_even_without
             .finish(fixture.owner.clone(), proof.clone())
             .is_err()
     );
-    assert_eq!(
-        capsid_core::sync::lock(&fixture.source.shared)
-            .pending
-            .len(),
-        1
-    );
+    assert_eq!(sync::lock(&fixture.source.shared).pending.len(), 1);
     proof.cleanup = CleanupState::TerminationConfirmed;
     assert!(fixture.source.finish(fixture.owner.clone(), proof).is_err());
-    let state = capsid_core::sync::lock(&fixture.source.shared);
+    let state = sync::lock(&fixture.source.shared);
     assert!(state.pending.is_empty() && state.retry.is_empty() && state.cleaned.is_empty());
     Ok(())
 }

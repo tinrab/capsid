@@ -23,6 +23,8 @@ use capsid_model::{
 };
 use capsid_placement::node::{Capability, NodeAddress};
 use capsid_store::testing::reporting;
+use rustls::pki_types;
+use tokio::{io, time};
 use uuid::Uuid;
 use {capsid_error as error, capsid_error::Error};
 
@@ -39,7 +41,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
         &fixture.cluster.identity.info,
         Some(delegation.credentials()),
     )?;
-    let (client_socket, server_socket) = tokio::io::duplex(32 * 1024);
+    let (client_socket, server_socket) = io::duplex(32 * 1024);
     let serving = async {
         let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))
             .accept(server_socket)
@@ -82,14 +84,14 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
     let connecting = async {
         let mut stream = tokio_rustls::TlsConnector::from(Arc::new(client))
             .connect(
-                rustls::pki_types::ServerName::IpAddress(IpAddr::from([127, 0, 0, 1]).into()),
+                pki_types::ServerName::IpAddress(IpAddr::from([127, 0, 0, 1]).into()),
                 client_socket,
             )
             .await?;
         assert_eq!(stream.read_u8().await?, 1);
         Ok::<_, Error>(())
     };
-    let (served, connected) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (served, connected) = time::timeout(Duration::from_secs(5), async {
         tokio::join!(serving, connecting)
     })
     .await?;
@@ -308,7 +310,7 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
     assert!(broker.direct_apply(&request, true).is_err());
     request.action = Action::Claim;
     assert!(broker.direct_apply(&request, true).is_err());
-    tokio::time::timeout(Duration::from_secs(4), cancel.cancelled()).await?;
+    time::timeout(Duration::from_secs(4), cancel.cancelled()).await?;
     assert!(released.load(Ordering::Acquire));
     assert!(broker.direct_apply(&request, true).is_err());
     broker.shutdown().await;
@@ -328,9 +330,9 @@ async fn test_unclaimed_expiry_and_controller_shutdown_release_management_scopes
             .direct_apply(&fixture.request(&value)?, true)
             .is_err()
     );
-    tokio::time::timeout(Duration::from_secs(2), async {
+    time::timeout(Duration::from_secs(2), async {
         while !expired.load(Ordering::Acquire) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
@@ -409,7 +411,7 @@ async fn test_a_valid_control_check_can_take_five_seconds_without_expiring_its_a
     broker.direct_apply(&request, true)?;
     // The transport permits a ten-second authorization request. Simulate a
     // response delayed within that budget while the independent reaper runs.
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    time::sleep(Duration::from_secs(5)).await;
     request.action = Action::Check;
     assert!(broker.direct_apply(&request, true)?.ready);
     assert!(!released.load(Ordering::Acquire));
@@ -423,12 +425,12 @@ async fn test_a_valid_control_check_can_take_five_seconds_without_expiring_its_a
 
 #[tokio::test]
 async fn test_frame_write_flushes_buffered_transport_before_waiting_for_reply() -> Result {
-    let (client, mut server) = tokio::io::duplex(1024);
-    let mut client = tokio::io::BufWriter::new(client);
+    let (client, mut server) = io::duplex(1024);
+    let mut client = io::BufWriter::new(client);
     let expected = serde_json::json!({"operation": "private-service"});
     write_frame(&mut client, &expected).await?;
     let received: serde_json::Value =
-        tokio::time::timeout(Duration::from_millis(100), read_frame(&mut server)).await??;
+        time::timeout(Duration::from_millis(100), read_frame(&mut server)).await??;
     assert_eq!(received, expected);
     Ok(())
 }

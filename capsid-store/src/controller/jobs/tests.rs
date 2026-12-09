@@ -1,5 +1,10 @@
+use std::num;
+
 use capsid_core::{Category, len_u64, testing::Result};
-use capsid_model::{Instance, OperationKind, Valid, time::UnixMillis, workload::Spec};
+use capsid_model::{
+    Instance, OperationKind, Valid, drain, execution, job::group, time::UnixMillis, worker,
+    workload::Spec,
+};
 use capsid_placement::node::Capability;
 
 use crate::{
@@ -45,21 +50,21 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         store.worker_command(node, Some(&command.receipt()?))?;
         store.worker_observation(
             node,
-            &capsid_model::execution::Observation {
+            &execution::Observation {
                 checkpoints: Vec::new(),
                 management: Vec::new(),
                 collected: Vec::new(),
-                sequence: std::num::NonZeroU64::MIN,
+                sequence: num::NonZeroU64::MIN,
                 command_sequence: command.sequence,
                 instance: command.instance.clone(),
                 completion: None,
-                ownership: Some(capsid_model::worker::WorkerRecord {
+                ownership: Some(worker::WorkerRecord {
                     instance: instance.id,
                     attempt: instance.attempt,
                     host_boot_id: "boot".into(),
                     supervisor: None,
                     observed: command.instance.observed.clone(),
-                    cleanup: capsid_model::worker::CleanupState::TerminationConfirmed,
+                    cleanup: worker::CleanupState::TerminationConfirmed,
                 }),
             },
         )?;
@@ -182,7 +187,7 @@ fn setup_spec(
     let workload = if grouped {
         store.create_job_group(
             RequestId::new(),
-            Valid::create(capsid_model::job::group::Spec {
+            Valid::create(group::Spec {
                 name: valid_name("group"),
                 concurrency: 1.try_into()?,
             })?,
@@ -363,7 +368,7 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
     };
     store.drain_node(
         node,
-        capsid_model::drain::DrainRequest {
+        drain::DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
         },
@@ -389,7 +394,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     let boot = capsid_host::boot_time()?;
     let mut selected = initial;
     let mut last_request = deploy;
-    for _ in 1..capsid_model::job::group::MAX_RETAINED_RUNS {
+    for _ in 1..group::MAX_RETAINED_RUNS {
         last_request = RequestId::new();
         selected = store.retry_job("batch", &retry(last_request), UnixMillis::now(), &boot)?;
         let run = store.find_job_run("batch", selected.job.ok_or("missing run")?)?;
@@ -410,7 +415,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     assert_eq!(store.find_workload("batch")?, selected);
     assert_eq!(
         len_u64(store.list_job_runs("batch")?.len()),
-        capsid_model::job::group::MAX_RETAINED_RUNS
+        group::MAX_RETAINED_RUNS
     );
     assert!(
         receipts::get::<workloads::Request>(

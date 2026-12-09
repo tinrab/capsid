@@ -1,3 +1,5 @@
+use std::process;
+
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -32,7 +34,7 @@ impl Agent {
             tag: started.tag,
             controller_epoch: started.controller_epoch,
             host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
         })
     }
 }

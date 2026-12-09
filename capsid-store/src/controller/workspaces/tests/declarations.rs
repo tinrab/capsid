@@ -4,8 +4,9 @@ use capsid_core::testing::Result;
 use capsid_model::{
     Resources, Valid,
     job::group::Spec,
+    run,
     time::UnixMillis,
-    workload::State,
+    workload::{self, State},
     workspace::{Access, CreateRequest, Grant},
 };
 
@@ -109,7 +110,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
     })?;
     assert_ne!(next.id, f.workspace.id);
     let replay = f.store.begin_run(id, run, source)?;
-    assert_eq!(replay.state, capsid_model::run::State::Cancelled);
+    assert_eq!(replay.state, run::State::Cancelled);
     assert_eq!(replay.workspaces, accepted.workspaces);
     Ok(())
 }
@@ -124,7 +125,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
             concurrency: NonZeroU16::MIN,
         })?,
     )?;
-    let definition: capsid_model::workload::Spec = serde_json::from_value(serde_json::json!({
+    let definition: workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"waiting-job", "kind":"job", "image":"fixture:latest", "egress":"none",
         "workspaces":[requested(Access::ReadWrite)]
     }))?;

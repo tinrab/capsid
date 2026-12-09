@@ -11,7 +11,7 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_placement::node::Capacity;
+use capsid_placement::node::{self, Capacity};
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 
@@ -92,7 +92,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
 async fn test_worker_admission_uses_current_execution_capability() -> Result {
     let (root, service, worker, mut report) = fixture(Duration::from_mins(30)).await?;
     let state = StateRoot::new(root.path());
-    report.scheduling = Some(capsid_placement::node::Scheduling {
+    report.scheduling = Some(node::Scheduling {
         labels: Default::default(),
         taints: Default::default(),
         public_egress: false,

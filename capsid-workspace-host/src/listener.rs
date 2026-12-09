@@ -5,9 +5,11 @@ use capsid_error::{Error, Result};
 use capsid_host::{NOBODY, ServiceTask, StateRoot, net};
 use capsid_model::{AttemptId, Instance, ProcessIdentity, RuntimeMode};
 use capsid_worker::InstanceFeed;
+use rustix::process;
 use tokio::{
     net::{UnixListener, UnixStream},
     sync::{Semaphore, watch},
+    task,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -116,8 +118,7 @@ impl<G: AttemptGateway> Watch<G> {
     async fn listen(&self, instance: Instance) -> Option<ServiceTask<Error>> {
         let (directory, value) = (self.root.clone(), instance.clone());
         let located =
-            tokio::task::spawn_blocking(move || storage::execution_endpoint(&directory, &value))
-                .await;
+            task::spawn_blocking(move || storage::execution_endpoint(&directory, &value)).await;
         // The VM may not be live yet; the next update retries.
         let Ok(Ok((channel, process))) = located else {
             return None;
@@ -126,7 +127,7 @@ impl<G: AttemptGateway> Watch<G> {
         let uid = if self.mode == RuntimeMode::Jailed {
             NOBODY
         } else {
-            rustix::process::geteuid().as_raw()
+            process::geteuid().as_raw()
         };
         let listener = match net::bind_socket_for(&path, uid) {
             Ok(listener) => listener,

@@ -3,6 +3,7 @@ use capsid_model::{
     RequestId, WorkspaceGrantId,
     workspace::{Access, AttachRequest},
 };
+use capsid_protocol::workspace;
 use capsid_runtime::Channel;
 use capsid_store::{NewInstance, testing::valid_name};
 
@@ -45,7 +46,7 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
 
 fn receipt(work: &Work, state: StorageGrantState) -> StorageResult {
     StorageResult::Grant {
-        grant: capsid_protocol::workspace::GrantStatus {
+        grant: workspace::GrantStatus {
             spec: spec(&work.attachment, work.issued_storage_attempt),
             state,
         },

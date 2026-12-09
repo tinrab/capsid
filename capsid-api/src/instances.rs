@@ -1,7 +1,7 @@
 use std::{fs, io, sync::Arc, time::Duration};
 
 use axum::{
-    Json,
+    Json, body,
     extract::{ConnectInfo, Path, Query, Request},
     http::HeaderMap,
     response::{IntoResponse, Response},
@@ -32,6 +32,7 @@ use capsid_model::{
 use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES, copy};
 use capsid_runtime::label;
 use serde::Deserialize;
+use tokio::{task, time};
 
 use crate::{
     ApiState, PeerSocket,
@@ -131,7 +132,7 @@ async fn start(
     Path(mut target): Path<String>,
     Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Operation>> {
-    let deadline = tokio::time::Instant::now() + START_REDIRECT_TIMEOUT;
+    let deadline = time::Instant::now() + START_REDIRECT_TIMEOUT;
     loop {
         let reply = state
             .call(control::Start {
@@ -144,13 +145,13 @@ async fn start(
             StartReply::Waiting { instance } => target = instance.to_string(),
         }
 
-        if tokio::time::Instant::now() >= deadline {
+        if time::Instant::now() >= deadline {
             return Err(Error::conflict(
                 "previous attempt cleanup is pending; retry the original start request",
             ));
         }
 
-        tokio::time::sleep(START_RETRY_INTERVAL).await;
+        time::sleep(START_RETRY_INTERVAL).await;
     }
 }
 
@@ -229,7 +230,7 @@ async fn deliver_bundles(
         ));
     };
     let (root, channel, attempt) = (Arc::clone(&state.root), channel.clone(), *attempt);
-    tokio::task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         bundle::check(&root, &mounts)?;
         mounts
             .iter()
@@ -294,9 +295,9 @@ async fn copy_files(
 ) -> Result<Response> {
     let client = Client::accept(&mut request, peer, FILES_PROTOCOL, "file copy")?;
     let permit = state.session(&state.copies, "file copy")?;
-    let bytes = tokio::time::timeout(
+    let bytes = time::timeout(
         COPY_REQUEST_TIMEOUT,
-        axum::body::to_bytes(request.into_body(), MAX_FRAME_BYTES),
+        body::to_bytes(request.into_body(), MAX_FRAME_BYTES),
     )
     .await
     .map_err(|_| Error::timed_out("copy request body timed out"))?
@@ -346,8 +347,7 @@ pub(crate) async fn exec_outcome(
     let action = GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
-    let deadline =
-        tokio::time::Instant::now() + Duration::from_millis(wait_ms).min(MAX_STATUS_WAIT);
+    let deadline = time::Instant::now() + Duration::from_millis(wait_ms).min(MAX_STATUS_WAIT);
     match state
         .attachment_target(target, attempt, Purpose::Command)
         .await?
@@ -359,24 +359,23 @@ pub(crate) async fn exec_outcome(
         } => loop {
             let (channel, action) = (channel.clone(), action.clone());
             // A status lookup reports an unreachable guest as an unknown outcome.
-            let result = tokio::task::spawn_blocking(move || {
-                channel.request(attempt, label::EXEC_STATUS, action)
-            })
-            .await?
-            .unwrap_or(GuestResult::Exec {
-                state: ExecState::Unknown,
-            });
+            let result =
+                task::spawn_blocking(move || channel.request(attempt, label::EXEC_STATUS, action))
+                    .await?
+                    .unwrap_or(GuestResult::Exec {
+                        state: ExecState::Unknown,
+                    });
             let running = matches!(
                 result,
                 GuestResult::Exec {
                     state: ExecState::Running
                 }
             );
-            if !running || tokio::time::Instant::now() + STATUS_INTERVAL > deadline {
+            if !running || time::Instant::now() + STATUS_INTERVAL > deadline {
                 return Ok(Json(result).into_response());
             }
 
-            tokio::time::sleep(STATUS_INTERVAL).await;
+            time::sleep(STATUS_INTERVAL).await;
         },
         Selection::Local { channel: None, .. } => Ok(Json(GuestResult::Exec {
             state: ExecState::Unknown,
@@ -433,8 +432,7 @@ async fn logs(
         Selection::Local { attempt, .. } => {
             let root = Arc::clone(&state.root);
             let result =
-                tokio::task::spawn_blocking(move || logs::local(&root, attempt, offset, stream))
-                    .await??;
+                task::spawn_blocking(move || logs::local(&root, attempt, offset, stream)).await??;
             Ok(Json(result).into_response())
         }
     }
@@ -464,7 +462,7 @@ async fn result(
         }
     };
     let root = Arc::clone(&state.root);
-    let bytes = tokio::task::spawn_blocking(move || {
+    let bytes = task::spawn_blocking(move || {
         fs::read(root.attempt(attempt).result()).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 Error::not_found(format!("attempt {attempt} has posted no result"))

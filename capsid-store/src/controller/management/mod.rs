@@ -11,6 +11,7 @@ use capsid_placement::{
     node::{Capability, Report},
     reservation::Reservations,
 };
+use capsid_protocol::copy;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +63,7 @@ pub struct ManagementLease {
 
     pub intent: Intent,
 
-    pub action: capsid_protocol::copy::Action,
+    pub action: copy::Action,
 
     pub state: State,
 
@@ -151,7 +152,7 @@ pub(crate) fn observed_leases(
         }
 
         if let Some(receipt) = observation.state.receipt()
-            && let capsid_protocol::copy::Action::Upload { identity, .. } = &lease.action
+            && let copy::Action::Upload { identity, .. } = &lease.action
             && receipt.identity != *identity
         {
             return Err(StoreError::conflict(
@@ -322,14 +323,14 @@ impl ControllerStore {
             request: request.request,
             action_digest: protocol::action_digest(&request.action)?,
             created_at: request.now,
-            expires_at: request.now + capsid_protocol::copy::DEADLINE,
+            expires_at: request.now + copy::DEADLINE,
             runtime_image: request.runtime_image.clone(),
             temporary_bytes: request.temporary_bytes,
             desired: Desired::Open,
         };
         intent.validate()?;
         admit(&tx, &parent, report, request.temporary_bytes)?;
-        if matches!(request.action, capsid_protocol::copy::Action::Upload { .. }) {
+        if matches!(request.action, copy::Action::Upload { .. }) {
             bind_copy_in(&tx, request.request, parent.id, &request.action)?;
         }
 
@@ -386,9 +387,9 @@ impl ControllerStore {
         &self,
         instance: InstanceId,
         request: RequestId,
-        action: &capsid_protocol::copy::Action,
-    ) -> Result<Option<capsid_protocol::copy::Receipt>> {
-        if !matches!(action, capsid_protocol::copy::Action::Upload { .. }) {
+        action: &copy::Action,
+    ) -> Result<Option<copy::Receipt>> {
+        if !matches!(action, copy::Action::Upload { .. }) {
             return Ok(None);
         }
 

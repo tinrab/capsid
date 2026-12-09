@@ -3,7 +3,7 @@ use std::fs;
 use std::slice;
 
 use capsid_authority::Authority;
-use capsid_controller::Core;
+use capsid_controller::{Core, testing};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
@@ -16,6 +16,7 @@ use capsid_model::{
     EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
+    workload,
 };
 use capsid_store::{NewInstance, Placement, WorkerPresence};
 
@@ -44,7 +45,7 @@ impl Fixture {
     fn on(node: Option<NodeId>) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let state = StateRoot::new(root.path().join("node"));
-        let mut core = capsid_controller::testing::core(&state)?;
+        let mut core = testing::core(&state)?;
         let store = &mut core.store;
         let policy = store.put_egress(
             RequestId::new(),
@@ -65,7 +66,7 @@ impl Fixture {
                 },
             }))?,
         )?;
-        let spec: capsid_model::workload::Spec = serde_json::from_value(serde_json::json!({
+        let spec: workload::Spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"hello",
             "egress":EgressPolicy::Restricted(policy.reference),
             "job":{"retry":"on_failure", "max_attempts":3,"backoff_ms":100,"timeout_ms":100}

@@ -23,6 +23,7 @@ use capsid_p2p::{
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::reason;
 use serde::Serialize;
+use tokio::time;
 
 use crate::{
     load_membership, lock,
@@ -190,7 +191,7 @@ async fn inspect_runtime(root: &StateRoot, peer: PeerId, cluster: ClusterId) -> 
         let mut socket = capsid_p2p::connect_control(&root.peer(), &LocalRequest::Inspect).await?;
         capsid_p2p::receive_local::<LocalReply>(&mut socket).await
     };
-    match tokio::time::timeout(INSPECT_TIMEOUT, query).await {
+    match time::timeout(INSPECT_TIMEOUT, query).await {
         Ok(Ok(LocalReply::Inspected(inspection))) => {
             if p2p::runtime_belongs_to(&inspection.status, peer, cluster) {
                 RuntimeInspection::Available(inspection)

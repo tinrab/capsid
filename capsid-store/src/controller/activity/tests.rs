@@ -3,6 +3,7 @@ use capsid_model::{
     ProjectId, TokenId,
     access::Principal,
     activity::{Entry, MAX_ENTRIES, RETENTION_MS},
+    project,
     time::UnixMillis,
 };
 
@@ -40,7 +41,7 @@ fn test_activity_filters_by_project_token_principal_and_time() -> Result {
     };
     let other = store
         .create_project(
-            &capsid_model::project::CreateRequest {
+            &project::CreateRequest {
                 request_id: capsid_model::RequestId::new(),
                 path: "team-a".into(),
                 kind: None,

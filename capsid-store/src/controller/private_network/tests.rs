@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num};
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
@@ -73,7 +73,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         State::Bound { instance: old.id },
         UnixMillis::now(),
     )?;
-    let port: std::num::NonZeroU16 = 5432.try_into()?;
+    let port: num::NonZeroU16 = 5432.try_into()?;
     let request = |instance: &Instance| ConnectRequest {
         instance: instance.id,
         attempt: instance.attempt,

@@ -16,6 +16,7 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
+use serde_json::value;
 
 use crate::Service;
 
@@ -142,7 +143,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
             "grant": grant,
             "node": node,
             "key": key.key,
-            "csr": encoding::serialize(&csr, serde_json::value::Serializer)?,
+            "csr": encoding::serialize(&csr, value::Serializer)?,
         }),
     )?;
     let enrollment = Enrollment {

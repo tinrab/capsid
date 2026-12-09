@@ -1,8 +1,11 @@
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, result};
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    ChildBudget, Isolation, OperationKind, Runtime, ledger::Binding, time::UnixMillis,
+    ChildBudget, Isolation, OperationKind, Runtime, bundle,
+    ledger::{self, Binding},
+    project,
+    time::{self, UnixMillis},
 };
 
 use crate::{
@@ -34,7 +37,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -80,7 +83,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), writer)));
     // The parent mounts no bundles, so its children cannot mount one.
     let mut mounted = child("mounted")?;
-    mounted.template.launch.bundles = vec![capsid_model::bundle::Mount {
+    mounted.template.launch.bundles = vec![bundle::Mount {
         bundle: capsid_protocol::ContentDigest::of(b"code"),
         target: "/srv/capsid".into(),
     }];
@@ -122,7 +125,7 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -147,7 +150,7 @@ fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -167,7 +170,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -199,7 +202,7 @@ fn budget_of(vcpus: u16, memory_mib: u32) -> ChildBudget {
     }
 }
 
-fn lead(name: &str, children: ChildBudget) -> std::result::Result<Spec, serde_json::Error> {
+fn lead(name: &str, children: ChildBudget) -> result::Result<Spec, serde_json::Error> {
     let mut spec = child(name)?;
     spec.template.launch.children = Some(children);
     Ok(spec)
@@ -210,7 +213,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -275,7 +278,7 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -334,12 +337,12 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
     let team = testing::limited_project(
         &mut store,
         "team-a",
-        vec![(capsid_model::project::Limit::Instances, Some(1))],
+        vec![(project::Limit::Instances, Some(1))],
     )?;
     store.set_scope(Scope::Project(team.id));
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -358,19 +361,19 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
 fn test_a_child_cannot_widen_its_projects_policy() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(
-        &capsid_model::project::CreateRequest {
+        &project::CreateRequest {
             request_id: RequestId::new(),
             path: "team-a".into(),
             kind: None,
             profile: None,
             labels: Default::default(),
         },
-        capsid_model::time::UnixMillis::from_ms(1),
+        time::UnixMillis::from_ms(1),
     )?;
     store.set_scope(Scope::Project(team.id));
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,

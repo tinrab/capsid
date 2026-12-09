@@ -7,7 +7,7 @@ use capsid_model::{
     },
     publication::PublicationTarget,
     time::BootTime,
-    workload::{Lifecycle, MAX_REPLICAS, Workload},
+    workload::{self, Lifecycle, MAX_REPLICAS, Workload},
 };
 use rusqlite::{Connection, params};
 
@@ -88,7 +88,7 @@ fn current_target(
 ) -> Result<bool> {
     if !workload.replicas.iter().any(|replica| {
         replica.state
-            == capsid_model::workload::State::Bound {
+            == workload::State::Bound {
                 instance: target.instance,
             }
             && replica.revision == target.revision

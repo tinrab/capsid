@@ -15,7 +15,7 @@ use std::{
 use capsid_database::{Result, StoreError};
 use capsid_host::FileLock;
 use capsid_raft::{BasicNode, Command, MemberId, Outcome, Raft, ServerState, Timing, Transport};
-use tokio::sync::watch;
+use tokio::{runtime, sync::watch, time};
 
 use crate::log::lock_path;
 
@@ -53,7 +53,7 @@ pub(crate) enum Mode {
 type ReadIndex = Pin<Box<dyn Future<Output = capsid_raft::Result<()>> + Send>>;
 
 pub(crate) struct Group {
-    runtime: Option<tokio::runtime::Runtime>,
+    runtime: Option<runtime::Runtime>,
     pub raft: Raft,
 
     // Holds the transport the raft was started with, whose type `start` erases.
@@ -66,9 +66,9 @@ pub(crate) struct Group {
     _lock: FileLock,
 }
 
-pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
+pub(crate) fn runtime() -> Result<runtime::Runtime> {
     // no-slop-allow: no-runtime-builder -- the raft group owns its runtime and shuts it down with the member
-    Ok(tokio::runtime::Builder::new_multi_thread()
+    Ok(runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("capsid-raft")
         .enable_all()
@@ -76,7 +76,7 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
 }
 
 pub(crate) fn wait<T: Send + 'static>(
-    runtime: &tokio::runtime::Runtime,
+    runtime: &runtime::Runtime,
     future: impl Future<Output = T> + Send + 'static,
 ) -> Result<T> {
     let (sender, receiver) = mpsc::sync_channel(1);
@@ -208,9 +208,10 @@ impl Group {
             database: database.to_owned(),
             changeset,
         };
-        let proposal = self.run(async move {
-            tokio::time::timeout(PROPOSE, capsid_raft::propose(&raft, command)).await
-        })?;
+        let proposal =
+            self.run(
+                async move { time::timeout(PROPOSE, capsid_raft::propose(&raft, command)).await },
+            )?;
         match proposal {
             Ok(Ok(Outcome::Applied)) => Ok(Proposal::Applied),
             Ok(Ok(Outcome::Rejected)) => Ok(Proposal::Rejected),
@@ -229,7 +230,7 @@ impl Group {
             .runtime
             .as_ref()
             .ok_or_else(|| StoreError::authority("controller consensus runtime stopped"))?;
-        let read = runtime.spawn(tokio::time::timeout(CONFIRM, (self.read_index)()));
+        let read = runtime.spawn(time::timeout(CONFIRM, (self.read_index)()));
         match read.await {
             Ok(Ok(result)) => Ok(result?),
             Ok(Err(_)) => Err(StoreError::busy(
@@ -255,7 +256,7 @@ impl Group {
 
         let raft = self.raft.clone();
         let confirmed = self
-            .run(async move { tokio::time::timeout(CONFIRM, raft.ensure_linearizable()).await })
+            .run(async move { time::timeout(CONFIRM, raft.ensure_linearizable()).await })
             .is_ok_and(|result| result.is_ok_and(|result| result.is_ok()));
         if confirmed {
             self.confirmed.store(term, Ordering::Release);
@@ -301,7 +302,7 @@ async fn follow(
         let value = match claimed {
             Some(term) if confirmed.load(Ordering::Acquire) == term => true,
             Some(term) => {
-                let ok = tokio::time::timeout(CONFIRM, raft.ensure_linearizable())
+                let ok = time::timeout(CONFIRM, raft.ensure_linearizable())
                     .await
                     .is_ok_and(|result| result.is_ok());
                 if ok {
@@ -319,7 +320,7 @@ async fn follow(
                 }
             }
             // An unconfirmed claim is retried even without a metrics change.
-            () = tokio::time::sleep(CONFIRM), if claimed.is_some() && !value => {}
+            () = time::sleep(CONFIRM), if claimed.is_some() && !value => {}
             () = leading.closed() => return,
         }
     }

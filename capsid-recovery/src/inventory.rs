@@ -30,6 +30,7 @@ use capsid_publication as publication;
 use capsid_store::{ControllerStore, OfflineDatabase};
 use capsid_volume as volume;
 use capsid_worker::management;
+use rustix::process::getuid;
 use serde::Serialize;
 
 use crate::{
@@ -346,7 +347,7 @@ fn volume_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<Vec<
 
 fn processes(root: &StateRoot) -> Result<Vec<ProcessIdentity>> {
     let mut processes = Vec::new();
-    let uid = rustix::process::getuid().as_raw();
+    let uid = getuid().as_raw();
     for entry in fs::read_dir("/proc")? {
         let entry = entry?;
         let Some(pid) = entry

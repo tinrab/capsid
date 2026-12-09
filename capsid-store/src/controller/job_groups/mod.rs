@@ -5,7 +5,10 @@ mod submit;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
-    job::group::{self, Group, State},
+    job::{
+        self,
+        group::{self, Group, State},
+    },
     time::UnixMillis,
     workload::{Spec, Workload},
 };
@@ -275,10 +278,7 @@ pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<
             .map(|run| jobs::find(connection, run))
             .transpose()?
             .is_some_and(|run| {
-                matches!(
-                    run.state,
-                    capsid_model::job::State::Pending | capsid_model::job::State::Retrying { .. }
-                )
+                matches!(run.state, job::State::Pending | job::State::Retrying { .. })
             }))
 }
 

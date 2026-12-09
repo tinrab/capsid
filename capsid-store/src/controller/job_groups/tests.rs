@@ -1,7 +1,11 @@
 use capsid_authority::Authority;
 use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
-use capsid_model::{Valid, time::UnixMillis, workload::Kind};
+use capsid_model::{
+    Valid, job,
+    time::UnixMillis,
+    workload::{self, Kind},
+};
 
 use crate::{
     NewInstance,
@@ -114,8 +118,8 @@ fn test_release_requires_fresh_termination_evidence() -> Result {
     let stale = observations(&store, true)?;
     let first = &stale[0];
     let mut finished = first.run.clone();
-    finished.state = capsid_model::job::State::Finished {
-        result: capsid_model::job::Outcome::Failed {
+    finished.state = job::State::Finished {
+        result: job::Outcome::Failed {
             category: None,
             attempt: None,
             reason: "image acquisition failed before VM creation".into(),
@@ -179,8 +183,8 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
         assert!(member.instance.is_none());
         assert!(matches!(
             member.run.state,
-            capsid_model::job::State::Finished {
-                result: capsid_model::job::Outcome::Cancelled { attempt: None }
+            job::State::Finished {
+                result: job::Outcome::Cancelled { attempt: None }
             }
         ));
         assert!(!store.group_launch_admitted(member.workload)?);
@@ -202,7 +206,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
             workload.id,
             replica.id,
             &replica.state,
-            capsid_model::workload::State::Removed,
+            workload::State::Removed,
             UnixMillis::now(),
         )?;
         store.finish_workload_removal(workload.id, UnixMillis::now())?;
@@ -373,7 +377,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
             workload.id,
             replica.id,
             &replica.state,
-            capsid_model::workload::State::Removed,
+            workload::State::Removed,
             UnixMillis::now(),
         )?;
         store.finish_workload_removal(workload.id, UnixMillis::now())?;
@@ -464,7 +468,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
         deleting.id,
         replica.id,
         &replica.state,
-        capsid_model::workload::State::Removed,
+        workload::State::Removed,
         UnixMillis::now(),
     )?;
     store.finish_workload_removal(deleting.id, UnixMillis::now())?;

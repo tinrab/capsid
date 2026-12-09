@@ -8,6 +8,7 @@ use std::{
 
 use capsid_client::Attachment;
 use capsid_cluster_protocol::{Call, REQUEST_TIMEOUT, Route, relay::Plan};
+use capsid_core::sync;
 use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_LIFETIME, read_frame, write_frame};
 use capsid_identity::{
@@ -21,6 +22,7 @@ use capsid_model::{
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::{ContentDigest, copy};
 use serde::{Deserialize, Serialize};
+use tokio::time;
 use tokio_rustls::client::TlsStream;
 
 use crate::{
@@ -285,7 +287,7 @@ impl Broker {
             key: issued.key,
         };
         let id = delegation.ticket.id;
-        let mut entries = capsid_core::sync::lock(&self.entries);
+        let mut entries = sync::lock(&self.entries);
         if self.stop.is_cancelled()
             || at_capacity(&entries, plan.worker, &delegation.ticket.operation)
         {
@@ -328,7 +330,7 @@ impl Broker {
             loop {
                 tokio::select! {
                     () = stop.cancelled() => break,
-                    () = tokio::time::sleep(REAP_INTERVAL) => {}
+                    () = time::sleep(REAP_INTERVAL) => {}
                 }
                 let Some(broker) = broker.upgrade() else {
                     break;
@@ -342,7 +344,7 @@ impl Broker {
 
     // Expires a direct ticket at its deadline; returns whether it is still held.
     fn reap(&self, id: TicketId) -> bool {
-        let mut entries = capsid_core::sync::lock(&self.entries);
+        let mut entries = sync::lock(&self.entries);
         let Some(entry) = entries.get(&id) else {
             return false;
         };
@@ -357,7 +359,7 @@ impl Broker {
     }
 
     pub fn direct_target(&self, request: &DirectRequest) -> Result<(Target, Access, Plan)> {
-        let entries = capsid_core::sync::lock(&self.entries);
+        let entries = sync::lock(&self.entries);
         let entry = entries
             .get(&request.ticket)
             .ok_or_else(|| Error::denied("unknown or expired attachment grant"))?;
@@ -370,7 +372,7 @@ impl Broker {
     }
 
     pub fn direct_apply(&self, request: &DirectRequest, ready: bool) -> Result<Reply> {
-        let mut entries = capsid_core::sync::lock(&self.entries);
+        let mut entries = sync::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
             .ok_or_else(|| Error::denied("attachment grant expired"))?;

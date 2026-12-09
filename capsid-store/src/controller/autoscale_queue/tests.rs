@@ -3,7 +3,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ObserverId, ReporterId,
     RequestId, Valid,
-    autoscale::{Action, Demand, queue::Activity},
+    autoscale::{self, Action, Demand, queue::Activity},
     time::UnixMillis,
     workload::{Spec, State as ReplicaState},
 };
@@ -282,7 +282,7 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
     );
     store.put_autoscale(
         "workers",
-        &capsid_model::autoscale::Mutation {
+        &autoscale::Mutation {
             request_id: RequestId::new(),
             action: Action::Pause,
         },

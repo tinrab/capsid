@@ -4,15 +4,15 @@ pub mod schema;
 pub mod sql;
 pub mod target;
 
-use std::{borrow::Cow, fmt, io};
+use std::{borrow::Cow, fmt, io, result};
 
-use capsid_core::{Categorized, Category, Failure, io_category, named_enum};
+use capsid_core::{Categorized, Category, Failure, io_category, named_enum, range};
 use capsid_model::{api::NOT_LEADER, placement::Refusal};
 use serde::{Deserialize, Serialize};
 
 pub use epoch::AuthorityEpoch;
 
-pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+pub type Result<T, E = StoreError> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -224,8 +224,8 @@ impl From<capsid_core::UnknownName> for StoreError {
     }
 }
 
-impl From<capsid_core::range::OutOfRange> for StoreError {
-    fn from(error: capsid_core::range::OutOfRange) -> Self {
+impl From<range::OutOfRange> for StoreError {
+    fn from(error: range::OutOfRange) -> Self {
         Self::invalid(error.to_string())
     }
 }

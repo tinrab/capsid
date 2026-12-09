@@ -7,6 +7,7 @@ use capsid_egress::{
     },
 };
 use capsid_error::{Error, Result};
+use capsid_host::secret;
 use capsid_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, versions};
 use capsid_store::ControllerStore;
 use capsid_worker::Worker;
@@ -206,9 +207,9 @@ pub(crate) struct Credential {
 }
 
 impl Request for Credential {
-    type Reply = capsid_host::secret::Value;
+    type Reply = secret::Value;
 
-    fn run(self, context: Context<'_>) -> Result<capsid_host::secret::Value> {
+    fn run(self, context: Context<'_>) -> Result<secret::Value> {
         let request = self.request;
         if request.version != versions::CLUSTER_PROTOCOL {
             return Err(Error::invalid("unsupported broker credential contract"));

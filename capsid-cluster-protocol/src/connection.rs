@@ -7,6 +7,7 @@ use capsid_identity::{ControlTransport, Info};
 use capsid_model::cluster::{Endpoint, Role};
 use capsid_p2p::{LocalReply, LocalRequest, PeerId, Tunnel};
 use capsid_placement::node::NodeAddress;
+use hyper::http;
 use tokio::net::TcpStream;
 
 use crate::{BULK_PROTOCOL, CONTROL_PROTOCOL, Traffic};
@@ -19,7 +20,7 @@ pub enum HttpError {
     Http(#[from] hyper::Error),
 
     #[error("cluster HTTP request")]
-    Request(#[from] hyper::http::Error),
+    Request(#[from] http::Error),
 
     #[error("cluster HTTP body")]
     Body(#[source] Box<dyn StdError + Send + Sync>),

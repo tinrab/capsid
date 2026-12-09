@@ -18,6 +18,7 @@ use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Retention};
 use capsid_volume::backup as volume_backup;
 use serde::{Deserialize, Serialize};
+use tokio::{task, time};
 
 use crate::{
     artifacts::{self, read_object_chunk},
@@ -95,7 +96,7 @@ pub async fn run(root: StateRoot, authority: Authority, connections: Arc<Control
         }
 
         last = error;
-        tokio::time::sleep(INTERVAL).await;
+        time::sleep(INTERVAL).await;
     }
 }
 
@@ -106,7 +107,7 @@ async fn replicate(
 ) -> Result<()> {
     let (missing, bundles, exported, backups, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
-        tokio::task::spawn_blocking(move || -> Result<_> {
+        task::spawn_blocking(move || -> Result<_> {
             let store = ControllerStore::open(&authority)?;
             let missing: Vec<_> = store
                 .referenced_images()?

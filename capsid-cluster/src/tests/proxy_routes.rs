@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use capsid_cluster_protocol::relay;
 use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_core::{Category, files, testing::Result};
 use capsid_error as error;
@@ -9,13 +10,14 @@ use capsid_model::{
     AgentId, AgentTag, AttemptId, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
     publication::{Publication, Route},
     time::UnixMillis,
-    versions,
+    versions, workload,
 };
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::ContentDigest;
 use capsid_proxy::routes::*;
 use capsid_publication::save_route;
 use capsid_store::{ControllerStore, testing::boot};
+use capsid_workload::publishers;
 
 use crate::testing::Cluster;
 
@@ -37,7 +39,7 @@ impl Fixture {
         let epoch = cluster.registry()?.next_controller_epoch()?;
         let proxy = cluster.proxy()?;
         let mut store = cluster.store()?;
-        let spec: capsid_model::workload::Spec = serde_json::from_value(
+        let spec: workload::Spec = serde_json::from_value(
             serde_json::json!({"name":"web","kind":"service","image":"base","egress":"none",
             "published_ports":["127.0.0.1:8000:8080"],"placement":{"mode":"cluster"}}),
         )?;
@@ -240,7 +242,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
         UnixMillis::now(),
         &boot(),
     )?;
-    assert!(!capsid_workload::publishers::stopped(
+    assert!(!publishers::stopped(
         &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
         fixture.workload
@@ -261,7 +263,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
     let mut never_started = fixture.poll();
     never_started.agent.generation = NonZeroU64::new(2).ok_or("generation")?;
     fixture.close(&never_started)?;
-    assert!(capsid_workload::publishers::stopped(
+    assert!(publishers::stopped(
         &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
         fixture.workload
@@ -539,7 +541,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
 {
     let mut fixture = Fixture::create()?;
     let mut registry = fixture.cluster.registry()?;
-    let relay = capsid_cluster_protocol::relay::RelayPoll {
+    let relay = relay::RelayPoll {
         version: versions::CLUSTER_PROTOCOL,
         workers: BTreeMap::new(),
         agent: fixture.poll().agent,

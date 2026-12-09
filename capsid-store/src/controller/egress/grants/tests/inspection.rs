@@ -1,3 +1,5 @@
+use std::result;
+
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_egress::{
@@ -230,7 +232,7 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
             .query_map(params![grant.id, None::<RequestId>], |row| {
                 row.get::<_, String>(3)
             })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
+            .collect::<result::Result<Vec<_>, _>>()?
             .join("\n");
         assert!(
             plan.contains("SEARCH egress_operations"),

@@ -6,9 +6,10 @@ use capsid_host::StateRoot;
 use capsid_model::{
     ClusterId, RequestId, Valid,
     cluster::WorkerSession,
+    relocation,
     time::UnixMillis,
     volume::{
-        Source, Spec, State,
+        self, Source, Spec, State,
         backup::{self, Policy},
         remote::{self as protocol, Snapshot},
     },
@@ -41,7 +42,7 @@ impl Fixture {
             RequestId::new(),
             Valid::create(Spec {
                 runtime: Default::default(),
-                filesystem: capsid_model::volume::Filesystem::Ext4,
+                filesystem: volume::Filesystem::Ext4,
                 name: valid_name("data"),
                 size_mib: 32,
                 uid: 0,
@@ -176,7 +177,7 @@ fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it
     f.source
         .observe_volumes(&creating, &f.worker.volume_report()?)?;
     let target = NodeId::new();
-    let request = capsid_model::relocation::MoveRequest {
+    let request = relocation::MoveRequest {
         request_id: RequestId::new(),
         node: Some(target),
         force: false,
@@ -224,7 +225,7 @@ fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
     let target = NodeId::new();
     let new = f.source.move_volume(
         "data",
-        &capsid_model::relocation::MoveRequest {
+        &relocation::MoveRequest {
             request_id: RequestId::new(),
             node: Some(target),
             force: false,

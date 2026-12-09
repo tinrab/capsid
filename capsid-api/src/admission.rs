@@ -1,5 +1,6 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
+use capsid_attempt::network;
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
@@ -16,14 +17,16 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, StatusCode,
     body::Bytes,
+    client::conn::http1,
     header::{CONTENT_TYPE, HOST},
 };
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
+    io::{self, AsyncRead, AsyncWrite},
+    net::{TcpStream, lookup_host},
+    time,
 };
 use tokio_rustls::TlsConnector;
 
@@ -170,7 +173,7 @@ async fn decide<T: DeserializeOwned>(
             request_id,
             spec: current.clone(),
         };
-        let answer = tokio::time::timeout(
+        let answer = time::timeout(
             Duration::from_millis(u64::from(hook.spec.timeout_ms)),
             call(&hook.spec.target, host, &request),
         )
@@ -264,7 +267,7 @@ async fn call(
                 .connect_forwarding(host.attempt, CONTROL_PORT)
                 .await?;
             // The guest's transport is framed; HTTP runs on the raw side.
-            let (local, mut remote) = tokio::io::duplex(DUPLEX_BYTES);
+            let (local, mut remote) = io::duplex(DUPLEX_BYTES);
             tokio::spawn(async move {
                 let _ = net::relay_framed(&mut remote, &mut guest).await;
             });
@@ -297,8 +300,8 @@ async fn call(
 
 // The first address of `host` outside the cluster's blocked ranges.
 async fn public_address(host: &str, port: u16) -> Result<SocketAddr> {
-    for address in tokio::net::lookup_host((host, port)).await? {
-        if capsid_attempt::network::is_public(address.ip())? {
+    for address in lookup_host((host, port)).await? {
+        if network::is_public(address.ip())? {
             return Ok(address);
         }
     }
@@ -320,7 +323,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let unanswered = |error| Error::busy("the hook's connection failed").with_source(error);
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
         .await
         .map_err(unanswered)?;
     tokio::spawn(async move {

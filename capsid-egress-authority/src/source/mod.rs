@@ -7,6 +7,7 @@ use std::{
 };
 
 use capsid_cluster_protocol::Route;
+use capsid_core::sync;
 use capsid_egress::{
     gateway,
     grants::{Handle, Scope},
@@ -20,7 +21,10 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time,
+};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -127,7 +131,7 @@ impl Source {
     }
 
     pub(crate) fn session(&self) -> Option<WorkerSession> {
-        capsid_core::sync::lock(&self.shared).session
+        sync::lock(&self.shared).session
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -135,7 +139,7 @@ impl Source {
     }
 
     pub fn update(&self, session: Option<WorkerSession>) {
-        let mut state = capsid_core::sync::lock(&self.shared);
+        let mut state = sync::lock(&self.shared);
         if state.session != session {
             state.pending.clear();
             state.cleaned.clear();
@@ -170,7 +174,7 @@ impl Source {
         }
 
         {
-            let mut state = capsid_core::sync::lock(&self.shared);
+            let mut state = sync::lock(&self.shared);
             let launch = |key: &Key| {
                 key.instance == owner.instance
                     && key.attempt == owner.attempt
@@ -195,7 +199,7 @@ impl Source {
     }
 
     fn poll(&self, work: Work) -> Result<Vec<u8>> {
-        let mut state = capsid_core::sync::lock(&self.shared);
+        let mut state = sync::lock(&self.shared);
         let session = state.session.ok_or_else(unavailable)?;
         let key = work.key();
         if key.command.is_none() && state.cleaned.contains(&key) {
@@ -276,7 +280,7 @@ impl Source {
         mut action: Action,
     ) -> Result<Vec<u8>> {
         let membership = load_membership(&self.root, Role::Worker)?;
-        if capsid_core::sync::lock(&self.shared).session != Some(session) {
+        if sync::lock(&self.shared).session != Some(session) {
             return Err(unavailable());
         }
 
@@ -303,7 +307,7 @@ impl Source {
         } else {
             Route::Egress
         };
-        let bytes = tokio::time::timeout(
+        let bytes = time::timeout(
             FORWARD_TIMEOUT,
             capsid_cluster_protocol::request_bytes(
                 &self.root,
@@ -320,7 +324,7 @@ impl Source {
         .await
         .map_err(|_| unavailable())?
         .map_err(|error| Error::from(gateway::authority_error(error.into())))?;
-        if capsid_core::sync::lock(&self.shared).session != Some(session) {
+        if sync::lock(&self.shared).session != Some(session) {
             let _erased = Zeroizing::new(bytes);
             return Err(unavailable());
         }

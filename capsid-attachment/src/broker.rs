@@ -5,6 +5,7 @@ use std::{
 };
 
 use capsid_cluster_protocol::Claim;
+use capsid_core::sync;
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
@@ -15,6 +16,7 @@ use capsid_protocol::GuestResult;
 use tokio::{
     io::DuplexStream,
     sync::{OwnedSemaphorePermit, Semaphore, oneshot},
+    time,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -70,7 +72,7 @@ pub struct DataPermit {
 
 impl Drop for DataPermit {
     fn drop(&mut self) {
-        capsid_core::sync::lock(&self.grants).remove(&self.grant);
+        sync::lock(&self.grants).remove(&self.grant);
     }
 }
 
@@ -88,7 +90,7 @@ impl Broker {
                 .get_or_init(|| Arc::new(Semaphore::new(MAX_DATA_STREAMS))),
             "workspace data",
         )?;
-        let mut grants = capsid_core::sync::lock(&self.data_grants);
+        let mut grants = sync::lock(&self.data_grants);
         if !grants.insert(grant) {
             return Err(Error::conflict(
                 "workspace grant already has an owned data stream",
@@ -102,7 +104,7 @@ impl Broker {
     }
 
     pub fn usage(&self) -> AttachmentUsage {
-        let entries = capsid_core::sync::lock(&self.entries);
+        let entries = sync::lock(&self.entries);
         let pending = entries
             .values()
             .filter(|e| {
@@ -153,7 +155,7 @@ impl Broker {
         let cancel = self.stop.child_token();
         let (response, mut receive) = oneshot::channel();
         {
-            let mut entries = capsid_core::sync::lock(&self.entries);
+            let mut entries = sync::lock(&self.entries);
             if self.stop.is_cancelled() || at_capacity(&entries, target.node, &operation) {
                 return Err(Error::busy("remote attachment capacity is unavailable"));
             }
@@ -180,7 +182,7 @@ impl Broker {
             broker: Arc::clone(self),
             id,
         };
-        let stream = if let Ok(result) = tokio::time::timeout(PENDING_TTL, &mut receive).await { result } else {
+        let stream = if let Ok(result) = time::timeout(PENDING_TTL, &mut receive).await { result } else {
             // Expiry makes a late claim fail, so an unclaimed ticket never starts.
             if !self.claimed(id)? {
                 return Err(Error::busy("remote attachment capacity is unavailable; the operation was not started"));
@@ -220,7 +222,7 @@ impl Broker {
     }
 
     pub fn poll(&self, session: WorkerSession, worker: &Report) -> Result<Vec<Ticket>> {
-        let mut entries = capsid_core::sync::lock(&self.entries);
+        let mut entries = sync::lock(&self.entries);
         let now = Instant::now();
         let mut tickets = Vec::new();
         let mut bytes = 2usize;
@@ -256,12 +258,12 @@ impl Broker {
     }
 
     fn claimed(&self, id: TicketId) -> Result<bool> {
-        let entries = capsid_core::sync::lock(&self.entries);
+        let entries = sync::lock(&self.entries);
         Ok(entries.get(&id).is_some_and(|entry| entry.claimed))
     }
 
     pub fn claim(&self, request: Claim) -> Result<Claimed> {
-        let mut entries = capsid_core::sync::lock(&self.entries);
+        let mut entries = sync::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
             .ok_or_else(|| Error::denied("unknown or expired attachment ticket"))?;
@@ -290,7 +292,7 @@ impl Broker {
     // Ends every attachment to a revoked node, open or still pending; the
     // node's sessions can no longer claim or serve them.
     pub fn revoke_node(&self, node: NodeId) {
-        capsid_core::sync::lock(&self.entries).retain(|_, entry| {
+        sync::lock(&self.entries).retain(|_, entry| {
             let keep = entry.ticket.target.node != node;
             if !keep {
                 entry.cancel.cancel();
@@ -302,7 +304,7 @@ impl Broker {
     pub async fn shutdown(&self) {
         self.stop.cancel();
         {
-            let mut entries = capsid_core::sync::lock(&self.entries);
+            let mut entries = sync::lock(&self.entries);
             entries.clear();
         }
 
@@ -350,19 +352,19 @@ pub(crate) fn at_capacity(
 #[cfg(feature = "testing")]
 impl Broker {
     pub fn ticket_cancel(&self, ticket: TicketId) -> Option<CancellationToken> {
-        capsid_core::sync::lock(&self.entries)
+        sync::lock(&self.entries)
             .get(&ticket)
             .map(|entry| entry.cancel.clone())
     }
 
     pub fn ticket_deadline(&self, ticket: TicketId) -> Option<Instant> {
-        capsid_core::sync::lock(&self.entries)
+        sync::lock(&self.entries)
             .get(&ticket)
             .map(|entry| entry.deadline)
     }
 
     pub fn expire_ticket(&self, ticket: TicketId) -> bool {
-        capsid_core::sync::lock(&self.entries)
+        sync::lock(&self.entries)
             .get_mut(&ticket)
             .map(|entry| entry.deadline = Instant::now())
             .is_some()

@@ -20,7 +20,10 @@ use capsid_proxy::{
     ingress::credentials::{GRANT_TTL, IngressGrant},
 };
 use capsid_runtime::Purpose;
-use tokio::net::TcpListener;
+use tokio::{
+    net::{TcpListener, UnixStream as TokioUnixStream},
+    task,
+};
 use tokio_rustls::TlsAcceptor;
 
 use crate::{attachments::direct_worker, private_services};
@@ -145,8 +148,8 @@ where
         return Err(Error::denied("ingress grant lifetime is invalid"));
     }
 
-    let guest = tokio::task::spawn_blocking(move || guest(&root, &grant)).await??;
-    let mut guest = tokio::net::UnixStream::from_std(guest)?;
+    let guest = task::spawn_blocking(move || guest(&root, &grant)).await??;
+    let mut guest = TokioUnixStream::from_std(guest)?;
     let mut stream = stream;
     // Certificate expiry bounds new admissions. Established TCP sessions survive refresh.
     Ok(net::relay(&mut stream, &mut guest).await?)

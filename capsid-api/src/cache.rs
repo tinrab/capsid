@@ -10,6 +10,7 @@ use capsid_model::{
 };
 use capsid_supervisor::snapshot;
 use serde::Serialize;
+use tokio::task;
 
 use crate::{
     ApiState,
@@ -18,7 +19,7 @@ use crate::{
 
 async fn cache_usage(state: ApiState) -> Result<Json<CacheUsage>> {
     let (cache, root) = (state.cache, state.root);
-    let usage = tokio::task::spawn_blocking(move || {
+    let usage = task::spawn_blocking(move || {
         let usage = cache.lock()?.usage()?;
         let (snapshots, snapshot_bytes) = snapshot::usage(&root)?;
         Ok::<_, Error>(CacheUsage {
@@ -42,7 +43,7 @@ pub(crate) struct Released {
 }
 
 async fn release_transfer(state: ApiState, Path(id): Path<TransferId>) -> Result<Json<Released>> {
-    tokio::task::spawn_blocking(move || state.cache.lock()?.consume(id)).await??;
+    task::spawn_blocking(move || state.cache.lock()?.consume(id)).await??;
     Ok(Json(Released { released: id }))
 }
 

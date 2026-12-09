@@ -7,7 +7,7 @@ use capsid_artifact::ArtifactCache;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::Route;
-use capsid_core::{ErrorReport, diagnostic::Repeated, throttle::Every};
+use capsid_core::{ErrorReport, diagnostic::Repeated, sync, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::Membership;
@@ -25,7 +25,7 @@ use capsid_supervisor::snapshot;
 use capsid_transfer::{Retention, Step};
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
-use tokio::task::JoinSet;
+use tokio::task::{self, JoinSet};
 
 use crate::{
     artifacts,
@@ -88,9 +88,7 @@ impl Delivery {
     }
 
     pub(crate) fn error(&self) -> Option<String> {
-        capsid_core::sync::lock(&self.error)
-            .last()
-            .map(str::to_owned)
+        sync::lock(&self.error).last().map(str::to_owned)
     }
 
     pub(crate) async fn shutdown(self) -> Result<()> {
@@ -215,7 +213,7 @@ impl Downloads {
         let error = control_error
             .or_else(|| self.download_error.clone())
             .map(|error| reason::truncate(&error));
-        capsid_core::sync::lock(&self.error).update("worker execution poll", error);
+        sync::lock(&self.error).update("worker execution poll", error);
     }
 }
 
@@ -530,7 +528,7 @@ async fn back_up_volume(root: &StateRoot, session: WorkerSession, volume: &Volum
     let captured = if volume_backup::captured(root, backup) {
         Ok(())
     } else {
-        tokio::task::block_in_place(|| volume_backup::capture(root, volume, backup))
+        task::block_in_place(|| volume_backup::capture(root, volume, backup))
     };
     match captured {
         Ok(()) => {
@@ -565,7 +563,7 @@ async fn import_volume(root: &StateRoot, session: WorkerSession, volume: &Volume
     match imported {
         Err(error) if error.category() == capsid_core::Category::Busy => Ok(()),
         Err(error) if error.category() == capsid_core::Category::InvalidInput => {
-            tokio::task::block_in_place(|| volumes::fail_import(root, volume.id, &error))?;
+            task::block_in_place(|| volumes::fail_import(root, volume.id, &error))?;
             Err(error)
         }
         result => result,
@@ -657,9 +655,12 @@ fn wanted(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        fs, num,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
-    use capsid_artifact::image;
+    use capsid_artifact::{image, testing};
     use capsid_core::testing::Result;
 
     use super::*;
@@ -669,26 +670,21 @@ mod tests {
     {
         let root = tempfile::tempdir()?;
         let state = StateRoot::new(root.path());
-        let image = tokio::task::block_in_place(|| -> Result<Image> {
+        let image = task::block_in_place(|| -> Result<Image> {
             ArtifactCache::create(&state, None)?;
-            std::fs::create_dir_all(state.artifacts())?;
-            std::fs::create_dir_all(state.images())?;
+            fs::create_dir_all(state.artifacts())?;
+            fs::create_dir_all(state.images())?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
             temporary.as_file().set_len(16 * 1024 * 1024)?;
             let digest = image::file_digest(temporary.path())?;
             let artifact = state.artifact(&digest);
-            std::fs::rename(temporary.path(), &artifact)?;
-            let manifest = capsid_artifact::testing::manifest(
-                digest.hex(),
-                &digest,
-                16 * 1024 * 1024,
-                "/bin/true",
-            )?;
+            fs::rename(temporary.path(), &artifact)?;
+            let manifest = testing::manifest(digest.hex(), &digest, 16 * 1024 * 1024, "/bin/true")?;
             let id = ContentDigest::of(&manifest);
             let directory = state.image(&id);
-            std::fs::create_dir(&directory)?;
-            std::fs::hard_link(artifact, directory.join(digest.hex()))?;
-            std::fs::write(directory.manifest(), &manifest)?;
+            fs::create_dir(&directory)?;
+            fs::hard_link(artifact, directory.join(digest.hex()))?;
+            fs::write(directory.manifest(), &manifest)?;
             Ok(Image {
                 management: None,
                 instance: InstanceId::new(),
@@ -701,7 +697,7 @@ mod tests {
         let heartbeat = tokio::spawn(async move {
             loop {
                 count.fetch_add(1, Ordering::Relaxed);
-                tokio::task::yield_now().await;
+                task::yield_now().await;
             }
         });
         let directory = StateRoot::new(root.path());
@@ -714,9 +710,9 @@ mod tests {
                     node: capsid_model::NodeId::new(),
                     agent: capsid_model::AgentTag {
                         id: capsid_model::AgentId::new(),
-                        generation: std::num::NonZeroU64::MIN,
+                        generation: num::NonZeroU64::MIN,
                     },
-                    controller_epoch: std::num::NonZeroU64::MIN,
+                    controller_epoch: num::NonZeroU64::MIN,
                 },
                 &image,
             )

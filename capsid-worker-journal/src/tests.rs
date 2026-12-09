@@ -17,7 +17,7 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, workspace};
 
 use crate::{
     WorkerJournal,
@@ -118,13 +118,15 @@ fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Resu
     f.journal.accept_execution(&f.delivery)?;
     let receipt = f.journal.get_execution_receipt()?;
     f.delivery.command.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    f.delivery.command.instance.startup_workspaces.push(
-        capsid_protocol::workspace::RequiredMount {
+    f.delivery
+        .command
+        .instance
+        .startup_workspaces
+        .push(workspace::RequiredMount {
             attachment: WorkspaceAttachmentId::new(),
             target: "/workspaces/required".into(),
-            access: capsid_protocol::workspace::Access::ReadOnly,
-        },
-    );
+            access: workspace::Access::ReadOnly,
+        });
     assert!(f.journal.accept_execution(&f.delivery).is_err());
     assert_eq!(f.journal.get_execution_receipt()?, receipt);
     Ok(())

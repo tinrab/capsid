@@ -14,6 +14,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::TransferId;
 use capsid_protocol::ContentDigest;
+use tokio::task;
 
 // One chunk of an object of a prepared image this host holds.
 pub(crate) fn read_object_chunk(
@@ -65,7 +66,7 @@ where
     let transfer = TransferId::new();
     // Blocking work stays inside this task, so cancellation joins the cache
     // lease owner after publication ends.
-    let writer = tokio::task::block_in_place(|| {
+    let writer = task::block_in_place(|| {
         cache.reserve(
             transfer,
             objects.clone(),
@@ -78,7 +79,7 @@ where
     })?;
     for object in &objects {
         let existing = root.artifact(&object.digest);
-        let cached = tokio::task::block_in_place(|| -> Result<bool> {
+        let cached = task::block_in_place(|| -> Result<bool> {
             Ok(existing.is_file()
                 && existing.metadata()?.len() == object.bytes
                 && file_digest(&existing)? == object.digest)
@@ -87,7 +88,7 @@ where
             continue;
         }
 
-        let mut staging = tokio::task::block_in_place(|| -> Result<_> {
+        let mut staging = task::block_in_place(|| -> Result<_> {
             Ok(tempfile::NamedTempFile::new_in(writer.staging()?)?)
         })?;
         let mut offset = 0;
@@ -100,17 +101,17 @@ where
                 ));
             }
 
-            tokio::task::block_in_place(|| staging.write_all(&bytes))?;
+            task::block_in_place(|| staging.write_all(&bytes))?;
             offset += expected;
         }
 
-        tokio::task::block_in_place(|| -> Result<()> {
+        task::block_in_place(|| -> Result<()> {
             staging.as_file().sync_all()?;
             // Publication verifies the object's digest.
             writer.publish(object, staging.path())
         })?;
     }
-    tokio::task::block_in_place(|| -> Result<()> {
+    task::block_in_place(|| -> Result<()> {
         import_manifest(root, image, manifest, &writer)?;
         writer.finish()?;
         cache.lock()?.consume(transfer)?;
@@ -144,6 +145,6 @@ where
     }
 
     // Storing checks the stream against its identity.
-    tokio::task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
+    task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
     Ok(())
 }

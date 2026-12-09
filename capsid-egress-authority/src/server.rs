@@ -12,10 +12,11 @@ use hyper::{
         HeaderValue, Method, Request as HttpRequest, Response, StatusCode,
         header::{CACHE_CONTROL, CONTENT_TYPE},
     },
+    server::conn::http1,
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::{net::UnixStream, sync::mpsc, task::JoinSet};
+use tokio::{net::UnixStream, sync::mpsc, task::JoinSet, time};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -199,7 +200,7 @@ async fn run_jobs(
 async fn run_job(source: Source, job: Job) {
     let result = tokio::select! {
         () = job.stop.cancelled() => Err(unavailable()),
-        result = tokio::time::timeout(JOB_TIMEOUT, source.execute(job.session, job.work)) => {
+        result = time::timeout(JOB_TIMEOUT, source.execute(job.session, job.work)) => {
             result.unwrap_or_else(|_| Err(unavailable()))
         }
     };
@@ -216,14 +217,14 @@ async fn connection(source: Source, stream: UnixStream) -> Result<()> {
             Ok::<_, Infallible>(response)
         }
     });
-    let connection = hyper::server::conn::http1::Builder::new()
+    let connection = http1::Builder::new()
         .keep_alive(false)
         .max_headers(MAX_HEADERS)
         .max_buf_size(MAX_BUFFER_BYTES)
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
         .serve_connection(TokioIo::new(stream), service);
-    let _ = tokio::time::timeout(CONNECTION_TIMEOUT, connection).await;
+    let _ = time::timeout(CONNECTION_TIMEOUT, connection).await;
     Ok(())
 }
 

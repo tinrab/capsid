@@ -24,6 +24,7 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
+use tokio::{fs, task};
 use tokio_util::io::ReaderStream;
 
 use crate::{
@@ -84,7 +85,7 @@ async fn receive_artifact(
     };
     let cache = state.cache.clone();
     let reused = object.clone();
-    let (upload, permit) = tokio::task::spawn_blocking(move || {
+    let (upload, permit) = task::spawn_blocking(move || {
         Upload::reuse(&cache, transfer, &reused).map(|upload| (upload, permit))
     })
     .await??;
@@ -114,7 +115,7 @@ pub(crate) async fn stage(
     let cache = state.cache.clone();
     let root = Arc::clone(&state.root);
     // The promise follows this task even if its async caller cancels.
-    tokio::task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         let upload = Upload::stage(&cache, &root, transfer, &object, |file| {
             allocation.preallocate(file)
         })?;
@@ -127,7 +128,7 @@ pub(crate) async fn stage(
 async fn export_archive(state: ApiState, Path(name): Path<String>) -> Result<Response> {
     let source = state.call(control::Archive { name }).await?;
     // An open file keeps its bytes even if the cache prunes the archive.
-    let file = tokio::fs::File::open(state.root.artifact(&source.archive.digest)).await?;
+    let file = fs::File::open(state.root.artifact(&source.archive.digest)).await?;
     let digest = HeaderValue::from_str(&source.archive.digest.to_string())
         .map_err(|error| Error::internal("invalid archive digest header").with_source(error))?;
     Ok((
@@ -176,7 +177,7 @@ async fn push_image(
     let archive = state.root.artifact(&source.archive.digest);
     let (reference, manifest) = (source.reference, source.manifest);
     let unpacked = layout.clone();
-    let image = tokio::task::spawn_blocking(move || -> Result<_> {
+    let image = task::spawn_blocking(move || -> Result<_> {
         unpack_transport(File::open(archive)?, &unpacked, &ImageLimits::default())?;
         Ok(published(&unpacked, reference.as_deref(), &manifest)?)
     })
@@ -279,7 +280,7 @@ async fn import(
     let root = Arc::clone(&state.root);
     let cache = state.cache.clone();
     let permit = state.session(&state.uploads, "prepared image publish")?;
-    tokio::task::spawn_blocking(move || -> Result<()> {
+    task::spawn_blocking(move || -> Result<()> {
         let _permit = permit;
         let (objects, manifest) = image::manifest_requirements(&target, &body)?;
         if !cache.transfer_holds(transfer, &objects)? {

@@ -16,6 +16,7 @@ use capsid_store::{
     NewInstance,
     testing::{keyring, spec},
 };
+use tokio::time;
 
 use super::*;
 
@@ -108,7 +109,7 @@ async fn test_an_unchanged_secrets_call_waits_for_a_new_revision() -> Result {
     let put = {
         let (commits, stored) = (Arc::clone(&commits), Arc::clone(&stored));
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
             stored.store(true, Ordering::SeqCst);
             commits.secret_changed();
         })

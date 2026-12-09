@@ -3,7 +3,7 @@ use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, RequestId, Valid,
     job::group::{self, Inspection},
-    workload::{Placement, Spec},
+    workload::{self, Placement, Spec},
 };
 use capsid_network as network;
 use capsid_workload::inspect;
@@ -60,7 +60,7 @@ pub(crate) struct Submit {
 }
 
 impl Request for Submit {
-    type Reply = capsid_model::workload::Inspection;
+    type Reply = workload::Inspection;
 
     const ADMITS_RESOURCES: bool = true;
 
@@ -68,7 +68,7 @@ impl Request for Submit {
         Some(self.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<capsid_model::workload::Inspection> {
+    fn run(self, context: Context<'_>) -> Result<workload::Inspection> {
         let Self {
             target,
             request_id,

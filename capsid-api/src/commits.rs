@@ -24,7 +24,11 @@ use capsid_model::{
 };
 use capsid_protocol::{ContentDigest, Hasher, copy};
 use capsid_runtime::CopyOpening;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::{
+    fs,
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    task,
+};
 use tokio_util::io::ReaderStream;
 
 use crate::{
@@ -72,14 +76,13 @@ async fn commit(
     let root = Arc::clone(&state.root);
     let directory = scratch.path().to_owned();
     let object =
-        tokio::task::spawn_blocking(move || compose(&root, &directory, &base, &digest, bytes))
-            .await??;
+        task::spawn_blocking(move || compose(&root, &directory, &base, &digest, bytes)).await??;
 
     let archive = object.digest.clone();
     let transfer = TransferId::new();
     let cache = state.cache.clone();
     let reused = object.clone();
-    let (upload, permit) = tokio::task::spawn_blocking(move || {
+    let (upload, permit) = task::spawn_blocking(move || {
         Upload::reuse(&cache, transfer, &reused).map(|upload| (upload, permit))
     })
     .await??;
@@ -87,7 +90,7 @@ async fn commit(
         Some(upload) => (upload, permit),
         None => stage(&state, transfer, object, permit).await?,
     };
-    let file = tokio::fs::File::open(scratch.path().join(ARCHIVE_FILE)).await?;
+    let file = fs::File::open(scratch.path().join(ARCHIVE_FILE)).await?;
     upload.receive(ReaderStream::new(file), permit).await?;
 
     let request = ImportRequest {
@@ -172,7 +175,7 @@ async fn receive(
         ));
     }
 
-    let mut file = tokio::fs::File::create(path).await?;
+    let mut file = fs::File::create(path).await?;
     let mut hasher = Hasher::default();
     let mut buffer = vec![0; LAYER_BUFFER_BYTES];
     let mut remaining = bytes;

@@ -5,7 +5,7 @@ use capsid_core::{Category, testing::Result};
 use capsid_host::{StateRoot, boot_time};
 use capsid_model::{
     DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
-    job::{Outcome, RetryRequest},
+    job::{self, Outcome, RetryRequest},
     run::RunSource,
     time::UnixMillis,
     volume,
@@ -261,7 +261,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     let run = store.find_job_run(workload.id.to_string(), job)?;
     let mut finished = run.clone();
     finished.attempts = 1;
-    finished.state = capsid_model::job::State::Finished {
+    finished.state = job::State::Finished {
         result: Outcome::Exited {
             attempt: instance.attempt,
             outcome: capsid_protocol::ExitOutcome::Code(0),

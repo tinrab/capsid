@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, time::Duration};
+use std::{collections::BTreeMap, fs, os::unix::net::UnixStream as StdUnixStream, time::Duration};
 
 use capsid_attempt::private_network;
 use capsid_client::Stream;
@@ -22,7 +22,8 @@ use capsid_proxy::backend::Backend;
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
-use tokio::net::UnixStream;
+use tokio::{net::UnixStream, task};
+use tokio_rustls::server;
 
 // How long one backend's worker may take to accept a connection before the
 // caller's worker tries the next; all of them share `CONNECT_TIMEOUT`.
@@ -239,10 +240,7 @@ async fn dial(
     Ok(remote)
 }
 
-pub async fn incoming<T>(
-    root: StateRoot,
-    mut stream: tokio_rustls::server::TlsStream<T>,
-) -> Result<()>
+pub async fn incoming<T>(root: StateRoot, mut stream: server::TlsStream<T>) -> Result<()>
 where
     T: Stream + 'static,
 {
@@ -294,7 +292,7 @@ where
     };
     let node = member.certificate.member.node;
     let attempt = call.attempt;
-    let guest = tokio::task::spawn_blocking(move || guest(&root, node, &call)).await??;
+    let guest = task::spawn_blocking(move || guest(&root, node, &call)).await??;
     let mut guest = UnixStream::from_std(guest)?;
     write_frame(&mut stream, &forwarding::Response::new(attempt, true)).await?;
     match policy {
@@ -303,7 +301,7 @@ where
     }
 }
 
-fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<std::os::unix::net::UnixStream> {
+fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<StdUnixStream> {
     let backend = Backend {
         node,
         instance: call.backend,

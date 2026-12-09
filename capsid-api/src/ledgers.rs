@@ -18,6 +18,7 @@ use capsid_model::{
     },
 };
 use serde::Deserialize;
+use tokio::time;
 
 use crate::{
     ApiState,
@@ -83,8 +84,7 @@ async fn read(
         from: params.from.unwrap_or(defaults.from),
         limit: params.limit.unwrap_or(defaults.limit),
     };
-    let deadline =
-        tokio::time::Instant::now() + Duration::from_millis(params.wait_ms).min(MAX_READ_WAIT);
+    let deadline = time::Instant::now() + Duration::from_millis(params.wait_ms).min(MAX_READ_WAIT);
     loop {
         let mut appended = state.commits.any();
         let page = state
@@ -93,11 +93,11 @@ async fn read(
                 query,
             })
             .await?;
-        if !page.entries.is_empty() || tokio::time::Instant::now() >= deadline {
+        if !page.entries.is_empty() || time::Instant::now() >= deadline {
             return Ok(Json(page));
         }
 
-        let _ = tokio::time::timeout_at(deadline, appended.changed()).await;
+        let _ = time::timeout_at(deadline, appended.changed()).await;
     }
 }
 

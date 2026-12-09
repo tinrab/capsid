@@ -3,7 +3,7 @@ use std::{net::SocketAddr, time::Duration};
 use capsid_cluster_protocol::Renewal;
 use capsid_host::StateRoot;
 use capsid_identity::SigningRequest;
-use capsid_model::time::UnixMillis;
+use capsid_model::{access, time::UnixMillis};
 
 use super::*;
 
@@ -218,7 +218,7 @@ fn test_controllers_keep_their_network_api_addresses_with_their_membership() -> 
     let mut registry = Registry::open(&authority, identity.clone())?;
     assert_eq!(
         registry::api_endpoints(&registry.connection)?,
-        [] as [capsid_model::access::ApiEndpoint; 0]
+        [] as [access::ApiEndpoint; 0]
     );
     let first_api: SocketAddr = "127.0.0.1:7443".parse()?;
     registry.record_api(identity.node, first_api)?;

@@ -16,7 +16,7 @@ use capsid_protocol::{
     network::PROXY_ADDRESS,
 };
 use capsid_store::{ControllerStore, EventFilter, Scope};
-use tokio::time::Instant;
+use tokio::time::{self, Instant};
 
 use crate::{Broker, GuestCall, GuestOperation, GuestReply, ScriptOperation, children};
 
@@ -114,7 +114,7 @@ where
             return Ok(reply);
         }
 
-        let _ = tokio::time::timeout_at(deadline, changed.changed()).await;
+        let _ = time::timeout_at(deadline, changed.changed()).await;
     }
 }
 

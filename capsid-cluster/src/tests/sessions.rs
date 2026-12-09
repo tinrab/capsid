@@ -11,7 +11,7 @@ use capsid_model::{
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_placement::node::{Capability, Ingress, Report};
+use capsid_placement::node::{self, Capability, Ingress, Report};
 
 use crate::testing::Cluster;
 
@@ -105,7 +105,7 @@ impl Fixture {
                 runtimes: BTreeSet::from([Runtime::Firecracker]),
                 diagnostic_unjailed: true,
                 minimum_isolation: Default::default(),
-                capacity: capsid_placement::node::Capacity {
+                capacity: node::Capacity {
                     logical_cpus: 2,
                     memory_total_mib: 1024,
                     memory_available_mib: 512,

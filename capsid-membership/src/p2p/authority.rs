@@ -6,6 +6,7 @@ use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{NodeId, cluster::Role};
 use capsid_p2p::PeerId;
+use tokio::time;
 
 use crate::{
     load_membership,
@@ -31,7 +32,7 @@ pub async fn with_authority<F: Future<Output = Result<()>>>(
     let serving = serve(Origin(authority.remote.clone()));
     let checking = async {
         loop {
-            tokio::time::sleep(AUTHORITY_INTERVAL).await;
+            time::sleep(AUTHORITY_INTERVAL).await;
             let current = authorize(root, role, peer).await?;
             if authority.local_generation != current.local_generation
                 || authority.remote.as_ref().map(|b| b.generation)

@@ -2,7 +2,8 @@ use capsid_core::testing::Result;
 use capsid_model::{
     DesiredState, InstanceSpec, NodeId, OperationKind, VolumeMount,
     checkpoint::{self, Checkpoint},
-    drain::DrainRequest,
+    drain::{self, DrainRequest},
+    project,
     restart::Policy,
     time::UnixMillis,
     volume,
@@ -199,7 +200,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
     let inspection = store.node_drain(node, UnixMillis::now())?;
     assert!(matches!(
         inspection.blockers[..],
-        [capsid_model::drain::Blocker::Moving { instance }] if instance == source.id
+        [drain::Blocker::Moving { instance }] if instance == source.id
     ));
     let mut failed = record.clone();
     failed.state = State::Failed {
@@ -364,8 +365,8 @@ fn test_a_move_passes_at_the_project_quota() -> Result {
         &mut store,
         "team-a",
         vec![
-            (capsid_model::project::Limit::Instances, Some(1)),
-            (capsid_model::project::Limit::SnapshotMib, Some(1)),
+            (project::Limit::Instances, Some(1)),
+            (project::Limit::SnapshotMib, Some(1)),
         ],
     )?;
     store.set_scope(Scope::Project(team.id));

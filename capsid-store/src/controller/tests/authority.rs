@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    env, fs,
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -125,7 +125,7 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
 
 #[test]
 fn test_second_owner_child() -> Result {
-    let Some(path) = std::env::var_os("CAPSID_OWNER_TEST_PATH") else {
+    let Some(path) = env::var_os("CAPSID_OWNER_TEST_PATH") else {
         return Ok(());
     };
     match Authority::isolated(Path::new(&path)) {
@@ -148,7 +148,7 @@ fn test_stores_share_one_authority_and_another_owner_is_refused() -> Result {
     assert_eq!(first.authority_epoch()?, second.authority_epoch()?);
     first.create_instance(NewInstance::new(RequestId::new(), spec("shared")))?;
     assert_eq!(second.find_instance("shared")?.spec.name, "shared");
-    let status = Command::new(std::env::current_exe()?)
+    let status = Command::new(env::current_exe()?)
         .args([
             "--exact",
             "controller::tests::authority::test_second_owner_child",

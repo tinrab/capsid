@@ -3,11 +3,13 @@ use std::collections::BTreeMap;
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_core::testing::Result;
 use capsid_model::{
-    InstanceSpec, NodeId, ObservedState, RequestId, Valid, cluster::Role,
-    private_network::NetworkSpec, versions,
+    InstanceSpec, NodeId, ObservedState, RequestId, Valid,
+    cluster::Role,
+    private_network::{self, NetworkSpec},
+    versions,
 };
 use capsid_placement::node::{Capability, Capacity, Ingress, Report};
-use capsid_store::NewInstance;
+use capsid_store::{NewInstance, testing};
 
 use crate::private_services::RouteTable;
 
@@ -54,7 +56,7 @@ fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
 
 #[test]
 fn test_route_tables_keep_backends_on_reachable_workers_and_only_their_ingress() -> Result {
-    let mut store = capsid_store::testing::store()?;
+    let mut store = testing::store()?;
     let spec: NetworkSpec = serde_json::from_value(serde_json::json!({
         "name": "app", "services": ["db:5432"]
     }))?;
@@ -128,7 +130,7 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_only_their_ingress()
     let backend_table = RouteTable::compile(&store, &nodes, reachable)?;
     assert_eq!(
         backend_table.routes.calls,
-        [] as [capsid_model::private_network::CallRoute; 0]
+        [] as [private_network::CallRoute; 0]
     );
     assert_eq!(backend_table.ingress, BTreeMap::new());
     let [serve] = backend_table.routes.serves.as_slice() else {

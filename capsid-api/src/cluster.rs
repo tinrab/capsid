@@ -9,6 +9,7 @@ use capsid_cluster_protocol::{
     Binding, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, ReplaceRequest,
     TokenRequest, sessions::Node,
 };
+use capsid_cluster_registry::relay;
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info};
 use capsid_model::{
@@ -21,6 +22,7 @@ use capsid_model::{
 use capsid_placement::node::{self, NodeAddress};
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
 use serde::Serialize;
+use tokio::task;
 
 use crate::{
     ApiState,
@@ -200,7 +202,7 @@ async fn fence_proxy(
     state.cluster.fence_proxy(node, request).await.map(Json)
 }
 
-async fn relays(state: ApiState) -> Result<Json<Vec<capsid_cluster_registry::relay::Inspection>>> {
+async fn relays(state: ApiState) -> Result<Json<Vec<relay::Inspection>>> {
     state.cluster.relays().await.map(Json)
 }
 
@@ -235,7 +237,7 @@ async fn recover(
 // A snapshot file of the authority and the cluster CA, made by the leader.
 async fn snapshot(state: ApiState) -> Result<Response> {
     let source = state.call(control::Snapshot).await?;
-    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+    let bytes = task::spawn_blocking(move || -> Result<Vec<u8>> {
         let control::SnapshotSource {
             header,
             root,

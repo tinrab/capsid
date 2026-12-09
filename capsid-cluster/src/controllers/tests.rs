@@ -16,6 +16,7 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, NewInstance, testing::valid_name};
 use serde_json::json;
+use tokio::time;
 
 use super::*;
 use crate::{Service, conversion::to_u32};
@@ -106,7 +107,7 @@ async fn wait(mut probe: impl FnMut() -> Result<bool>) -> Result {
         if probe()? {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        time::sleep(Duration::from_millis(50)).await;
     }
     Err("condition was not reached within 15 seconds".into())
 }

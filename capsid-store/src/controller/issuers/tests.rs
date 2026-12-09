@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use capsid_core::{Category, testing::Result};
+use capsid_host::secret;
 use capsid_model::{
     Instance, ObservedState, RequestId,
     issuer::{CredentialState, IssuerSpec, PostgresIssuer},
@@ -28,7 +29,7 @@ fn issuer(max_live: u16) -> IssuerSpec {
     })
 }
 
-fn setup(max_live: u16) -> Result<(ControllerStore, capsid_host::secret::Keyring)> {
+fn setup(max_live: u16) -> Result<(ControllerStore, secret::Keyring)> {
     let mut store = testing::store()?;
     let key = keyring(&mut store)?;
     store.put_secret(
@@ -74,7 +75,7 @@ fn running() -> ObservedState {
 // each with `error` when it is set.
 fn work(
     store: &mut ControllerStore,
-    key: &capsid_host::secret::Keyring,
+    key: &secret::Keyring,
     wall: UnixMillis,
     error: Option<&str>,
 ) -> Result<Vec<CredentialStep>> {

@@ -6,7 +6,7 @@ use capsid_attachment::{
     selection::{self, Purpose, Selection},
 };
 use capsid_attempt::local_channel;
-use capsid_cluster as cluster;
+use capsid_cluster::egress_authority;
 use capsid_cluster_registry::placement::{
     placement_candidates, require_online_worker, require_private_worker, require_worker,
 };
@@ -583,7 +583,7 @@ fn require_remote_worker(
 ) -> Result<()> {
     let (store, root) = (&*context.store, context.root);
     require_worker(root, store, node, &[Capability::Execution])?;
-    cluster::egress_authority::require(root, store, node, egress)?;
+    egress_authority::require(root, store, node, egress)?;
     if private_network {
         require_private_worker(root, store, node)?;
     }

@@ -6,6 +6,7 @@ use capsid_model::{
     pool::{Claim, ClaimState, End},
 };
 use capsid_store::ControllerStore;
+use tokio::sync::oneshot;
 
 use crate::Reply;
 
@@ -31,7 +32,7 @@ impl PoolClaimWaiters {
             .filter_map(|(request, replies)| {
                 replies
                     .iter()
-                    .all(tokio::sync::oneshot::Sender::is_closed)
+                    .all(oneshot::Sender::is_closed)
                     .then_some(*request)
             })
             .collect()
@@ -72,8 +73,6 @@ impl PoolClaimWaiters {
 
 #[cfg(test)]
 mod tests {
-    use tokio::sync::oneshot;
-
     use super::*;
 
     #[test]

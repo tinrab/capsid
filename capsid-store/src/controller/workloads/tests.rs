@@ -4,8 +4,9 @@ use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
     OperationKind, PreparationId, ReplicaId, Valid,
-    run::{RunSource, RunStage},
+    run::{self, RunSource, RunStage},
     time::UnixMillis,
+    volume,
     workload::{
         AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase, UpdateStrategy,
     },
@@ -24,16 +25,16 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     let mut store = testing::store()?;
     let local = store.create_volume(
         RequestId::new(),
-        Valid::create(capsid_model::volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: capsid_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: valid_name("local"),
             size_mib: 32,
             uid: 0,
             gid: 0,
         })?,
     )?;
-    store.observe_volume(local.id, capsid_model::volume::State::Ready)?;
+    store.observe_volume(local.id, volume::State::Ready)?;
     let mut definition = spec()?;
     definition.template.placement = Placement::Cluster(Default::default());
     definition.template.launch.mounts = vec![capsid_model::VolumeMountRequest {
@@ -52,13 +53,13 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     assert!(store.list_workloads()?.is_empty());
     let remote = store.create_volume_on(
         RequestId::new(),
-        Valid::create(capsid_model::volume::Spec {
+        Valid::create(volume::Spec {
             name: valid_name("remote"),
             ..local.spec
         })?,
         Some(NodeId::new()),
     )?;
-    store.observe_volume(remote.id, capsid_model::volume::State::Ready)?;
+    store.observe_volume(remote.id, volume::State::Ready)?;
     definition.template.launch.mounts[0].volume = remote.id.to_string();
     definition.template.placement = Placement::Local;
     assert!(matches!(
@@ -156,7 +157,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
                 .get_run_intent(replica.run_request)?
                 .ok_or("missing intent")?
                 .state,
-            capsid_model::run::State::Cancelled
+            run::State::Cancelled
         ));
         store.observe_replica(
             workload.id,
@@ -554,7 +555,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
             .get_run_intent(selection.run_request)?
             .ok_or("intent missing")?
             .state,
-        capsid_model::run::State::Cancelled
+        run::State::Cancelled
     );
     assert!(store.list_pending_runs()?.is_empty());
     assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Stopped);
@@ -765,7 +766,7 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
     let intent = store
         .get_run_intent(launch(&store, revision.id)?)?
         .ok_or("pending child disappeared")?;
-    assert_eq!(intent.state, capsid_model::run::State::Cancelled);
+    assert_eq!(intent.state, run::State::Cancelled);
     assert!(store.list_pending_runs()?.is_empty());
     Ok(())
 }
@@ -894,7 +895,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
         ClaimVolumes::Waiting(_)
     ));
 
-    store.observe_volume(volume.id, capsid_model::volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready)?;
     let ClaimVolumes::Ready(mounts) = store.replica_volumes(&workload, &revision.spec, 1)? else {
         return Err("the claim's volume is not ready".into());
     };
@@ -915,10 +916,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     )?;
     remove_replicas(&mut store, workload.id)?;
     store.finish_workload_removal(workload.id, UnixMillis::now())?;
-    assert_eq!(
-        store.find_volume(volume.id)?.state,
-        capsid_model::volume::State::Ready
-    );
+    assert_eq!(store.find_volume(volume.id)?.state, volume::State::Ready);
 
     let again = store.deploy_workload(
         RequestId::new(),
@@ -940,10 +938,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     )?;
     remove_replicas(&mut store, again.id)?;
     store.finish_workload_removal(again.id, UnixMillis::now())?;
-    assert_eq!(
-        store.find_volume(volume.id)?.state,
-        capsid_model::volume::State::Deleting
-    );
+    assert_eq!(store.find_volume(volume.id)?.state, volume::State::Deleting);
     Ok(())
 }
 
@@ -952,9 +947,9 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
     let mut store = testing::store()?;
     let foreign = store.create_volume(
         RequestId::new(),
-        Valid::create(capsid_model::volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: capsid_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: valid_name("db-data-1"),
             size_mib: 64,
             uid: 0,
