@@ -5,7 +5,7 @@ mod server;
 
 use std::{future::Future, io, path::PathBuf, time::Duration};
 
-use capsid_client::Error as ClientError;
+use capsid_core::{Failure, find};
 use capsid_host::secret::Value;
 use capsid_model::{EgressPolicy, RequestId};
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,8 @@ pub fn proxied(egress: EgressPolicy) -> Proxied {
 
 // A lost connection to the authority is a busy authority, not a denial.
 pub fn authority_error(error: Error) -> Error {
-    let unreachable = matches!(&error, Error::Io(error) | Error::Client(ClientError::Io(error)) if matches!(
+    // An I/O error that carries a failure is the authority's answer.
+    let unreachable = matches!(&error, Error::Io(error) if find::<Failure>(error).is_none() && matches!(
         error.kind(),
         io::ErrorKind::NotFound
             | io::ErrorKind::NotConnected

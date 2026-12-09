@@ -204,13 +204,8 @@ impl Error {
             }
             Self::Store(error) => error.leader(),
             Self::Client(capsid_client::Error::NotLeader) => Some(None),
-            Self::Failure(failure) => {
-                let source = failure.source()?;
-                match source.downcast_ref::<Self>() {
-                    Some(error) => error.leader(),
-                    None => find::<StoreError>(source).and_then(StoreError::leader),
-                }
-            }
+            Self::Failure(failure) => failure.source().and_then(leader_in),
+            Self::Io(error) => leader_in(error),
             _ => None,
         }
     }
@@ -320,6 +315,15 @@ impl Error {
                 String::from_utf8_lossy(bytes).into_owned(),
             ),
         }
+    }
+}
+
+// A follower's refusal that crossed a type-erased boundary, such as an
+// `io::Result` API, inside a failure.
+fn leader_in<'a>(error: &'a (dyn StdError + 'static)) -> Option<Option<&'a str>> {
+    match find::<Error>(error) {
+        Some(error) => error.leader(),
+        None => find::<StoreError>(error).and_then(StoreError::leader),
     }
 }
 

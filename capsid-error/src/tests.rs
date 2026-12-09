@@ -87,6 +87,8 @@ fn test_a_typed_error_keeps_its_leader_inside_a_failure() {
     let moved = Error::not_leader(Some("controller.example:7000".to_owned()));
     let wrapped = Error::internal("forwarded").with_source(moved);
     assert_eq!(wrapped.leader(), Some(Some("controller.example:7000")));
+    let crossed = Error::from(StoreError::NotLeader.into_io());
+    assert_eq!(crossed.leader(), Some(None));
 }
 
 #[test]
