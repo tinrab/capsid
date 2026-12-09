@@ -108,8 +108,9 @@ fn test_image_failure_keeps_the_category_of_an_image_or_registry_error() {
             .category,
         FailureCategory::ResourceLimit
     );
-    let image = Error::internal("image import failed")
-        .with_source(capsid_image::Error::unsupported("image has no Linux amd64 variant"));
+    let image = Error::internal("image import failed").with_source(
+        capsid_image::Error::unsupported("image has no Linux amd64 variant"),
+    );
     assert_eq!(
         image.image_failure(FailureCategory::Unclassified).category,
         FailureCategory::GuestIncompatible

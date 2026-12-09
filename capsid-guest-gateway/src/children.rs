@@ -311,7 +311,7 @@ fn logs(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
             truncated,
             text: String::from_utf8_lossy(&bytes).into_owned(),
         },
-        GuestResult::Error { category, message } => return Err(Error::new(category, message)),
+        GuestResult::Error { category, message } => return Err(Error::failure(category, message)),
         _ => return Err(Error::internal("unexpected child log reply")),
     };
     Ok(GuestReply::Logs(logs))
@@ -343,7 +343,7 @@ fn exec(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
             return Err(Error::not_found("the child has no record of this command"));
         }
         GuestResult::Error { category, message } => {
-            return Err(Error::new(category, message));
+            return Err(Error::failure(category, message));
         }
         _ => return Err(Error::internal("unexpected child command reply")),
     };

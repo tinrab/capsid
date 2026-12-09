@@ -26,7 +26,7 @@ pub(crate) fn stage_bundles(
         GuestResult::State {
             state: GuestState::Ready,
         } => {}
-        GuestResult::Error { category, message } => return Err(Error::new(category, message)),
+        GuestResult::Error { category, message } => return Err(Error::failure(category, message)),
         _ => {
             return Err(Error::internal(
                 "unexpected guest file staging acknowledgement",
@@ -72,7 +72,7 @@ pub(crate) fn configure_volumes(channel: &Channel, config: &SupervisorConfig) ->
         GuestResult::State {
             state: GuestState::Ready,
         } => Ok(()),
-        GuestResult::Error { category, message } => Err(Error::new(category, message)),
+        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
         _ => Err(Error::internal(
             "unexpected guest volume mount acknowledgement",
         )),

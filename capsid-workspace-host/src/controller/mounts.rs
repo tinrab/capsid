@@ -324,7 +324,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> Result<Observation> {
             version: VERSION,
             status,
         } => Ok(Observation::Mount(status)),
-        GuestResult::Error { category, message } => Err(Error::new(category, message)),
+        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
         _ => Err(Error::internal(
             "guest returned a different workspace mount protocol",
         )),
