@@ -1,0 +1,82 @@
+---
+title: The control plane
+description: How one thread makes every decision in Capsid, what it does on each pass, and how a retried request avoids acting twice.
+---
+
+The control plane is the part of the daemon that decides what should run.
+Almost all of it happens on one thread, which we call the control loop.
+
+## One thread, one request at a time
+
+The API server can talk to many clients at once.
+When a request needs a decision, the server puts it in a queue, and the control loop takes requests from the queue one by one.
+
+That's slower than doing everything in parallel, and much easier to get right.
+When the loop checks that there's room for an instance and then records it, nothing else can take the room in between.
+
+The queue holds 128 requests.
+When it's full, new ones get a "busy" error straight away instead of waiting.
+
+Slow work never happens on this thread.
+Pulling an image, formatting a disk, and booting a VM run on other threads or in other processes, and the loop checks on them later.
+
+## What happens on each pass
+
+Every 50 milliseconds, the loop stops taking requests for a moment and walks through everything it's responsible for.
+In rough order:
+
+1. Move image pulls and conversions along.
+2. Try again to start runs that are waiting for an image or for room.
+3. Move deploys, jobs, checkpoints, and sandbox moves one step further.
+4. Compare each instance on this host with what it should be doing, and start or stop it.
+5. Look at autoscaling, restarts, usage, and budgets.
+
+Each item is a small step, not a long procedure.
+A rolling update, for example, isn't a function that runs for ten minutes.
+It's a record that says which phase the update is in, and each pass asks: can this move to the next phase yet?
+
+That's why a restart in the middle of an update is harmless.
+The next pass reads the record and continues.
+
+If one item fails, the loop logs the error and goes on with the next.
+One broken workload doesn't hold up the others.
+
+## Where the state lives
+
+The daemon keeps its records in SQLite: projects, instances, workloads, volumes, tokens, and everything else you can list.
+Secret values are in there too, encrypted.
+
+A change and its side records are written in one transaction, so an instance and the event that says it was created either both exist or neither does.
+
+Files that describe one attempt, such as its logs and its supervisor's status, stay outside the database, in a directory of their own.
+The supervisor writes those, and the daemon reads them.
+
+Even on a single host, changes go through the same replicated log that a cluster uses, with one member.
+[Replication](/docs/architecture/replication) explains how that works, and why adding a second controller doesn't need a migration.
+
+## Doing things once
+
+Say you run `capsid deploy`, and the connection drops before you get an answer.
+Did it work?
+
+Each command that changes something carries a request ID.
+The control loop saves the result of the request under that ID, in the same transaction as the change.
+If the ID shows up again, you get the saved result and nothing happens twice.
+
+```sh
+capsid deploy --request-id 7f1c9a52-3c0e-4d51-9c55-0d1a3f0b8a11 web.toml
+```
+
+If the same ID arrives with a different request, Capsid refuses it, since one of the two must be a mistake.
+
+Saved results are kept for 24 hours.
+
+## Where the code is
+
+| Crate                                                | What it holds                               |
+| ---------------------------------------------------- | ------------------------------------------- |
+| `capsid-api`                                         | The HTTP API, tokens, and permissions       |
+| `capsid-controller`                                  | The queue and the tools each request gets   |
+| `capsid-daemon`                                      | The loop itself, in `src/actor.rs`          |
+| `capsid-store`                                       | Every record, and the rules for changing it |
+| `capsid-workload`, `capsid-job`, `capsid-relocation` | The steps for deploys, jobs, and moves      |

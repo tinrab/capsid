@@ -1,0 +1,98 @@
+---
+title: Replication between controllers
+description: How several Capsid controllers share one SQLite database through Raft, what happens when the leader dies, and what happens when most controllers are gone.
+---
+
+With one controller, losing that host means losing the part of Capsid that makes decisions.
+With three, you can lose any one of them.
+
+Each controller has a full copy of the database on its own disk.
+They keep the copies the same with [Raft](https://raft.github.io/), a well-known way for a group of machines to agree on a list of changes in order.
+
+## How a change is made
+
+One controller is the leader, and only the leader makes changes.
+
+```mermaid
+sequenceDiagram
+  participant Loop as Control loop
+  participant Leader as Leader's log
+  participant Others as Other controllers
+  Loop->>Loop: run the SQL, record what changed, undo it
+  Loop->>Leader: propose the changes
+  Leader->>Others: copy to the log
+  Others-->>Leader: saved
+  Note over Leader,Others: a majority has it, so it counts
+  Leader->>Loop: applied to the database
+```
+
+The trick is in the first step.
+The control loop runs its SQL in a normal SQLite transaction, and SQLite's session extension records which rows changed.
+Capsid then rolls the transaction back and sends the recorded rows through Raft.
+
+Once a majority of the controllers has saved the change, every controller applies the same rows to its own copy.
+
+So Raft carries results, not instructions.
+A function that reads the clock or makes a random ID runs once, on the leader, and the others copy what came out.
+
+The rest of the code doesn't need to know about any of this.
+It opens a transaction, writes, and commits.
+
+## When the leader dies
+
+The leader sends the others a heartbeat every 100 milliseconds.
+If they hear nothing for one to two seconds, they elect a new leader from among themselves.
+
+A new leader first checks with a majority that it really is the leader, and applies everything that was agreed before.
+Then it starts the control loop's work from the records in the database.
+An update, a drain, or a project removal that the old leader began carries on with the new one.
+
+Your instances don't notice.
+The workers find the new leader and reconnect to it.
+
+## When most controllers are gone
+
+Raft needs a majority: two out of three, or three out of five.
+Without one, nobody can make changes.
+Deploys fail and nothing new starts, but what's already running keeps running.
+
+This is also why two controllers are worse than one.
+Both have to be up, so you've doubled the chance that something stops you.
+Run one, or three.
+
+If the others aren't coming back, you can [restore a snapshot](/docs/concepts#backups) into a new controller.
+
+## Talking to a follower
+
+You can send a command to any controller, but only the leader makes changes.
+
+On a controller's own socket, a follower refuses a change and tells you who the leader is.
+It does answer reads, from its own copy, which can be a moment behind.
+The CLI prints a warning when that happens.
+
+Over the network API, you don't have to think about it.
+The credentials file lists the controllers, and the client finds the leader among them.
+Before a follower checks your token, it makes sure that its copy is up to date, so a token you've just revoked doesn't still work there.
+
+## If a commit has no answer
+
+Sometimes the leader proposes a change and gets no reply within 30 seconds.
+The change may have been agreed, or not.
+
+Capsid doesn't guess.
+That controller stops using its database until it restarts, and the restart applies whatever was agreed.
+A controller that's down for a moment is better than one that acts on old information.
+
+## Adding a controller
+
+A new controller joins as a learner: it receives the changes but has no vote.
+When it has caught up, the leader gives it a vote by itself.
+
+The log doesn't grow forever.
+After every 1,024 changes, a controller saves a snapshot of the database and drops the log entries it covers.
+A controller that was away too long gets the snapshot first, then the changes after it.
+
+## Where the code is
+
+`capsid-raft` connects the [openraft](https://github.com/databendlabs/openraft) library to SQLite.
+`capsid-authority` puts the controller's databases on top of it, with leadership, joins, and snapshots.

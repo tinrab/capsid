@@ -1,0 +1,96 @@
+---
+title: Images
+description: How Capsid turns an OCI image into a disk a VM can boot, why that happens inside a VM, what it caches, and how capsid commit works.
+---
+
+A container image is a stack of archives.
+A VM needs a disk.
+This page is about getting from one to the other.
+
+## From registry to disk
+
+```mermaid
+flowchart LR
+  reg["Registry"] -->|"layers"| archive["Archive"]
+  archive --> builder["Builder VM"]
+  builder --> disk["ext4 disk"]
+  disk --> cache[("Cache")]
+```
+
+First, the daemon resolves the name you gave, such as `alpine:3.22`, to a digest.
+A tag can point to something else tomorrow, but a digest is the hash of the content, so from here on everyone means the same image.
+
+Then it downloads the layers, checks each one against its hash, and packs them into one archive.
+
+Next comes a **builder VM**.
+It gets three extra disks: the archive, read-only, some scratch space, and an empty output disk.
+It has no network.
+A small program inside, `capsid-builder`, unpacks the layers on top of each other and writes the result to the output disk as an ext4 filesystem.
+
+When the builder has shut down, the daemon checks its report, trims the disk to the size it needs, and puts it in the cache.
+
+A daemon runs two builders at a time.
+`--builder-concurrency` changes that, up to four.
+
+## Why use a VM for this
+
+Anyone can publish an image, and images are complicated.
+They hold symlinks, device files, odd permissions, and compressed data that can grow to any size.
+Programs that unpack them have had their share of security bugs.
+
+Capsid never unpacks a VM's image on the host, and it never mounts the finished disk there either.
+A hostile image can attack the builder VM, which holds nothing worth stealing and is gone a moment later.
+
+Docker images and the host runtime are different.
+Docker gets the archive and unpacks it itself, and the host runtime unpacks the image as an ordinary user inside a user namespace.
+
+## What's in a prepared image
+
+A VM boots from three things: a kernel, a small disk with the guest agent, and the disk with your image's files.
+A prepared image names all three by hash, together with the image's default command, environment, and user.
+
+The image's disk is read-only and shared by every VM that uses it.
+Each VM gets a private disk for its own changes, and the guest lays one over the other.
+So a hundred VMs from the same image store it once.
+
+## The cache
+
+Everything in the cache is named by the hash of its content.
+If two images share a file, such as the kernel, it's stored once.
+
+Capsid also remembers conversions: this image, with this version of the guest tools, became that disk.
+When a second tag points to an image you've already converted, the builder stops as soon as it has worked out which image it is.
+
+Nothing is deleted behind your back.
+`capsid image prune` removes what nothing uses and no name points to, and `--all` also removes named images that nothing uses.
+Images that belong to an instance, a workload, a pool, or a durable class always stay.
+
+## In a cluster
+
+Controllers copy prepared images to each other, so a new leader has them too.
+A worker fetches the ones it needs from a controller, in pieces, and checks the hashes itself.
+
+## How commit works
+
+`capsid commit` saves a sandbox's changes as a new image.
+
+Your changes are all on the private disk, since the image's disk is read-only.
+The guest agent pauses the sandbox's processes, reads that disk, and sends the changes to the host as one more layer.
+The daemon adds the layer to the original image's archive and prepares the result like any other image, in a builder VM.
+
+That's why commit needs the original archive, and asks you to pull the base image again if it has been pruned.
+
+## Limits
+
+An image can have up to 4 GiB of layers, 128 layers, and 500,000 files.
+Capsid takes `linux/amd64` images.
+
+## Where the code is
+
+| Crate                | What it holds                     |
+| -------------------- | --------------------------------- |
+| `capsid-registry`    | Talking to registries             |
+| `capsid-image`       | Reading and checking OCI images   |
+| `capsid-preparation` | Pulls, builder VMs, and pruning   |
+| `capsid-builder`     | The program inside the builder VM |
+| `capsid-artifact`    | The cache                         |

@@ -3,5 +3,14 @@
   "description": "How Capsid works underneath",
   "icon": "Cpu",
   "root": true,
-  "pages": ["index", "life-of-a-run"]
+  "pages": [
+    "index",
+    "life-of-a-run",
+    "---On one host---",
+    "control-plane",
+    "workers",
+    "images",
+    "---On many hosts---",
+    "replication"
+  ]
 }

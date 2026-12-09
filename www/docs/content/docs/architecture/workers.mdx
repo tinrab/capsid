@@ -1,0 +1,90 @@
+---
+title: Workers and supervisors
+description: How a Capsid worker decides whether it has room, starts a supervisor for each attempt, and finds its VMs again after a restart.
+---
+
+A worker turns records into running VMs.
+Every daemon has one for its own host, and in a cluster, each `capsid worker` is one.
+
+## Checking for room
+
+Before it starts an attempt, a worker checks that the host can take it:
+
+- **CPU:** the vCPUs of everything it runs, added up, can't be more than the host has.
+- **Memory:** the same, plus what the supervisor and the instance's network helpers need.
+- **Disk:** the whole writable disk counts, even though the file starts out almost empty.
+
+It counts what you asked for, not what your programs use.
+A host with ten idle VMs can be full.
+In return, an instance that starts gets what it asked for, and ten busy neighbors can't push it out of memory.
+
+If there's no room, the attempt stays pending with a reason, and the worker tries again on the next pass.
+
+## One supervisor for each attempt
+
+An attempt is one boot of an instance.
+The worker writes a file with everything the supervisor needs to know, then starts the supervisor with the attempt's ID.
+
+From then on, the two talk through files in the attempt's directory.
+The supervisor writes its status there, and the worker reads it.
+To stop an attempt, the worker writes a stop request, and the supervisor finds it.
+
+Files sound old-fashioned next to a socket, but they have one big advantage: they're still there after either side restarts.
+
+A supervisor has a simple life:
+
+1. Lock the attempt, so a second supervisor for it can't start.
+2. Claim the disks, and create the writable one if it's missing.
+3. Set up the network.
+4. Start the VM, container, or process.
+5. Ask the guest agent how it's doing every 50 milliseconds, and write down what changes.
+6. When it ends, save the exit status and the last output, give back the disks and the network, and exit.
+
+## After the daemon restarts
+
+Supervisors run as their own systemd services, so they don't stop with the daemon.
+
+When the worker starts again, it goes through its instances and reads each status file.
+The file names the supervisor by process ID and start time, because an ID alone might have been reused by some other program.
+If that process is still alive, the worker takes the attempt back as if nothing had happened.
+
+If the supervisor is gone but its VM isn't, the worker stops the VM.
+Nobody is watching that VM's lifetime or its network rules any more, so it can't be left running.
+
+## When Capsid doesn't know
+
+Suppose the host loses power in the middle of a job.
+Did the job finish?
+There's no exit status to read, so Capsid reports the attempt as `unknown` instead of picking an answer.
+
+What happens next is up to the instance's restart policy:
+
+| Policy           | After a failure | After a clean exit | After an unknown end |
+| ---------------- | --------------- | ------------------ | -------------------- |
+| `never`          | stays down      | stays down         | stays down           |
+| `on_failure`     | restarts        | stays down         | stays down           |
+| `unless_stopped` | restarts        | restarts           | restarts             |
+
+`on_failure` doesn't restart after an unknown end, because the program might have finished, and running it twice could do harm.
+Choose `unless_stopped` for programs that are safe to run again.
+
+Restarts wait a little longer each time: 1 second, then 2, 4, and so on up to a minute.
+After a minute of running well, the count starts over.
+
+## The worker's own notebook
+
+A worker keeps a small SQLite database, its journal.
+It records which attempts this host is responsible for and how far their cleanup has got.
+
+The journal belongs to the host and isn't replicated.
+It answers a question that no controller can: is it certain that this attempt has stopped?
+Only then does the worker free its disks and its share of the host, and only then can the instance start somewhere else.
+
+## Where the code is
+
+| Crate                   | What it holds                                             |
+| ----------------------- | --------------------------------------------------------- |
+| `capsid-worker`         | Checking for room, starting attempts, and comparing state |
+| `capsid-supervisor`     | The life of one attempt                                   |
+| `capsid-attempt`        | The files the two share                                   |
+| `capsid-worker-journal` | The journal                                               |
