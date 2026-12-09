@@ -95,6 +95,18 @@ fn test_application_output_and_guest_streams_need_their_own_verbs() {
             Some(Param::Record(ObjectKind::Ledger))
         )
     );
+    // A workload's declared actions, and their output, need `act` on the
+    // workload rather than exec on its instances.
+    let workload = Some(Param::Record(ObjectKind::Workload));
+    for (method, pattern) in [
+        (Method::POST, route::WORKLOAD_ACTION),
+        (Method::GET, route::WORKLOAD_ACTION_STATUS),
+    ] {
+        assert_eq!(
+            rule(&method, pattern),
+            act(ObjectKind::Workload, Verb::Act, workload)
+        );
+    }
 }
 
 // Every pattern an API module mounts must have an access rule; a mounted route

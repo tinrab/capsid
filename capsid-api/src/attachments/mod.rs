@@ -20,7 +20,7 @@ use capsid_error::{Error, Result};
 use capsid_host::net::hop;
 use capsid_model::{AttemptId, NodeId, api::DELEGATION_HEADER};
 use capsid_placement::node::NodeAddress;
-use capsid_protocol::GuestAction;
+use capsid_protocol::{GuestAction, GuestResult};
 use hyper::upgrade::OnUpgrade;
 
 use crate::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
@@ -44,26 +44,9 @@ impl ApiState {
         .await
     }
 
-    pub(crate) async fn remote_control(
-        &self,
-        target: Target,
-        request_id: String,
-        action: GuestAction,
-        proxy: bool,
-    ) -> Result<Response> {
-        if let Some(plan) = self.relay_plan(target.node, proxy).await? {
-            let operation = Operation::Control { request_id, action };
-            return self.delegate(plan, target, operation, Held::slot(())).await;
-        }
-
-        let result = self
-            .cluster
-            .attachments
-            .request(target, Operation::Control { request_id, action })
-            .await?;
-        Ok(Json(result).into_response())
-    }
-
+    // Sends a guest command and answers with its result: through a relay
+    // the client follows, when it accepts one and the instance is on a
+    // worker, or through this controller.
     pub(crate) async fn guest_control(
         &self,
         selection: Selection,
@@ -71,19 +54,38 @@ impl ApiState {
         action: GuestAction,
         proxy: bool,
     ) -> Result<Response> {
+        if let Selection::Remote { target } = &selection
+            && let Some(plan) = self.relay_plan(target.node, proxy).await?
+        {
+            let operation = Operation::Control { request_id, action };
+            return self
+                .delegate(plan, target.clone(), operation, Held::slot(()))
+                .await;
+        }
+
+        let result = self.guest_result(selection, request_id, action).await?;
+        Ok(Json(result).into_response())
+    }
+
+    // Sends a guest command through this controller and returns its result.
+    pub(crate) async fn guest_result(
+        &self,
+        selection: Selection,
+        request_id: String,
+        action: GuestAction,
+    ) -> Result<GuestResult> {
         match selection {
             Selection::Remote { target } => {
-                self.remote_control(target, request_id, action, proxy).await
+                self.cluster
+                    .attachments
+                    .request(target, Operation::Control { request_id, action })
+                    .await
             }
             Selection::Local {
                 channel: Some(channel),
                 attempt,
                 running: true,
-            } => {
-                let result =
-                    attachment::request_local(channel, attempt, request_id, action).await?;
-                Ok(Json(result).into_response())
-            }
+            } => attachment::request_local(channel, attempt, request_id, action).await,
             Selection::Local { .. } | Selection::Complete { .. } => {
                 Err(Error::conflict("guest commands require a running instance"))
             }

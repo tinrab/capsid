@@ -12,7 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, failure, relocations, workloads::budget},
+    controller::{
+        ControllerStore, failure, relocations,
+        workloads::{self, budget},
+    },
     receipts::{self, RequestKind},
 };
 
@@ -218,6 +221,14 @@ impl ControllerStore {
             .into_iter()
             .filter(|i| i.observed != ObservedState::Removed)
         {
+            // A system replica runs until its worker stops, as it is meant to
+            // run on every worker.
+            if workloads::owner(&self.connection, instance.id)?
+                .is_some_and(|workload| workload.system)
+            {
+                continue;
+            }
+
             blockers.push(self.instance_blocker(drain, &instance)?);
         }
 

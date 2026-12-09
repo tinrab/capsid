@@ -216,10 +216,11 @@ fn converged(inspection: &Inspection) -> Result<bool> {
         .as_ref()
         .is_some_and(|status| status.template_generation == workload.template_generation);
     if let Some(selected) = &inspection.submission {
+        // A system workload's count follows its workers, not the request.
         let current = selected.generation == workload.generation
             && selected.template_generation == workload.template_generation
             && selected.revision == workload.revision
-            && selected.replicas == workload.desired_replicas;
+            && (workload.system || selected.replicas == workload.desired_replicas);
         if !current {
             return Ok(true);
         }
@@ -330,6 +331,7 @@ mod tests {
             template_generation: 1,
             update: Default::default(),
             disruption: None,
+            system: false,
             job: Some(id),
             schedule: None,
             replicas: vec![Replica {
@@ -337,6 +339,7 @@ mod tests {
                 generation: 1,
                 id: ReplicaId::new(),
                 ordinal: 0,
+                node: None,
                 run_request: RequestId::new(),
                 revision,
                 state: State::Pending,

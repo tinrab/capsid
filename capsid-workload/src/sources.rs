@@ -196,9 +196,12 @@ pub fn launch(
             fault::service_capacity(context.root, request)?;
             Destination::Local
         }
+        // A system replica belongs to its worker.
         Placement::Cluster(rules) => {
             spec.placement = rules.clone();
-            Destination::Scheduled
+            replica
+                .node
+                .map_or(Destination::Scheduled, Destination::Worker)
         }
     };
     let instance = NewInstance::new(request, spec).run(NamedCreation { run, manifest });

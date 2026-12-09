@@ -1,3 +1,4 @@
+mod action;
 mod disruption;
 mod inspection;
 mod plan;
@@ -8,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, JobRunId, Launch, Name, ProjectId, ReplicaId, RequestId, RevisionId, RunSpec,
-    Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId, RevisionId,
+    RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
     access::Principal,
     autoscale,
     error::{Error, Result},
@@ -24,6 +25,7 @@ use crate::{
 };
 
 pub use self::{
+    action::{ActionRequest, ActionSpec, ActionStarted, ActionStatusQuery, MAX_ACTIONS},
     disruption::{Allowance, BUDGET_REASON, Budget},
     inspection::{
         Acquisition, AcquisitionState, Inspection, ReplicaInspection, RevisionInspection,
@@ -38,6 +40,9 @@ pub use self::{
 pub const MAX_WORKLOADS: usize = 128;
 
 pub const MAX_REPLICAS: u16 = 16;
+
+// The workers one system workload covers.
+pub const MAX_SYSTEM_REPLICAS: u16 = 64;
 
 pub const MAX_CLAIMS: usize = 4;
 
@@ -73,6 +78,9 @@ pub enum Kind {
     Service,
 
     Job,
+
+    // One replica on every worker its placement rules cover.
+    System,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +138,9 @@ pub struct Template {
     #[serde(default, skip_serializing_if = "is_default")]
     pub ordering: Ordering,
 
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actions: BTreeMap<Name, ActionSpec>,
+
     #[serde(flatten)]
     pub launch: Launch,
 }
@@ -177,6 +188,12 @@ impl Validate for Spec {
 
         if self.template.kind == Kind::Job && self.replicas != 1 {
             return Err(Error::invalid("finite jobs require exactly one replica"));
+        }
+
+        if self.template.kind == Kind::System && (self.replicas != 1 || self.autoscale.is_some()) {
+            return Err(Error::invalid(
+                "a system workload runs one replica on each worker it covers; leave replicas and autoscale unset",
+            ));
         }
 
         if self.replicas > MAX_REPLICAS {
@@ -233,7 +250,41 @@ impl Template {
             settings.strategy = UpdateStrategy::StopBeforeStart;
             settings.max_parallel = 1;
         }
+
+        // A system replica's new revision runs on the same worker, which may
+        // have room for one of them only; `max_parallel` still applies.
+        if self.kind == Kind::System {
+            settings.strategy = UpdateStrategy::StopBeforeStart;
+        }
         settings
+    }
+
+    fn validate_system(&self) -> Result<()> {
+        let Placement::Cluster(rules) = &self.placement else {
+            return Err(Error::invalid(
+                "a system workload needs placement mode = 'cluster'",
+            ));
+        };
+        if !rules.prefer.is_empty()
+            || rules.spread.is_some()
+            || rules.max_per_worker.is_some()
+            || !rules.avoid.is_empty()
+        {
+            return Err(Error::invalid(
+                "a system workload's placement takes labels and tolerate only",
+            ));
+        }
+
+        if self.http.is_some()
+            || self.stateful()
+            || !self.launch.published_ports.is_empty()
+            || self.launch.has_exclusive_storage()
+        {
+            return Err(Error::invalid(
+                "a system workload has no [http], volumes, published ports, or exclusive storage",
+            ));
+        }
+        Ok(())
     }
 
     pub fn stateful(&self) -> bool {
@@ -350,7 +401,7 @@ impl Validate for Template {
         }
 
         match self.kind {
-            Kind::Service if self.job.is_some() => {
+            Kind::Service | Kind::System if self.job.is_some() => {
                 return Err(Error::invalid("job settings require kind = 'job'"));
             }
             Kind::Job => {
@@ -367,6 +418,17 @@ impl Validate for Template {
                 }
             }
             Kind::Service => {}
+            Kind::System => self.validate_system()?,
+        }
+
+        if self.actions.len() > MAX_ACTIONS {
+            return Err(Error::invalid(format!(
+                "a workload declares at most {MAX_ACTIONS} actions"
+            )));
+        }
+
+        for action in self.actions.values() {
+            action.validate()?;
         }
 
         self.update.validate()?;
@@ -481,6 +543,10 @@ pub struct Workload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disruption: Option<Budget>,
 
+    // One replica on each worker it covers, rather than a count.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub system: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobRunId>,
 
@@ -534,6 +600,10 @@ pub struct Replica {
     pub id: ReplicaId,
 
     pub ordinal: u16,
+
+    // The worker a system workload's replica belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
 
     pub run_request: RequestId,
 
@@ -622,12 +692,50 @@ pub struct Revision {
     pub mounts: Vec<VolumeMount>,
 }
 
-pub const MAX_OWNED_REPLICAS: usize = 64;
+pub const MAX_OWNED_REPLICAS: usize = 128;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Category, testing::Result};
+
+    #[test]
+    fn test_system_workloads_need_cluster_placement_and_no_count() -> Result {
+        let system = |extra: serde_json::Value| -> Result<Spec> {
+            let mut value = serde_json::json!({
+                "name": "agent", "kind": "system", "image": "python", "egress": "none",
+                "placement": {"mode": "cluster", "labels": {"zone": "a"}},
+                "update": {"max_parallel": 2},
+                "actions": {"flush": {"argv": ["/bin/flush"]}},
+            });
+            if let (Some(value), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+                value.extend(extra.clone());
+            }
+            Ok(serde_json::from_value(value)?)
+        };
+        let spec = system(serde_json::json!({}))?;
+        spec.validate()?;
+        let update = spec.template.effective_update();
+        assert_eq!(update.strategy, UpdateStrategy::StopBeforeStart);
+        assert_eq!(update.max_parallel, 2);
+
+        for refused in [
+            serde_json::json!({"placement": {"mode": "local"}}),
+            serde_json::json!({"replicas": 2}),
+            serde_json::json!({"placement": {"mode": "cluster", "max_per_worker": 1}}),
+            serde_json::json!({"http": {}}),
+            serde_json::json!({"actions": {"flush": {"argv": []}}}),
+        ] {
+            assert_eq!(
+                system(refused.clone())?
+                    .validate()
+                    .map_err(|error| error.category()),
+                Err(Category::InvalidInput),
+                "{refused}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_workloads_accept_local_autoscaling_and_cluster_jobs() -> Result {

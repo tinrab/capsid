@@ -182,6 +182,7 @@ pub(crate) fn renew_revision(
 
 fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<bool> {
     if workload.job.is_some()
+        || workload.system
         || workload.state != Lifecycle::Active
         || workload.replicas.iter().any(|r| {
             r.rollout
@@ -319,9 +320,9 @@ pub(crate) fn scale_in_transaction(
     replicas: u16,
     wall: UnixMillis,
 ) -> Result<()> {
-    if workload.state != Lifecycle::Active || workload.job.is_some() {
+    if workload.state != Lifecycle::Active || workload.job.is_some() || workload.system {
         return Err(StoreError::conflict(
-            "only active services can scale; finite jobs use explicit retry",
+            "only active services can scale; finite jobs use explicit retry, and system workloads follow their workers",
         ));
     }
 

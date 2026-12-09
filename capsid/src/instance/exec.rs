@@ -239,11 +239,24 @@ async fn captured(
         .post(&route::instance_exec(selected.instance), &request)
         .await?;
     let status = format!(
-        "{}?attempt={}&wait_ms={}",
+        "{}?attempt={}",
         route::instance_exec_status(selected.instance, selected.request),
         selected.attempt,
-        STATUS_WAIT.as_millis()
     );
+    finish(client, status, first, selected.request, json).await
+}
+
+// Follows a captured command from its first result to its exit, asking
+// `status`, a status URL that takes `wait_ms`, while it runs, then writes its
+// output and returns its exit code.
+pub(crate) async fn finish(
+    client: &Client,
+    status: String,
+    first: GuestResult,
+    request: RequestId,
+    json: bool,
+) -> Result<ExitCode> {
+    let status = format!("{status}&wait_ms={}", STATUS_WAIT.as_millis());
     let mut observed = wait::Observed::new(client, status, first);
     let mut asked = tokio::time::Instant::now();
     loop {
@@ -294,8 +307,7 @@ async fn captured(
                 state: ExecState::Unknown,
             } => {
                 return Err(Error::internal(format!(
-                    "exec {} outcome is unknown; it was not rerun",
-                    selected.request
+                    "exec {request} outcome is unknown; it was not rerun"
                 )));
             }
             GuestResult::Error { message } => return Err(Error::internal(message)),

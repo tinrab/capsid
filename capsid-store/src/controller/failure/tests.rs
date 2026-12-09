@@ -109,7 +109,7 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
     )?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
-    for incident in 0..32 {
+    for incident in 0..64 {
         let id = NodeId::new();
         let current = store.find_workload("service")?;
         bind(&mut store, &current, id)?;

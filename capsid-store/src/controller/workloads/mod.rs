@@ -1,3 +1,4 @@
+mod actions;
 pub(crate) mod budget;
 pub(crate) mod claims;
 mod deploy;
@@ -7,6 +8,7 @@ mod progress;
 mod removal;
 mod rollout;
 pub(crate) mod scaling;
+pub(crate) mod system;
 
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
@@ -34,6 +36,7 @@ use crate::{
     scope::Scope,
 };
 
+pub use self::actions::ActionRun;
 pub(crate) use self::{
     deploy::deploy,
     rollout::{restart_for_secret, retire_selected, scale_in_transaction},

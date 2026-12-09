@@ -7,14 +7,14 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    JobRunId, NodeId, RevisionId,
+    JobRunId, Name, NodeId, RequestId, RevisionId,
     api::route,
     job::{RetryRequest, Run as JobRun},
     relocation::{MoveRequest, Relocation},
     workload::{
-        DeployPlan, DeployRequest, Expectation, Inspection, MAX_REPLICAS, PlanRequest,
-        PromoteRequest, RemoveRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec,
-        UpdateState, Workload,
+        ActionRequest, ActionStarted, DeployPlan, DeployRequest, Expectation, Inspection,
+        MAX_REPLICAS, PlanRequest, PromoteRequest, RemoveRequest, RevisionInspection,
+        RollbackRequest, ScaleRequest, Spec, State, UpdateState, Workload,
     },
 };
 use clap::{Args, Subcommand};
@@ -22,7 +22,9 @@ use clap::{Args, Subcommand};
 use crate::{
     cli::{RequestArgs, TargetArgs},
     definition::read_definition,
-    egress, instance, output, project,
+    egress,
+    instance::{self, exec},
+    output, project,
 };
 
 #[derive(Subcommand)]
@@ -161,6 +163,25 @@ pub(crate) enum WorkloadCommand {
         detach: bool,
     },
 
+    // Runs one of the actions the workload's manifest declares.
+    Action {
+        target: String,
+
+        action: Name,
+
+        // The replica to run in; the lowest ready one when neither is given.
+        #[arg(long, conflicts_with = "all")]
+        replica: Option<u16>,
+
+        // Run in every replica with an instance, one after another, each
+        // with its own request.
+        #[arg(long, conflicts_with = "request_id")]
+        all: bool,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
     Rm {
         target: String,
 
@@ -220,6 +241,31 @@ async fn scale(client: &Client, args: ScaleArgs, json: bool) -> Result<ExitCode>
     let path = route::workload_scale(route::selector(&args.target)?);
     let inspection: Inspection = client.post(&path, &request).await?;
     settle(client, inspection, args.detach, json).await
+}
+
+async fn run_action(
+    client: &Client,
+    target: &str,
+    action: &Name,
+    ordinal: Option<u16>,
+    request_id: RequestId,
+    json: bool,
+) -> Result<ExitCode> {
+    let selector = route::selector(target)?;
+    let request = ActionRequest {
+        request_id,
+        ordinal,
+    };
+    let started: ActionStarted = client
+        .post(&route::workload_action(selector, action), &request)
+        .await?;
+    let status = format!(
+        "{}?instance={}&attempt={}",
+        route::workload_action_status(selector, action, request_id),
+        started.instance,
+        started.attempt,
+    );
+    exec::finish(client, status, started.result, request_id, json).await
 }
 
 async fn settle(
@@ -312,6 +358,47 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
             let path = route::workload_rollback(route::selector(&target)?);
             let inspection: Inspection = client.post(&path, &request).await?;
             return settle(client, inspection, detach, json).await;
+        }
+        WorkloadCommand::Action {
+            target,
+            action,
+            replica,
+            all,
+            request,
+        } => {
+            if !all {
+                let request_id = request.announce("action", json);
+                return run_action(client, &target, &action, replica, request_id, json).await;
+            }
+
+            let inspection: Inspection = client
+                .get(&route::workload(route::selector(&target)?))
+                .await?;
+            let mut code = ExitCode::SUCCESS;
+            for replica in &inspection.workload.replicas {
+                if !matches!(replica.state, State::Bound { .. }) {
+                    continue;
+                }
+
+                if !json {
+                    eprintln!("replica {}", replica.ordinal);
+                }
+
+                let request_id = RequestId::new();
+                let outcome = run_action(
+                    client,
+                    &target,
+                    &action,
+                    Some(replica.ordinal),
+                    request_id,
+                    json,
+                )
+                .await?;
+                if outcome != ExitCode::SUCCESS {
+                    code = outcome;
+                }
+            }
+            return Ok(code);
         }
         WorkloadCommand::Promote {
             target,

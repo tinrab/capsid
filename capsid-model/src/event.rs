@@ -230,6 +230,18 @@ pub enum Detail {
         ordinal: u16,
     },
 
+    // Someone ran one of the workload's actions in a replica.
+    Action {
+        action: String,
+
+        ordinal: u16,
+
+        instance: InstanceId,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+
     Stage {
         stage: RunStage,
     },
@@ -290,6 +302,18 @@ impl Display for Detail {
                 write!(formatter, "replica={ordinal} unblocked")
             }
             Self::ReplicaRemoved { ordinal, .. } => write!(formatter, "replica={ordinal} removed"),
+            Self::Action {
+                action,
+                ordinal,
+                by,
+                ..
+            } => {
+                write!(formatter, "replica={ordinal} action={action}")?;
+                match by {
+                    Some(by) => write!(formatter, " by={by}"),
+                    None => Ok(()),
+                }
+            }
             Self::Stage { stage } => write!(formatter, "stage={stage}"),
             Self::Attempts { attempts } => write!(formatter, "attempts={attempts}"),
             Self::Reason { reason } => write!(formatter, "reason: {reason}"),

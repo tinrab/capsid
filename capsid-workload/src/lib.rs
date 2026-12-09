@@ -5,4 +5,4 @@ pub mod publishers;
 pub mod sources;
 pub mod updates;
 
-pub use crate::controller::{inspect, poll};
+pub use crate::controller::{inspect, poll, reconcile_system};

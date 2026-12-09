@@ -5,6 +5,6 @@ mod score;
 mod testing;
 
 pub use score::{
-    Candidate, Demand, Inputs, Node, Preemption, Request, Resident, Standing, labels_match,
+    Candidate, Demand, Inputs, Node, Preemption, Request, Resident, Standing, covers, labels_match,
     preempt, score,
 };

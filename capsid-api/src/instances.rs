@@ -336,13 +336,26 @@ pub(crate) async fn exec_status(
     headers: HeaderMap,
     Query(query): Query<StatusQuery>,
 ) -> Result<Response> {
+    exec_outcome(&state, target, id, query.attempt, query.wait_ms, &headers).await
+}
+
+// Where the command `id` in `target` stands, waiting up to `wait_ms` while it
+// runs.
+pub(crate) async fn exec_outcome(
+    state: &ApiState,
+    target: String,
+    id: RequestId,
+    attempt: Option<AttemptId>,
+    wait_ms: u64,
+    headers: &HeaderMap,
+) -> Result<Response> {
     let action = GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
     let deadline =
-        tokio::time::Instant::now() + Duration::from_millis(query.wait_ms).min(MAX_STATUS_WAIT);
+        tokio::time::Instant::now() + Duration::from_millis(wait_ms).min(MAX_STATUS_WAIT);
     match state
-        .attachment_target(target, query.attempt, Purpose::Command)
+        .attachment_target(target, attempt, Purpose::Command)
         .await?
     {
         Selection::Local {
@@ -381,7 +394,7 @@ pub(crate) async fn exec_status(
                     selection,
                     label::EXEC_STATUS.into(),
                     action,
-                    attachments::accepts_proxy(&headers),
+                    attachments::accepts_proxy(headers),
                 )
                 .await
         }

@@ -601,6 +601,7 @@ fn standing(
     let displaceable = match workloads::owner(connection, instance.id)? {
         Some(workload) => {
             workload.job.is_none()
+                && !workload.system
                 && workload.state == Lifecycle::Active
                 && workload.replicas.iter().any(|replica| {
                     replica.state

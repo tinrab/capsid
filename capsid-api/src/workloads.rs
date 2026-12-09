@@ -1,21 +1,27 @@
 use axum::{
     Json, Router,
-    extract::Path,
+    extract::{Path, Query},
+    http::HeaderMap,
+    response::Response,
     routing::{get, post},
 };
+use capsid_attachment::selection::Purpose;
+use capsid_controller::reject_internal;
 use capsid_error::Result;
 use capsid_model::{
-    JobRunId,
+    JobRunId, Name, RequestId,
     api::route,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     workload::{
-        DeployPlan, DeployRequest, Inspection, PlanRequest, PromoteRequest, RemoveRequest,
-        RevisionInspection, RollbackRequest, ScaleRequest, Workload,
+        ActionRequest, ActionStarted, ActionStatusQuery, DeployPlan, DeployRequest, Inspection,
+        PlanRequest, PromoteRequest, RemoveRequest, RevisionInspection, RollbackRequest,
+        ScaleRequest, Workload,
     },
 };
+use capsid_protocol::GuestAction;
 
-use crate::{ApiState, control::workloads as control};
+use crate::{ApiState, control::workloads as control, instances::exec_outcome};
 
 pub(crate) async fn deploy(
     state: ApiState,
@@ -155,6 +161,67 @@ pub(crate) async fn queue_report(
         .map(Json)
 }
 
+// Runs one of the workload's declared actions in a ready replica. The caller
+// needs `workload.act`, not exec on the instance: the command comes from the
+// manifest.
+pub(crate) async fn action(
+    state: ApiState,
+    Path((target, action)): Path<(String, Name)>,
+    Json(request): Json<ActionRequest>,
+) -> Result<Json<ActionStarted>> {
+    reject_internal(request.request_id)?;
+    let run = state
+        .call(control::StartAction {
+            target,
+            action,
+            ordinal: request.ordinal,
+        })
+        .await?;
+    let attempt = run.instance.attempt;
+    let selection = state
+        .attachment_target(run.instance.id.to_string(), Some(attempt), Purpose::Command)
+        .await?;
+    let result = state
+        .guest_result(
+            selection,
+            request.request_id.to_string(),
+            GuestAction::Exec {
+                argv: run.action.argv.clone(),
+                overrides: run.action.overrides(),
+            },
+        )
+        .await?;
+    Ok(Json(ActionStarted {
+        ordinal: run.ordinal,
+        instance: run.instance.id,
+        attempt,
+        result,
+    }))
+}
+
+pub(crate) async fn action_status(
+    state: ApiState,
+    Path((target, _action, id)): Path<(String, Name, RequestId)>,
+    headers: HeaderMap,
+    Query(query): Query<ActionStatusQuery>,
+) -> Result<Response> {
+    state
+        .call(control::CheckActionInstance {
+            target,
+            instance: query.instance,
+        })
+        .await?;
+    exec_outcome(
+        &state,
+        query.instance.to_string(),
+        id,
+        Some(query.attempt),
+        query.wait_ms,
+        &headers,
+    )
+    .await
+}
+
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::WORKLOADS, get(list).post(deploy))
@@ -171,4 +238,6 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::WORKLOAD_QUEUE, get(queue).post(queue_mutate))
         .route(route::WORKLOAD_QUEUE_REPORT, post(queue_report))
         .route(route::WORKLOAD_REMOVE, post(remove))
+        .route(route::WORKLOAD_ACTION, post(action))
+        .route(route::WORKLOAD_ACTION_STATUS, get(action_status))
 }

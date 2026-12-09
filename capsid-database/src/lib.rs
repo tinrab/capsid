@@ -226,6 +226,8 @@ pub enum Resource {
 
     Workload,
 
+    Action,
+
     Ledger,
 
     Operation,
@@ -278,6 +280,7 @@ impl fmt::Display for Resource {
             Self::Workspace => "workspace",
             Self::Run => "run request",
             Self::Workload => "workload",
+            Self::Action => "workload action",
             Self::Ledger => "ledger",
             Self::Operation => "operation",
             Self::Revision => "workload revision",

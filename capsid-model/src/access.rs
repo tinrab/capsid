@@ -131,6 +131,8 @@ named_enum! {
         Output = "output",
         // Interactive access into a guest: exec, files, and forwarded TCP.
         Exec = "exec",
+        // The commands a workload's manifest declares, and nothing else.
+        Act = "act",
     }
 }
 
@@ -884,6 +886,9 @@ mod tests {
         assert!(admin.allows(profiles) && !member.allows("profile.read".parse()?));
         assert!(admin.allows(restrict) && !member.allows(restrict));
         assert!(viewer.allows("restriction.read".parse()?));
+        // A member runs a workload's declared actions; a viewer does not.
+        let act: Action = "workload.act".parse()?;
+        assert!(member.allows(act) && !viewer.allows(act));
         Ok(())
     }
 

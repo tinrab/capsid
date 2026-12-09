@@ -6,7 +6,7 @@ use std::{
 
 use capsid_error::Result;
 use capsid_model::{
-    RevisionId,
+    Name, RevisionId,
     job::{Outcome, Run, State as JobState},
     placement::Blocked,
     workload::{
@@ -297,13 +297,29 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
         writeln!(out, "autoscale\t{}", autoscale.control.progress)?;
     }
 
+    if !inspection.revision.spec.actions.is_empty() {
+        let names: Vec<&str> = inspection
+            .revision
+            .spec
+            .actions
+            .keys()
+            .map(Name::as_str)
+            .collect();
+        writeln!(out, "actions\t{}", names.join(","))?;
+    }
+
     for entry in &inspection.replicas {
-        writeln!(
+        write!(
             out,
             "replica\t{}\t{}",
             entry.replica.id,
             state_name(&entry.replica.state)
         )?;
+        match entry.replica.node {
+            Some(node) => writeln!(out, "\tworker={node}")?,
+            None => writeln!(out)?,
+        }
+
         if let Some(instance) = &entry.instance {
             writeln!(
                 out,
@@ -388,7 +404,11 @@ fn workload_state_name(workload: &Workload) -> &'static str {
     }
 
     if workload.desired_replicas == 0 {
-        return "scaled-to-zero";
+        return if workload.system {
+            "no-workers"
+        } else {
+            "scaled-to-zero"
+        };
     }
 
     for replica in &workload.replicas {

@@ -203,6 +203,30 @@ pub(crate) fn workload(
     )
 }
 
+// Records something done to a workload that changes no field of it, such as
+// running one of its actions.
+pub(crate) fn action(
+    connection: &Connection,
+    workload: &Workload,
+    detail: Detail,
+    at: UnixMillis,
+) -> Result<()> {
+    let state = state_name(&workload.state)?;
+    append(
+        connection,
+        Some(state.clone()),
+        Draft {
+            project: workload.project,
+            kind: Kind::Workload,
+            object: workload.id.to_string(),
+            name: Some(workload.name.clone()),
+            state,
+            details: vec![detail],
+        },
+        at,
+    )
+}
+
 pub(crate) fn job_run(
     connection: &Connection,
     before: Option<&Run>,

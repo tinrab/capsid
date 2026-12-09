@@ -221,6 +221,54 @@ A drain lists it as a `budget` blocker and keeps draining; when the drain's dead
 Changing the table is no template change, so a deploy that only changes it starts no update, and `capsid deploy --plan` warns when a budget keeps every replica, such as `min_ready = 1` on a single replica.
 Jobs take no budget.
 
+## System workloads
+
+A workload with `kind = "system"` runs one replica on each worker its placement covers, for agents that belong on every host, such as log collectors and node exporters.
+It needs `placement.mode = "cluster"`, and its `[placement]` takes only `labels` and `tolerate`:
+
+```toml
+name = "collector"
+kind = "system"
+
+[placement]
+mode = "cluster"
+
+[placement.labels]
+role = "edge"
+```
+
+A worker is covered while it is online and reported, is not draining, has every label, has only taints the workload tolerates, and has the runtime, GPU, and network capabilities the launch needs.
+Free capacity does not decide coverage: a covered worker without room keeps a pending replica that says why in `capsid workload inspect`.
+The controller checks coverage on every poll, so a worker that joins or gains the labels gets a replica, and one that loses them gives its replica up.
+A replica stays while its worker drains or is out of reach, and goes without a replacement once `capsid cluster forget` declares the worker lost.
+One workload covers at most 64 workers, the lowest node IDs first.
+
+A system workload has no `replicas`, `autoscale`, `volumes`, `[http]`, published ports, or exclusive storage.
+`capsid scale` and `capsid workload move` refuse it, a drain neither moves its replicas nor waits on them, and preemption never picks them.
+An update stops each replica before it starts the new revision on the same worker, and runs up to `update.max_parallel` of them at once, within the disruption budget.
+`capsid deploy --plan` lists a replica for each covered worker, and `capsid workload inspect` names each replica's `node`.
+[`examples/system/collector.toml`](https://github.com/tinrab/capsid/blob/main/examples/system/collector.toml) is a complete manifest.
+
+## Workload actions
+
+A workload's `[actions]` table names commands that run in its replicas, such as a cache flush or a backup:
+
+```toml
+[actions.flush]
+argv = ["/usr/local/bin/flush-cache"]
+user = "1000:1000"
+working_directory = "/srv"
+environment = { MODE = "full" }
+```
+
+`capsid workload action collector flush` runs one in the lowest ready replica, and `--replica 2` in the replica with that ordinal.
+The command prints the action's output and exits with its status, as `capsid exec` does.
+`--all` runs it in every replica with an instance, one after another, and exits with the last failing status.
+A workload declares at most 16 actions, and changing one is a template change that starts an update.
+
+Running an action needs `workload.act` on the workload rather than `instance.exec` on its instances, so a role can allow a fixed set of commands without a shell.
+Each run is a `workload` event with the action, the replica, the instance, and the token that ran it.
+
 ## Scripts
 
 A script is a set of JavaScript modules whose main module exports `fetch` and `scheduled` handlers, in the style of service workers.
@@ -353,7 +401,7 @@ Registry pulls and image builds start in turns by project, so a long queue from 
 ## Permissions
 
 A token acts through the roles it holds.
-A role is a set of actions, each written `kind.verb`: `instance.read`, `volume.write`, `instance.output` for logs and results, or `instance.exec` for exec, file copies, and forwarded ports.
+A role is a set of actions, each written `kind.verb`: `instance.read`, `volume.write`, `instance.output` for logs and results, `instance.exec` for exec, file copies, and forwarded ports, or `workload.act` for a workload's declared actions.
 A pattern such as `volume.*` or `*.read` covers every action it matches.
 
 A relationship grants a role on an object to a subject, such as `member` on `project/team` to `token/ci`.
@@ -363,7 +411,7 @@ A token that holds roles only on some records lists only those records.
 | Role            | Actions                                                                                                                                    |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `viewer`        | Reads every record in its project, without output or exec.                                                                                 |
-| `member`        | Everything on the project's records, including output and exec.                                                                            |
+| `member`        | Everything on the project's records, including output, exec, and workload actions.                                                         |
 | `admin`         | What `member` can do, plus tokens, grants, the activity log, the project's restriction, and the projects, profiles, and roles below it.    |
 | `operator`      | Projects, profiles, tokens, grants, activity, usage, and metrics, but no record's contents. On a project, it covers the projects below it. |
 | `cluster-admin` | Every action.                                                                                                                              |
