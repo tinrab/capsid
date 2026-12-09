@@ -105,3 +105,22 @@ class Cli:
             env=self._env(),
         )
         return result.returncode, result.stderr.decode(errors="replace")
+
+    def events(
+        self,
+        kinds: list[str] | None = None,
+        after: int | None = None,
+        name: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The project's events kept now, after `after` when given, oldest first.
+
+        Each event's `sequence` is the `after` that resumes past it.
+        """
+        argv: list[object] = ["events"]
+        for kind in kinds or []:
+            argv += ["--kind", kind]
+        if after is not None:
+            argv += ["--after", after]
+        if name is not None:
+            argv += ["--name", name]
+        return self.json(*argv)

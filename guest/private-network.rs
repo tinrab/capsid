@@ -1,7 +1,8 @@
 
 use std::{
     io::{self, Read, Write},
-    net::{TcpListener, TcpStream, ToSocketAddrs},
+    net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
+    os::unix::net::UnixStream,
     time::Duration,
 };
 
@@ -63,6 +64,87 @@ fn query(address: &str) -> io::Result<String> {
         }
     }
     result.ok_or_else(|| io::Error::other("PostgreSQL returned no row"))
+}
+
+fn resolver() -> io::Result<String> {
+    let config = std::fs::read_to_string("/etc/resolv.conf")?;
+    config
+        .lines()
+        .find_map(|line| line.strip_prefix("nameserver "))
+        .map(|address| format!("{}:53", address.trim()))
+        .ok_or_else(|| io::Error::other("no nameserver"))
+}
+
+fn encode_name(name: &str, out: &mut Vec<u8>) {
+    for label in name.trim_end_matches('.').split('.') {
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+}
+
+// Reads a possibly compressed name at `at`, returning it and the offset past
+// it in the record.
+fn decode_name(message: &[u8], mut at: usize) -> io::Result<(String, usize)> {
+    let invalid = || io::Error::other("invalid DNS name");
+    let mut labels = Vec::new();
+    let mut end = None;
+    for _ in 0..64 {
+        let length = *message.get(at).ok_or_else(invalid)? as usize;
+        if length == 0 {
+            return Ok((labels.join("."), end.unwrap_or(at + 1)));
+        }
+        if length & 0xc0 == 0xc0 {
+            let low = *message.get(at + 1).ok_or_else(invalid)? as usize;
+            end.get_or_insert(at + 2);
+            at = ((length & 0x3f) << 8) | low;
+            continue;
+        }
+        let label = message.get(at + 1..at + 1 + length).ok_or_else(invalid)?;
+        labels.push(String::from_utf8_lossy(label).into_owned());
+        at += 1 + length;
+    }
+    Err(invalid())
+}
+
+fn srv(name: &str) -> io::Result<Vec<(String, u16)>> {
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    socket.connect(resolver()?)?;
+    let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+    encode_name(name, &mut query);
+    query.extend_from_slice(&[0, 33, 0, 1]);
+    socket.send(&query)?;
+    let mut message = vec![0; 4096];
+    let length = socket.recv(&mut message)?;
+    message.truncate(length);
+    let invalid = || io::Error::other("invalid DNS response");
+    let count = |at: usize| -> io::Result<usize> {
+        Ok(u16::from_be_bytes([
+            *message.get(at).ok_or_else(invalid)?,
+            *message.get(at + 1).ok_or_else(invalid)?,
+        ]) as usize)
+    };
+    let (questions, answers) = (count(4)?, count(6)?);
+    let mut at = 12;
+    for _ in 0..questions {
+        at = decode_name(&message, at)?.1 + 4;
+    }
+    let mut records = Vec::new();
+    for _ in 0..answers {
+        at = decode_name(&message, at)?.1;
+        let kind = count(at)?;
+        let size = count(at + 8)?;
+        let data = at + 10;
+        if kind == 33 {
+            let port = count(data + 4)? as u16;
+            let (target, _) = decode_name(&message, data + 6)?;
+            records.push((target, port));
+        }
+        at = data + size;
+    }
+    records.sort();
+    Ok(records)
 }
 
 fn main() -> io::Result<()> {
@@ -204,9 +286,37 @@ fn main() -> io::Result<()> {
             let body = response.split_once("\r\n\r\n").map_or("", |(_, body)| body);
             print!("{status} {body}");
         }
+        // A GET to the guest API; prints the status and the body.
+        [mode, path] if mode == "api" => {
+            let request = format!("GET /v1{path} HTTP/1.1\r\nHost: capsid\r\nConnection: close\r\n\r\n");
+            let mut response = String::new();
+            match UnixStream::connect("/run/capsid/capsid.sock") {
+                Ok(mut stream) => {
+                    stream.set_read_timeout(Some(Duration::from_secs(40)))?;
+                    stream.write_all(request.as_bytes())?;
+                    stream.read_to_string(&mut response)?;
+                }
+                Err(_) => {
+                    let mut stream = connect("127.0.0.1:7377")?;
+                    stream.set_read_timeout(Some(Duration::from_secs(40)))?;
+                    stream.write_all(request.as_bytes())?;
+                    stream.read_to_string(&mut response)?;
+                }
+            }
+            let status = response.split(' ').nth(1).unwrap_or("none");
+            let body = response.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+            print!("{status} {body}");
+        }
+        // Asks the guest's resolver for NAME's SRV records; prints each
+        // target and port.
+        [mode, name] if mode == "srv" => {
+            for (target, port) in srv(name)? {
+                println!("{target} {port}");
+            }
+        }
         _ => {
             return Err(io::Error::other(
-                "expected resolve, connect, query, or serve and HOST:PORT, echo and a variable, reflect, or request METHOD HOST:PORT PATH",
+                "expected resolve, connect, query, or serve and HOST:PORT, echo and a variable, reflect, request METHOD HOST:PORT PATH, api PATH, or srv NAME",
             ));
         }
     }

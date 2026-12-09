@@ -42,6 +42,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             published_ports: Vec::new(),
             exposed_ports: Vec::new(),
             script_host: false,
+            events: Default::default(),
             name: valid_name("cancelled"),
             image: image_id('0'),
             argv: vec!["/app/hello".to_owned()],

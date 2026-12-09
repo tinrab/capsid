@@ -34,6 +34,12 @@ class FakeLedgers:
         }
         self.receipts = {}
         self.children = {}
+        self.events = [
+            {"sequence": 1, "kind": "workload", "name": "web"},
+            {"sequence": 2, "kind": "instance", "name": "web-0"},
+            {"sequence": 3, "kind": "workload", "name": "web"},
+        ]
+        self.ready = 1
 
     def error(self, status, category, message):
         return status, {"error": message, "category": category}
@@ -127,6 +133,50 @@ class FakeLedgers:
                 return 200, {"token": ledger["lease"]["token"]}
             return self.error(404, "not_found", "unknown local Capsid endpoint")
 
+    def event_page(self, query):
+        """Events past `after`, of the requested kinds; an empty page waits."""
+        after = int(query.get("after", 0))
+        kinds = set(query["kinds"].split(",")) if "kinds" in query else None
+        deadline = time.monotonic() + int(query.get("wait_ms", 0)) / 1000
+        with self.lock:
+            while True:
+                events = [
+                    event
+                    for event in self.events
+                    if event["sequence"] > after
+                    and (kinds is None or event["kind"] in kinds)
+                ]
+                remaining = deadline - time.monotonic()
+                if events or remaining <= 0:
+                    break
+                self.lock.wait(remaining)
+            last = self.events[-1]["sequence"] if self.events else 0
+            return 200, {"events": events, "next": max(after, last), "truncated": False}
+
+    def service(self, name, query):
+        """`db` with two ordinals; waits while the version is still `after`."""
+        if name != "db":
+            return self.error(404, "not_found", "private service not found")
+        deadline = time.monotonic() + int(query.get("wait_ms", 0)) / 1000
+        with self.lock:
+            while (
+                query.get("after") == f"v{self.ready}"
+                and deadline - time.monotonic() > 0
+            ):
+                self.lock.wait(deadline - time.monotonic())
+            ordinals = [
+                {"ordinal": n, "address": f"198.19.0.{n + 2}", "ready": n < self.ready}
+                for n in range(2)
+            ]
+            return 200, {
+                "name": "db",
+                "address": "198.19.0.1",
+                "ports": [5432],
+                "ready": self.ready,
+                "ordinals": ordinals,
+                "version": f"v{self.ready}",
+            }
+
     def child(self, method, path, headers, body):
         """Children as the host reports them: a spawned job finishes at once."""
         with self.lock:
@@ -177,6 +227,10 @@ def serve(state, path):
             elif parts[1:] == ["brokers"]:
                 url = "http://172.30.0.1:3128/broker/anthropic"
                 status, reply = 200, [{"name": "anthropic", "url": url}]
+            elif parts[1:] == ["events"]:
+                status, reply = state.event_page(query)
+            elif len(parts) == 3 and parts[1] == "services":
+                status, reply = state.service(parts[2], query)
             elif parts[1:2] == ["children"]:
                 status, reply = state.child(self.command, parts[2:], headers, body)
             elif len(parts) == 4 and parts[1] == "ledgers":
@@ -334,6 +388,38 @@ class LedgerClientTest(unittest.TestCase):
         self.assertEqual(capsid.children(client), [])
         with self.assertRaises(capsid.CapsidError) as error:
             child.inspect()
+        self.assertEqual(error.exception.status, 404)
+
+    def test_events_follow_the_stream_and_narrow_by_kind(self):
+        client = capsid.Client(str(self.socket))
+        stream = capsid.events(["workload"], wait=1, client=client)
+        self.assertEqual([next(stream)["sequence"] for _ in range(2)], [1, 3])
+        with self.state.lock:
+            self.state.events.append({"sequence": 4, "kind": "workload", "name": "db"})
+            self.state.lock.notify_all()
+        self.assertEqual(next(stream)["name"], "db")
+        resumed = capsid.events(after=3, wait=1, client=client)
+        self.assertEqual(next(resumed)["sequence"], 4)
+
+    def test_a_service_reports_ready_ordinals_and_follows_changes(self):
+        client = capsid.Client(str(self.socket))
+        db = capsid.service("db", client)
+        self.assertEqual((db.ready, db.ports, db.version), (1, [5432], "v1"))
+        self.assertEqual([o["ready"] for o in db.ordinals], [True, False])
+        changes = db.follow(wait=1)
+
+        def recover():
+            time.sleep(0.2)
+            with self.state.lock:
+                self.state.ready = 2
+                self.state.lock.notify_all()
+
+        threading.Thread(target=recover, daemon=True).start()
+        changed = next(changes)
+        self.assertEqual(changed.ready, 2)
+        self.assertTrue(all(o["ready"] for o in changed.ordinals))
+        with self.assertRaises(capsid.CapsidError) as error:
+            capsid.service("cache", client)
         self.assertEqual(error.exception.status, 404)
 
 

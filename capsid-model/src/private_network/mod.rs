@@ -353,6 +353,37 @@ pub struct Service {
     pub ordinals: Vec<Ipv4Addr>,
 }
 
+// A private service as one caller sees it: where it is, and how many of the
+// backends it may reach are ready, without naming them. `version` changes
+// whenever that ready set does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceView {
+    pub name: DnsLabel,
+
+    pub address: Ipv4Addr,
+
+    // The ports the caller may use.
+    pub ports: Vec<NonZeroU16>,
+
+    pub ready: u16,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ordinals: Vec<OrdinalView>,
+
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrdinalView {
+    pub ordinal: u16,
+
+    pub address: Ipv4Addr,
+
+    pub ready: bool,
+}
+
 // Which of a service's names an address is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Addressed {

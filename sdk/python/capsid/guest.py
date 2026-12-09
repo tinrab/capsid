@@ -13,6 +13,9 @@ are needed.
     worker = capsid.spawn("crawler", image="crawler:1", argv=["python", "crawl.py"])
     print(worker.wait())
     model = capsid.broker("anthropic")  # e.g. Anthropic(base_url=model, api_key="-")
+    db = capsid.service("db")  # db.ready, db.ordinals; db.follow() for changes
+    for event in capsid.events(["workload"]):  # with `events = ["workload"]`
+        print(event["name"], event["state"])
     capsid.result(b"done")  # read on the host with `capsid result <instance>`
 """
 
@@ -174,6 +177,71 @@ def broker(name: str, client: Client | None = None) -> str:
         if route["name"] == name:
             return route["url"]
     raise CapsidError(404, "not_found", f"no broker route named {name}")
+
+
+def events(
+    kinds: Sequence[str] | None = None,
+    after: int | None = None,
+    name: str | None = None,
+    wait: float = 30,
+    client: Client | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Yield the events of this sandbox's project, oldest kept first, forever.
+
+    Only the kinds the launch declares in `events` arrive, and `kinds`
+    narrows them further. `after` resumes past an event's `sequence`.
+    """
+    query: dict[str, Any] = {}
+    if kinds:
+        query["kinds"] = ",".join(kinds)
+    if name is not None:
+        query["name"] = name
+    while True:
+        page_query = dict(query, wait_ms=_milliseconds(wait))
+        if after is not None:
+            page_query["after"] = after
+        page = _client(client).call("GET", "/events", page_query)
+        yield from page["events"]
+        after = page["next"]
+
+
+class Service:
+    """A private service this sandbox may call, and how many backends are ready.
+
+    `ordinals` lists each ordinal name's `address` and whether its replica is
+    `ready`. No backend is named.
+    """
+
+    def __init__(self, view: Mapping[str, Any], client: Client | None = None) -> None:
+        self.name: str = view["name"]
+        self.address: str = view["address"]
+        self.ports: list[int] = list(view["ports"])
+        self.ready: int = view["ready"]
+        self.ordinals: list[dict[str, Any]] = list(view.get("ordinals", []))
+        self.version: str = view["version"]
+        self._client = client
+
+    def follow(self, wait: float = 30) -> Iterator["Service"]:
+        """Yield the service each time its ready backends change, forever."""
+        version = self.version
+        while True:
+            current = _service(self.name, version, wait, self._client)
+            if current.version != version:
+                version = current.version
+                yield current
+
+
+def _service(name, after, wait, client):
+    query: dict[str, Any] = {"wait_ms": _milliseconds(wait)}
+    if after is not None:
+        query["after"] = after
+    path = f"/services/{urllib.parse.quote(name)}"
+    return Service(_client(client).call("GET", path, query), client)
+
+
+def service(name: str, client: Client | None = None) -> Service:
+    """The private service `name`, which this sandbox's attachment must allow."""
+    return _service(name, None, 0, client)
 
 
 class Ledger:

@@ -324,6 +324,12 @@ The caller's worker tries the backends starting from a random one, and moves to 
 Each has an address of its own and reaches only the replica of the workload with that ordinal, which is how the replicas of a stateful workload find one another.
 A service has at most 16 ordinal names, and a replica past them is reached only through `db`.
 
+Inside a member, `GET /v1/services/db` on the guest API, or `capsid.service("db")` in the Python SDK, returns the service's address, the ports the member may call, how many backends it may reach are ready, and each ordinal name's address and whether its replica is ready.
+It names no backend instance or worker.
+The reply carries a `version` that changes when the ready set does; with `after` set to it and `wait_ms`, the call waits for the next change, and `.follow()` in the SDK repeats it.
+A service the member may not call answers 404, like one that does not exist.
+DNS in the member also answers SRV queries for `_db._tcp.db`, with one record for each allowed port at `db`, or at each ordinal name when the service has them.
+
 ### HTTP rules
 
 A backend can admit HTTP requests instead of whole connections, so one port can serve a public API to every caller and an admin API to one.
@@ -685,6 +691,11 @@ When `after` is older than the oldest kept event, the page sets `truncated`: the
 
 A caller sees the events of its project and the projects below it, and only of the kinds its roles let it read: instance reads cover instances and pending runs, and workload reads cover workloads and job runs.
 `/v1/activity` is different: it records the API requests that changed something and who sent them, not the state that followed.
+
+Code inside a sandbox reads its own project's events through `GET /v1/events` on the guest API, with no token, when its launch declares the kinds, such as `events = ["workload", "instance"]` in a manifest or `--events workload,instance`.
+It sees only those kinds, never the events of other projects, and a sandbox that declares none is refused.
+A child sandbox can declare only kinds its parent declares.
+`capsid.events(["workload"])` in the Python SDK follows the stream.
 
 ## Request IDs
 

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Write,
     num::NonZeroU16,
     path::{Path, PathBuf},
@@ -17,6 +17,7 @@ use capsid_model::{
     api::{CreateRequest, Creation, RunRequest, route},
     bundle,
     cluster::Labels,
+    event,
     ledger::Binding,
     placement::{Priority, Rules},
     private_network::{Attachment, Caller, HttpRule, ServicePort},
@@ -130,6 +131,11 @@ pub(crate) struct RunArgs {
     // API, and `capsid script fetch` reaches it.
     #[arg(long)]
     script_host: bool,
+
+    // The kinds of the project's events the guest may read, separated by
+    // commas.
+    #[arg(long, value_delimiter = ',')]
+    events: Vec<event::Kind>,
 
     #[arg(long = "mount")]
     mounts: Vec<VolumeMountRequest>,
@@ -273,6 +279,7 @@ struct Settings {
     published_ports: Vec<PublishedPort>,
     exposed_ports: Vec<NonZeroU16>,
     script_host: bool,
+    events: BTreeSet<event::Kind>,
     private_network: Option<Attachment>,
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
@@ -454,6 +461,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         published_ports: args.published_ports,
         exposed_ports: args.exposed_ports,
         script_host: args.script_host,
+        events: args.events.into_iter().collect(),
         private_network,
         egress,
         ledgers: args.ledgers,
@@ -513,6 +521,7 @@ fn run_spec(
             published_ports: settings.published_ports,
             exposed_ports: settings.exposed_ports,
             script_host: settings.script_host,
+            events: settings.events.clone(),
             private_network: settings.private_network,
             egress: settings.egress,
             ledgers: settings.ledgers,
@@ -587,6 +596,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         published_ports: settings.published_ports,
         exposed_ports: settings.exposed_ports,
         script_host: settings.script_host,
+        events: settings.events.clone(),
         name: settings.name,
         image,
         argv: if settings.argv.is_empty() {
