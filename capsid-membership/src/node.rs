@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use capsid_cluster_protocol::{Route, node_role};
+use capsid_cluster_protocol::{AsNode, IdentityQuery, node_role};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateLayout, present};
@@ -106,12 +106,14 @@ pub async fn start_peer(root: &Path, role: Role, traffic: PeerTraffic) -> Result
 }
 
 pub async fn verify(root: &Path, membership: &Membership, role: Role) -> Result<MemberInfo> {
-    let actual: MemberInfo = capsid_cluster_protocol::request(
+    let actual: MemberInfo = capsid_cluster_protocol::call(
         root,
         &membership.cluster,
         Some(membership.credentials()),
-        Route::Identity(node_role(role)?),
-        &(),
+        &AsNode {
+            role: node_role(role)?,
+            request: &IdentityQuery,
+        },
     )
     .await?;
     let expected = &membership.certificate.member;

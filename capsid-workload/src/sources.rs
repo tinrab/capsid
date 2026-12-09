@@ -242,7 +242,7 @@ fn create_volumes(
                 return Ok(Launched::Waiting(None));
             };
             spec.placement = rules.clone();
-            let candidates = placement_candidates(context.store, context.root)?;
+            let candidates = placement_candidates(context.root, context.store)?;
             Some(
                 context
                     .store

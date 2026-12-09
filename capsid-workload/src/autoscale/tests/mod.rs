@@ -184,8 +184,8 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     let observe = |runtime: &Controller, store: &mut ControllerStore, millis| -> Result {
         let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         runtime.scale(
-            store,
             root.path(),
+            store,
             control,
             UnixMillis::now(),
             &time(millis),

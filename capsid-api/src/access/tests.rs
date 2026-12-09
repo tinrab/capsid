@@ -1,13 +1,19 @@
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, sync::LazyLock};
 
 use axum::http::Method;
-use capsid_core::testing::Result;
 use capsid_model::{
     access::{Action, ObjectKind, Verb},
     api::route,
 };
 
-use super::{Check, Param, Rule, rule};
+use super::{Check, Param, Rule, Rules};
+use crate::server;
+
+static RULES: LazyLock<Rules> = LazyLock::new(|| server::routes().into_parts().1);
+
+fn rule(method: &Method, pattern: &str) -> Option<Rule> {
+    RULES.rule(method, pattern)
+}
 
 fn act(kind: ObjectKind, verb: Verb, object: Option<Param>) -> Option<Rule> {
     Some(Rule::Act(Check {
@@ -109,62 +115,11 @@ fn test_application_output_and_guest_streams_need_their_own_verbs() {
     }
 }
 
-// Every pattern an API module mounts must have an access rule; a mounted route
-// without one is refused even to root. The mounts are read from the sources,
-// since axum cannot list a router's routes.
+// The route table and the mounted routes are the same list, so a client
+// never builds a path the daemon does not serve.
 #[test]
-fn test_every_mounted_route_has_an_access_rule() -> Result {
-    let table = include_str!("../../../capsid-model/src/api/route.rs");
-    let mut sources = Vec::new();
-    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
-    while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(directory)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                directories.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                sources.push(fs::read_to_string(path)?);
-            }
-        }
-    }
-
-    let mut checked = 0;
-    for source in &sources {
-        for mount in source.split(".route(").skip(1) {
-            let Some(name) = mount.trim_start().strip_prefix("route::") else {
-                continue;
-            };
-            let name: String = name
-                .chars()
-                .take_while(|character| character.is_ascii_uppercase() || *character == '_')
-                .collect();
-            let pattern =
-                pattern(table, &name).ok_or(format!("route::{name} is not in the table"))?;
-            for method in [Method::GET, Method::POST, Method::DELETE] {
-                assert!(
-                    rule(&method, pattern).is_some(),
-                    "{method} {pattern} has no access rule"
-                );
-            }
-            checked += 1;
-        }
-    }
-    assert!(checked > 50, "only {checked} mounts found");
-    Ok(())
-}
-
-// The line that declares `name`, either `pub const NAME: &str = "..."` or a
-// `NAME, builder = "..." (...)` entry, holds its pattern between quotes.
-fn pattern<'a>(table: &'a str, name: &str) -> Option<&'a str> {
-    table.lines().find_map(|line| {
-        let line = line.trim();
-        let declared = line
-            .strip_prefix("pub const ")
-            .and_then(|rest| rest.strip_prefix(name))
-            .is_some_and(|rest| rest.starts_with(':'))
-            || line
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with(','));
-        declared.then(|| line.split('"').nth(1)).flatten()
-    })
+fn test_every_route_in_the_table_is_mounted() {
+    let mounted: BTreeSet<_> = RULES.patterns().collect();
+    let table: BTreeSet<_> = route::ALL.iter().copied().collect();
+    assert_eq!(mounted, table);
 }

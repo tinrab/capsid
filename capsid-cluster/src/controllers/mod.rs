@@ -71,7 +71,7 @@ pub fn check_removed(authority: &Authority, identity: &Arc<Identity>, node: Node
 
 pub fn remove(root: &Path, store: &ControllerStore, member: u64) -> Result<()> {
     store.remove_controller(member)?;
-    Registry::load(store, root)?.remove_controller(member)
+    Registry::load(root, store)?.remove_controller(member)
 }
 
 pub fn join(

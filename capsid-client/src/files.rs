@@ -11,7 +11,7 @@ use std::{
 
 use capsid_core::len_u64;
 use capsid_file::{Durability, Root, Snapshot, send_with_reply};
-use capsid_host::with_deadline;
+use capsid_host::{net, with_deadline};
 use capsid_model::{
     AttemptId, RequestId,
     api::{CopyRequest, FILES_PROTOCOL, route},
@@ -182,7 +182,7 @@ impl Client {
         // A stopped copy may prepare its management image before returning a route.
         let bytes = serde_json::to_vec(request)?;
         let request = exchange::build(
-            exchange::upgrade_request(self.request(Method::POST, resource), FILES_PROTOCOL)
+            net::upgrade_request(self.request(Method::POST, resource), FILES_PROTOCOL)
                 .header(CONTENT_TYPE, "application/json")
                 .header(CONTENT_LENGTH, bytes.len()),
             Full::new(Bytes::from(bytes)),

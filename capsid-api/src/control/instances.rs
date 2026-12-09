@@ -5,7 +5,7 @@ use capsid_attachment::{
     self as attachment, Access, Target,
     selection::{self, Purpose, Selection},
 };
-use capsid_attempt::SupervisorConfig;
+use capsid_attempt::local_channel;
 use capsid_cluster as cluster;
 use capsid_cluster_registry::placement::{
     placement_candidates, require_online_worker, require_private_worker, require_worker,
@@ -23,7 +23,6 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::copy;
-use capsid_runtime::Channel;
 use capsid_store::NewInstance;
 use capsid_worker::{
     self as worker, UploadAllocation,
@@ -390,8 +389,8 @@ impl Request for Select {
 
     fn run(self, context: Context<'_>) -> Result<Selection> {
         selection::select(
-            context.store,
             context.root,
+            context.store,
             &self.target,
             self.attempt,
             self.purpose,
@@ -424,11 +423,9 @@ fn tcp_attach(context: &Context<'_>, target: &str, port: NonZeroU16) -> Result<T
         });
     }
 
-    let config: SupervisorConfig =
-        capsid_host::read_json(&context.root.attempt(instance.attempt).supervisor())?;
     Ok(TcpTarget::Local {
         endpoint: GuestEndpoint {
-            channel: Channel::of(context.root, &config.launch()),
+            channel: local_channel(context.root, &instance)?,
             attempt: instance.attempt,
         },
     })
@@ -503,7 +500,7 @@ fn create(
         // A named worker still has to carry the project's placement labels,
         // which the store checks against the candidates.
         Some(node) => {
-            let candidates = placement_candidates(context.store, context.root)?;
+            let candidates = placement_candidates(context.root, context.store)?;
             context
                 .store
                 .create_instance(new.targeted(node, &candidates))?
@@ -586,10 +583,10 @@ fn require_remote_worker(
     private_network: bool,
 ) -> Result<()> {
     let (store, root) = (&*context.store, context.root);
-    require_worker(store, root, node, &[Capability::Execution])?;
-    cluster::egress_authority::require(store, root, node, egress)?;
+    require_worker(root, store, node, &[Capability::Execution])?;
+    cluster::egress_authority::require(root, store, node, egress)?;
     if private_network {
-        require_private_worker(store, root, node)?;
+        require_private_worker(root, store, node)?;
     }
     Ok(())
 }
@@ -651,8 +648,8 @@ fn remote_copy_target(
     }
 
     require_online_worker(
-        context.store,
         context.root,
+        context.store,
         node,
         &[Capability::Attachments, Capability::RemoteCopy],
     )?;
@@ -688,7 +685,7 @@ fn stopped_remote_copy_target(
         ));
     }
 
-    let report = placement_candidates(context.store, context.root)?
+    let report = placement_candidates(context.root, context.store)?
         .into_iter()
         .find(|candidate| candidate.node == node && candidate.report.has(Capability::Management))
         .ok_or_else(|| {
@@ -766,11 +763,9 @@ fn local_copy_target(
     }
 
     remote_attachment_guard(instance)?;
-    let config: SupervisorConfig =
-        capsid_host::read_json(&context.root.attempt(instance.attempt).supervisor())?;
     Ok(CopyTarget::Running {
         endpoint: GuestEndpoint {
-            channel: Channel::of(context.root, &config.launch()),
+            channel: local_channel(context.root, instance)?,
             attempt: instance.attempt,
         },
     })

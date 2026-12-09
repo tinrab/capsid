@@ -1,14 +1,14 @@
 use std::{num::NonZeroU64, time::Duration};
 
 use axum::{
-    Json, Router,
+    Json,
     body::Bytes,
     extract::{DefaultBodyLimit, FromRequest, Path, Query, Request as HttpRequest},
     http::header::{CACHE_CONTROL, CONTENT_TYPE},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use capsid_cluster::egress_authority::{self, SecretBody};
+use capsid_cluster::egress_authority::SecretBody;
 use capsid_egress::{
     access::{Entry, PutRequest, RemoveRequest},
     grants::{
@@ -17,14 +17,20 @@ use capsid_egress::{
     },
 };
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_model::{
-    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid,
+    EgressGrantId, IdempotentRequest, PolicyReference, RequestId,
+    access::ObjectKind,
     api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::OwnedSemaphorePermit;
 
-use crate::{ApiState, control::egress as control};
+use crate::{
+    ApiState, OCTET_STREAM,
+    access::{Access, CLUSTER_WIDE, Routes, collection, record},
+    control::egress as control,
+};
 
 const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -34,7 +40,7 @@ async fn input<T: DeserializeOwned + Send>(
     state: &ApiState,
     request: HttpRequest,
 ) -> Result<(OwnedSemaphorePermit, T)> {
-    let slot = egress_authority::admit(&state.egress_calls)?;
+    let slot = net::admit(&state.egress_calls, "gateway authority")?;
     let Json(value) = tokio::time::timeout(
         REQUEST_BODY_TIMEOUT,
         Json::<T>::from_request(request, state),
@@ -45,12 +51,12 @@ async fn input<T: DeserializeOwned + Send>(
     Ok((slot, value))
 }
 
-pub(crate) async fn credential(state: ApiState, request: HttpRequest) -> Result<Response> {
+async fn credential(state: ApiState, request: HttpRequest) -> Result<Response> {
     let (slot, request) = input::<CredentialRequest>(&state, request).await?;
     let value = state.call(control::Credential { request }).await?;
     Ok((
         [
-            (CONTENT_TYPE.as_str(), "application/octet-stream"),
+            (CONTENT_TYPE.as_str(), OCTET_STREAM),
             (CACHE_CONTROL.as_str(), "no-store"),
             (CREDENTIAL_VERSION_HEADER, CREDENTIAL_VERSION),
         ],
@@ -59,35 +65,29 @@ pub(crate) async fn credential(state: ApiState, request: HttpRequest) -> Result<
         .into_response())
 }
 
-pub(crate) async fn local(state: ApiState, request: HttpRequest) -> Result<Json<Granted>> {
+async fn local(state: ApiState, request: HttpRequest) -> Result<Json<Granted>> {
     let (_slot, request) = input::<Request>(&state, request).await?;
-    state.call(control::Local { request }).await.map(Json)
+    state.reply(control::Local { request }).await
 }
 
-pub(crate) async fn grant(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Grant>> {
-    state.call(control::GetGrant { id }).await.map(Json)
+async fn grant(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Grant>> {
+    state.reply(control::GetGrant { id }).await
 }
 
-pub(crate) async fn revoke(
+async fn revoke(
     state: ApiState,
     Path(id): Path<EgressGrantId>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Grant>> {
-    state.call(control::Revoke { id, request }).await.map(Json)
+    state.reply(control::Revoke { id, request }).await
 }
 
-pub(crate) async fn inspection(
-    state: ApiState,
-    Path(id): Path<EgressGrantId>,
-) -> Result<Json<Inspection>> {
-    state.call(control::InspectGrant { id }).await.map(Json)
+async fn inspection(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Inspection>> {
+    state.reply(control::InspectGrant { id }).await
 }
 
-pub(crate) async fn status(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Inspection>> {
-    state.call(control::Status { target }).await.map(Json)
+async fn status(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
+    state.reply(control::Status { target }).await
 }
 
 #[derive(Default, Deserialize)]
@@ -97,19 +97,18 @@ pub(crate) struct OperationsPage {
     state: OperationFilter,
 }
 
-pub(crate) async fn operations(
+async fn operations(
     state: ApiState,
     Path(id): Path<EgressGrantId>,
     Query(page): Query<OperationsPage>,
 ) -> Result<Json<OperationPage>> {
     state
-        .call(control::Operations {
+        .reply(control::Operations {
             id,
             filter: page.state,
             after: page.after,
         })
         .await
-        .map(Json)
 }
 
 #[derive(Default, Deserialize)]
@@ -118,17 +117,14 @@ pub(crate) struct Page {
     after: Option<String>,
 }
 
-pub(crate) async fn list(state: ApiState, Query(page): Query<Page>) -> Result<Json<Vec<Entry>>> {
+async fn list(state: ApiState, Query(page): Query<Page>) -> Result<Json<Vec<Entry>>> {
     if page.after.as_ref().is_some_and(|value| value.len() > 64) {
         return Err(Error::invalid("invalid network catalogue cursor"));
     }
-    state
-        .call(control::List { after: page.after })
-        .await
-        .map(Json)
+    state.reply(control::List { after: page.after }).await
 }
 
-pub(crate) async fn put(state: ApiState, Json(request): Json<PutRequest>) -> Result<Json<Entry>> {
+async fn put(state: ApiState, Json(request): Json<PutRequest>) -> Result<Json<Entry>> {
     let PutRequest {
         request_id,
         name,
@@ -136,56 +132,81 @@ pub(crate) async fn put(state: ApiState, Json(request): Json<PutRequest>) -> Res
         definition,
     } = request;
     state
-        .call(control::Put {
+        .reply(control::Put {
             request_id,
             name,
             expected,
-            definition: Valid::create(definition)?,
+            definition,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn remove(
-    state: ApiState,
-    Json(request): Json<RemoveRequest>,
-) -> Result<Json<Entry>> {
-    state.call(control::Remove { request }).await.map(Json)
+async fn remove(state: ApiState, Json(request): Json<RemoveRequest>) -> Result<Json<Entry>> {
+    state.reply(control::Remove { request }).await
 }
 
-pub(crate) async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Entry>> {
-    state.call(control::Named { name }).await.map(Json)
+async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Entry>> {
+    state.reply(control::Named { name }).await
 }
 
-pub(crate) async fn revision(
+async fn revision(
     state: ApiState,
     Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
 ) -> Result<Json<Entry>> {
     state
-        .call(control::Revision {
+        .reply(control::Revision {
             reference: PolicyReference { id, revision },
         })
         .await
-        .map(Json)
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::EGRESS, get(list).post(put))
-        .route(route::EGRESS_REMOVE, post(remove))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::EGRESS,
+            collection(ObjectKind::Egress),
+            get(list).post(put),
+        )
+        .route(
+            route::EGRESS_REMOVE,
+            collection(ObjectKind::Egress),
+            post(remove),
+        )
         .route(
             route::EGRESS_LOCAL,
+            Access::Internal,
             post(local).layer(DefaultBodyLimit::max(MAX_FRAME_BYTES)),
         )
         .route(
             route::EGRESS_CREDENTIAL,
+            Access::Internal,
             post(credential).layer(DefaultBodyLimit::max(MAX_FRAME_BYTES)),
         )
-        .route(route::EGRESS_GRANT, get(grant))
-        .route(route::INSTANCE_EGRESS, get(status))
-        .route(route::EGRESS_GRANT_INSPECTION, get(inspection))
-        .route(route::EGRESS_GRANT_OPERATIONS, get(operations))
-        .route(route::EGRESS_GRANT_REVOKE, post(revoke))
-        .route(route::EGRESS_NAME, get(inspect))
-        .route(route::EGRESS_REVISION, get(revision))
+        .route(route::EGRESS_GRANT, CLUSTER_WIDE, get(grant))
+        .route(
+            route::INSTANCE_EGRESS,
+            record(ObjectKind::Instance),
+            get(status),
+        )
+        .route(
+            route::EGRESS_GRANT_INSPECTION,
+            CLUSTER_WIDE,
+            get(inspection),
+        )
+        .route(
+            route::EGRESS_GRANT_OPERATIONS,
+            CLUSTER_WIDE,
+            get(operations),
+        )
+        .route(route::EGRESS_GRANT_REVOKE, CLUSTER_WIDE, post(revoke))
+        .route(
+            route::EGRESS_NAME,
+            collection(ObjectKind::Egress),
+            get(inspect),
+        )
+        .route(
+            route::EGRESS_REVISION,
+            collection(ObjectKind::Egress),
+            get(revision),
+        )
 }

@@ -136,8 +136,8 @@ impl Controller {
     fn start(&mut self, context: &mut Context<'_>, workspace: &Workspace) -> Result<()> {
         let instance = context.store.find_instance(workspace.storage)?;
         let route = match select_route(
-            context.store,
             context.root,
+            context.store,
             &instance,
             Side::Storage,
             context.wall,
@@ -186,8 +186,8 @@ async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageRes
 }
 
 fn select_route(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     instance: &Instance,
     side: Side,
     now: UnixMillis,
@@ -209,7 +209,7 @@ fn select_route(
         attempt: instance.attempt,
     };
     attachment::check(store, &target, access, now)?;
-    require_online_worker(store, root, node, &[Capability::Attachments, capability])?;
+    require_online_worker(root, store, node, &[Capability::Attachments, capability])?;
     Ok(Route::Remote(target))
 }
 

@@ -15,7 +15,7 @@ mod tokens;
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_cluster_protocol::{Grant, Route};
+use capsid_cluster_protocol::Grant;
 use capsid_cluster_registry::{self as registry, Registry};
 use capsid_core::{Category, encoding, testing::Result};
 use capsid_host::{StateLayout, testing::free_address};

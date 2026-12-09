@@ -6,10 +6,7 @@ use std::{
 };
 
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
-use capsid_cluster_protocol::{
-    Route,
-    sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
-};
+use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
@@ -176,7 +173,7 @@ impl Heartbeats {
             let sequence = self
                 .sequence
                 .checked_add(1)
-                .filter(|v| *v <= i64::MAX as u64)
+                .filter(|v| i64::try_from(*v).is_ok())
                 .and_then(NonZeroU64::new)
                 .ok_or_else(|| Error::internal("worker observation sequence exhausted"))?;
             self.pending = Some(Heartbeat {
@@ -191,11 +188,10 @@ impl Heartbeats {
             .pending
             .as_ref()
             .ok_or_else(|| Error::internal("worker report was not prepared"))?;
-        let ack: Ack = match capsid_cluster_protocol::request(
+        let ack: Ack = match capsid_cluster_protocol::call(
             &self.root,
             &membership.cluster,
             Some(membership.credentials()),
-            Route::Heartbeat,
             pending,
         )
         .await
@@ -231,11 +227,10 @@ impl Heartbeats {
             boot_id: report.boot_id.clone(),
             last_controller_epoch: self.last_epoch,
         };
-        let connected: Connected = capsid_cluster_protocol::request(
+        let connected: Connected = capsid_cluster_protocol::call(
             &self.root,
             &membership.cluster,
             Some(membership.credentials()),
-            Route::Connect,
             &request,
         )
         .await?;
@@ -284,11 +279,10 @@ impl Heartbeats {
         };
         let _ = tokio::time::timeout(
             DISCONNECT_TIMEOUT,
-            capsid_cluster_protocol::request::<Ack>(
+            capsid_cluster_protocol::call(
                 &self.root,
                 &membership.cluster,
                 Some(membership.credentials()),
-                Route::Disconnect,
                 &request,
             ),
         )

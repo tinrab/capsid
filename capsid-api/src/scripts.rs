@@ -1,60 +1,65 @@
 use axum::{
-    Json, Router,
+    Json,
     extract::{DefaultBodyLimit, Path},
     handler::Handler as _,
     routing::{get, post},
 };
 use capsid_error::Result;
 use capsid_model::{
+    access::ObjectKind,
     api::route,
     script::{DeployRequest, Inspection, MAX_SOURCE_BYTES, RollbackRequest, Script, Version},
 };
 
-use crate::{ApiState, control::scripts as control};
+use crate::{
+    ApiState,
+    access::{Routes, collection, record},
+    control::scripts as control,
+};
 
 // A deploy carries every module, escaped in JSON, beside its spec.
 const MAX_DEPLOY_BYTES: usize = 4 * MAX_SOURCE_BYTES;
 
-pub(crate) async fn deploy(
-    state: ApiState,
-    Json(request): Json<DeployRequest>,
-) -> Result<Json<Version>> {
-    state.call(control::Deploy { request }).await.map(Json)
+async fn deploy(state: ApiState, Json(request): Json<DeployRequest>) -> Result<Json<Version>> {
+    state.reply(control::Deploy { request }).await
 }
 
-pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Script>>> {
-    state.call(control::List).await.map(Json)
+async fn list(state: ApiState) -> Result<Json<Vec<Script>>> {
+    state.reply(control::List).await
 }
 
-pub(crate) async fn inspect(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Inspection>> {
-    state.call(control::Get { target }).await.map(Json)
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
+    state.reply(control::Get { target }).await
 }
 
-pub(crate) async fn rollback(
+async fn rollback(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
 ) -> Result<Json<Script>> {
-    state
-        .call(control::Rollback { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Rollback { target, request }).await
 }
 
-pub(crate) async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Script>> {
-    state.call(control::Remove { target }).await.map(Json)
+async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Script>> {
+    state.reply(control::Remove { target }).await
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
+pub(crate) fn routes() -> Routes {
+    Routes::new()
         .route(
             route::SCRIPTS,
+            collection(ObjectKind::Script),
             get(list).post(deploy.layer(DefaultBodyLimit::max(MAX_DEPLOY_BYTES))),
         )
-        .route(route::SCRIPT, get(inspect))
-        .route(route::SCRIPT_ROLLBACK, post(rollback))
-        .route(route::SCRIPT_REMOVE, post(remove))
+        .route(route::SCRIPT, record(ObjectKind::Script), get(inspect))
+        .route(
+            route::SCRIPT_ROLLBACK,
+            record(ObjectKind::Script),
+            post(rollback),
+        )
+        .route(
+            route::SCRIPT_REMOVE,
+            record(ObjectKind::Script),
+            post(remove),
+        )
 }

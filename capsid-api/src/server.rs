@@ -28,8 +28,9 @@ use tokio::{net::UnixListener, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
-    commits,
+    ApiState, PeerSocket,
+    access::{self, Gate, Routes, Transport},
+    activity, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
     durables, egress, events, grants, groups, health, hooks, identity, images, instances, issuers,
     keyring, ledgers, metrics, networks, pools, profiles, projects, registry_logins, relocations,
@@ -168,58 +169,65 @@ pub async fn bind(socket: &Path) -> Result<UnixListener> {
     Ok(bind_unserved_socket(socket).await?)
 }
 
+// Every API route with its access.
+pub(crate) fn routes() -> Routes {
+    [
+        cluster::routes(),
+        keyring::routes(),
+        identity::routes(),
+        workspaces::routes(),
+        networks::routes(),
+        ledgers::routes(),
+        secrets::routes(),
+        issuers::routes(),
+        hooks::routes(),
+        commits::routes(),
+        registry_logins::routes(),
+        egress::routes(),
+        workloads::routes(),
+        groups::routes(),
+        health::routes(),
+        volumes::routes(),
+        images::routes(),
+        bundles::routes(),
+        instances::routes(),
+        cache::routes(),
+        checkpoints::routes(),
+        relocations::routes(),
+        pools::routes(),
+        durables::routes(),
+        scripts::routes(),
+        projects::routes(),
+        profiles::routes(),
+        grants::routes(),
+        usage::routes(),
+        metrics::routes(),
+        events::routes(),
+        activity::routes(),
+    ]
+    .into_iter()
+    .fold(Routes::new(), Routes::merge)
+}
+
 fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Router {
     let authenticating = state.clone();
     let recording = state.clone();
     let following = state.clone();
-    let authenticating_leadership = leadership.clone();
+    let (router, rules) = routes().into_parts();
+    let gate = Gate {
+        leadership: leadership.clone(),
+        transport,
+        rules: Arc::new(rules),
+    };
     let leaders = Arc::new(Leaders::default());
-    Router::new()
-        .merge(cluster::routes())
-        .merge(keyring::routes())
-        .merge(identity::routes())
-        .merge(workspaces::routes())
-        .merge(networks::routes())
-        .merge(ledgers::routes())
-        .merge(secrets::routes())
-        .merge(issuers::routes())
-        .merge(hooks::routes())
-        .merge(commits::routes())
-        .merge(registry_logins::routes())
-        .merge(egress::routes())
-        .merge(workloads::routes())
-        .merge(groups::routes())
-        .merge(health::routes())
-        .merge(volumes::routes())
-        .merge(images::routes())
-        .merge(bundles::routes())
-        .merge(instances::routes())
-        .merge(cache::routes())
-        .merge(checkpoints::routes())
-        .merge(relocations::routes())
-        .merge(pools::routes())
-        .merge(durables::routes())
-        .merge(scripts::routes())
-        .merge(projects::routes())
-        .merge(profiles::routes())
-        .merge(grants::routes())
-        .merge(usage::routes())
-        .merge(metrics::routes())
-        .merge(events::routes())
-        .merge(activity::routes())
+    router
         // Inside authentication, so it sees the caller.
         .route_layer(middleware::from_fn(move |request, next| {
             activity::record(recording.clone(), request, next)
         }))
         // A route layer sees the matched route, which the permission table keys on.
         .route_layer(middleware::from_fn(move |request, next| {
-            access::authenticate(
-                authenticating.clone(),
-                authenticating_leadership.clone(),
-                transport,
-                request,
-                next,
-            )
+            access::authenticate(authenticating.clone(), gate.clone(), request, next)
         }))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(require_version))

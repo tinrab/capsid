@@ -39,7 +39,7 @@ pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data
         }
         Ok(())
     })?;
-    data::select(store, root, request.source, Some(request.session.node))
+    data::select(root, store, request.source, Some(request.session.node))
 }
 
 pub fn connector(root: PathBuf) -> Connector {

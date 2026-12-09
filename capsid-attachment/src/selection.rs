@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use capsid_attempt::SupervisorConfig;
+use capsid_attempt::local_channel;
 use capsid_cluster_registry::placement::require_online_worker;
+use capsid_core::IgnoreNotFound;
 use capsid_database::target::Target as InstanceTarget;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, Instance, InstanceId, ObservedState, logs::LogStream, time::BootTime,
 };
@@ -51,8 +51,8 @@ pub enum Purpose {
 }
 
 pub fn select(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     target: impl Into<InstanceTarget<InstanceId>>,
     attempt: Option<AttemptId>,
     purpose: Purpose,
@@ -62,20 +62,20 @@ pub fn select(
     store.pool_access(instance.id, PoolAccess::Lease(boot))?;
     match purpose {
         Purpose::Logs { offset, stream } => {
-            select_logs(store, root, &instance, attempt, offset, stream)
+            select_logs(root, store, &instance, attempt, offset, stream)
         }
-        Purpose::Command => select_command(store, root, &instance, attempt),
+        Purpose::Command => select_command(root, store, &instance, attempt),
         Purpose::Result => {
             let attempt = attempt.unwrap_or(instance.attempt);
             store.find_attempt(instance.id, attempt)?;
-            remote_or_local(store, root, &instance, attempt)
+            remote_or_local(root, store, &instance, attempt)
         }
     }
 }
 
 fn select_logs(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     instance: &Instance,
     attempt: Option<AttemptId>,
     offset: u64,
@@ -102,18 +102,18 @@ fn select_logs(
         });
     }
 
-    remote_or_local(store, root, instance, attempt)
+    remote_or_local(root, store, instance, attempt)
 }
 
 // A remote attempt is read through its worker; a local one from this host's files.
 fn remote_or_local(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     instance: &Instance,
     attempt: AttemptId,
 ) -> Result<Selection> {
     if let Some(node) = instance.worker {
-        require_online_worker(store, root, node, &[Capability::Attachments])?;
+        require_online_worker(root, store, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote {
             target: Target {
                 node,
@@ -131,8 +131,8 @@ fn remote_or_local(
 }
 
 fn select_command(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     instance: &Instance,
     expected: Option<AttemptId>,
 ) -> Result<Selection> {
@@ -150,7 +150,7 @@ fn select_command(
             attempt: instance.attempt,
         };
         check_execution(store, &target, Access::Application)?;
-        require_online_worker(store, root, node, &[Capability::Attachments])?;
+        require_online_worker(root, store, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote { target });
     }
 
@@ -160,10 +160,7 @@ fn select_command(
         ));
     }
 
-    let channel = capsid_host::read_json_optional::<SupervisorConfig>(
-        &root.attempt(instance.attempt).supervisor(),
-    )?
-    .map(|config| Channel::of(root, &config.launch()));
+    let channel = local_channel(root, instance).ignore_not_found()?;
     Ok(Selection::Local {
         channel,
         attempt: instance.attempt,

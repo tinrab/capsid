@@ -1,81 +1,92 @@
 use axum::{
-    Json, Router,
+    Json,
     extract::Path,
     routing::{get, post},
 };
 use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest,
+    access::ObjectKind,
     api::{Creation, route},
     checkpoint::{Checkpoint, CreateRequest, ForkRequest, RestoreReply},
 };
 
-use crate::{ApiState, control::checkpoints as control};
+use crate::{
+    ApiState,
+    access::{Routes, collection, record},
+    control::checkpoints as control,
+};
 
-pub(crate) async fn create(
-    state: ApiState,
-    Json(request): Json<CreateRequest>,
-) -> Result<Json<Checkpoint>> {
-    state.call(control::Create { request }).await.map(Json)
+async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Checkpoint>> {
+    state.reply(control::Create { request }).await
 }
 
-pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Checkpoint>>> {
-    state.call(control::List).await.map(Json)
+async fn list(state: ApiState) -> Result<Json<Vec<Checkpoint>>> {
+    state.reply(control::List).await
 }
 
-pub(crate) async fn inspect(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Checkpoint>> {
-    state.call(control::Get { target }).await.map(Json)
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Checkpoint>> {
+    state.reply(control::Get { target }).await
 }
 
-pub(crate) async fn restore(
+async fn restore(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<RestoreReply>> {
-    state
-        .call(control::Restore { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Restore { target, request }).await
 }
 
-pub(crate) async fn fork(
+async fn fork(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ForkRequest>,
 ) -> Result<Json<Creation>> {
-    state
-        .call(control::Fork { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Fork { target, request }).await
 }
 
-pub(crate) async fn remove(
+async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Checkpoint>> {
-    state
-        .call(control::Remove { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Remove { target, request }).await
 }
 
-pub(crate) async fn export(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Checkpoint>> {
-    state.call(control::Export { target }).await.map(Json)
+async fn export(state: ApiState, Path(target): Path<String>) -> Result<Json<Checkpoint>> {
+    state.reply(control::Export { target }).await
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::CHECKPOINTS, get(list).post(create))
-        .route(route::CHECKPOINT, get(inspect))
-        .route(route::CHECKPOINT_RESTORE, post(restore))
-        .route(route::CHECKPOINT_FORK, post(fork))
-        .route(route::CHECKPOINT_REMOVE, post(remove))
-        .route(route::CHECKPOINT_EXPORT, post(export))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::CHECKPOINTS,
+            collection(ObjectKind::Checkpoint),
+            get(list).post(create),
+        )
+        .route(
+            route::CHECKPOINT,
+            record(ObjectKind::Checkpoint),
+            get(inspect),
+        )
+        .route(
+            route::CHECKPOINT_RESTORE,
+            record(ObjectKind::Checkpoint),
+            post(restore),
+        )
+        .route(
+            route::CHECKPOINT_FORK,
+            record(ObjectKind::Checkpoint),
+            post(fork),
+        )
+        .route(
+            route::CHECKPOINT_REMOVE,
+            record(ObjectKind::Checkpoint),
+            post(remove),
+        )
+        .route(
+            route::CHECKPOINT_EXPORT,
+            record(ObjectKind::Checkpoint),
+            post(export),
+        )
 }

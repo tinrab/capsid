@@ -2,7 +2,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_host::secret::Value;
 use capsid_model::{
-    RequestId, SecretReference,
+    RequestId, SECRET_NAME, SecretReference,
     api::{SecretInspection, SecretMetadata},
     restarts_on_change,
 };
@@ -26,6 +26,7 @@ impl Request for Put {
     }
 
     fn run(self, context: Context<'_>) -> Result<SecretMetadata> {
+        SECRET_NAME.validate(&self.name)?;
         Ok(context.store.put_secret(
             self.request_id,
             context.keyring,
@@ -55,6 +56,7 @@ impl Request for Inspect {
     type Reply = SecretInspection;
 
     fn run(self, context: Context<'_>) -> Result<SecretInspection> {
+        SECRET_NAME.validate(&self.name)?;
         Ok(context.store.inspect_secret(&self.name)?)
     }
 }
@@ -67,6 +69,7 @@ impl Request for Remove {
     type Reply = SecretMetadata;
 
     fn run(self, context: Context<'_>) -> Result<SecretMetadata> {
+        SECRET_NAME.validate(&self.name)?;
         Ok(context.store.remove_secret(&self.name)?)
     }
 }

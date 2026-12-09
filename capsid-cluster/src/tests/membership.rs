@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use capsid_cluster_protocol::{Enrollment, Renewal};
+use capsid_cluster_protocol::{AsNode, Enrollment, IdentityQuery, Renewal};
 use capsid_core::files;
-use capsid_identity::{Certificate, MemberInfo, SigningRequest};
+use capsid_identity::{Certificate, SigningRequest};
 use capsid_membership::{join, probe, renew};
 use capsid_model::time::UnixMillis;
 use capsid_protocol::ContentDigest;
@@ -51,7 +51,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         csr,
     };
     let accepted: Certificate =
-        capsid_cluster_protocol::request(root.path(), &info, None, Route::Enroll, &request).await?;
+        capsid_cluster_protocol::call(root.path(), &info, None, &request).await?;
     assert!(!state.membership().exists());
     let recovered = join(&state, &grant_path, None, Role::Worker).await?;
     assert_eq!(
@@ -67,15 +67,17 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         &state.renewal_pending(),
         &serde_json::json!({"request":request,"key":new_key.key}),
     )?;
-    let accepted: Certificate = capsid_cluster_protocol::request(
+    let accepted: Certificate = capsid_cluster_protocol::call(
         root.path(),
         &info,
         Some(Credentials {
             certificate: &accepted.certificate,
             key: &key.key,
         }),
-        Route::Renew(Role::Worker),
-        &request,
+        &AsNode {
+            role: Role::Worker,
+            request: &request,
+        },
     )
     .await?;
     let recovered = renew(&state, Role::Worker).await?;
@@ -187,12 +189,14 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     );
     assert_eq!(probe(&state, Role::Worker).await?.node, member.node);
     assert!(
-        capsid_cluster_protocol::request::<MemberInfo>(
+        capsid_cluster_protocol::call(
             root.path(),
             &info,
             None,
-            Route::Identity(Role::Worker),
-            &()
+            &AsNode {
+                role: Role::Worker,
+                request: &IdentityQuery
+            }
         )
         .await
         .is_err()
@@ -200,12 +204,14 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     let mut wrong = info.clone();
     wrong.ca_certificate = bootstrap(NodeId::new(), address)?.info.ca_certificate;
     assert!(
-        capsid_cluster_protocol::request::<MemberInfo>(
+        capsid_cluster_protocol::call(
             root.path(),
             &wrong,
             None,
-            Route::Identity(Role::Worker),
-            &()
+            &AsNode {
+                role: Role::Worker,
+                request: &IdentityQuery
+            }
         )
         .await
         .is_err()

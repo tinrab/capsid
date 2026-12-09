@@ -435,11 +435,12 @@ fn retry(
         return step.write(context.store, state);
     }
 
-    if plan.not_before.boot_id != context.boot.boot_id {
-        let mut rebased = plan.clone();
-        rebased.not_before = context.boot.after(plan.delay_ms);
+    if let Some(not_before) = plan.not_before.rebased(&context.boot, plan.delay_ms) {
         let state = State::Retrying {
-            plan: Box::new(rebased),
+            plan: Box::new(RetryPlan {
+                not_before,
+                ..plan.clone()
+            }),
             blocked: None,
         };
         return step.write(context.store, state);
@@ -472,7 +473,7 @@ fn retry(
     }
 
     let candidates = if instance.worker.is_some() {
-        match placement_candidates(context.store, context.root) {
+        match placement_candidates(context.root, context.store) {
             Ok(candidates) => candidates,
             Err(error) => return step.block(context.store, plan, error.blocked()),
         }
@@ -524,7 +525,7 @@ fn retry_blocker(
         if context.store.worker_lost(node)? {
             Ok(true)
         } else {
-            require_worker(context.store, context.root, node, &[Capability::Execution])
+            require_worker(context.root, context.store, node, &[Capability::Execution])
                 .map(|_| true)
         }
     } else {

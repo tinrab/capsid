@@ -215,10 +215,9 @@ fn continue_retirement(
 }
 
 fn desired(queued: u64, active: u64, capacity: u32, minimum: u16, maximum: u16) -> u16 {
-    queued
-        .saturating_add(active)
-        .div_ceil(u64::from(capacity))
-        .clamp(u64::from(minimum), u64::from(maximum)) as u16
+    let wanted = queued.saturating_add(active).div_ceil(u64::from(capacity));
+    // More replicas than a u16 counts are as many as the maximum allows.
+    u16::try_from(wanted).map_or(maximum, |wanted| wanted.clamp(minimum, maximum))
 }
 
 #[cfg(test)]

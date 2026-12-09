@@ -4,8 +4,8 @@ mod workspaces;
 use std::{num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
 use capsid_cluster_protocol::{
-    Audience, BULK_PROTOCOL, BindRequest, Check, Enrollment, HttpError, LEADER_HEADER, Renewal,
-    Route, Traffic,
+    Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, LEADER_HEADER, Renewal, Route,
+    Traffic,
     sessions::{Connect, Disconnect, Heartbeat},
 };
 use capsid_cluster_registry::{Moment, Registry};
@@ -14,7 +14,7 @@ use capsid_egress_authority::AuthorityRoute;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
-use capsid_host::secret::Value;
+use capsid_host::{net, secret::Value};
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId,
@@ -30,7 +30,7 @@ use hyper::{
     body::{Bytes, Incoming},
     http::{
         HeaderValue, Request, Response, StatusCode,
-        header::{CACHE_CONTROL, CONNECTION, CONTENT_TYPE, UPGRADE},
+        header::{CACHE_CONTROL, CONTENT_TYPE},
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -106,30 +106,32 @@ pub(crate) async fn handle(
                 .unwrap_or_else(|error| failure(&error))
         }
         Route::Egress | Route::EgressCredential => egress(request, route, peer, connection).await,
-        Route::Execution => json_reply(
-            worker::<WorkerPoll>(request, route, peer, connection, "invalid execution poll").await,
-        ),
+        Route::Execution => {
+            worker_call::<WorkerPoll>(request, route, peer, connection, "invalid execution poll")
+                .await
+        }
         Route::Artifact => reply(
             worker::<Artifact>(request, route, peer, connection, "invalid artifact request").await,
             BINARY,
         ),
-        Route::Upload => json_reply(
-            worker::<Upload>(request, route, peer, connection, "invalid upload request").await,
-        ),
+        Route::Upload => {
+            worker_call::<Upload>(request, route, peer, connection, "invalid upload request").await
+        }
         Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
-        Route::ProxyRoutes | Route::ProxyOutbound => json_reply(
-            worker::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll").await,
-        ),
-        Route::ProxyClose => json_reply(
-            worker::<Close>(
+        Route::ProxyRoutes | Route::ProxyOutbound => {
+            worker_call::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll")
+                .await
+        }
+        Route::ProxyClose => {
+            worker_call::<Close>(
                 request,
                 route,
                 peer,
                 connection,
                 "invalid proxy close request",
             )
-            .await,
-        ),
+            .await
+        }
         Route::ProxyRelay => reply(
             registry(request, route, peer, connection, proxy_relay).await,
             JSON,
@@ -235,6 +237,21 @@ async fn worker<C: WorkerCall + DeserializeOwned>(
     submit(connection, peer, call).await
 }
 
+// A worker call that answers with the reply its client's `Call` expects.
+async fn worker_call<C>(
+    request: Request<Incoming>,
+    route: Route,
+    peer: Option<PeerDigest>,
+    connection: &Connection,
+    invalid: &'static str,
+) -> Response<Full<Bytes>>
+where
+    C: Call + WorkerCall<Reply = <C as Call>::Reply> + DeserializeOwned,
+    <C as Call>::Reply: Serialize,
+{
+    json_reply(worker::<C>(request, route, peer, connection, invalid).await)
+}
+
 async fn direct(
     request: Request<Incoming>,
     route: Route,
@@ -276,9 +293,9 @@ async fn egress(
     peer: Option<PeerDigest>,
     connection: &Connection,
 ) -> Response<Full<Bytes>> {
-    let permit = match egress_authority::admit(&connection.operations.egress) {
+    let permit = match net::admit(&connection.operations.egress, "gateway authority") {
         Ok(permit) => permit,
-        Err(error) => return failure(&error),
+        Err(error) => return failure(&error.into()),
     };
     let bytes = match grant(request, route, peer, connection).await {
         Ok(bytes) => bytes,
@@ -527,15 +544,6 @@ async fn controller_keyring(
     controller_member(connection).await?;
     body(request, Route::ControllerKeyring).await?;
     keyring::serve(&connection.keyring)
-}
-
-fn switching_protocols(protocol: &'static str) -> Result<Response<Full<Bytes>>> {
-    Ok(Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header(CONNECTION, "upgrade")
-        .header(UPGRADE, protocol)
-        .body(Full::new(Bytes::new()))
-        .map_err(HttpError::from)?)
 }
 
 fn json_reply(result: Result<impl Serialize>) -> Response<Full<Bytes>> {

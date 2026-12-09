@@ -6,7 +6,7 @@ use hyper::{
     Method, Request, Response, StatusCode,
     body::{Body, Bytes, Incoming},
     client::conn::http1,
-    header::{AUTHORIZATION, CONNECTION, HOST, UPGRADE},
+    header::{AUTHORIZATION, HOST, UPGRADE},
     http::request::Builder,
 };
 use hyper_util::rt::TokioIo;
@@ -147,12 +147,6 @@ impl Reply {
             .map_err(|error| Error::internal("daemon stream upgrade failed").with_source(error))?;
         Ok(Box::new(TokioIo::new(stream)))
     }
-}
-
-pub(crate) fn upgrade_request(builder: Builder, protocol: &'static str) -> Builder {
-    builder
-        .header(CONNECTION, "upgrade")
-        .header(UPGRADE, protocol)
 }
 
 // Builds a request, reporting a malformed one as an internal error.

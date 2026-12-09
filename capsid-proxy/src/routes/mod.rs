@@ -2,6 +2,7 @@ pub mod fencing;
 
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
+use capsid_cluster_protocol::{Call, Route as ClusterRoute};
 use capsid_cluster_registry::{
     self as registry, Registry, Worker, controllers, ensure_capacity,
     poll::{self, generation_fits},
@@ -51,6 +52,22 @@ pub struct RoutePoll {
     pub service: String,
     pub ports: Vec<PublishedPort>,
     pub observation: Observation,
+}
+
+impl Call for RoutePoll {
+    type Reply = RouteAssignment;
+
+    fn route(&self) -> ClusterRoute {
+        ClusterRoute::ProxyRoutes
+    }
+}
+
+impl Call for Close {
+    type Reply = Released;
+
+    fn route(&self) -> ClusterRoute {
+        ClusterRoute::ProxyClose
+    }
 }
 
 // The controller's acknowledgement that a proxy actor released its listeners.
@@ -116,12 +133,12 @@ fn records(registry: &Registry, workload: WorkloadId) -> Result<Vec<Record>> {
 }
 
 pub fn merge(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     workload: WorkloadId,
     publication: &mut Publication,
 ) -> Result<()> {
-    let Some(registry) = Registry::load_if_initialized(store, root)? else {
+    let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(());
     };
     let rows = records(&registry, workload)?;
@@ -164,8 +181,8 @@ pub fn merge(
     Ok(())
 }
 
-pub fn stopped(store: &ControllerStore, root: &Path, workload: WorkloadId) -> Result<bool> {
-    let Some(registry) = Registry::load_if_initialized(store, root)? else {
+pub fn stopped(root: &Path, store: &ControllerStore, workload: WorkloadId) -> Result<bool> {
+    let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(true);
     };
     Ok(records(&registry, workload)?.iter().all(|r| r.closed))

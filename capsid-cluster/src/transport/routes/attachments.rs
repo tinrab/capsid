@@ -21,9 +21,7 @@ use crate::{
     dispatch::AttachmentCheck,
     transport::{
         Connection,
-        routes::{
-            CHECK_INTERVAL, JSON, UPGRADE_TIMEOUT, body, json, parse, respond, switching_protocols,
-        },
+        routes::{CHECK_INTERVAL, JSON, UPGRADE_TIMEOUT, body, json, parse, respond},
     },
 };
 
@@ -74,7 +72,7 @@ pub(crate) async fn serve(
         session,
     };
     tasks.spawn(attachment.run(claimed, upgrade));
-    switching_protocols(ATTACHMENT_PROTOCOL)
+    Ok(net::switching_protocols(ATTACHMENT_PROTOCOL))
 }
 
 struct Attachment {

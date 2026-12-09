@@ -1,7 +1,9 @@
 use std::{collections::BTreeSet, fs, future, time::Duration};
 
 use capsid_authority::Authority;
-use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, Route, Traffic};
+use capsid_cluster_protocol::{
+    AsNode, BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, IdentityQuery, Traffic,
+};
 use capsid_core::{Category, files, testing::Result};
 use capsid_error::{self as error, Error};
 use capsid_host::{StateLayout, net, testing::free_address};
@@ -799,12 +801,14 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let member = capsid_membership::load_membership(&node, Role::Worker)?;
     // Peer replacement retires peer authority. The independently selected TCP
     // control certificate still authenticates this same enrolled node.
-    let authenticated: MemberInfo = capsid_cluster_protocol::request(
+    let authenticated: MemberInfo = capsid_cluster_protocol::call(
         &node,
         &member.cluster,
         Some(member.credentials()),
-        Route::Identity(Role::Worker),
-        &(),
+        &AsNode {
+            role: Role::Worker,
+            request: &IdentityQuery,
+        },
     )
     .await?;
     assert_eq!(authenticated.node, enrolled.node);

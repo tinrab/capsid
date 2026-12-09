@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_cluster_protocol::{REQUEST_TIMEOUT, relay::Plan};
+use capsid_cluster_protocol::{Call, REQUEST_TIMEOUT, Route, relay::Plan};
 use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_LIFETIME, read_frame, write_frame};
 use capsid_identity::{
@@ -200,6 +200,14 @@ pub struct DirectRequest {
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub ready: bool,
+}
+
+impl Call for DirectRequest {
+    type Reply = Reply;
+
+    fn route(&self) -> Route {
+        Route::DirectAttachment
+    }
 }
 
 #[derive(Serialize, Deserialize)]

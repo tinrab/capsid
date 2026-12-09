@@ -6,9 +6,10 @@ use std::{
     time::Duration,
 };
 
-use axum::{Json, Router, extract::Path as Target, routing::post};
+use axum::{Json, extract::Path as Target, routing::post};
 use capsid_artifact::Upload;
 use capsid_attachment::Operation;
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout,
@@ -17,6 +18,7 @@ use capsid_host::{
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, Process, pack_layout, unpack_transport};
 use capsid_model::{
     RequestId, Runtime, TransferId,
+    access::ObjectKind,
     api::{CommitRequest, route},
     image::{ImportRequest, ObjectSpec, Preparation},
 };
@@ -27,10 +29,12 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     ApiState,
+    access::{Routes, record},
     control::{
         commits::{Base, LayerSource, Source},
         images::Import,
     },
+    conversion::to_usize,
     images::stage,
     scratch,
 };
@@ -48,7 +52,7 @@ const ARCHIVE_FILE: &str = "archive.tar";
 // Reads the sandbox's changes as a layer while its guest keeps it paused,
 // adds the layer to the base image's source archive, and imports the result,
 // which the builder then prepares like any other image.
-pub(crate) async fn commit(
+async fn commit(
     state: ApiState,
     Target(target): Target<String>,
     Json(request): Json<CommitRequest>,
@@ -94,7 +98,7 @@ pub(crate) async fn commit(
         manifest: None,
         runtime: Runtime::Firecracker,
     };
-    state.call(Import { request, transfer }).await.map(Json)
+    state.reply(Import { request, transfer }).await
 }
 
 async fn read_layer(
@@ -173,9 +177,7 @@ async fn receive(
     let mut buffer = vec![0; LAYER_BUFFER_BYTES];
     let mut remaining = bytes;
     while remaining > 0 {
-        let wanted = buffer
-            .len()
-            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        let wanted = to_usize(remaining.min(len_u64(buffer.len())), "layer read")?;
         let count = stream.read(&mut buffer[..wanted]).await?;
         if count == 0 {
             return Err(Error::internal("the sandbox's layer ended early"));
@@ -183,7 +185,7 @@ async fn receive(
 
         hasher.update(&buffer[..count]);
         file.write_all(&buffer[..count]).await?;
-        remaining -= count as u64;
+        remaining -= len_u64(count);
     }
 
     file.sync_all().await?;
@@ -253,6 +255,12 @@ fn compose(
     })
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new().route(route::INSTANCE_COMMIT, post(commit))
+// A commit reads the sandbox's files; its handler also checks that the
+// caller may write images.
+pub(crate) fn routes() -> Routes {
+    Routes::new().route(
+        route::INSTANCE_COMMIT,
+        record(ObjectKind::Instance).exec(),
+        post(commit),
+    )
 }

@@ -1,91 +1,81 @@
 use axum::{
-    Json, Router,
+    Json,
     extract::Path,
     routing::{get, post},
 };
 use capsid_error::Result;
 use capsid_model::{
+    access::ObjectKind,
     api::{ClaimRelease, route},
     pool::{ChangeRequest, Claim, ClaimRequest, CreateRequest, Inspection, Pool},
 };
 
-use crate::{ApiState, control::pools as control};
+use crate::{
+    ApiState,
+    access::{Routes, collection, pool_claim, record},
+    control::pools as control,
+};
 
-pub(crate) async fn create(
-    state: ApiState,
-    Json(request): Json<CreateRequest>,
-) -> Result<Json<Inspection>> {
-    state.call(control::Create { request }).await.map(Json)
+async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Inspection>> {
+    state.reply(control::Create { request }).await
 }
 
-pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Pool>>> {
-    state.call(control::List).await.map(Json)
+async fn list(state: ApiState) -> Result<Json<Vec<Pool>>> {
+    state.reply(control::List).await
 }
 
-pub(crate) async fn inspect(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Inspection>> {
-    state.call(control::Get { target }).await.map(Json)
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
+    state.reply(control::Get { target }).await
 }
 
-pub(crate) async fn mutate(
+async fn mutate(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ChangeRequest>,
 ) -> Result<Json<Pool>> {
-    state
-        .call(control::Change { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Change { target, request }).await
 }
 
-pub(crate) async fn claim(
+async fn claim(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ClaimRequest>,
 ) -> Result<Json<Claim>> {
-    state
-        .call(control::Claim { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Claim { target, request }).await
 }
 
-pub(crate) async fn inspect_claim(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Claim>> {
-    state.call(control::ClaimStatus { target }).await.map(Json)
+async fn inspect_claim(state: ApiState, Path(target): Path<String>) -> Result<Json<Claim>> {
+    state.reply(control::ClaimStatus { target }).await
 }
 
-pub(crate) async fn cancel_claim(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Claim>> {
-    state.call(control::ClaimCancel { target }).await.map(Json)
+async fn cancel_claim(state: ApiState, Path(target): Path<String>) -> Result<Json<Claim>> {
+    state.reply(control::ClaimCancel { target }).await
 }
 
-pub(crate) async fn release(
+async fn release(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ClaimRelease>,
 ) -> Result<Json<Claim>> {
     state
-        .call(control::Release {
+        .reply(control::Release {
             target,
             attempt: request.expected_attempt,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::POOLS, get(list).post(create))
-        .route(route::POOL, get(inspect))
-        .route(route::POOL_MUTATE, post(mutate))
-        .route(route::POOL_CLAIM, post(claim))
-        .route(route::CLAIM, get(inspect_claim))
-        .route(route::CLAIM_CANCEL, post(cancel_claim))
-        .route(route::CLAIM_RELEASE, post(release))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::POOLS,
+            collection(ObjectKind::Pool),
+            get(list).post(create),
+        )
+        .route(route::POOL, record(ObjectKind::Pool), get(inspect))
+        .route(route::POOL_MUTATE, record(ObjectKind::Pool), post(mutate))
+        .route(route::POOL_CLAIM, record(ObjectKind::Pool), post(claim))
+        .route(route::CLAIM, pool_claim(), get(inspect_claim))
+        .route(route::CLAIM_CANCEL, pool_claim(), post(cancel_claim))
+        .route(route::CLAIM_RELEASE, pool_claim(), post(release))
 }

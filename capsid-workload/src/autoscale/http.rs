@@ -13,8 +13,8 @@ use capsid_store::ControllerStore;
 use crate::autoscale::{Blocked, ready_targets, step, waiting};
 
 pub(crate) fn observe(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     workload: &Workload,
     control: &mut Control,
     floor: BootTime,
@@ -157,8 +157,8 @@ mod tests {
             "http":{"limits":capsid_model::publication::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
         runtime.scale(
-            &mut store,
             root.path(),
+            &mut store,
             policy.clone(),
             UnixMillis::now(),
             &boot,
@@ -172,8 +172,8 @@ mod tests {
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             runtime.scale(
-                &mut store,
                 root.path(),
+                &mut store,
                 current,
                 UnixMillis::now(),
                 &boot.after(elapsed),
@@ -184,8 +184,8 @@ mod tests {
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
         let current = store_policy(&store, workload.id)?;
         runtime.scale(
-            &mut store,
             root.path(),
+            &mut store,
             current,
             UnixMillis::now(),
             &boot.after(1002),
@@ -205,8 +205,8 @@ mod tests {
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             restarted.scale(
-                &mut store,
                 root.path(),
+                &mut store,
                 current,
                 UnixMillis::now(),
                 &boot.after(elapsed),

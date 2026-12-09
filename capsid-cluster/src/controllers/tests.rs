@@ -18,7 +18,7 @@ use capsid_store::{ControllerStore, NewInstance, testing::valid_name};
 use serde_json::json;
 
 use super::*;
-use crate::Service;
+use crate::{Service, conversion::to_u32};
 
 fn address() -> Result<SocketAddr> {
     Ok(free_address()?)
@@ -386,7 +386,7 @@ async fn test_commit_latency_with_one_and_three_controllers() -> Result {
     println!(
         "one controller: {} appends in {total:?} ({:?} each), slowest {slowest:?}",
         writers * each,
-        total / (writers * each) as u32
+        total / to_u32(writers * each, "appends")?
     );
     let mut b = join(&a).await?;
     let mut c = join(&a).await?;
@@ -399,7 +399,7 @@ async fn test_commit_latency_with_one_and_three_controllers() -> Result {
     println!(
         "three controllers: {} appends in {total:?} ({:?} each), slowest {slowest:?}",
         writers * each,
-        total / (writers * each) as u32
+        total / to_u32(writers * each, "appends")?
     );
     drop(authority);
     for controller in [&mut a, &mut b, &mut c] {

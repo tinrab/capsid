@@ -673,7 +673,6 @@ dependencies = [
 name = "capsid-api"
 version = "0.1.0-alpha.2"
 dependencies = [
- "aws-lc-rs",
  "axum",
  "capsid-artifact",
  "capsid-attachment",
@@ -719,7 +718,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "tempfile",
@@ -972,7 +970,6 @@ dependencies = [
 name = "capsid-cluster-registry"
 version = "0.1.0-alpha.2"
 dependencies = [
- "aws-lc-rs",
  "capsid-authority",
  "capsid-cluster-protocol",
  "capsid-core",
@@ -1306,6 +1303,7 @@ dependencies = [
  "rcgen 0.14.10",
  "rustix 1.1.5",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

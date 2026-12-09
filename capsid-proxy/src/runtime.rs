@@ -1,6 +1,5 @@
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
-use capsid_cluster_protocol::Route;
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
@@ -96,14 +95,9 @@ pub async fn release(root: &Path) -> Result<()> {
         workload: status.workload,
     };
     let network = Network::client(root, &member.cluster).await?;
-    let closed: Result<Released> = capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::ProxyClose,
-        &close,
-    )
-    .await;
+    let closed: Result<Released> =
+        capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), &close)
+            .await;
     Network::finish(network, closed).await?;
     status.bound = false;
     status.connected = false;
@@ -354,11 +348,10 @@ impl<'a> ServiceProxy<'a> {
             ports: self.definition.ports.clone(),
             observation: self.observation.clone(),
         });
-        capsid_cluster_protocol::request(
+        capsid_cluster_protocol::call(
             self.root,
             &self.renewer.membership().cluster,
             Some(self.renewer.membership().credentials()),
-            Route::ProxyRoutes,
             request,
         )
         .await
@@ -468,11 +461,10 @@ impl<'a> ServiceProxy<'a> {
                 agent: self.agent,
                 workload: Some(snapshot.workload),
             };
-            capsid_cluster_protocol::request::<Released>(
+            capsid_cluster_protocol::call(
                 self.root,
                 &self.renewer.membership().cluster,
                 Some(self.renewer.membership().credentials()),
-                Route::ProxyClose,
                 &close,
             )
             .await

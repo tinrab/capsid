@@ -1,21 +1,20 @@
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use capsid_artifact::{ArtifactCache, ManifestSpec, WriterKind, image};
+use capsid_artifact::ArtifactCache;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
-use capsid_cluster_protocol::{CHUNK_BYTES, Route};
+use capsid_cluster_protocol::Route;
 use capsid_core::{ErrorReport, diagnostic::Repeated, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::Membership;
 use capsid_membership::load_membership;
 use capsid_model::{
-    AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState, TransferId,
+    AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState,
     cluster::{Role, WorkerSession},
     management::Desired,
     private_network::Network,
@@ -30,6 +29,7 @@ use capsid_worker_journal::WorkerJournal;
 use tokio::task::JoinSet;
 
 use crate::{
+    artifacts,
     dispatch::{
         Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, Upload, VolumeChunk,
         WorkerPoll,
@@ -333,14 +333,9 @@ async fn poll(
         },
     };
     let member = load_membership(root, Role::Worker)?;
-    let reply: Polled = capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::Execution,
-        &request,
-    )
-    .await?;
+    let reply: Polled =
+        capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), &request)
+            .await?;
     if reply.session != session {
         return Err(Error::invalid(
             "execution reply belongs to another worker session",
@@ -468,7 +463,6 @@ async fn fetch_checkpoint(
     instance: InstanceId,
     id: CheckpointId,
 ) -> Result<()> {
-    let member = &load_membership(root, Role::Worker)?;
     let fetched = checkpoints::fetch(root, id, None, Retention::Sweep, |part, offset| {
         let request = Artifact::Checkpoint(CheckpointChunk {
             session,
@@ -477,16 +471,7 @@ async fn fetch_checkpoint(
             part,
             offset,
         });
-        async move {
-            capsid_cluster_protocol::request_bytes(
-                root,
-                &member.cluster,
-                Some(member.credentials()),
-                Route::Artifact,
-                &request,
-            )
-            .await
-        }
+        async move { request_artifact(root, &request).await }
     })
     .await;
     match fetched {
@@ -507,14 +492,7 @@ async fn upload(
         subject,
         step,
     };
-    capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::Upload,
-        &request,
-    )
-    .await
+    capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), &request).await
 }
 
 async fn export(root: &Path, session: WorkerSession, id: CheckpointId) -> Result<()> {
@@ -569,7 +547,6 @@ async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) ->
 // answers Busy until the old worker exported it; data that cannot match
 // fails the allocation.
 async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
-    let member = &load_membership(root, Role::Worker)?;
     let imported = volumes::import(root, volume, |part, offset| {
         let request = Artifact::Volume(VolumeChunk {
             session,
@@ -577,16 +554,7 @@ async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
             part,
             offset,
         });
-        async move {
-            capsid_cluster_protocol::request_bytes(
-                root,
-                &member.cluster,
-                Some(member.credentials()),
-                Route::Artifact,
-                &request,
-            )
-            .await
-        }
+        async move { request_artifact(root, &request).await }
     })
     .await;
     match imported {
@@ -605,36 +573,28 @@ async fn fetch_bundle(
     instance: InstanceId,
     id: &ContentDigest,
 ) -> Result<()> {
-    let mut stream = Vec::new();
-    loop {
-        let member = load_membership(root, Role::Worker)?;
+    artifacts::fetch_bundle(root, id, |offset| {
         let request = Artifact::Bundle(BundleChunk {
             session,
             instance,
             bundle: id.clone(),
-            offset: stream.len() as u64,
+            offset,
         });
-        let bytes = capsid_cluster_protocol::request_bytes(
-            root,
-            &member.cluster,
-            Some(member.credentials()),
-            Route::Artifact,
-            &request,
-        )
-        .await?;
-        let last = bytes.len() < CHUNK_BYTES;
-        stream.extend_from_slice(&bytes);
-        if stream.len() as u64 > bundle::MAX_STREAM_BYTES {
-            return Err(Error::quota_exceeded("bundle stream exceeds its bound"));
-        }
+        async move { request_artifact(root, &request).await }
+    })
+    .await
+}
 
-        if last {
-            break;
-        }
-    }
-
-    tokio::task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
-    Ok(())
+async fn request_artifact(root: &Path, request: &Artifact) -> Result<Vec<u8>> {
+    let member = load_membership(root, Role::Worker)?;
+    capsid_cluster_protocol::request_bytes(
+        root,
+        &member.cluster,
+        Some(member.credentials()),
+        Route::Artifact,
+        request,
+    )
+    .await
 }
 
 fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
@@ -655,79 +615,18 @@ fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
 }
 
 async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<()> {
-    let id = &image.id;
-    let manifest = &image.manifest;
-    let objects = image::transfer_objects(id, manifest)?;
-    let cache = ArtifactCache::open(root);
-    let transfer = TransferId::new();
-    // The agent uses a multi-thread executor. Keep blocking work inside this
-    // task so cancellation joins the cache lease owner after publication ends.
-    let writer = tokio::task::block_in_place(|| {
-        cache.reserve(
-            transfer,
-            objects.clone(),
-            Some(ManifestSpec {
-                digest: id.clone(),
-                bytes: manifest.len() as u64,
-            }),
-            WriterKind::Transfer,
-        )
-    })?;
-    for object in &objects {
-        let existing = root.artifact(&object.digest);
-        let cached = tokio::task::block_in_place(|| -> Result<bool> {
-            Ok(existing.is_file()
-                && existing.metadata()?.len() == object.bytes
-                && image::file_digest(&existing)? == object.digest)
-        })?;
-        if cached {
-            continue;
-        }
-
-        let mut staging = tokio::task::block_in_place(|| -> Result<_> {
-            Ok(tempfile::NamedTempFile::new_in(writer.staging()?)?)
-        })?;
-        let mut offset = 0;
-        while offset < object.bytes {
-            let member = load_membership(root, Role::Worker)?;
-            let request = Artifact::Image(Asset {
-                management: image.management,
-                session,
-                instance: image.instance,
-                image: id.clone(),
-                digest: object.digest.clone(),
-                offset,
-            });
-            let bytes = capsid_cluster_protocol::request_bytes(
-                root,
-                &member.cluster,
-                Some(member.credentials()),
-                Route::Artifact,
-                &request,
-            )
-            .await?;
-            let expected = (object.bytes - offset).min(CHUNK_BYTES as u64) as usize;
-            if bytes.len() != expected {
-                return Err(Error::invalid(
-                    "artifact chunk length differs from its manifest",
-                ));
-            }
-
-            tokio::task::block_in_place(|| staging.write_all(&bytes))?;
-            offset += bytes.len() as u64;
-        }
-
-        tokio::task::block_in_place(|| -> Result<()> {
-            staging.as_file().sync_all()?;
-            writer.publish(object, staging.path())
-        })?;
-    }
-    tokio::task::block_in_place(|| -> Result<()> {
-        image::import_manifest(root, id, manifest, &writer)?;
-        writer.finish()?;
-        cache.lock()?.consume(transfer)?;
-        Ok(())
+    artifacts::fetch_image(root, &image.id, &image.manifest, |object, offset| {
+        let request = Artifact::Image(Asset {
+            management: image.management,
+            session,
+            instance: image.instance,
+            image: image.id.clone(),
+            digest: object.clone(),
+            offset,
+        });
+        async move { request_artifact(root, &request).await }
     })
+    .await
 }
 
 fn wanted(
@@ -755,6 +654,7 @@ fn wanted(
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use capsid_artifact::image;
     use capsid_core::testing::Result;
 
     use super::*;

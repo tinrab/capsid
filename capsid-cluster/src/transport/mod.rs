@@ -15,7 +15,7 @@ use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Registry;
 use capsid_controller::{ExecutionHandle, Request};
 use capsid_error::{Error, Result};
-use capsid_host::secret::Keyring;
+use capsid_host::{net, secret::Keyring};
 use capsid_identity::{Identity, PeerDigest};
 use capsid_model::time::UnixMillis;
 use tokio::sync::Semaphore;
@@ -24,7 +24,7 @@ use crate::egress_authority;
 
 pub use crate::transport::service::Service;
 
-const MAX_OPERATIONS: u32 = 32;
+const MAX_OPERATIONS: u16 = 32;
 
 #[derive(Clone)]
 struct Operations {
@@ -35,7 +35,7 @@ struct Operations {
 impl Default for Operations {
     fn default() -> Self {
         Self {
-            general: Arc::new(Semaphore::new(MAX_OPERATIONS as usize)),
+            general: Arc::new(Semaphore::new(usize::from(MAX_OPERATIONS))),
             egress: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
         }
     }
@@ -46,9 +46,7 @@ impl Operations {
         &self,
         operation: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let permit = Arc::clone(&self.general)
-            .try_acquire_owned()
-            .map_err(|_| Error::busy("cluster control operations are at capacity"))?;
+        let permit = net::admit(&self.general, "cluster control operation")?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             operation()
@@ -58,7 +56,7 @@ impl Operations {
 
     async fn drain(&self) {
         let _guard = Arc::clone(&self.general)
-            .acquire_many_owned(MAX_OPERATIONS)
+            .acquire_many_owned(u32::from(MAX_OPERATIONS))
             .await;
     }
 }

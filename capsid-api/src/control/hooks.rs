@@ -1,12 +1,10 @@
-use capsid_attempt::SupervisorConfig;
+use capsid_attempt::local_channel;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
 use capsid_model::{
     HookId, RequestId,
-    admission::{Admitted, Hook, HookSpec, Operation, Outcome, Target},
+    admission::{Admitted, Hook, HookSpec, Operation, Outcome, Target, validate_hook_name},
 };
-use capsid_runtime::Channel;
 use capsid_store::PathHook;
 
 use crate::GuestEndpoint;
@@ -21,6 +19,7 @@ impl Request for Put {
     type Reply = Hook;
 
     fn run(self, context: Context<'_>) -> Result<Hook> {
+        validate_hook_name(&self.name)?;
         Ok(context.store.put_hook(&self.name, self.spec)?)
     }
 }
@@ -43,6 +42,7 @@ impl Request for Remove {
     type Reply = Hook;
 
     fn run(self, context: Context<'_>) -> Result<Hook> {
+        validate_hook_name(&self.name)?;
         Ok(context.store.remove_hook(&self.name)?)
     }
 }
@@ -99,11 +99,8 @@ impl Request for Prepare {
                                 && instance.serves_traffic()
                         })
                         .map(|instance| -> Result<GuestEndpoint> {
-                            let config: SupervisorConfig = capsid_host::read_json(
-                                &context.root.attempt(instance.attempt).supervisor(),
-                            )?;
                             Ok(GuestEndpoint {
-                                channel: Channel::of(context.root, &config.launch()),
+                                channel: local_channel(context.root, instance)?,
                                 attempt: instance.attempt,
                             })
                         })

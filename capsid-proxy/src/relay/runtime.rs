@@ -14,10 +14,10 @@ use std::{
 
 use capsid_client::Stream;
 use capsid_cluster_protocol::{
-    DATA_PROTOCOL, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, RelayConnectivity, Route,
+    DATA_PROTOCOL, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, RelayConnectivity,
     relay::{MAX_RELAY_WORKERS, RelayAssignment, RelayPoll},
 };
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout,
@@ -233,7 +233,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     // The private peer tunnel buffers frames; the worker needs this hello
     // before the client's next read can make progress.
     upstream.flush().await?;
-    let prefix = hello.io.bytes.len() as u64;
+    let prefix = len_u64(hello.io.bytes.len());
     let mut socket = hello.io.stream;
     let (sent, received) = capsid_host::with_deadline(
         SESSION_LIFETIME,
@@ -442,11 +442,10 @@ impl<'a> Relay<'a> {
             destination: self.status.destination,
             workers: self.acknowledged.clone(),
         });
-        let response = capsid_cluster_protocol::request::<RelayAssignment>(
+        let response = capsid_cluster_protocol::call(
             self.root,
             &member.cluster,
             Some(member.credentials()),
-            Route::ProxyRelay,
             request,
         )
         .await;

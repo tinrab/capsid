@@ -7,7 +7,7 @@ use capsid_attachment::{
 use capsid_client::Attachment;
 use capsid_cluster_registry::placement::require_online_worker;
 use capsid_error::{Error, Result};
-use capsid_host::net::{hop, relay_until_eof};
+use capsid_host::net::{self, Upgrade, hop, relay_until_eof};
 use capsid_model::NodeId;
 use capsid_placement::node::Capability;
 use capsid_protocol::{
@@ -18,16 +18,13 @@ use capsid_protocol::{
 use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
 use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::{
-    body::Bytes,
-    http::{Request, StatusCode},
-    upgrade::OnUpgrade,
-};
+use hyper::{body::Bytes, http::Request, upgrade::OnUpgrade};
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net, task,
+    net::UnixStream as AsyncUnixStream,
+    task,
 };
 
 use crate::{controller::grants::spec, storage};
@@ -60,16 +57,16 @@ pub struct Plan {
 }
 
 pub fn select(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     source: Source,
     node: Option<NodeId>,
 ) -> Result<Plan> {
     let (attachment, storage) = authorize(store, source, node, Phase::Opening)?;
     let destination = if let Some(node) = storage.worker {
         require_online_worker(
-            store,
             root,
+            store,
             node,
             &[Capability::Attachments, Capability::WorkspaceData],
         )?;
@@ -118,7 +115,7 @@ pub async fn backend(plan: Plan, broker: Arc<Broker>) -> Result<Attachment> {
     match plan.destination {
         DataRoute::Local { channel } => {
             let socket = task::spawn_blocking(move || admit(&channel, &plan.authority)).await??;
-            Ok(Box::new(net::UnixStream::from_std(socket)?))
+            Ok(Box::new(AsyncUnixStream::from_std(socket)?))
         }
         DataRoute::Remote { target } => Ok(Box::new(
             broker
@@ -192,39 +189,29 @@ where
     let _handshake = Handshake(task::spawn(async move {
         let _ = connection.with_upgrades().await;
     }));
-    let request = Request::builder()
-        .method("POST")
-        .uri(path)
-        .header("host", "capsid")
-        .header("connection", "upgrade")
-        .header("upgrade", PROTOCOL)
-        .body(Full::new(Bytes::from(bytes)))
-        .map_err(|error| Error::internal("workspace data request is invalid").with_source(error))?;
-    let mut response = sender
-        .send_request(request)
-        .await
-        .map_err(|error| Error::internal("workspace data request failed").with_source(error))?;
-    if response.status() != StatusCode::SWITCHING_PROTOCOLS
-        || response
-            .headers()
-            .get("upgrade")
-            .is_none_or(|value| value != PROTOCOL)
-    {
-        let status = response.status();
-        let body = Limited::new(response.into_body(), MAX_MESSAGE_BYTES)
-            .collect()
-            .await
-            .map_err(|error| {
-                Error::internal("workspace data refusal is unreadable").with_source(error)
-            })?
-            .to_bytes();
-        return Err(Error::response(status, &body));
+    let request = net::upgrade_request(
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", "capsid"),
+        PROTOCOL,
+    )
+    .body(Full::new(Bytes::from(bytes)))
+    .map_err(|error| Error::internal("workspace data request is invalid").with_source(error))?;
+    match net::upgrade(&mut sender, request, PROTOCOL).await? {
+        Upgrade::Switched(upgraded) => Ok(Box::new(upgraded)),
+        Upgrade::Refused(response) => {
+            let status = response.status();
+            let body = Limited::new(response.into_body(), MAX_MESSAGE_BYTES)
+                .collect()
+                .await
+                .map_err(|error| {
+                    Error::internal("workspace data refusal is unreadable").with_source(error)
+                })?
+                .to_bytes();
+            Err(Error::response(status, &body))
+        }
     }
-    Ok(Box::new(TokioIo::new(
-        hyper::upgrade::on(&mut response)
-            .await
-            .map_err(|error| Error::internal("workspace data upgrade failed").with_source(error))?,
-    )))
 }
 
 pub fn require_upgrade(headers: &hyper::http::HeaderMap) -> Result<()> {

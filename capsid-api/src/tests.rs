@@ -1,5 +1,6 @@
 use std::fs;
 
+use capsid_artifact::ArtifactCache;
 use capsid_controller::{Core, Request, execute};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::{
@@ -8,6 +9,7 @@ use capsid_egress::{
         self, Action, Handle, Issue, OperationFilter, OperationState, Outcome, Reply, Scope, Target,
     },
 };
+use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_model::{
     EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState, OperationKind,
@@ -19,7 +21,6 @@ use capsid_store::NewInstance;
 use capsid_worker_journal::WorkerJournal;
 use serde_json::json;
 
-use super::*;
 use crate::control::{
     egress::{InspectGrant, Local, Operations, Status},
     instances::{Create, Run},

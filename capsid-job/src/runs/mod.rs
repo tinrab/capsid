@@ -162,7 +162,7 @@ fn admit(
     if run.launch.private_network.is_some()
         && let Some(node) = target
     {
-        require_private_worker(context.store, context.root, node)?;
+        require_private_worker(context.root, context.store, node)?;
     }
 
     let mounts = context.store.resolve_mounts(&run.launch.mounts)?;

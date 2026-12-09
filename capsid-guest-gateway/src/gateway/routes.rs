@@ -8,12 +8,11 @@ use axum::{
     routing::{get, post},
 };
 use capsid_authority::MAX_READ_WAIT;
-use capsid_core::files;
+use capsid_core::{files, millis};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::{StateLayout, net};
 use capsid_model::{
-    AttemptId, ChildBudget, EgressPolicy, InstanceId, LeaseToken, NodeId, RequestId, Resources,
-    Validate,
+    AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources, Validate,
     event::{Page as EventPage, Query as EventQuery},
     ledger::{
         Access, AppendRequest, Binding, Lease, LeaseRequest, LedgerOperation, LedgerReply,
@@ -27,7 +26,7 @@ use capsid_model::{
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, Spec, WORKLOAD_ENVIRONMENT},
 };
 use capsid_protocol::{
-    ContentDigest,
+    ContentDigest, GuestResult,
     guest::{LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER},
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
@@ -40,12 +39,13 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
 
 use crate::{
-    Broker, Child, ChildCommand, ChildLogs, ChildOperation, GuestOperation, GuestReply,
-    MAX_DECISION_WAIT, ScriptOperation,
+    Broker, ChildOperation, GuestOperation, GuestReply, MAX_DECISION_WAIT, ScriptOperation,
+    children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
         authority,
     },
+    reply::unexpected,
 };
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
@@ -173,7 +173,7 @@ struct Identity {
 }
 
 async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
-    let instance = &context.instance;
+    let instance = &context.attempt.instance;
     let environment = &instance.spec.environment;
     Json(Identity {
         instance: instance.id,
@@ -208,7 +208,11 @@ async fn result(State(context): State<Arc<Context>>, body: Body) -> Reply<Posted
                 "a result holds at most 1 MiB; put larger output in a volume or a ledger",
             )
         })?;
-    let path = context.root.attempt(context.instance.attempt).result();
+    let path = context
+        .gateway
+        .root
+        .attempt(context.attempt.instance.attempt)
+        .result();
     let posted = Posted {
         size_bytes: bytes.len(),
         digest: ContentDigest::of(&bytes),
@@ -222,47 +226,36 @@ async fn token(
     State(context): State<Arc<Context>>,
     Json(request): Json<TokenRequest>,
 ) -> Reply<Token> {
-    match authority(&context, GuestOperation::Token(request)).await? {
-        GuestReply::Token(token) => Ok(Json(token)),
-        _ => Err(unexpected()),
-    }
+    Ok(Json(ask(&context, GuestOperation::Token(request)).await?))
 }
 
 async fn certificate(
     State(context): State<Arc<Context>>,
     Json(request): Json<CertificateRequest>,
 ) -> Reply<Certificate> {
-    match authority(&context, GuestOperation::Certificate(request)).await? {
-        GuestReply::Certificate(certificate) => Ok(Json(*certificate)),
-        _ => Err(unexpected()),
-    }
+    Ok(Json(
+        ask(&context, GuestOperation::Certificate(request)).await?,
+    ))
 }
 
 async fn bound_secrets(
     State(context): State<Arc<Context>>,
     Json(request): Json<SecretsRequest>,
 ) -> Reply<SecretValues> {
-    match authority(&context, GuestOperation::Secrets(request)).await? {
-        GuestReply::Secrets(values) => Ok(Json(values)),
-        _ => Err(unexpected()),
-    }
+    Ok(Json(ask(&context, GuestOperation::Secrets(request)).await?))
 }
 
 async fn issued_credentials(
     State(context): State<Arc<Context>>,
     Json(request): Json<CredentialsRequest>,
 ) -> Reply<CredentialValues> {
-    match authority(&context, GuestOperation::Credentials(request)).await? {
-        GuestReply::Credentials(values) => Ok(Json(values)),
-        _ => Err(unexpected()),
-    }
+    Ok(Json(
+        ask(&context, GuestOperation::Credentials(request)).await?,
+    ))
 }
 
 async fn brokers(State(context): State<Arc<Context>>) -> Reply<Vec<Broker>> {
-    match authority(&context, GuestOperation::Brokers).await? {
-        GuestReply::Brokers(brokers) => Ok(Json(brokers)),
-        _ => Err(unexpected()),
-    }
+    Ok(Json(ask(&context, GuestOperation::Brokers).await?))
 }
 
 // The project's events the spec lets the guest read. One decision waits for
@@ -273,19 +266,21 @@ async fn events(
 ) -> Reply<EventPage> {
     let query = parameters(query)?;
     let deadline = deadline(query.wait_ms, Duration::ZERO);
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let operation = GuestOperation::Events(EventQuery {
-            wait_ms: Some(remaining.min(MAX_DECISION_WAIT).as_millis() as u64),
-            ..query.clone()
-        });
-        let GuestReply::Events(page) = authority(&context, operation).await? else {
-            return Err(unexpected());
-        };
-        if !page.events.is_empty() || Instant::now() >= deadline {
-            return Ok(Json(page));
-        }
-    }
+    let context = &*context;
+    let page = long_poll(
+        deadline,
+        Duration::ZERO,
+        |wait_ms| {
+            let operation = GuestOperation::Events(EventQuery {
+                wait_ms: Some(wait_ms),
+                ..query.clone()
+            });
+            ask::<EventPage>(context, operation)
+        },
+        |page| !page.events.is_empty(),
+    )
+    .await?;
+    Ok(Json(page))
 }
 
 #[derive(Deserialize)]
@@ -304,37 +299,35 @@ async fn service(
 ) -> Reply<ServiceView> {
     let query = parameters(query)?;
     let deadline = deadline(query.wait_ms, Duration::ZERO);
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let operation = GuestOperation::Service {
-            name: name.clone(),
-            after: query.after.clone(),
-            wait_ms: remaining.min(MAX_DECISION_WAIT).as_millis() as u64,
-        };
-        let GuestReply::Service(view) = authority(&context, operation).await? else {
-            return Err(unexpected());
-        };
-        if query.after.as_ref() != Some(&view.version) || Instant::now() >= deadline {
-            return Ok(Json(view));
-        }
-    }
+    let context = &*context;
+    let view = long_poll(
+        deadline,
+        Duration::ZERO,
+        |wait_ms| {
+            let operation = GuestOperation::Service {
+                name: name.clone(),
+                after: query.after.clone(),
+                wait_ms,
+            };
+            ask::<ServiceView>(context, operation)
+        },
+        |view| query.after.as_ref() != Some(&view.version),
+    )
+    .await?;
+    Ok(Json(view))
 }
 
 async fn scripts(State(context): State<Arc<Context>>) -> Reply<HostView> {
-    match script(&context, ScriptOperation::List).await? {
-        GuestReply::Scripts(scripts) => Ok(Json(scripts)),
-        _ => Err(unexpected()),
-    }
+    Ok(Json(script(&context, ScriptOperation::List).await?))
 }
 
 async fn script_version(
     State(context): State<Arc<Context>>,
     Path(version): Path<ContentDigest>,
 ) -> Reply<LoadedVersion> {
-    match script(&context, ScriptOperation::Load { version }).await? {
-        GuestReply::ScriptVersion(loaded) => Ok(Json(*loaded)),
-        _ => Err(unexpected()),
-    }
+    Ok(Json(
+        script(&context, ScriptOperation::Load { version }).await?,
+    ))
 }
 
 async fn script_validated(
@@ -348,10 +341,8 @@ async fn script_validated(
         version,
         validation,
     };
-    match script(&context, operation).await? {
-        GuestReply::Done => Ok(StatusCode::NO_CONTENT),
-        _ => Err(unexpected()),
-    }
+    script::<()>(&context, operation).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn script_cron(
@@ -364,24 +355,22 @@ async fn script_cron(
         script: name,
         claim,
     };
-    match script(&context, operation).await? {
-        GuestReply::Claimed(claimed) => Ok(Json(claimed)),
-        _ => Err(unexpected()),
-    }
+    Ok(Json(script(&context, operation).await?))
 }
 
 async fn script_meters(State(context): State<Arc<Context>>, body: Body) -> Result<StatusCode> {
     let report: MeterReport =
         json_body(body, MAX_COMMAND_BYTES, "invalid script meter report").await?;
     report.validate()?;
-    match script(&context, ScriptOperation::Meters { report }).await? {
-        GuestReply::Done => Ok(StatusCode::NO_CONTENT),
-        _ => Err(unexpected()),
-    }
+    script::<()>(&context, ScriptOperation::Meters { report }).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn script(context: &Context, operation: ScriptOperation) -> Result<GuestReply> {
-    authority(context, GuestOperation::Script(operation)).await
+async fn script<T: TryFrom<GuestReply, Error = Error>>(
+    context: &Context,
+    operation: ScriptOperation,
+) -> Result<T> {
+    ask(context, GuestOperation::Script(operation)).await
 }
 
 async fn ledgers(State(context): State<Arc<Context>>) -> Json<Vec<LedgerBinding>> {
@@ -389,10 +378,7 @@ async fn ledgers(State(context): State<Arc<Context>>) -> Json<Vec<LedgerBinding>
 }
 
 async fn list_children(State(context): State<Arc<Context>>) -> Reply<Vec<Child>> {
-    match child(&context, ChildOperation::List).await? {
-        GuestReply::Children(children) => Ok(Json(children)),
-        _ => Err(unexpected()),
-    }
+    Ok(Json(child(&context, ChildOperation::List).await?))
 }
 
 async fn spawn_child(
@@ -416,9 +402,10 @@ async fn inspect_child(
 ) -> Reply<Child> {
     let deadline = deadline(parameters(query)?.wait_ms, Duration::ZERO);
     let context = &*context;
-    settle(
+    long_poll(
         deadline,
-        move || described(context, ChildOperation::Inspect { name: name.clone() }),
+        ATTACH_INTERVAL,
+        move |_| described(context, ChildOperation::Inspect { name: name.clone() }),
         Child::finished,
     )
     .await
@@ -452,15 +439,12 @@ async fn child_logs(
     // Follow: wait for output past `offset`, polling the child's VM gently.
     let deadline = deadline(query.wait_ms, Duration::ZERO);
     let (context, operation) = (&*context, &operation);
-    let logs = move || async move {
-        match child(context, operation.clone()).await? {
-            GuestReply::Logs(logs) => Ok(logs),
-            _ => Err(unexpected()),
-        }
-    };
-    settle(deadline, logs, |logs| !logs.text.is_empty())
-        .await
-        .map(Json)
+    let logs = move |_| child::<ChildLogs>(context, operation.clone());
+    long_poll(deadline, ATTACH_INTERVAL, logs, |logs| {
+        !logs.text.is_empty()
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -478,7 +462,7 @@ async fn child_result(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
     query: Parameters<ResultParameters>,
-) -> Reply<capsid_protocol::GuestResult> {
+) -> Reply<GuestResult> {
     let query = parameters(query)?;
     let operation = ChildOperation::Result {
         name,
@@ -486,13 +470,9 @@ async fn child_result(
         attempt: query.attempt,
         offset: query.offset,
     };
-    match child(&context, operation).await? {
-        GuestReply::Result(chunk) => {
-            chunk.validate()?;
-            Ok(Json(chunk))
-        }
-        _ => Err(unexpected()),
-    }
+    let chunk: GuestResult = child(&context, operation).await?;
+    chunk.validate()?;
+    Ok(Json(chunk))
 }
 
 async fn exec(
@@ -555,7 +535,7 @@ async fn append(
     let binding = binding(&context, &name)?;
     let append = AppendRequest {
         request_id: request_id(&headers)?,
-        lease: lease_token(&headers)?,
+        lease: net::header(&headers, LEASE_HEADER, "lease token")?,
         expected_next: parameters(query)?.expect_next,
         data: json_body(body, MAX_ENTRY_BYTES, "body is not JSON").await?,
     };
@@ -578,7 +558,7 @@ async fn snapshot(
     let binding = binding(&context, &name)?;
     let snapshot = SnapshotRequest {
         request_id: request_id(&headers)?,
-        lease: lease_token(&headers)?,
+        lease: net::header(&headers, LEASE_HEADER, "lease token")?,
         index: parameters(query)?
             .index
             .ok_or_else(|| Error::invalid("snapshot requires ?index=N"))?,
@@ -624,19 +604,24 @@ async fn read(
     // Each decision waits for an append where the ledger lives, so an
     // idle reader costs one call per `MAX_DECISION_WAIT`, not a poll.
     let deadline = deadline(query.wait_ms, Duration::ZERO);
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let read = LedgerOperation::Read {
-            query: range,
-            wait_ms: remaining.min(MAX_DECISION_WAIT).as_millis() as u64,
-        };
-        let LedgerReply::Page(page) = ledger_reply(&context, binding, read).await? else {
-            return Err(Error::internal("ledger authority returned an append"));
-        };
-        if !page.entries.is_empty() || page.snapshot.is_some() || Instant::now() >= deadline {
-            return Ok(Json(page));
-        }
-    }
+    let context = &*context;
+    let page = long_poll(
+        deadline,
+        Duration::ZERO,
+        |wait_ms| async move {
+            let read = LedgerOperation::Read {
+                query: range,
+                wait_ms,
+            };
+            match ledger_reply(context, binding, read).await? {
+                LedgerReply::Page(page) => Ok(page),
+                _ => Err(unexpected()),
+            }
+        },
+        |page| !page.entries.is_empty() || page.snapshot.is_some(),
+    )
+    .await?;
+    Ok(Json(page))
 }
 
 #[derive(Deserialize)]
@@ -657,9 +642,10 @@ async fn command_result(
 ) -> Reply<CommandStatus> {
     let attempt = first.attempt();
     let mut first = Some(first);
-    let command = settle(
+    let command = long_poll(
         deadline,
-        move || {
+        ATTACH_INTERVAL,
+        move |_| {
             let known = first.take();
             async move {
                 match known {
@@ -683,19 +669,28 @@ async fn command_result(
     Ok(Json(CommandStatus { request, command }))
 }
 
-// Polls `probe` until `done` holds or the deadline passes, answering with the last value.
-async fn settle<T, F, P>(deadline: Instant, mut probe: P, done: impl Fn(&T) -> bool) -> Result<T>
+// Asks until `done` holds or the deadline passes, answering with the last
+// value. An ask the authority decides may wait there for the time left, at
+// most `MAX_DECISION_WAIT`; one that answers at once pauses between asks.
+async fn long_poll<T, F>(
+    deadline: Instant,
+    pause: Duration,
+    mut ask: impl FnMut(u64) -> F,
+    done: impl Fn(&T) -> bool,
+) -> Result<T>
 where
-    P: FnMut() -> F,
     F: Future<Output = Result<T>>,
 {
     loop {
-        let value = probe().await?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let value = ask(millis(remaining.min(MAX_DECISION_WAIT))).await?;
         if done(&value) || Instant::now() >= deadline {
             return Ok(value);
         }
 
-        tokio::time::sleep(ATTACH_INTERVAL).await;
+        if !pause.is_zero() {
+            tokio::time::sleep(pause).await;
+        }
     }
 }
 
@@ -714,6 +709,7 @@ fn deadline(wait_ms: Option<u64>, default: Duration) -> Instant {
 
 fn bindings(context: &Context) -> Vec<LedgerBinding> {
     context
+        .attempt
         .instance
         .spec
         .ledgers
@@ -725,26 +721,27 @@ fn bindings(context: &Context) -> Vec<LedgerBinding> {
         .collect()
 }
 
-fn unexpected() -> Error {
-    Error::internal("guest authority returned an unexpected reply")
+// The authority's answer to an operation, as the kind of reply it gives.
+async fn ask<T: TryFrom<GuestReply, Error = Error>>(
+    context: &Context,
+    operation: GuestOperation,
+) -> Result<T> {
+    authority(context, operation).await?.try_into()
 }
 
-async fn child(context: &Context, operation: ChildOperation) -> Result<GuestReply> {
-    authority(context, GuestOperation::Child(operation)).await
+async fn child<T: TryFrom<GuestReply, Error = Error>>(
+    context: &Context,
+    operation: ChildOperation,
+) -> Result<T> {
+    ask(context, GuestOperation::Child(operation)).await
 }
 
 async fn described(context: &Context, operation: ChildOperation) -> Result<Child> {
-    match child(context, operation).await? {
-        GuestReply::Child(child) => Ok(*child),
-        _ => Err(unexpected()),
-    }
+    child(context, operation).await
 }
 
 async fn command_state(context: &Context, operation: ChildOperation) -> Result<ChildCommand> {
-    match child(context, operation).await? {
-        GuestReply::Command(command) => Ok(command),
-        _ => Err(unexpected()),
-    }
+    child(context, operation).await
 }
 
 #[derive(Serialize)]
@@ -753,27 +750,7 @@ struct Index {
 }
 
 fn request_id(headers: &HeaderMap) -> Result<RequestId> {
-    match headers.get(REQUEST_HEADER) {
-        Some(value) => value
-            .to_str()
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| Error::invalid(format!("{REQUEST_HEADER} must be a UUID"))),
-        None => Ok(RequestId::new()),
-    }
-}
-
-fn lease_token(headers: &HeaderMap) -> Result<Option<LeaseToken>> {
-    headers
-        .get(LEASE_HEADER)
-        .map(|value| {
-            value
-                .to_str()
-                .ok()
-                .and_then(|value| value.parse::<LeaseToken>().ok())
-                .ok_or_else(|| Error::invalid(format!("{LEASE_HEADER} must be a lease token")))
-        })
-        .transpose()
+    Ok(net::header(headers, REQUEST_HEADER, "request ID")?.unwrap_or_else(RequestId::new))
 }
 
 async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str) -> Result<T> {
@@ -786,6 +763,7 @@ async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str)
 
 fn binding<'a>(context: &'a Context, name: &str) -> Result<&'a Binding> {
     context
+        .attempt
         .instance
         .spec
         .ledgers
@@ -802,8 +780,5 @@ async fn ledger_reply(
     let ledger = binding
         .ledger
         .ok_or_else(|| Error::internal("ledger binding was not pinned"))?;
-    match authority(context, GuestOperation::Ledger { ledger, operation }).await? {
-        GuestReply::Ledger(reply) => Ok(reply),
-        _ => Err(unexpected()),
-    }
+    ask(context, GuestOperation::Ledger { ledger, operation }).await
 }

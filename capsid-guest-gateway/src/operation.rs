@@ -1,0 +1,204 @@
+use std::time::Duration;
+
+use capsid_egress::{
+    access::Destination,
+    grants::{Allowance, Usage},
+};
+use capsid_model::{
+    AttemptId, InstanceId, LedgerId, RequestId, event,
+    ledger::LedgerOperation,
+    logs::LogStream,
+    script::{CronClaim, MeterReport, Validation},
+    workload::Spec,
+};
+use capsid_protocol::{
+    ContentDigest,
+    identity::{CertificateRequest, TokenRequest},
+    secrets::{CredentialsRequest, SecretsRequest},
+};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestCall {
+    pub instance: InstanceId,
+
+    pub attempt: AttemptId,
+
+    pub operation: GuestOperation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum GuestOperation {
+    Ledger {
+        ledger: LedgerId,
+
+        operation: LedgerOperation,
+    },
+
+    Child(ChildOperation),
+
+    Brokers,
+
+    // What a script host serves; only a script host may ask.
+    Script(ScriptOperation),
+
+    // Credentials that name the calling attempt.
+    Token(TokenRequest),
+
+    Certificate(CertificateRequest),
+
+    // The values of the secrets the attempt's spec binds.
+    Secrets(SecretsRequest),
+
+    // The credentials issuers create for the attempt.
+    Credentials(CredentialsRequest),
+
+    // The events of the instance's project, of the kinds its spec reads.
+    Events(event::Query),
+
+    // A private service the instance's attachment allows, and how many of
+    // its backends are ready; waits while the version is still `after`.
+    Service {
+        name: String,
+
+        #[serde(default)]
+        after: Option<String>,
+
+        #[serde(default)]
+        wait_ms: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ScriptOperation {
+    List,
+
+    Load {
+        version: ContentDigest,
+    },
+
+    Validated {
+        version: ContentDigest,
+
+        validation: Validation,
+    },
+
+    Claim {
+        script: String,
+
+        claim: CronClaim,
+    },
+
+    Meters {
+        report: MeterReport,
+    },
+}
+
+impl GuestOperation {
+    pub fn wait(&self) -> Duration {
+        match self {
+            Self::Ledger {
+                operation: LedgerOperation::Read { wait_ms, .. },
+                ..
+            } => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
+            Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT),
+            Self::Credentials(request) => {
+                Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT)
+            }
+            Self::Events(query) => {
+                Duration::from_millis(query.wait_ms.unwrap_or(0)).min(MAX_DECISION_WAIT)
+            }
+            Self::Service { wait_ms, .. } => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
+            _ => Duration::ZERO,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Broker {
+    pub name: String,
+
+    pub url: String,
+
+    pub upstream: Destination,
+
+    pub methods: Vec<String>,
+
+    pub paths: Vec<String>,
+
+    pub usage: Usage,
+
+    pub remaining: Allowance,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChildOperation {
+    Spawn {
+        request: RequestId,
+
+        spec: Box<Spec>,
+    },
+
+    List,
+
+    Inspect {
+        name: String,
+    },
+
+    Logs {
+        name: String,
+
+        #[serde(default)]
+        replica: u16,
+
+        #[serde(default)]
+        attempt: Option<AttemptId>,
+
+        #[serde(default)]
+        stream: LogStream,
+
+        #[serde(default)]
+        offset: u64,
+    },
+
+    Exec {
+        name: String,
+
+        #[serde(default)]
+        replica: u16,
+
+        #[serde(default)]
+        attempt: Option<AttemptId>,
+
+        request: RequestId,
+
+        #[serde(default)]
+        argv: Option<Vec<String>>,
+    },
+
+    Remove {
+        request: RequestId,
+
+        name: String,
+    },
+
+    Result {
+        name: String,
+
+        #[serde(default)]
+        replica: u16,
+
+        #[serde(default)]
+        attempt: Option<AttemptId>,
+
+        #[serde(default)]
+        offset: u64,
+    },
+}

@@ -9,7 +9,6 @@ use capsid_attachment::{
     direct::{Action, DirectGrant, DirectRequest, GRANT_TTL, Reply},
 };
 use capsid_client::Stream;
-use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 use capsid_host::net::{self, read_frame};
 use capsid_identity::{PeerDigest, grant_live};
@@ -42,15 +41,9 @@ pub struct Context {
 
 async fn control(root: &Path, request: &DirectRequest) -> Result<Reply> {
     let member = load_membership(root, Role::Worker)?;
-    capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::DirectAttachment,
-        request,
-    )
-    .await
-    .map_err(|error| Error::failure(error.category(), "attachment control").with_source(error))
+    capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), request)
+        .await
+        .map_err(|error| Error::failure(error.category(), "attachment control").with_source(error))
 }
 
 struct Admitted {

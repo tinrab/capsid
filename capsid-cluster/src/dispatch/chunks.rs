@@ -1,10 +1,5 @@
-use std::{
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-};
+use std::{fs, path::Path};
 
-use capsid_artifact::image;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::CHUNK_BYTES;
@@ -23,7 +18,10 @@ use capsid_store::{ControllerStore, ManagementLease};
 use capsid_transfer::Step;
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 
-use crate::dispatch::{Asset, BundleChunk, CheckpointChunk, Image, Subject, Upload, VolumeChunk};
+use crate::{
+    artifacts::read_object_chunk,
+    dispatch::{Asset, BundleChunk, CheckpointChunk, Image, Subject, Upload, VolumeChunk},
+};
 
 pub(crate) fn asset(worker: Worker<'_>, request: &Asset) -> Result<Vec<u8>> {
     let Worker {
@@ -61,7 +59,7 @@ pub(crate) fn asset(worker: Worker<'_>, request: &Asset) -> Result<Vec<u8>> {
                 "artifact does not belong to an assigned worker image",
             ));
         }
-        read_chunk(root, request)
+        read_object_chunk(root, &request.image, &request.digest, request.offset)
     })
 }
 
@@ -333,31 +331,6 @@ pub(crate) fn instance_image(
         manifest: prepared_manifest(root, &instance.spec.image)?,
         id: instance.spec.image,
     }))
-}
-
-fn read_chunk(root: &Path, request: &Asset) -> Result<Vec<u8>> {
-    let directory = root.image(&request.image);
-    let manifest = fs::read(directory.manifest())?;
-    let objects = image::transfer_objects(&request.image, &manifest)?;
-    let object = objects
-        .iter()
-        .find(|object| object.digest == request.digest)
-        .ok_or_else(|| Error::denied("artifact is outside the assigned image"))?;
-    if request.offset >= object.bytes {
-        return Err(Error::invalid("artifact offset exceeds content"));
-    }
-
-    let mut file = File::open(directory.join(request.digest.hex()))?;
-    if file.metadata()?.len() != object.bytes {
-        return Err(Error::internal(
-            "cached artifact length differs from its manifest",
-        ));
-    }
-
-    file.seek(SeekFrom::Start(request.offset))?;
-    let mut bytes = Vec::with_capacity(CHUNK_BYTES);
-    file.take(CHUNK_BYTES as u64).read_to_end(&mut bytes)?;
-    Ok(bytes)
 }
 
 fn management_grant(

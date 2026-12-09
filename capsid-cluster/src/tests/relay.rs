@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    BindRequest, Enrollment, Route,
+    BindRequest, Enrollment,
     relay::{RelayAssignment, RelayPoll},
     sessions::Heartbeat,
 };
@@ -357,14 +357,13 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         },
         workers: BTreeMap::new(),
     };
-    let snapshot: RelayAssignment = capsid_cluster_protocol::request(
+    let snapshot: RelayAssignment = capsid_cluster_protocol::call(
         root.path(),
         &info,
         Some(Credentials {
             certificate: &cert.certificate,
             key: &key.key,
         }),
-        Route::ProxyRelay,
         &request,
     )
     .await?;

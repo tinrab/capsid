@@ -126,7 +126,7 @@ impl Fixture {
 
     fn another_worker(&mut self) -> Result {
         let (_, nodes) =
-            capsid_cluster_registry::placement::worker_inventory(&self.store, self.cluster.path())?
+            capsid_cluster_registry::placement::worker_inventory(self.cluster.path(), &self.store)?
                 .ok_or("missing inventory")?;
         let report = nodes
             .into_iter()
@@ -422,8 +422,8 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
     fixture.accept()?;
     let previous = fixture.epoch;
     let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(
-        &fixture.store,
         fixture.cluster.path(),
+        &fixture.store,
     )?
     .ok_or("missing inventory")?;
     let report = nodes

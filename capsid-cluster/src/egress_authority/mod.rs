@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, path::Path, sync::Arc};
+use std::{num::NonZeroU64, path::Path};
 
 use capsid_cluster_registry::{Worker, placement::require_online_worker};
 use capsid_egress::grants::{self, Handle, Scope};
@@ -11,7 +11,7 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_store::ControllerStore;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::OwnedSemaphorePermit;
 
 // The egress gateway calls served at once, by the Unix API and by the cluster
 // listener alike.
@@ -38,16 +38,9 @@ impl AsRef<[u8]> for SecretBody {
     }
 }
 
-// Takes one of the `MAX_CALLS` permits, or refuses the call while all are held.
-pub fn admit(calls: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit> {
-    Arc::clone(calls)
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("gateway authority capacity exhausted"))
-}
-
 pub fn require(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     node: NodeId,
     policy: EgressPolicy,
 ) -> Result<()> {
@@ -55,7 +48,7 @@ pub fn require(
         return Ok(());
     }
 
-    require_online_worker(store, root, node, &[Capability::RestrictedEgress])
+    require_online_worker(root, store, node, &[Capability::RestrictedEgress])
         .map(drop)
         .map_err(|error| {
             Error::denied("selected worker does not support restricted network authority")

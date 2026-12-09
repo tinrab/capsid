@@ -8,10 +8,14 @@ use std::{
 
 use capsid_error::Result;
 use capsid_host::net::read_frame;
-use capsid_model::TicketId;
-use capsid_protocol::GuestResult;
+use capsid_model::{AttemptId, TicketId};
+use capsid_protocol::{GuestAction, GuestResult};
+use capsid_runtime::Channel as RuntimeChannel;
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf},
+    task,
+};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::Broker;
@@ -94,4 +98,14 @@ impl Drop for Registration {
             entry.cancel.cancel();
         }
     }
+}
+
+// Runs a guest request against a VM on this host, off the async runtime.
+pub async fn request_local(
+    channel: RuntimeChannel,
+    attempt: AttemptId,
+    request_id: String,
+    action: GuestAction,
+) -> Result<GuestResult> {
+    Ok(task::spawn_blocking(move || channel.request(attempt, &request_id, action)).await??)
 }

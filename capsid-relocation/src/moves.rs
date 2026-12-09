@@ -64,7 +64,7 @@ fn checkpointing(
         checkpoint.ok_or_else(|| Error::internal("a checkpoint move has no checkpoint"))?;
     match &checkpoint.state {
         checkpoint::State::Ready => {
-            let replacement = replace(context.store, context.root, record, checkpoint, source)?;
+            let replacement = replace(context.root, context.store, record, checkpoint, source)?;
             record.replacement = Some(replacement.id);
             record.state = State::Restoring;
         }
@@ -86,7 +86,7 @@ fn checkpointing(
 fn stopping(context: &mut Context<'_>, record: &mut Relocation, source: &Instance) -> Result<()> {
     // The target is chosen before the source stops, so a sandbox that has
     // nowhere to go keeps running.
-    record.node = Some(cold_target(context.store, context.root, record, source)?);
+    record.node = Some(cold_target(context.root, context.store, record, source)?);
     let lost = match source.worker {
         Some(worker) => context.store.worker_lost(worker)?,
         None => false,
@@ -149,7 +149,7 @@ fn moving_volumes(
     if record.workload.is_some() {
         context.store.remap_service(record, context.wall)?;
     } else {
-        let replacement = start(context.store, context.root, record, source)?;
+        let replacement = start(context.root, context.store, record, source)?;
         record.replacement = Some(replacement.id);
     }
 
@@ -235,8 +235,8 @@ fn reverting(
 // Creates the instance that restores the checkpoint on another worker under
 // the source's name; a retried step finds it by its creation request.
 fn replace(
-    store: &mut ControllerStore,
     root: &Path,
+    store: &mut ControllerStore,
     record: &Relocation,
     checkpoint: &Checkpoint,
     source: &Instance,
@@ -246,7 +246,7 @@ fn replace(
         .as_ref()
         .ok_or_else(|| Error::conflict("the checkpoint has no complete manifest"))?;
     let draining = draining(store)?;
-    let candidates: Vec<_> = restore_candidates(store, root, manifest)?
+    let candidates: Vec<_> = restore_candidates(root, store, manifest)?
         .into_iter()
         .filter(|candidate| {
             Some(candidate.node) != source.worker && !draining.contains(&candidate.node)
@@ -361,8 +361,8 @@ fn remove_replacement(store: &mut ControllerStore, record: &Relocation) -> Resul
 // instances and has room for every volume the sandbox mounts; the
 // requested worker if the move names one.
 fn cold_target(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     record: &Relocation,
     source: &Instance,
 ) -> Result<NodeId> {
@@ -372,7 +372,7 @@ fn cold_target(
     }
 
     let draining = draining(store)?;
-    for candidate in placement_candidates(store, root)? {
+    for candidate in placement_candidates(root, store)? {
         if Some(candidate.node) == source.worker
             || record.node.is_some_and(|node| node != candidate.node)
             || draining.contains(&candidate.node)
@@ -425,8 +425,8 @@ fn restore_lost(
 // volumes under the source's name; a retried step finds it by its creation
 // request.
 fn start(
-    store: &mut ControllerStore,
     root: &Path,
+    store: &mut ControllerStore,
     record: &Relocation,
     source: &Instance,
 ) -> Result<Instance> {
@@ -444,7 +444,7 @@ fn start(
             .ok_or_else(|| Error::internal("a mounted volume did not move"))?;
     }
 
-    let candidates = placement_candidates(store, root)?;
+    let candidates = placement_candidates(root, store)?;
     let new = NewInstance::new(record.replacement_request, spec)
         .replaces(source.id)
         .targeted(node, &candidates);

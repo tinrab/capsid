@@ -8,6 +8,7 @@ use axum::{
 use capsid_attachment::{self as attachment, Operation, Target};
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_model::{
     AttemptId,
     api::{CopyRequest, FILES_PROTOCOL},
@@ -24,7 +25,6 @@ use crate::{
     control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted},
     files, proxy_session,
     sessions::Permit,
-    switching_protocols,
 };
 
 const STOPPED_WAIT: Duration = Duration::from_secs(5);
@@ -195,7 +195,7 @@ fn managed_local(
             _ => files::abandon(&state, attempt).await,
         }
     });
-    switching_protocols(FILES_PROTOCOL)
+    net::switching_protocols(FILES_PROTOCOL)
 }
 
 struct ManagementScope {
@@ -286,7 +286,7 @@ async fn managed_remote(
             _ = work => {}
         }
     });
-    Ok(switching_protocols(FILES_PROTOCOL))
+    Ok(net::switching_protocols(FILES_PROTOCOL))
 }
 
 async fn open_managed(

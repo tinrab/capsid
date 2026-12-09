@@ -6,6 +6,7 @@ use std::{
 
 use capsid_cluster_protocol::Claim;
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_model::{
     NodeId, TicketId, WorkspaceGrantId, api::AttachmentUsage, cluster::WorkerSession,
 };
@@ -82,12 +83,11 @@ pub struct Claimed {
 
 impl Broker {
     pub fn data_permit(&self, grant: WorkspaceGrantId) -> Result<DataPermit> {
-        let permit = Arc::clone(
+        let permit = net::admit(
             self.data
                 .get_or_init(|| Arc::new(Semaphore::new(MAX_DATA_STREAMS))),
-        )
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("workspace data capacity is unavailable"))?;
+            "workspace data",
+        )?;
         let mut grants = capsid_core::sync::lock(&self.data_grants);
         if !grants.insert(grant) {
             return Err(Error::conflict(
