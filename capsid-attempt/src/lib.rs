@@ -1,3 +1,4 @@
+mod channel;
 pub mod logs;
 pub mod network;
 pub mod private_network;
@@ -12,6 +13,8 @@ use capsid_model::{
 use capsid_protocol::workspace::RequiredMount;
 use capsid_runtime::{DiskSource, LaunchSpec, Purpose, RuntimeConfig, guest_network};
 use serde::{Deserialize, Serialize};
+
+pub use channel::{local_channel, supervisor_config};
 
 use crate::network::NetworkOptions;
 

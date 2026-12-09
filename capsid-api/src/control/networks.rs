@@ -1,15 +1,13 @@
 use capsid_attempt::{
-    SupervisorConfig,
+    local_channel,
     private_network::{Route, verify_source},
 };
 use capsid_controller::{Context, Request};
-use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_error::Result;
 use capsid_model::{
     RequestId, Valid,
     private_network::{ConnectRequest, Inspection, Network, NetworkSpec},
 };
-use capsid_runtime::Channel;
 use capsid_store::Backend;
 
 pub(crate) struct Connect {
@@ -32,16 +30,11 @@ impl Request for Connect {
             &context.store.find_instance(request.instance)?,
             &request,
         )?;
-        let config: SupervisorConfig =
-            capsid_host::read_json(&context.root.attempt(target.attempt).supervisor())?;
-        if config.instance != target.id || config.attempt != target.attempt {
-            return Err(Error::conflict("private backend attempt changed"));
-        }
         Ok(Route {
             service,
             attempt: target.attempt,
             port: request.port,
-            channel: Channel::of(context.root, &config.launch()),
+            channel: local_channel(context.root, &target)?,
             http,
             caller,
         })

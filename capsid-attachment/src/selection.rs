@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use capsid_attempt::SupervisorConfig;
+use capsid_attempt::local_channel;
 use capsid_cluster_registry::placement::require_online_worker;
+use capsid_core::IgnoreNotFound;
 use capsid_database::target::Target as InstanceTarget;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, Instance, InstanceId, ObservedState, logs::LogStream, time::BootTime,
 };
@@ -160,10 +160,7 @@ fn select_command(
         ));
     }
 
-    let channel = capsid_host::read_json_optional::<SupervisorConfig>(
-        &root.attempt(instance.attempt).supervisor(),
-    )?
-    .map(|config| Channel::of(root, &config.launch()));
+    let channel = local_channel(root, instance).ignore_not_found()?;
     Ok(Selection::Local {
         channel,
         attempt: instance.attempt,

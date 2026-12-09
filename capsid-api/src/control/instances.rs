@@ -5,7 +5,7 @@ use capsid_attachment::{
     self as attachment, Access, Target,
     selection::{self, Purpose, Selection},
 };
-use capsid_attempt::SupervisorConfig;
+use capsid_attempt::local_channel;
 use capsid_cluster as cluster;
 use capsid_cluster_registry::placement::{
     placement_candidates, require_online_worker, require_private_worker, require_worker,
@@ -23,7 +23,6 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::copy;
-use capsid_runtime::Channel;
 use capsid_store::NewInstance;
 use capsid_worker::{
     self as worker, UploadAllocation,
@@ -424,11 +423,9 @@ fn tcp_attach(context: &Context<'_>, target: &str, port: NonZeroU16) -> Result<T
         });
     }
 
-    let config: SupervisorConfig =
-        capsid_host::read_json(&context.root.attempt(instance.attempt).supervisor())?;
     Ok(TcpTarget::Local {
         endpoint: GuestEndpoint {
-            channel: Channel::of(context.root, &config.launch()),
+            channel: local_channel(context.root, &instance)?,
             attempt: instance.attempt,
         },
     })
@@ -766,11 +763,9 @@ fn local_copy_target(
     }
 
     remote_attachment_guard(instance)?;
-    let config: SupervisorConfig =
-        capsid_host::read_json(&context.root.attempt(instance.attempt).supervisor())?;
     Ok(CopyTarget::Running {
         endpoint: GuestEndpoint {
-            channel: Channel::of(context.root, &config.launch()),
+            channel: local_channel(context.root, instance)?,
             attempt: instance.attempt,
         },
     })
