@@ -297,7 +297,7 @@ async fn copy_files(
     mut request: Request,
 ) -> Result<Response> {
     let client = Client::accept(&mut request, peer, FILES_PROTOCOL, "file copy")?;
-    let permit = state.session(&state.copies, "file-copy concurrency")?;
+    let permit = state.session(&state.copies, "file copy")?;
     let bytes = tokio::time::timeout(
         COPY_REQUEST_TIMEOUT,
         axum::body::to_bytes(request.into_body(), MAX_FRAME_BYTES),

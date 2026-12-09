@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use capsid_cluster::egress_authority::{self, SecretBody};
+use capsid_cluster::egress_authority::SecretBody;
 use capsid_egress::{
     access::{Entry, PutRequest, RemoveRequest},
     grants::{
@@ -17,6 +17,7 @@ use capsid_egress::{
     },
 };
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_model::{
     EgressGrantId, IdempotentRequest, PolicyReference, RequestId,
     access::ObjectKind,
@@ -39,7 +40,7 @@ async fn input<T: DeserializeOwned + Send>(
     state: &ApiState,
     request: HttpRequest,
 ) -> Result<(OwnedSemaphorePermit, T)> {
-    let slot = egress_authority::admit(&state.egress_calls)?;
+    let slot = net::admit(&state.egress_calls, "gateway authority")?;
     let Json(value) = tokio::time::timeout(
         REQUEST_BODY_TIMEOUT,
         Json::<T>::from_request(request, state),

@@ -14,7 +14,7 @@ use capsid_egress_authority::AuthorityRoute;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
-use capsid_host::secret::Value;
+use capsid_host::{net, secret::Value};
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId,
@@ -276,9 +276,9 @@ async fn egress(
     peer: Option<PeerDigest>,
     connection: &Connection,
 ) -> Response<Full<Bytes>> {
-    let permit = match egress_authority::admit(&connection.operations.egress) {
+    let permit = match net::admit(&connection.operations.egress, "gateway authority") {
         Ok(permit) => permit,
-        Err(error) => return failure(&error),
+        Err(error) => return failure(&error.into()),
     };
     let bytes = match grant(request, route, peer, connection).await {
         Ok(bytes) => bytes,

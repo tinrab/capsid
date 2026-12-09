@@ -25,7 +25,7 @@ const MAX_LOGGED_ERRORS: usize = 16;
 pub fn admit(permits: &Arc<Semaphore>, what: &str) -> Result<OwnedSemaphorePermit> {
     Arc::clone(permits)
         .try_acquire_owned()
-        .map_err(|_| Error::busy(format!("{what} is at capacity")))
+        .map_err(|_| Error::busy(format!("{what} capacity is unavailable")))
 }
 
 pub trait Accept {
