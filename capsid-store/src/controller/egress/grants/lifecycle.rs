@@ -262,11 +262,11 @@ impl ControllerStore {
             return Ok(());
         }
 
-        tx.prepare_cached(INSERT_TERMINATED)?.execute(params![
-            owner.attempt,
-            owner.instance,
-            records::encode(owner)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_TERMINATED,
+            params![owner.attempt, owner.instance, records::encode(owner)?],
+        )?;
         if let Some(id) = id {
             revoke_terminated(&tx, id, owner, now_ms)?;
         }

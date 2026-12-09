@@ -35,7 +35,8 @@ impl ControllerStore {
         completion.application.validate()?;
         completion.serial.validate()?;
         let tx = self.connection.write()?;
-        tx.execute(
+        records::execute(
+            &tx,
             PUT_LOGS,
             params![
                 attempt,
@@ -44,7 +45,7 @@ impl ControllerStore {
                 records::encode(&completion.serial)?
             ],
         )?;
-        tx.execute(TRIM_LOGS, [COMPLETION_RETENTION])?;
+        records::execute(&tx, TRIM_LOGS, [COMPLETION_RETENTION])?;
         tx.commit()?;
         Ok(())
     }

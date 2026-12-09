@@ -14,7 +14,7 @@ use crate::{
     ControllerStore, NewInstance,
     controller::projects::quota,
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
     testing,
 };
 
@@ -590,10 +590,14 @@ fn test_a_shared_queue_keeps_room_for_other_projects() -> Result {
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
     let other = store.create_project(&request("team-b"), UnixMillis::from_ms(1))?;
     // A queue of four ledgers, so each project other than `default` holds one.
-    let queued = "
+    let queued = concat!(
+        "
         SELECT COUNT(*) FROM ledgers
         WHERE name IS NOT NULL
-            AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
+            AND (",
+        in_scope!("?1"),
+        ")"
+    );
     let admit = |store: &ControllerStore, project| {
         quota::admit_queued(&store.connection, project, queued, 4, "test queue")
     };

@@ -24,7 +24,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const INSERT_SCRIPT: &str =
@@ -32,11 +32,15 @@ const INSERT_SCRIPT: &str =
 
 const UPDATE_SCRIPT: &str = "UPDATE scripts SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
-const SCRIPTS: &str = "
+const SCRIPTS: &str = concat!(
+    "
     SELECT record FROM scripts
     WHERE state <> 'removed'
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
 const INSERT_VERSION: &str = "
     INSERT INTO script_versions (script, id, number, state, record, modules)
@@ -88,15 +92,23 @@ impl Named for Script {
 
     const RESOURCE: Resource = Resource::Script;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM scripts
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM scripts
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn save(connection: &Connection, script: &Script) -> Result<()> {
@@ -171,9 +183,7 @@ fn prune(connection: &Connection, script: &Script) -> Result<()> {
         .filter(|version| script.active.as_ref() != Some(&version.id))
         .take(excess)
     {
-        connection
-            .prepare_cached(DROP_VERSION)?
-            .execute(params![script.id, version.id])?;
+        records::execute(connection, DROP_VERSION, params![script.id, version.id])?;
     }
     Ok(())
 }
@@ -264,13 +274,17 @@ impl ControllerStore {
                     state: ScriptState::Active,
                     created_at: now,
                 };
-                tx.prepare_cached(INSERT_SCRIPT)?.execute(params![
-                    script.id,
-                    project,
-                    script.name,
-                    script.state.as_str(),
-                    records::encode(&script)?
-                ])?;
+                records::execute(
+                    &tx,
+                    INSERT_SCRIPT,
+                    params![
+                        script.id,
+                        project,
+                        script.name,
+                        script.state.as_str(),
+                        records::encode(&script)?
+                    ],
+                )?;
                 script
             }
         };
@@ -305,14 +319,18 @@ impl ControllerStore {
                     error: None,
                     created_at: now,
                 };
-                tx.prepare_cached(INSERT_VERSION)?.execute(params![
-                    script.id,
-                    version.id,
-                    version.number,
-                    version.state.as_str(),
-                    records::encode(&version)?,
-                    records::encode(&modules)?
-                ])?;
+                records::execute(
+                    &tx,
+                    INSERT_VERSION,
+                    params![
+                        script.id,
+                        version.id,
+                        version.number,
+                        version.state.as_str(),
+                        records::encode(&version)?,
+                        records::encode(&modules)?
+                    ],
+                )?;
                 script.next_version += 1;
                 save(&tx, &script)?;
                 prune(&tx, &script)?;
@@ -384,7 +402,7 @@ impl ControllerStore {
             script.state = ScriptState::Removed;
             script.active = None;
             save(&tx, &script)?;
-            tx.prepare_cached(DROP_VERSIONS)?.execute([script.id])?;
+            records::execute(&tx, DROP_VERSIONS, [script.id])?;
         }
 
         tx.commit()?;
@@ -474,10 +492,9 @@ impl ControllerStore {
             }
         }
 
-        tx.prepare_cached(PUT_REPORTED)?
-            .execute(params![attempt, report.sequence, now])?;
-        let expired = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
-        tx.prepare_cached(PRUNE_REPORTED)?.execute([expired])?;
+        records::execute(&tx, PUT_REPORTED, params![attempt, report.sequence, now])?;
+        let expired = now.before(RETENTION_MS);
+        records::execute(&tx, PRUNE_REPORTED, [expired])?;
         tx.commit()?;
         Ok(())
     }
@@ -488,12 +505,12 @@ impl ControllerStore {
         keyring: &Keyring,
         id: ContentDigest,
     ) -> Result<LoadedVersion> {
+        let tx = self.connection.snapshot()?;
         let project = self.project();
-        let script = version_owner(&self.connection, project, &id)?;
-        let version = find_version(&self.connection, script.id, &id)?;
-        let encoded: String =
-            records::value(&self.connection, VERSION_MODULES, params![script.id, id])?
-                .ok_or_else(|| StoreError::missing(Resource::Script, id.to_string()))?;
+        let script = version_owner(&tx, project, &id)?;
+        let version = find_version(&tx, script.id, &id)?;
+        let encoded: String = records::value(&tx, VERSION_MODULES, params![script.id, id])?
+            .ok_or_else(|| StoreError::missing(Resource::Script, id.to_string()))?;
         let modules: Vec<Module> = records::decode(&encoded)?;
         let mut env: BTreeMap<String, String> = self
             .secret_values(keyring, project, &version.spec.secrets, &version.spec.vars)?
@@ -506,9 +523,7 @@ impl ControllerStore {
             main: version.spec.main,
             modules,
             env,
-            limits: version
-                .limits
-                .within(&projects::terms(&self.connection, project)?),
+            limits: version.limits.within(&projects::terms(&tx, project)?),
         })
     }
 

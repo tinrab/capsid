@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use crate::controller::{ControllerStore, drain, failure, instances::find_instance, relocations};
+use crate::controller::{ControllerStore, drain, failure, instances, relocations};
 
 // What `workload`'s disruption budget allows now, if it has one.
 pub(crate) fn allowance(connection: &Connection, workload: &Workload) -> Result<Option<Allowance>> {
@@ -102,7 +102,7 @@ fn waits(connection: &Connection, replica: &Replica, update: Option<u64>) -> Res
     let State::Bound { instance } = replica.state else {
         return Ok(false);
     };
-    let instance = find_instance(connection, instance)?;
+    let instance = instances::find(connection, instance)?;
     if !instance_ready(connection, &instance)? {
         return Ok(false);
     }
@@ -131,7 +131,7 @@ fn replica_ready(connection: &Connection, replica: &Replica) -> Result<bool> {
     }) {
         return Ok(false);
     }
-    instance_ready(connection, &find_instance(connection, instance)?)
+    instance_ready(connection, &instances::find(connection, instance)?)
 }
 
 pub(crate) fn instance_ready(connection: &Connection, instance: &Instance) -> Result<bool> {

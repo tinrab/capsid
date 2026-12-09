@@ -261,7 +261,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
         store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
     }
     let (rows, bytes): (usize, usize) = store.connection.query_row(
-        "SELECT COUNT(*), SUM(length(application)+length(serial)) FROM completion_logs",
+        "SELECT COUNT(*), SUM(length(application) + length(serial)) FROM completion_logs",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -272,7 +272,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
         .get_completion_log(id, LogStream::Application)?
         .ok_or("missing completion")?;
     assert!(evicted.bytes.is_empty());
-    assert_eq!(evicted.end, (LOG_CAPACITY + 4) as u64);
+    assert_eq!(evicted.end, u64::try_from(LOG_CAPACITY + 4)?);
     assert!(matches!(
         evicted.chunk(0),
         capsid_protocol::GuestResult::Logs {

@@ -8,11 +8,11 @@ use std::{
     },
 };
 
-use capsid_database::{AuthorityEpoch, Result, StoreError, schema};
+use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema};
 use capsid_model::LedgerId;
 use capsid_raft::{BasicNode, ChangeMembers, MemberId, replicated_tables};
 use rusqlite::{
-    Connection as Sqlite, OptionalExtension, TransactionBehavior,
+    Connection as Sqlite, TransactionBehavior,
     hooks::{AuthAction, AuthContext, Authorization},
     session::Session,
 };
@@ -25,7 +25,12 @@ use crate::{
     replica::{Authority, Leadership, Replica},
 };
 
-const HISTORY_TABLE: &str = "controller_history";
+const HISTORY_EXISTS: &str = "
+    SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'controller_history')";
+
+const HISTORY_EPOCH: &str = "SELECT epoch FROM controller_history WHERE id = 1";
+
+const INSERT_HISTORY: &str = "INSERT OR IGNORE INTO controller_history (id, epoch) VALUES (1, ?1)";
 
 pub struct ReplicatedConnection {
     pub(crate) projection: Sqlite,
@@ -35,21 +40,10 @@ pub struct ReplicatedConnection {
 }
 
 pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>> {
-    let exists: bool = projection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-        [HISTORY_TABLE],
-        |row| row.get(0),
-    )?;
-    if !exists {
+    if !records::exists(projection, HISTORY_EXISTS, [])? {
         return Ok(None);
     }
-    Ok(projection
-        .query_row(
-            &format!("SELECT epoch FROM {HISTORY_TABLE} WHERE id=1"),
-            [],
-            |row| row.get::<_, AuthorityEpoch>(0),
-        )
-        .optional()?)
+    records::value(projection, HISTORY_EPOCH, [])
 }
 
 impl ReplicatedConnection {
@@ -78,10 +72,7 @@ impl ReplicatedConnection {
         if history(&connection.projection)?.is_none() && connection.leader() {
             let epoch = connection.replica.epoch.clone();
             let tx = connection.write()?;
-            tx.execute(
-                &format!("INSERT OR IGNORE INTO {HISTORY_TABLE} (id, epoch) VALUES (1, ?1)"),
-                [epoch],
-            )?;
+            records::execute(&tx, INSERT_HISTORY, [epoch])?;
             tx.commit()?;
         }
         Ok(connection)

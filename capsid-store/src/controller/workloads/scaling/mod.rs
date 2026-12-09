@@ -1,6 +1,5 @@
 use std::cmp::Reverse;
 
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
@@ -14,13 +13,16 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use crate::controller::{
-    failure,
-    instances::{find_instance, get_intent, update_instance, update_intent},
-    workloads::{
-        budget, cleanup_request, created, manual_stop, progress, revision,
-        rollout::{begin_rollout, insert_launch},
+use crate::{
+    controller::{
+        failure,
+        instances::{self, get_intent, update_instance, update_intent},
+        workloads::{
+            budget, cleanup_request, created, manual_stop, progress, revision,
+            rollout::{begin_rollout, insert_launch},
+        },
     },
+    conversion::to_u16,
 };
 
 pub(crate) fn desired(workload: &Workload) -> DesiredSelection {
@@ -120,7 +122,7 @@ pub(crate) fn validate_template_change(
 
     for replica in &workload.replicas {
         if let State::Bound { instance } = replica.state {
-            let instance = find_instance(connection, instance)?;
+            let instance = instances::find(connection, instance)?;
             if instance.desired == DesiredState::Absent {
                 return Err(StoreError::conflict("serving instance is being removed"));
             }
@@ -142,7 +144,7 @@ pub(crate) fn validate_template_change(
     Ok(())
 }
 
-pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
+pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Result<()> {
     // A system replica belongs to its worker; `reconcile_system` retires it
     // once the worker is lost, and nothing replaces it elsewhere.
     if workload.system {
@@ -155,7 +157,7 @@ pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) 
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = find_instance(tx, instance)?;
+        let instance = instances::find(tx, instance)?;
         let Some(node) = instance.worker else {
             continue;
         };
@@ -218,11 +220,7 @@ pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) 
     Ok(())
 }
 
-pub(crate) fn retire(
-    tx: &Transaction<'_>,
-    replica: &mut Replica,
-    drain_timeout_ms: u64,
-) -> Result<()> {
+pub(crate) fn retire(tx: &Connection, replica: &mut Replica, drain_timeout_ms: u64) -> Result<()> {
     replica.state = State::Retiring {
         stop: RequestId::new(),
         remove: RequestId::new(),
@@ -261,7 +259,7 @@ pub(crate) fn active(replica: &Replica) -> bool {
 // Retires the replicas past the desired count: unhealthy and unsettled ones
 // first, or, for a stateful workload, the highest ordinals, so that the
 // ordinals left are 0 to N - 1 and keep their volumes.
-fn retire_excess(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
+fn retire_excess(tx: &Connection, workload: &mut Workload) -> Result<()> {
     let stateful = revision(tx, workload.revision)?.spec.stateful();
     let mut candidates = Vec::new();
     for (index, replica) in workload
@@ -295,7 +293,7 @@ fn retire_excess(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
 }
 
 fn free_ordinal(workload: &Workload) -> Result<u16> {
-    (0..=MAX_OWNED_REPLICAS as u16)
+    (0..=to_u16(MAX_OWNED_REPLICAS, "replica ordinals")?)
         .find(|ordinal| {
             // A replacement takes over the ordinal of a retiring replica,
             // so the application sees a stable identity such as `db-0`.
@@ -315,7 +313,7 @@ fn free_ordinal(workload: &Workload) -> Result<u16> {
 
 // Adds a pending replica with `ordinal`, or with the lowest free one.
 pub(crate) fn add_replica(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     run_request: RequestId,
     ordinal: Option<u16>,
@@ -348,7 +346,7 @@ pub(crate) fn add_replica(
     Ok(())
 }
 
-pub(crate) fn reconcile_slots(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
+pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Result<()> {
     if workload.job.is_none() {
         workload
             .replicas
@@ -392,7 +390,7 @@ pub(crate) fn reconcile_slots(tx: &Transaction<'_>, workload: &mut Workload) -> 
 // and no more than the canaries until the update is promoted. A paused,
 // failed, or reverting update starts none.
 pub(crate) fn start_rollout(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     wall: UnixMillis,
 ) -> Result<()> {
@@ -401,18 +399,39 @@ pub(crate) fn start_rollout(
     }
 
     progress::track(tx, workload, wall)?;
-    let status = workload.update_status.as_ref();
-    if status.is_some_and(|status| status.state.halted())
-        || workload.replicas.iter().any(|replica| {
-            matches!(
-                replica.state,
-                State::Retiring { .. } | State::Deleting { .. }
-            )
-        })
-    {
+    let halted = workload
+        .update_status
+        .as_ref()
+        .is_some_and(|status| status.state.halted());
+    let retiring = workload.replicas.iter().any(|replica| {
+        matches!(
+            replica.state,
+            State::Retiring { .. } | State::Deleting { .. }
+        )
+    });
+    if halted || retiring {
         return Ok(());
     }
 
+    for replica in eligible_for_rollout(tx, workload)? {
+        begin_rollout(
+            tx,
+            workload,
+            replica,
+            Selection {
+                revision: workload.revision,
+                run_request: RequestId::new(),
+            },
+            workload.update.clone(),
+            wall,
+        )?;
+    }
+    Ok(())
+}
+
+// How many rollouts may start now: what `max_parallel` leaves, capped by the
+// canaries until the update is promoted.
+fn rollout_room(workload: &Workload) -> usize {
     let generation = workload.template_generation;
     let settings = &workload.update;
     let running = workload
@@ -431,19 +450,29 @@ pub(crate) fn start_rollout(
             usize::from(settings.max_parallel)
         }
     };
-    let mut room = parallel.saturating_sub(running);
-    if settings.canary > 0 && !status.is_some_and(|status| status.promoted) {
-        let started = workload
-            .replicas
-            .iter()
-            .filter(|replica| active(replica) && replica.targets(generation))
-            .count();
-        room = room.min(usize::from(settings.canary).saturating_sub(started));
+    let room = parallel.saturating_sub(running);
+    let promoted = workload
+        .update_status
+        .as_ref()
+        .is_some_and(|status| status.promoted);
+    if settings.canary == 0 || promoted {
+        return room;
     }
 
+    let started = workload
+        .replicas
+        .iter()
+        .filter(|replica| active(replica) && replica.targets(generation))
+        .count();
+    room.min(usize::from(settings.canary).saturating_sub(started))
+}
+
+// The bound replicas on an older generation that may roll out now.
+fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<ReplicaId>> {
+    let room = rollout_room(workload);
     // A rollout that stops a ready replica before replacing it spends the
     // workload's disruption budget.
-    let mut spare = match settings.strategy {
+    let mut spare = match workload.update.strategy {
         UpdateStrategy::StopBeforeStart => {
             budget::allowance(tx, workload)?.map(|allowance| allowance.spare())
         }
@@ -462,44 +491,31 @@ pub(crate) fn start_rollout(
             break;
         }
 
-        if replica.targets(generation) {
+        if replica.targets(workload.template_generation) {
             continue;
         }
 
-        if let State::Bound { instance } = replica.state {
-            let instance = find_instance(tx, instance)?;
-            if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
+        let State::Bound { instance } = replica.state else {
+            continue;
+        };
+        let instance = instances::find(tx, instance)?;
+        if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
+            continue;
+        }
+
+        if let Some(spare) = &mut spare
+            && budget::instance_ready(tx, &instance)?
+        {
+            if *spare == 0 {
                 continue;
             }
 
-            if let Some(spare) = &mut spare
-                && budget::instance_ready(tx, &instance)?
-            {
-                if *spare == 0 {
-                    continue;
-                }
-
-                *spare -= 1;
-            }
-
-            eligible.push(replica.id);
+            *spare -= 1;
         }
-    }
 
-    for replica in eligible {
-        begin_rollout(
-            tx,
-            workload,
-            replica,
-            Selection {
-                revision: workload.revision,
-                run_request: RequestId::new(),
-            },
-            workload.update.clone(),
-            wall,
-        )?;
+        eligible.push(replica.id);
     }
-    Ok(())
+    Ok(eligible)
 }
 
 #[cfg(test)]

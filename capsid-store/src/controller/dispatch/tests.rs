@@ -99,7 +99,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
     let old = AttemptId::new();
     let save = |observation| -> Result {
         connection.execute(
-            "INSERT OR REPLACE INTO execution_assignments VALUES(?1,?2)",
+            "INSERT OR REPLACE INTO execution_assignments VALUES (?1, ?2)",
             params![
                 instance.id,
                 serde_json::to_string(&Assignment {

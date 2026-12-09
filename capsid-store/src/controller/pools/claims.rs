@@ -10,17 +10,16 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore,
-        instances::find_instance,
+        ControllerStore, instances,
         pools::{
-            Receipt, budget, find_by_id,
+            Receipt, budget, find,
             members::{member, members, update_member},
         },
         projects::{self, quota},
     },
     named,
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_projects, in_scope},
 };
 
 const OWNING_MEMBER: &str = "
@@ -28,21 +27,29 @@ const OWNING_MEMBER: &str = "
     JOIN instances i ON i.creation_request = m.request
     WHERE i.id = ?1";
 
-const WAITING_CLAIMS: &str = "
+const WAITING_CLAIMS: &str = concat!(
+    "
     SELECT COUNT(*) FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
     WHERE json_extract(c.record, '$.state.kind') = 'waiting'
-        AND (?1 IS NULL OR p.project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
+        AND (",
+    in_scope!("p.project", "?1"),
+    ")"
+);
 
 const CLAIMS: &str = "SELECT record FROM pool_claims WHERE pool = ?1 ORDER BY rowid";
 
 const CLAIM: &str = "SELECT record FROM pool_claims WHERE request = ?1 OR id = ?1";
 
-const SCOPED_CLAIM: &str = "
+const SCOPED_CLAIM: &str = concat!(
+    "
     SELECT record FROM pool_claims
     WHERE (request = ?1 OR id = ?1)
         AND (?2 IS NULL OR EXISTS(SELECT 1 FROM sandbox_pools
             WHERE sandbox_pools.id = pool_claims.pool
-                AND sandbox_pools.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))";
+                AND ",
+    in_projects!("sandbox_pools.project", "?2"),
+    "))"
+);
 
 const UPDATE_CLAIM: &str = "UPDATE pool_claims SET record = ?2 WHERE request = ?1";
 
@@ -86,9 +93,11 @@ fn update_claim(connection: &Connection, claim: &Claim) -> Result<()> {
         claim.request.request_id,
     )?;
     if matches!(claim.state, ClaimState::Ended { .. }) {
-        connection
-            .prepare_cached(PRUNE_ENDED)?
-            .execute(params![claim.pool, MAX_ENDED_CLAIMS])?;
+        records::execute(
+            connection,
+            PRUNE_ENDED,
+            params![claim.pool, MAX_ENDED_CLAIMS],
+        )?;
     }
     Ok(())
 }
@@ -121,7 +130,7 @@ pub(crate) fn access(
     };
     let selected = find_claim(connection, Scope::All, request.into())?;
     if let ClaimState::Active { selection } = selected.state {
-        let current = find_instance(connection, instance)?;
+        let current = instances::find(connection, instance)?;
         if selection.instance == instance
             && selection.attempt == current.attempt
             && current.desired == DesiredState::Running
@@ -144,7 +153,7 @@ fn assign(
     boot: &BootTime,
     wall: UnixMillis,
 ) -> Result<bool> {
-    let record = find_by_id(connection, value.pool)?;
+    let record = find(connection, value.pool)?;
     if record.state != State::Active {
         return Ok(false);
     }
@@ -222,7 +231,7 @@ impl ControllerStore {
         let target = target.into();
         let tx = self.connection.write()?;
         if let Some(old) = get_claim(&tx, request.request_id)? {
-            let owner = find_by_id(&tx, old.pool)?;
+            let owner = find(&tx, old.pool)?;
             // Another project's claim reads the same as different input.
             if old.request != request
                 || !target.matches(&owner.id, owner.spec.name.as_ref())
@@ -282,12 +291,16 @@ impl ControllerStore {
             )?;
         }
 
-        tx.prepare_cached(INSERT_CLAIM)?.execute(params![
-            value.request.request_id,
-            value.id,
-            value.pool,
-            records::encode(&value)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_CLAIM,
+            params![
+                value.request.request_id,
+                value.id,
+                value.pool,
+                records::encode(&value)?
+            ],
+        )?;
         tx.commit()?;
         Ok(value)
     }
@@ -323,14 +336,14 @@ impl ControllerStore {
         if let ClaimState::Reserved { selection } = value.state.clone() {
             let owned = member(&tx, selection.member)?;
             if owned.state != (MemberState::Assigned { claim: request })
-                || find_by_id(&tx, value.pool)?.state != State::Active
+                || find(&tx, value.pool)?.state != State::Active
             {
                 return Err(StoreError::conflict(
                     "claim reservation is no longer active",
                 ));
             }
 
-            let current = find_instance(&tx, selection.instance)?;
+            let current = instances::find(&tx, selection.instance)?;
             if current.attempt != selection.attempt || current.desired != DesiredState::Running {
                 return Err(StoreError::conflict(
                     "claim attempt changed during deadline handoff",

@@ -44,8 +44,8 @@ pub mod script;
 mod secrets;
 pub mod snapshot;
 mod spec;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod time;
 pub mod usage;
 mod valid;

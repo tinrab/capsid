@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, egress::resolve_any, instances::find_instance},
+    controller::{ControllerStore, egress::resolve_any, instances},
     conversion::to_i64,
     receipts::{self, RequestKind},
     scope::Scope as StoreScope,
@@ -79,12 +79,16 @@ fn attempt_grant(connection: &Connection, attempt: AttemptId) -> Result<Option<E
 }
 
 fn put_grant(connection: &Connection, grant: &Grant) -> Result<()> {
-    connection.prepare_cached(PUT_GRANT)?.execute(params![
-        grant.id,
-        grant.scope.instance,
-        grant.scope.attempt,
-        records::encode(grant)?
-    ])?;
+    records::execute(
+        connection,
+        PUT_GRANT,
+        params![
+            grant.id,
+            grant.scope.instance,
+            grant.scope.attempt,
+            records::encode(grant)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -93,11 +97,15 @@ fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservatio
 }
 
 fn put_grant_operation(connection: &Connection, reservation: &Reservation) -> Result<()> {
-    connection.prepare_cached(PUT_OPERATION)?.execute(params![
-        reservation.id,
-        reservation.grant,
-        records::encode(reservation)?
-    ])?;
+    records::execute(
+        connection,
+        PUT_OPERATION,
+        params![
+            reservation.id,
+            reservation.grant,
+            records::encode(reservation)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -125,7 +133,7 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
         ));
     }
 
-    let instance = find_instance(connection, scope.instance)?;
+    let instance = instances::find(connection, scope.instance)?;
     if instance.attempt != scope.attempt
         || instance.desired != DesiredState::Running
         || matches!(
@@ -310,8 +318,9 @@ fn owned_operation(connection: &Connection, id: RequestId, handle: &Handle) -> R
 
 impl ControllerStore {
     pub fn get_attempt_egress_grant(&self, attempt: AttemptId) -> Result<Option<Grant>> {
-        attempt_grant(&self.connection, attempt)?
-            .map(|id| load(&self.connection, id))
+        let tx = self.connection.snapshot()?;
+        attempt_grant(&tx, attempt)?
+            .map(|id| load(&tx, id))
             .transpose()
     }
 

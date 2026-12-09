@@ -1,7 +1,7 @@
 use capsid_core::len_u64;
 use capsid_database::{
     Result,
-    records::{decode, encode},
+    records::{self, decode, encode},
 };
 use capsid_model::{
     Instance, InstanceId, NodeId, ObservedState, ProjectId, RequestId, RevisionId,
@@ -16,11 +16,15 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::{controller::ControllerStore, conversion::to_u64, scope::Scope};
+use crate::{
+    controller::ControllerStore,
+    conversion::to_u64,
+    scope::{Scope, in_scope},
+};
 
 const REMOVED: &str = "removed";
 
-const INSERT: &str = "
+const INSERT_EVENT: &str = "
     INSERT INTO events (at, project, kind, object, name, record)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
@@ -31,14 +35,18 @@ const JOB_WORKLOAD: &str =
 
 const BOUNDS: &str = "SELECT MIN(sequence), MAX(sequence) FROM events";
 
-const PAGE: &str = "
+const PAGE: &str = concat!(
+    "
     SELECT events.sequence, events.record, projects.path FROM events
     LEFT JOIN projects ON projects.id = events.project
     WHERE events.sequence > ?1 AND events.sequence <= ?2
-        AND (?3 IS NULL OR events.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))
+        AND (",
+    in_scope!("events.project", "?3"),
+    ")
         AND events.kind IN (SELECT value FROM json_each(?4))
         AND (?5 IS NULL OR events.name = ?5)
-    ORDER BY events.sequence LIMIT ?6";
+    ORDER BY events.sequence LIMIT ?6"
+);
 
 // Which events a reader sees; the API narrows the kinds to those the
 // caller may read.
@@ -71,74 +79,284 @@ struct Draft {
     details: Vec<Detail>,
 }
 
-pub(crate) fn instance(
+// A record whose writes append events: how an event names it, and what
+// changed against the record it replaces.
+pub(crate) trait Evented {
+    const KIND: Kind;
+
+    fn project(&self) -> ProjectId;
+
+    fn object(&self) -> String;
+
+    fn name(&self) -> Option<String>;
+
+    fn state(&self) -> String;
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail>;
+}
+
+impl Evented for Instance {
+    const KIND: Kind = Kind::Instance;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.spec.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.observed.kind().to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if moved(before.map(|before| before.worker), after.worker) {
+            details.push(Detail::Worker {
+                worker: after.worker,
+            });
+        }
+
+        if before.is_some_and(|before| before.attempt != after.attempt) {
+            details.push(Detail::Attempt {
+                attempt: after.attempt,
+            });
+        }
+
+        // How the application ended, once, when the instance stops or fails.
+        if before.is_none_or(|before| before.observed != after.observed) {
+            let reason = match &after.observed {
+                ObservedState::Stopped {
+                    outcome: Some(outcome),
+                } => Some(format!("ended with {outcome}")),
+                ObservedState::Failed { stage, reason, .. } => {
+                    Some(format!("{stage} failed: {reason}"))
+                }
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                details.push(Detail::Reason { reason });
+            }
+        }
+        details
+    }
+}
+
+impl Evented for Workload {
+    const KIND: Kind = Kind::Workload;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.name.clone())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let Some(before) = before else {
+            return Vec::new();
+        };
+        let mut details = update_details(before, after);
+        details.extend(replica_details(before, after));
+        details
+    }
+}
+
+impl Evented for RunIntent {
+    const KIND: Kind = Kind::Run;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.request_id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.run.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.kind().to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        match &after.state {
+            run::State::Pending { stage, blocked } => {
+                let (old_stage, old_reason) = match before.map(|before| &before.state) {
+                    Some(run::State::Pending { stage, blocked }) => (
+                        Some(*stage),
+                        blocked.as_ref().map(|blocked| blocked.reason.as_str()),
+                    ),
+                    _ => (None, None),
+                };
+                if old_stage != Some(*stage) {
+                    details.push(Detail::Stage { stage: *stage });
+                }
+
+                if let Some(blocked) = blocked
+                    && old_reason != Some(blocked.reason.as_str())
+                {
+                    details.push(Detail::Reason {
+                        reason: blocked.reason.clone(),
+                    });
+                }
+            }
+            // A settled run's details are news only when it settles.
+            _ if before.is_some_and(|before| before.state() == after.state()) => {}
+            run::State::Created { instance } => details.push(Detail::Instance {
+                instance: *instance,
+            }),
+            run::State::Failed { reason } => details.push(Detail::Reason {
+                reason: reason.clone(),
+            }),
+            run::State::Cancelled => {}
+        }
+        details
+    }
+}
+
+impl Evented for Volume {
+    const KIND: Kind = Kind::Volume;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.spec.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.kind().to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if moved(before.map(|before| before.worker), after.worker) {
+            details.push(Detail::Worker {
+                worker: after.worker,
+            });
+        }
+        details
+    }
+}
+
+impl Evented for Durable {
+    const KIND: Kind = Kind::Durable;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.key.clone())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if let Some(instance) = after.instance
+            && before.and_then(|before| before.instance) != Some(instance)
+        {
+            details.push(Detail::Instance { instance });
+        }
+        details
+    }
+}
+
+impl Evented for Group {
+    const KIND: Kind = Kind::JobGroup;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.spec.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(_before: Option<&Self>, _after: &Self) -> Vec<Detail> {
+        Vec::new()
+    }
+}
+
+// The event for a write of `after`, which replaced `before`.
+pub(crate) fn record<T: Evented>(
     connection: &Connection,
-    before: Option<&Instance>,
-    after: &Instance,
+    before: Option<&T>,
+    after: &T,
     at: UnixMillis,
 ) -> Result<()> {
-    let mut details = Vec::new();
-    if moved(before.map(|before| before.worker), after.worker) {
-        details.push(Detail::Worker {
-            worker: after.worker,
-        });
-    }
-
-    if before.is_some_and(|before| before.attempt != after.attempt) {
-        details.push(Detail::Attempt {
-            attempt: after.attempt,
-        });
-    }
-
-    // How the application ended, once, when the instance stops or fails.
-    if before.is_none_or(|before| before.observed != after.observed) {
-        let reason = match &after.observed {
-            ObservedState::Stopped {
-                outcome: Some(outcome),
-            } => Some(format!("ended with {outcome}")),
-            ObservedState::Failed { stage, reason, .. } => {
-                Some(format!("{stage} failed: {reason}"))
-            }
-            _ => None,
-        };
-        if let Some(reason) = reason {
-            details.push(Detail::Reason { reason });
-        }
-    }
-
     append(
         connection,
-        before.map(|before| before.observed.kind().to_string()),
+        before.map(T::state),
         Draft {
-            project: after.project,
-            kind: Kind::Instance,
-            object: after.id.to_string(),
-            name: Some(after.spec.name.to_string()),
-            state: after.observed.kind().to_string(),
-            details,
+            project: after.project(),
+            kind: T::KIND,
+            object: after.object(),
+            name: after.name(),
+            state: after.state(),
+            details: T::details(before, after),
         },
         at,
     )
 }
 
-// A preemption, as an event of the instance it stops.
-pub(crate) fn preempted(
+// Something done to a record that changes no field of it, such as a
+// preemption or one of a workload's actions.
+pub(crate) fn noted<T: Evented>(
     connection: &Connection,
-    instance: &Instance,
-    reason: String,
+    record: &T,
+    detail: Detail,
     at: UnixMillis,
 ) -> Result<()> {
-    let state = instance.observed.kind().to_string();
+    let state = record.state();
     append(
         connection,
         Some(state.clone()),
         Draft {
-            project: instance.project,
-            kind: Kind::Instance,
-            object: instance.id.to_string(),
-            name: Some(instance.spec.name.to_string()),
+            project: record.project(),
+            kind: T::KIND,
+            object: record.object(),
+            name: record.name(),
             state,
-            details: vec![Detail::Reason { reason }],
+            details: vec![detail],
         },
         at,
     )
@@ -152,7 +370,7 @@ pub(crate) fn credential(
     at: UnixMillis,
 ) -> Result<()> {
     let state = match instance {
-        Some(instance) => instance.observed.kind().to_string(),
+        Some(instance) => instance.state(),
         None => REMOVED.to_owned(),
     };
     append(
@@ -162,7 +380,7 @@ pub(crate) fn credential(
             project: credential.project,
             kind: Kind::Instance,
             object: credential.instance.to_string(),
-            name: instance.map(|instance| instance.spec.name.to_string()),
+            name: instance.and_then(Evented::name),
             state,
             details: vec![Detail::Credential {
                 binding: credential.binding.clone(),
@@ -170,55 +388,6 @@ pub(crate) fn credential(
                 state: credential.state.as_str().to_owned(),
                 error: credential.error.clone(),
             }],
-        },
-        at,
-    )
-}
-
-pub(crate) fn workload(
-    connection: &Connection,
-    before: Option<&Workload>,
-    after: &Workload,
-    at: UnixMillis,
-) -> Result<()> {
-    let details = match before {
-        Some(before) => workload_details(before, after),
-        None => Vec::new(),
-    };
-    append(
-        connection,
-        before.map(|before| before.state.to_string()),
-        Draft {
-            project: after.project,
-            kind: Kind::Workload,
-            object: after.id.to_string(),
-            name: Some(after.name.clone()),
-            state: after.state.to_string(),
-            details,
-        },
-        at,
-    )
-}
-
-// Records something done to a workload that changes no field of it, such as
-// running one of its actions.
-pub(crate) fn action(
-    connection: &Connection,
-    workload: &Workload,
-    detail: Detail,
-    at: UnixMillis,
-) -> Result<()> {
-    let state = workload.state.to_string();
-    append(
-        connection,
-        Some(state.clone()),
-        Draft {
-            project: workload.project,
-            kind: Kind::Workload,
-            object: workload.id.to_string(),
-            name: Some(workload.name.clone()),
-            state,
-            details: vec![detail],
         },
         at,
     )
@@ -250,15 +419,17 @@ pub(crate) fn admission(
     )
 }
 
+// A job run's event names the workload it runs in, which holds its project
+// and name.
 pub(crate) fn job_run(
     connection: &Connection,
     before: Option<&Run>,
     after: &Run,
     at: UnixMillis,
 ) -> Result<()> {
-    let (project, name) = connection
-        .prepare_cached(JOB_WORKLOAD)?
-        .query_row([after.workload], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (project, name) = records::one_row(connection, JOB_WORKLOAD, [after.workload], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
     let mut details = Vec::new();
     if before.is_some_and(|before| before.attempts != after.attempts) {
         details.push(Detail::Attempts {
@@ -294,139 +465,6 @@ pub(crate) fn job_run(
     )
 }
 
-pub(crate) fn run(
-    connection: &Connection,
-    before: Option<&RunIntent>,
-    after: &RunIntent,
-    at: UnixMillis,
-) -> Result<()> {
-    let previous = before.map(|before| before.state.kind().to_string());
-    let state = after.state.kind().to_string();
-    let mut details = Vec::new();
-    match &after.state {
-        run::State::Pending { stage, blocked } => {
-            let (old_stage, old_reason) = match before.map(|before| &before.state) {
-                Some(run::State::Pending { stage, blocked }) => (
-                    Some(*stage),
-                    blocked.as_ref().map(|blocked| blocked.reason.as_str()),
-                ),
-                _ => (None, None),
-            };
-            if old_stage != Some(*stage) {
-                details.push(Detail::Stage { stage: *stage });
-            }
-
-            if let Some(blocked) = blocked
-                && old_reason != Some(blocked.reason.as_str())
-            {
-                details.push(Detail::Reason {
-                    reason: blocked.reason.clone(),
-                });
-            }
-        }
-        // A settled run's details are news only when it settles.
-        _ if previous.as_deref() == Some(state.as_str()) => {}
-        run::State::Created { instance } => details.push(Detail::Instance {
-            instance: *instance,
-        }),
-        run::State::Failed { reason } => details.push(Detail::Reason {
-            reason: reason.clone(),
-        }),
-        run::State::Cancelled => {}
-    }
-
-    append(
-        connection,
-        previous,
-        Draft {
-            project: after.project,
-            kind: Kind::Run,
-            object: after.request_id.to_string(),
-            name: Some(after.run.name.to_string()),
-            state,
-            details,
-        },
-        at,
-    )
-}
-
-pub(crate) fn volume(
-    connection: &Connection,
-    before: Option<&Volume>,
-    after: &Volume,
-    at: UnixMillis,
-) -> Result<()> {
-    let mut details = Vec::new();
-    if moved(before.map(|before| before.worker), after.worker) {
-        details.push(Detail::Worker {
-            worker: after.worker,
-        });
-    }
-
-    append(
-        connection,
-        before.map(|before| before.state.kind().to_string()),
-        Draft {
-            project: after.project,
-            kind: Kind::Volume,
-            object: after.id.to_string(),
-            name: Some(after.spec.name.to_string()),
-            state: after.state.kind().to_string(),
-            details,
-        },
-        at,
-    )
-}
-
-pub(crate) fn durable(
-    connection: &Connection,
-    before: Option<&Durable>,
-    after: &Durable,
-    at: UnixMillis,
-) -> Result<()> {
-    let mut details = Vec::new();
-    if let Some(instance) = after.instance
-        && before.and_then(|before| before.instance) != Some(instance)
-    {
-        details.push(Detail::Instance { instance });
-    }
-
-    append(
-        connection,
-        before.map(|before| before.state.to_string()),
-        Draft {
-            project: after.project,
-            kind: Kind::Durable,
-            object: after.id.to_string(),
-            name: Some(after.key.clone()),
-            state: after.state.to_string(),
-            details,
-        },
-        at,
-    )
-}
-
-pub(crate) fn job_group(
-    connection: &Connection,
-    before: Option<&Group>,
-    after: &Group,
-    at: UnixMillis,
-) -> Result<()> {
-    append(
-        connection,
-        before.map(|before| before.state.to_string()),
-        Draft {
-            project: after.project,
-            kind: Kind::JobGroup,
-            object: after.id.to_string(),
-            name: Some(after.spec.name.to_string()),
-            state: after.state.to_string(),
-            details: Vec::new(),
-        },
-        at,
-    )
-}
-
 // Appends the event for a write: created when there was no record, removed
 // when the state becomes `removed`, and updated when the state changed or
 // there are details. Anything else appends nothing.
@@ -454,19 +492,27 @@ fn append(
         state: draft.state,
         details: draft.details,
     };
-    connection.prepare_cached(INSERT)?.execute(params![
-        event.at,
-        event.project,
-        event.kind.as_str(),
-        event.object,
-        event.name,
-        encode(&event)?,
-    ])?;
+    records::execute(
+        connection,
+        INSERT_EVENT,
+        params![
+            event.at,
+            event.project,
+            event.kind.as_str(),
+            event.object,
+            event.name,
+            encode(&event)?,
+        ],
+    )?;
     let sequence = to_u64(connection.last_insert_rowid(), "event sequence")?;
-    connection.prepare_cached(TRIM)?.execute(params![
-        UnixMillis::from_ms(event.at.as_ms().saturating_sub(RETENTION_MS)),
-        sequence.saturating_sub(MAX_EVENTS),
-    ])?;
+    records::execute(
+        connection,
+        TRIM,
+        params![
+            event.at.before(RETENTION_MS),
+            sequence.saturating_sub(MAX_EVENTS),
+        ],
+    )?;
     Ok(())
 }
 
@@ -479,7 +525,8 @@ fn moved(before: Option<Option<NodeId>>, after: Option<NodeId>) -> bool {
     }
 }
 
-fn workload_details(before: &Workload, after: &Workload) -> Vec<Detail> {
+// What changed in a workload's revision, scale, update, and traffic split.
+fn update_details(before: &Workload, after: &Workload) -> Vec<Detail> {
     let mut details = Vec::new();
     if before.revision != after.revision {
         details.push(Detail::Revision {
@@ -543,7 +590,12 @@ fn workload_details(before: &Workload, after: &Workload) -> Vec<Detail> {
         }),
         _ => {}
     }
+    details
+}
 
+// What changed in a workload's replicas.
+fn replica_details(before: &Workload, after: &Workload) -> Vec<Detail> {
+    let mut details = Vec::new();
     for replica in &after.replicas {
         let previous = before.replicas.iter().find(|old| old.id == replica.id);
         if let Some(instance) = bound(replica)
@@ -632,10 +684,9 @@ impl ControllerStore {
     // passes every event this read considered, so a reader that filters
     // most events out still moves forward.
     pub fn list_events(&self, filter: &EventFilter) -> Result<Page> {
-        let (first, last): (Option<u64>, Option<u64>) = self
-            .connection
-            .prepare_cached(BOUNDS)?
-            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let tx = self.connection.snapshot()?;
+        let (first, last): (Option<u64>, Option<u64>) =
+            records::one_row(&tx, BOUNDS, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let last = last.unwrap_or(0);
         let after = filter.after.unwrap_or(0);
         let truncated =
@@ -647,8 +698,9 @@ impl ControllerStore {
                 .map(|kind| kind.as_str())
                 .collect::<Vec<_>>(),
         )?;
-        let mut statement = self.connection.prepare_cached(PAGE)?;
-        let rows = statement.query_map(
+        let rows = records::rows(
+            &tx,
+            PAGE,
             // A cursor past the newest event reads nothing either way, and
             // the caller's cursor may not fit an SQLite integer.
             params![
@@ -668,8 +720,7 @@ impl ControllerStore {
             },
         )?;
         let mut events = Vec::new();
-        for row in rows {
-            let (sequence, record, path) = row?;
+        for (sequence, record, path) in rows {
             let mut event: Event = decode(&record)?;
             event.sequence = sequence;
             event.project_name = path;

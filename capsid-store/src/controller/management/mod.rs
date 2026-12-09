@@ -1,6 +1,5 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
-use capsid_authority::Transaction;
 use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -17,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::{
     ControllerStore, dispatch,
-    instances::{bind_copy_in, find_instance},
+    instances::{self, bind_copy_in},
 };
 
 const LEASES: &str = "
@@ -25,7 +24,7 @@ const LEASES: &str = "
     WHERE state <> 'released' AND (?1 IS NULL OR instance = ?1)
     ORDER BY rowid";
 
-const SAVE_LEASE: &str = "
+const PUT_LEASE: &str = "
     INSERT INTO remote_management (id, instance, request, state, record)
     VALUES (?1, ?2, json_extract(?3, '$.intent.request'), json_extract(?3, '$.state.kind'), ?3)
     ON CONFLICT(id) DO UPDATE SET
@@ -52,6 +51,10 @@ const REQUEST_LEASES: &str = "
     SELECT record FROM remote_management
     WHERE instance = ?1 AND request = ?2
     ORDER BY rowid DESC";
+
+const INSTANCE_LEASE: &str = "SELECT record FROM remote_management WHERE id = ?1 AND instance = ?2";
+
+const LEASE_BY_ID: &str = "SELECT record FROM remote_management WHERE id = ?1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagementLease {
@@ -84,7 +87,7 @@ pub(crate) fn intents(connection: &Connection, instance: InstanceId) -> Result<V
 }
 
 pub(crate) fn publish(
-    connection: &Transaction<'_>,
+    connection: &Connection,
     instance: InstanceId,
     sequence: NonZeroU64,
 ) -> Result<()> {
@@ -97,9 +100,10 @@ pub(crate) fn publish(
     Ok(())
 }
 
-fn put_lease(connection: &Transaction<'_>, lease: &ManagementLease) -> Result<()> {
-    connection.execute(
-        SAVE_LEASE,
+fn put_lease(connection: &Connection, lease: &ManagementLease) -> Result<()> {
+    records::execute(
+        connection,
+        PUT_LEASE,
         params![
             lease.intent.id,
             lease.intent.instance,
@@ -129,7 +133,7 @@ pub(crate) fn observed_leases(
 
         let mut lease: ManagementLease = records::get(
             connection,
-            "SELECT record FROM remote_management WHERE id = ?1 AND instance = ?2",
+            INSTANCE_LEASE,
             params![observation.id, instance],
         )?
         .ok_or_else(|| StoreError::conflict("management proof has no controller grant"))?;
@@ -162,7 +166,7 @@ pub(crate) fn observed_leases(
 }
 
 pub(crate) fn apply_observations(
-    connection: &Transaction<'_>,
+    connection: &Connection,
     planned: &[ManagementLease],
 ) -> Result<()> {
     for lease in planned {
@@ -185,7 +189,7 @@ pub(crate) fn reservations(
             .disk_bytes
             .saturating_add(lease.intent.temporary_bytes);
         if !lease.state.terminated() {
-            let parent = find_instance(connection, lease.intent.instance)?;
+            let parent = instances::find(connection, lease.intent.instance)?;
             reserved.memory_mib = reserved
                 .memory_mib
                 .saturating_add(memory_delta(&parent, report));
@@ -274,13 +278,7 @@ fn admit(connection: &Connection, parent: &Instance, report: &Report, bytes: u64
 
 impl ControllerStore {
     pub fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease> {
-        records::find(
-            &self.connection,
-            "SELECT record FROM remote_management WHERE id = ?1",
-            [id],
-            Resource::Instance,
-            id,
-        )
+        records::find(&self.connection, LEASE_BY_ID, [id], Resource::Instance, id)
     }
 
     pub fn begin_management(
@@ -290,7 +288,7 @@ impl ControllerStore {
     ) -> Result<ManagementLease> {
         request.action.validate()?;
         let tx = self.connection.write()?;
-        let parent = find_instance(&tx, request.instance)?;
+        let parent = instances::find(&tx, request.instance)?;
         if parent.attempt != request.expected_attempt {
             return Err(StoreError::conflict(
                 "management application attempt changed",
@@ -349,12 +347,8 @@ impl ControllerStore {
 
     pub fn close_management(&mut self, id: AttemptId) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut lease: ManagementLease = records::get(
-            &tx,
-            "SELECT record FROM remote_management WHERE id = ?1",
-            [id],
-        )?
-        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let mut lease: ManagementLease =
+            records::get(&tx, LEASE_BY_ID, [id])?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         lease.intent.desired = Desired::Closed;
         put_lease(&tx, &lease)?;
         tx.commit()?;

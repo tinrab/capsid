@@ -9,7 +9,7 @@ use capsid_model::{
     workload::{Lifecycle, Migration, Placement, UpdatePhase, Workload},
 };
 use capsid_protocol::reason;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,6 +19,10 @@ use crate::{
     },
     receipts::{self, RequestKind},
 };
+
+const NODE_POLICY_BY_NODE: &str = "SELECT record FROM node_policies WHERE node = ?1";
+
+const LIST_NODE_POLICIES: &str = "SELECT record FROM node_policies ORDER BY node";
 
 struct Drain {
     node: NodeId,
@@ -47,11 +51,7 @@ const LAUNCH_OWNER: &str = "
     WHERE i.id = ?1";
 
 pub(crate) fn policy(connection: &Connection, node: NodeId) -> Result<Option<Policy>> {
-    records::get(
-        connection,
-        "SELECT record FROM node_policies WHERE node = ?1",
-        [node],
-    )
+    records::get(connection, NODE_POLICY_BY_NODE, [node])
 }
 
 pub(crate) fn draining(connection: &Connection, node: NodeId) -> Result<Option<Migration>> {
@@ -103,7 +103,7 @@ impl ControllerStore {
                 request_id: request,
                 mode,
             };
-            tx.execute(PUT_POLICY, params![node, records::encode(&value)?])?;
+            records::execute(&tx, PUT_POLICY, params![node, records::encode(&value)?])?;
             receipts::insert(&tx, self.scope, RequestKind::NodePolicy, request, &input)?;
         }
 
@@ -159,11 +159,7 @@ impl ControllerStore {
     }
 
     pub fn list_node_policies(&self) -> Result<Vec<Policy>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM node_policies ORDER BY node",
-            [],
-        )
+        records::list(&self.connection, LIST_NODE_POLICIES, [])
     }
 
     pub fn node_drain(&self, node: NodeId, now: UnixMillis) -> Result<drain::Inspection> {
@@ -261,12 +257,10 @@ impl ControllerStore {
             });
         }
 
-        let owner: Option<(WorkloadId, RequestId)> = self
-            .connection
-            .query_row(LAUNCH_OWNER, [instance.id], |row| {
+        let owner: Option<(WorkloadId, RequestId)> =
+            records::row(&self.connection, LAUNCH_OWNER, [instance.id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()?;
+            })?;
         let Some((id, launch)) = owner else {
             if relocations::drain_pending(&self.connection, instance, drain.request)? {
                 return Ok(Blocker::Moving {

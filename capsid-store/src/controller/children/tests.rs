@@ -282,7 +282,7 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     )?;
     let mut current = parent(&mut store, Some(budget_of(100, 100 * 1024)))?;
     for (level, cpu) in [50, 20, 10, 5].into_iter().enumerate() {
-        let budget = budget_of(cpu, cpu as u32 * 1024);
+        let budget = budget_of(cpu, u32::from(cpu) * 1024);
         let Child { workload: next, .. } = spawn(
             &mut store,
             &current,

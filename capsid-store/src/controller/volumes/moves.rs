@@ -8,17 +8,17 @@ use capsid_model::{
 use crate::{
     controller::{
         ControllerStore,
-        instances::{find_instance, update_instance},
+        instances::{self, update_instance},
         placement,
         volumes::{
+            self,
             backups::reassign_backups,
             catalog::{RETAINED_ON_WORKER, Receipt},
-            find_volume, insert_volume, update_volume,
+            insert_volume, update_volume,
         },
         workloads,
     },
     receipts::{self, RequestKind},
-    scope::Scope,
 };
 
 const MOVING: &str = "
@@ -64,7 +64,7 @@ impl ControllerStore {
         // revisions name it.
         let mut service = None;
         if let Some(id) = mounted_by {
-            let instance = find_instance(&self.connection, id)?;
+            let instance = instances::find(&self.connection, id)?;
             if instance.desired == DesiredState::Running
                 || !matches!(
                     instance.observed,
@@ -83,7 +83,7 @@ impl ControllerStore {
                 continue;
             }
 
-            let instance = find_instance(&self.connection, *id)?;
+            let instance = instances::find(&self.connection, *id)?;
             let ended = matches!(
                 instance.observed,
                 ObservedState::Stopped { .. }
@@ -145,15 +145,11 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         placement::admit_node(&tx, node)?;
-        records::ensure_capacity(
-            &tx,
-            RETAINED_ON_WORKER,
-            [node],
-            CAPACITY,
+        records::ensure_capacity(&tx, RETAINED_ON_WORKER, [node], CAPACITY, || {
             StoreError::quota_exceeded(
                 "worker volume catalogue is full, including retained removal records",
-            ),
-        )?;
+            )
+        })?;
         let new = Volume {
             created_by: old.created_by.clone(),
             project: old.project,
@@ -195,7 +191,7 @@ impl ControllerStore {
     // The worker that holds a moving volume finished uploading it.
     pub fn finish_volume_export(&mut self, id: VolumeId) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut volume = find_volume(&tx, Scope::All, id)?;
+        let mut volume = volumes::find(&tx, id)?;
         match &mut volume.moving {
             Some(moving) if moving.export == Export::Requested => {
                 moving.export = Export::Ready;
@@ -241,7 +237,7 @@ impl ControllerStore {
                 continue;
             };
             let restore = target.restore;
-            let mut new = find_volume(&tx, Scope::All, target.to)?;
+            let mut new = volumes::find(&tx, target.to)?;
             match (&new.state, &old.state) {
                 (State::Ready, State::Ready) => {
                     if restore {

@@ -16,11 +16,10 @@ use crate::{
     controller::{
         ControllerStore,
         instances::{get_intent, request_in_transaction, update_intent},
-        job_groups::{
-            Membership, Request, find, find_by_id, insert_receipt, members, update_group,
-        },
+        job_groups::{Membership, Request, find, insert_receipt, members, update_group},
         jobs, workloads,
     },
+    named,
     receipts::{self, RequestKind},
 };
 
@@ -62,7 +61,7 @@ fn blocked_reason(
 }
 
 fn inspect_member(connection: &Connection, group: &Group, member: Membership) -> Result<Member> {
-    let workload = workloads::find_by_id(connection, member.workload)?;
+    let workload = workloads::find(connection, member.workload)?;
     let run = jobs::find(
         connection,
         workload
@@ -136,7 +135,7 @@ fn progress(group: &Group, members: &[Member], occupied: usize) -> Progress {
 impl ControllerStore {
     pub fn inspect_job_group(&self, target: impl Into<Target<JobGroupId>>) -> Result<Inspection> {
         let tx = self.connection.snapshot()?;
-        let group = find(&tx, self.scope, target)?;
+        let group = named::find_named::<Group>(&tx, self.scope, target)?;
         let values = members(&tx, Some(group.id))?
             .into_iter()
             .map(|member| inspect_member(&tx, &group, member))
@@ -182,10 +181,10 @@ impl ControllerStore {
                 _ => None,
             },
         )? {
-            return find_by_id(&tx, group);
+            return find(&tx, group);
         }
 
-        let mut group = find(&tx, self.scope, &target)?;
+        let mut group = named::find_named::<Group>(&tx, self.scope, &target)?;
         if matches!(group.state, State::Removing | State::Removed) {
             return Err(StoreError::conflict("group removal is already in progress"));
         }
@@ -196,7 +195,7 @@ impl ControllerStore {
         }
 
         for member in members(&tx, Some(group.id))? {
-            let mut workload = workloads::find_by_id(&tx, member.workload)?;
+            let mut workload = workloads::find(&tx, member.workload)?;
             let mut run = jobs::find(
                 &tx,
                 workload
@@ -281,12 +280,12 @@ impl ControllerStore {
                 _ => None,
             },
         )? {
-            return find_by_id(&tx, group);
+            return find(&tx, group);
         }
 
-        let mut group = find(&tx, self.scope, &target)?;
+        let mut group = named::find_named::<Group>(&tx, self.scope, &target)?;
         for member in members(&tx, Some(group.id))? {
-            let workload = workloads::find_by_id(&tx, member.workload)?;
+            let workload = workloads::find(&tx, member.workload)?;
             let run = jobs::find(
                 &tx,
                 workload

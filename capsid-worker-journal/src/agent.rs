@@ -1,11 +1,11 @@
 use std::num::NonZeroU64;
 
-use capsid_database::{Result, StoreError, sql::Transactions};
+use capsid_database::{Result, StoreError, records, sql::Transactions};
 use capsid_model::{
     AgentId, AgentTag,
     cluster::{Role, WorkerSession},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::{WorkerJournal, next, node};
 
@@ -44,9 +44,9 @@ pub(crate) fn check_session(connection: &Connection, session: &WorkerSession) ->
 }
 
 pub(crate) fn find_state(connection: &Connection) -> Result<AgentState> {
-    let row: Option<(u64, Option<AgentId>, u64)> = connection
-        .query_row(STATE, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .optional()?;
+    let row: Option<(u64, Option<AgentId>, u64)> = records::row(connection, STATE, [], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
     match row {
         Some((0, None, 0)) => Ok(AgentState {
             agent: None,
@@ -99,7 +99,7 @@ impl WorkerJournal {
             id: AgentId::new(),
             generation,
         };
-        tx.execute(BEGIN, params![tag.id, generation])?;
+        records::execute(&tx, BEGIN, params![tag.id, generation])?;
         tx.commit()?;
         Ok(StartedAgent {
             tag,
@@ -116,7 +116,7 @@ impl WorkerJournal {
             ));
         }
 
-        tx.execute(ACCEPT_EPOCH, [epoch])?;
+        records::execute(&tx, ACCEPT_EPOCH, [epoch])?;
         tx.commit()?;
         Ok(())
     }

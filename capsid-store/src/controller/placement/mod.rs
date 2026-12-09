@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use capsid_authority::Transaction;
 use capsid_core::units::MINUTE_MS;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState, OperationKind,
     ProjectId, RequestId, VolumeMount, WorkloadId,
     cluster::Labels,
+    event::Detail,
     placement::{Refusal, Rules},
     restart::{Origin, Phase},
     time::UnixMillis,
@@ -17,19 +17,16 @@ use capsid_placement::{
     self as placement, Candidate, Demand, Inputs, Node, Preemption, Request, Resident, Standing,
     node::Report,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    controller::{
-        ControllerStore, drain, events, failure,
-        instances::{find_instance, request_in_transaction, update_instance},
-        job_groups, management,
-        projects::{policy, within},
-        volumes::{self, find_volume},
-        workloads::{self, budget, claims, scaling},
-    },
-    scope::Scope,
+use crate::controller::{
+    ControllerStore, drain, events, failure,
+    instances::{self, request_in_transaction, update_instance},
+    job_groups, management,
+    projects::{policy, within},
+    volumes::{self},
+    workloads::{self, budget, claims, scaling},
 };
 
 // How long a worker stays held for an instance that preempted others there;
@@ -48,6 +45,8 @@ const INSERT_HOLD: &str = "
 const RELEASE: &str = "DELETE FROM placement_holds WHERE request = ?1 OR expires_at <= ?2";
 
 const WORKLOAD_ID: &str = "SELECT id FROM workloads WHERE project = ?1 AND name = ?2";
+
+const LIST_INSTANCES: &str = "SELECT record FROM instances";
 
 // Room on a worker kept for the instance that preempted others there, so that
 // no other placement takes it while the victims stop.
@@ -106,11 +105,12 @@ impl Subject<'_> {
         let tolerate = policy::tolerations(connection, self.project)?.under(&self.rules.tolerate);
         let mut avoid = Vec::with_capacity(self.rules.avoid.len());
         for name in &self.rules.avoid {
-            let id: Option<WorkloadId> = connection
-                .query_row(WORKLOAD_ID, params![self.project, name.as_str()], |row| {
-                    row.get(0)
-                })
-                .optional()?;
+            let id: Option<WorkloadId> = records::row(
+                connection,
+                WORKLOAD_ID,
+                params![self.project, name.as_str()],
+                |row| row.get(0),
+            )?;
             avoid.extend(id);
         }
         Ok(Prepared {
@@ -231,7 +231,7 @@ fn spare(connection: &Connection, project: ProjectId, inputs: &mut Inputs<'_>) -
 // Holds the worker for `request` and stops the victims: a service replica
 // retires and its workload starts another, and any other instance stops.
 pub(crate) fn preempt(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
@@ -245,8 +245,9 @@ pub(crate) fn preempt(
         demand: Demand::from(spec),
         expires_at: now.after(HOLD_MS),
     };
-    tx.execute(RELEASE, params![request, now])?;
-    tx.execute(
+    records::execute(tx, RELEASE, params![request, now])?;
+    records::execute(
+        tx,
         INSERT_HOLD,
         params![
             request,
@@ -261,7 +262,7 @@ pub(crate) fn preempt(
         spec.priority.get()
     );
     for &victim in &preemption.victims {
-        let mut instance = find_instance(tx, victim)?;
+        let mut instance = instances::find(tx, victim)?;
         match workloads::owner(tx, victim)? {
             Some(mut workload) => {
                 let Some(index) = workload
@@ -294,14 +295,21 @@ pub(crate) fn preempt(
             }
         }
 
-        events::preempted(tx, &instance, reason.clone(), now)?;
+        events::noted(
+            tx,
+            &instance,
+            Detail::Reason {
+                reason: reason.clone(),
+            },
+            now,
+        )?;
     }
     Ok(())
 }
 
 // Gives up the worker held for `request`, which now has its instance.
 pub(crate) fn release(connection: &Connection, request: RequestId) -> Result<()> {
-    connection.execute(RELEASE, params![request, UnixMillis::now()])?;
+    records::execute(connection, RELEASE, params![request, UnixMillis::now()])?;
     Ok(())
 }
 
@@ -498,11 +506,7 @@ fn gather<'a>(
         })
         .collect::<Result<Vec<_>>>()?;
     let on_candidate = |worker: NodeId| nodes.iter().any(|node| node.candidate.node == worker);
-    let mut statement = connection.prepare("SELECT record FROM instances")?;
-    let instances = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .map(|record| Ok(serde_json::from_str::<Instance>(&record?)?))
-        .collect::<Result<Vec<_>>>()?;
+    let instances: Vec<Instance> = records::list(connection, LIST_INSTANCES, [])?;
     let mut residents = Vec::new();
     let mut spare = BTreeMap::new();
     for instance in instances {
@@ -623,7 +627,7 @@ fn standing(
 fn storage_node(connection: &Connection, mounts: &[VolumeMount]) -> Result<Option<NodeId>> {
     let mut storage_node = None;
     for mount in mounts {
-        let volume = find_volume(connection, Scope::All, mount.volume)?;
+        let volume = volumes::find(connection, mount.volume)?;
         if volume.state != volume::State::Ready {
             return Err(StoreError::conflict(
                 "placement requires ready volume storage",

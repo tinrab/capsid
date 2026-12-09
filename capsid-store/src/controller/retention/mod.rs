@@ -7,7 +7,7 @@ use rusqlite::params;
 
 use crate::controller::{
     ControllerStore,
-    instances::{find_instance, update_instance},
+    instances::{self, update_instance},
     workspaces,
 };
 
@@ -62,12 +62,15 @@ const PRUNABLE_OPERATIONS: &str = "
         AND json_extract(record, '$.attempt') = ?2
         AND json_extract(record, '$.source') IN ('restart', 'job')";
 
+const COUNT_ATTEMPT_HISTORY_BY_INSTANCE: &str =
+    "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1";
+
+const DELETE_ATTEMPT_HISTORY: &str = "DELETE FROM attempt_history WHERE id = ?1 AND instance = ?2";
+
+const DELETE_OPERATION: &str = "DELETE FROM operations WHERE id = ?1";
+
 pub(crate) fn history_count(connection: &rusqlite::Connection, id: InstanceId) -> Result<u64> {
-    records::count(
-        connection,
-        "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1",
-        [id],
-    )
+    records::count(connection, COUNT_ATTEMPT_HISTORY_BY_INSTANCE, [id])
 }
 
 pub(crate) fn remote_candidates(
@@ -106,13 +109,16 @@ impl ControllerStore {
     }
 
     pub fn retains_attempt(&self, id: AttemptId) -> Result<bool> {
-        Ok(workspaces::references_attempt(&self.connection, id)?
-            || records::exists(&self.connection, RETAINS_ATTEMPT, [id])?)
+        let tx = self.connection.snapshot()?;
+        Ok(
+            workspaces::references_attempt(&tx, id)?
+                || records::exists(&tx, RETAINS_ATTEMPT, [id])?,
+        )
     }
 
     pub fn prune_attempt(&mut self, attempt: &Attempt) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut instance = find_instance(&tx, attempt.instance)?;
+        let mut instance = instances::find(&tx, attempt.instance)?;
         if instance.attempt == attempt.id || instance.previous_attempt == Some(attempt.id) {
             return Err(StoreError::conflict(
                 "attempt is still a current predecessor",
@@ -125,8 +131,9 @@ impl ControllerStore {
             ));
         }
 
-        let removed = tx.execute(
-            "DELETE FROM attempt_history WHERE id = ?1 AND instance = ?2",
+        let removed = records::execute(
+            &tx,
+            DELETE_ATTEMPT_HISTORY,
             params![attempt.id, attempt.instance],
         )?;
         if removed != 0 {
@@ -139,7 +146,7 @@ impl ControllerStore {
                 // An operator's operation is the receipt of its request ID, so
                 // it stays until the reaper ends the receipt window.
                 if operation.request.is_internal() {
-                    tx.execute("DELETE FROM operations WHERE id = ?1", [operation.id])?;
+                    records::execute(&tx, DELETE_OPERATION, [operation.id])?;
                 }
             }
 

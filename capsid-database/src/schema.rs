@@ -56,6 +56,16 @@ pub fn open_with(
     Ok(connection)
 }
 
+// Opens a database read-only for recovery, which needs its records.
+pub fn open_offline(path: &Path) -> Result<Connection> {
+    open_read_only(path)?.ok_or_else(|| {
+        StoreError::conflict(format!(
+            "recovery database is missing or uninitialized: {}",
+            path.display()
+        ))
+    })
+}
+
 // Opens a database read-only for inspection while its owner is stopped. A
 // missing file, or one that was never initialized, holds no records.
 pub fn open_read_only(path: &Path) -> Result<Option<Connection>> {

@@ -1,7 +1,7 @@
 use capsid_core::{named_enum, sql_text, units::DAY_MS};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{ProjectId, RequestId, time::UnixMillis};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::scope::Scope;
@@ -15,10 +15,10 @@ pub(crate) const RETENTION_MS: u64 = DAY_MS;
 // long backlog.
 const PRUNE_BATCH: u32 = 64;
 
-const SELECT: &str =
+const RECEIPT_BY_REQUEST: &str =
     "SELECT project, record FROM requests WHERE kind = ?1 AND request = ?2 AND created >= ?3";
 
-const INSERT: &str =
+const INSERT_RECEIPT: &str =
     "INSERT INTO requests (kind, request, project, created, record) VALUES (?1, ?2, ?3, ?4, ?5)";
 
 const COUNT: &str =
@@ -90,7 +90,7 @@ impl RequestKind {
 
 // Receipts older than this are expired.
 pub(crate) fn horizon() -> UnixMillis {
-    UnixMillis::from_ms(UnixMillis::now().as_ms().saturating_sub(RETENTION_MS))
+    UnixMillis::now().before(RETENTION_MS)
 }
 
 // Without a scope a record goes to `default`, as `ControllerStore::project`
@@ -108,12 +108,12 @@ pub(crate) fn get<T: DeserializeOwned>(
     kind: RequestKind,
     request: RequestId,
 ) -> Result<Option<T>> {
-    let row = connection
-        .prepare_cached(SELECT)?
-        .query_row(params![kind, request, horizon()], |row| {
-            Ok((row.get::<_, ProjectId>(0)?, row.get::<_, String>(1)?))
-        })
-        .optional()?;
+    let row = records::row(
+        connection,
+        RECEIPT_BY_REQUEST,
+        params![kind, request, horizon()],
+        |row| Ok((row.get::<_, ProjectId>(0)?, row.get::<_, String>(1)?)),
+    )?;
     let Some((owner, record)) = row else {
         return Ok(None);
     };
@@ -138,10 +138,8 @@ pub(crate) fn replay<R: DeserializeOwned, T>(
 
 // Deletes a batch of receipts whose window ended before `now`.
 pub(crate) fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
-    let horizon = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
-    connection
-        .prepare_cached(PRUNE)?
-        .execute(params![horizon, PRUNE_BATCH])?;
+    let horizon = now.before(RETENTION_MS);
+    records::execute(connection, PRUNE, params![horizon, PRUNE_BATCH])?;
     Ok(())
 }
 
@@ -153,19 +151,19 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
     receipt: &T,
 ) -> Result<()> {
     let horizon = horizon();
-    connection
-        .prepare_cached(EXPIRED)?
-        .execute(params![kind, request, horizon])?;
-    connection
-        .prepare_cached(PRUNE)?
-        .execute(params![horizon, PRUNE_BATCH])?;
-    connection.prepare_cached(INSERT)?.execute(params![
-        kind,
-        request,
-        owner(scope),
-        UnixMillis::now(),
-        records::encode(receipt)?
-    ])?;
+    records::execute(connection, EXPIRED, params![kind, request, horizon])?;
+    records::execute(connection, PRUNE, params![horizon, PRUNE_BATCH])?;
+    records::execute(
+        connection,
+        INSERT_RECEIPT,
+        params![
+            kind,
+            request,
+            owner(scope),
+            UnixMillis::now(),
+            records::encode(receipt)?
+        ],
+    )?;
     Ok(())
 }
 

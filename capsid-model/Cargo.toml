@@ -13,6 +13,7 @@ categories = ["data-structures"]
 include.workspace = true
 
 [features]
+testing = []
 sql = ["dep:rusqlite", "capsid-core/sql", "capsid-protocol/sql"]
 
 [dependencies]

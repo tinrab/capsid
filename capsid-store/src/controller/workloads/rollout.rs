@@ -1,5 +1,4 @@
-use capsid_authority::Transaction;
-use capsid_database::{Result, StoreError, target::Target};
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, RevisionId, WorkloadId,
     drain::Mode,
@@ -15,26 +14,33 @@ use capsid_model::{
 use capsid_protocol::secrets::OnChange;
 use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore, drain,
-    instances::{find_instance, get_intent, update_intent},
-    workload_sources,
-    workloads::{
-        budget, cleanup_request, created,
-        deploy::insert_revision,
-        find, find_by_id, manual_stop, progress, revision,
-        scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
-        update_workload,
+use crate::{
+    controller::{
+        ControllerStore, drain,
+        instances::{self, get_intent, update_intent},
+        workload_sources,
+        workloads::{
+            budget, cleanup_request, created,
+            deploy::insert_revision,
+            find, manual_stop, progress, revision,
+            scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
+            update_workload,
+        },
     },
+    named,
 };
+
+const INSERT_WORKLOAD_LAUNCH: &str =
+    "INSERT INTO workload_launches (request, workload, revision) VALUES (?1, ?2, ?3)";
 
 pub(crate) fn insert_launch(
     connection: &Connection,
     workload: WorkloadId,
     selected: &Selection,
 ) -> Result<()> {
-    connection.execute(
-        "INSERT INTO workload_launches (request, workload, revision) VALUES (?1, ?2, ?3)",
+    records::execute(
+        connection,
+        INSERT_WORKLOAD_LAUNCH,
         params![selected.run_request, workload, selected.revision],
     )?;
     Ok(())
@@ -42,7 +48,7 @@ pub(crate) fn insert_launch(
 
 // Puts a replica whose rollout aborts back on the instance it had, and
 // cancels the candidate.
-fn restore_previous(tx: &Transaction<'_>, replica: &mut Replica, rollout: &Rollout) -> Result<()> {
+fn restore_previous(tx: &Connection, replica: &mut Replica, rollout: &Rollout) -> Result<()> {
     if replica.run_request == rollout.selection.run_request {
         replica.generation = rollout.previous_generation;
         replica.revision = rollout.previous.revision;
@@ -69,11 +75,7 @@ fn restore_previous(tx: &Transaction<'_>, replica: &mut Replica, rollout: &Rollo
 
 // Aborts a replica's rollout that has not yet stopped the instance it
 // replaces; one already retiring finishes.
-pub(crate) fn abort_rollout(
-    tx: &Transaction<'_>,
-    replica: &mut Replica,
-    reason: &str,
-) -> Result<()> {
+pub(crate) fn abort_rollout(tx: &Connection, replica: &mut Replica, reason: &str) -> Result<()> {
     let Some(rollout) = replica.rollout.clone() else {
         return Ok(());
     };
@@ -99,7 +101,7 @@ pub(crate) fn abort_rollout(
 }
 
 pub(crate) fn begin_rollout(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     replica_id: ReplicaId,
     selected: Selection,
@@ -139,13 +141,13 @@ pub(crate) fn begin_rollout(
 // Replaces each workload's replicas one at a time, as a rollout of the same
 // template does, when its revision restarts on a new revision of `secret`.
 pub(crate) fn restart_for_secret(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workloads: &[WorkloadId],
     secret: &str,
     wall: UnixMillis,
 ) -> Result<()> {
     for id in workloads {
-        let mut workload = find_by_id(tx, *id)?;
+        let mut workload = find(tx, *id)?;
         if workload.state != Lifecycle::Active {
             continue;
         }
@@ -167,7 +169,7 @@ pub(crate) fn restart_for_secret(
 // Moves a workload to a new revision of `current`'s spec that runs the same
 // image, for a rollout that replaces every replica.
 pub(crate) fn renew_revision(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     current: &Revision,
 ) -> Result<()> {
@@ -221,7 +223,7 @@ fn migration_target(
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = find_instance(connection, instance)?;
+        let instance = instances::find(connection, instance)?;
         let Some(node) = instance.worker else {
             continue;
         };
@@ -254,11 +256,7 @@ fn migration_target(
     Ok(None)
 }
 
-fn start_node_migration(
-    tx: &Transaction<'_>,
-    workload: &mut Workload,
-    wall: UnixMillis,
-) -> Result<()> {
+fn start_node_migration(tx: &Connection, workload: &mut Workload, wall: UnixMillis) -> Result<()> {
     if migration_blocked(tx, workload)? {
         return Ok(());
     }
@@ -290,7 +288,7 @@ fn start_node_migration(
 }
 
 pub(crate) fn retire_selected(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     target: &PublicationTarget,
 ) -> Result<()> {
@@ -305,7 +303,7 @@ pub(crate) fn retire_selected(
                 && replica.revision == target.revision
         })
         .ok_or_else(|| StoreError::conflict("selected idle replica is no longer current"))?;
-    let instance = find_instance(tx, target.instance)?;
+    let instance = instances::find(tx, target.instance)?;
     if instance.attempt != target.attempt || instance.desired != DesiredState::Running {
         return Err(StoreError::conflict(
             "selected idle attempt is no longer current",
@@ -315,7 +313,7 @@ pub(crate) fn retire_selected(
 }
 
 pub(crate) fn scale_in_transaction(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     replicas: u16,
     wall: UnixMillis,
@@ -342,7 +340,7 @@ pub(crate) fn scale_in_transaction(
 impl ControllerStore {
     pub fn reconcile_workload(&mut self, id: WorkloadId, wall: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state != Lifecycle::Active || workload.job.is_some() {
             return Ok(());
         }
@@ -365,7 +363,7 @@ impl ControllerStore {
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
-        let mut workload = find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         progress::track(&tx, &mut workload, wall)?;
         progress::promote(&mut workload, wall)?;
         start_rollout(&tx, &mut workload, wall)?;
@@ -382,7 +380,7 @@ impl ControllerStore {
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
-        let mut workload = find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         progress::track(&tx, &mut workload, wall)?;
         progress::set_traffic(&mut workload, percent)?;
         update_workload(&tx, &workload, wall)?;
@@ -400,7 +398,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state != Lifecycle::Active {
             return Ok(());
         }
@@ -447,7 +445,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state != Lifecycle::Active && state != State::Removed {
             return Ok(());
         }
@@ -476,7 +474,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state == Lifecycle::Active
             && let Some(replica) = workload
                 .replicas

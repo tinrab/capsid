@@ -29,11 +29,11 @@ const PROJECTION_TABLES: &str = "
         'execution_retired_attempts'
     )";
 
-const SAVE_INTENT: &str = "
+const PUT_INTENT: &str = "
     INSERT INTO execution_intents VALUES (?1, ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
-const SAVE_OUTBOX: &str = "
+const PUT_OUTBOX: &str = "
     INSERT INTO execution_outbox VALUES (?1, ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
@@ -41,15 +41,16 @@ const HEAD: &str = "SELECT sequence, digest FROM execution_head WHERE id = 1";
 
 const SET_HEAD: &str = "UPDATE execution_head SET sequence = ?1, digest = ?2 WHERE id = 1";
 
-const INTENT: &str = "SELECT record FROM execution_intents WHERE instance = ?1";
+const INTENT_BY_INSTANCE: &str = "SELECT record FROM execution_intents WHERE instance = ?1";
 
-const INTENTS: &str = "SELECT record FROM execution_intents ORDER BY instance";
+const LIST_INTENTS: &str = "SELECT record FROM execution_intents ORDER BY instance";
 
 const UPDATE_INTENT: &str = "UPDATE execution_intents SET record = ?1 WHERE instance = ?2";
 
-const OWNER: &str = "SELECT instance FROM execution_attempts WHERE attempt = ?1";
+const ATTEMPT_OWNER: &str = "SELECT instance FROM execution_attempts WHERE attempt = ?1";
 
-const ATTEMPTS: &str = "SELECT record FROM execution_attempts WHERE instance = ?1 ORDER BY attempt";
+const ATTEMPTS_BY_INSTANCE: &str =
+    "SELECT record FROM execution_attempts WHERE instance = ?1 ORDER BY attempt";
 
 const BIND_ATTEMPT: &str = "INSERT OR IGNORE INTO execution_attempts VALUES (?1, ?2, ?3)";
 
@@ -58,9 +59,9 @@ const UPDATE_ATTEMPT: &str =
 
 const DROP_ATTEMPT: &str = "DELETE FROM execution_attempts WHERE attempt = ?1";
 
-const OUTBOX: &str = "SELECT record FROM execution_outbox ORDER BY instance";
+const LIST_OUTBOX: &str = "SELECT record FROM execution_outbox ORDER BY instance";
 
-const ACKNOWLEDGE: &str = "DELETE FROM execution_outbox WHERE instance = ?1";
+const DELETE_OUTBOX: &str = "DELETE FROM execution_outbox WHERE instance = ?1";
 
 const OBSERVATION: &str = "worker observation sequence";
 
@@ -105,7 +106,7 @@ pub(crate) fn get_receipt(connection: &Connection) -> Result<Option<Receipt>> {
     }
 
     let (sequence, digest): (u64, Option<ContentDigest>) =
-        connection.query_row(HEAD, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        records::one_row(connection, HEAD, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
     match (NonZeroU64::new(sequence), digest) {
         (None, None) => Ok(None),
         (Some(sequence), Some(digest)) => Ok(Some(Receipt { sequence, digest })),
@@ -114,7 +115,7 @@ pub(crate) fn get_receipt(connection: &Connection) -> Result<Option<Receipt>> {
 }
 
 fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>> {
-    records::get(connection, INTENT, [id])
+    records::get(connection, INTENT_BY_INSTANCE, [id])
 }
 
 pub(crate) fn find_intent(connection: &Connection, id: InstanceId) -> Result<Intent> {
@@ -129,12 +130,12 @@ pub(crate) fn find_intent(connection: &Connection, id: InstanceId) -> Result<Int
 }
 
 fn owner(connection: &Connection, attempt: AttemptId) -> Result<Option<InstanceId>> {
-    records::value(connection, OWNER, [attempt])
+    records::value(connection, ATTEMPT_OWNER, [attempt])
 }
 
 pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
     let id = value.instance.id;
-    connection.execute(SAVE_INTENT, params![id, records::encode(value)?])?;
+    records::execute(connection, PUT_INTENT, params![id, records::encode(value)?])?;
     let observation = Observation {
         management: management::worker_observations(connection, value.instance.id)?,
         checkpoints: value.checkpoints.clone(),
@@ -145,12 +146,16 @@ pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
         ownership: value.ownership.clone(),
         completion: value.completion.clone(),
     };
-    connection.execute(SAVE_OUTBOX, params![id, records::encode(&observation)?])?;
+    records::execute(
+        connection,
+        PUT_OUTBOX,
+        params![id, records::encode(&observation)?],
+    )?;
     Ok(())
 }
 
 fn attempts(connection: &Connection, id: InstanceId) -> Result<Vec<Attempt>> {
-    records::list(connection, ATTEMPTS, [id])
+    records::list(connection, ATTEMPTS_BY_INSTANCE, [id])
 }
 
 impl WorkerJournal {
@@ -175,7 +180,7 @@ impl WorkerJournal {
     // from a snapshot that may not know them.
     pub fn resend_observations(&mut self) -> Result<()> {
         let tx = self.connection.write()?;
-        let intents: Vec<Intent> = records::list(&tx, INTENTS, [])?;
+        let intents: Vec<Intent> = records::list(&tx, LIST_INTENTS, [])?;
         for intent in &intents {
             save(&tx, intent)?;
         }
@@ -220,7 +225,7 @@ impl WorkerJournal {
         management::accept(&tx, command)?;
         bind_attempts(&tx, delivery)?;
         save(&tx, &next_intent(delivery, previous, &ownership.granted)?)?;
-        tx.execute(SET_HEAD, params![receipt.sequence, receipt.digest])?;
+        records::execute(&tx, SET_HEAD, params![receipt.sequence, receipt.digest])?;
         tx.commit()?;
         Ok(receipt)
     }
@@ -337,7 +342,8 @@ impl WorkerJournal {
             instance: id,
             observed: state,
         };
-        tx.execute(
+        records::execute(
+            &tx,
             UPDATE_ATTEMPT,
             params![records::encode(&record)?, attempt, id],
         )?;
@@ -387,7 +393,7 @@ impl WorkerJournal {
     }
 
     fn execution_intents(&self) -> Result<Vec<Intent>> {
-        records::list(&self.connection, INTENTS, [])
+        records::list(&self.connection, LIST_INTENTS, [])
     }
 
     pub fn checkpoint_capture_pending(&self, id: InstanceId) -> Result<bool> {
@@ -410,7 +416,7 @@ impl WorkerJournal {
     }
 
     pub fn list_execution_observations(&self) -> Result<Vec<Observation>> {
-        records::list(&self.connection, OUTBOX, [])
+        records::list(&self.connection, LIST_OUTBOX, [])
     }
 
     pub fn acknowledge_execution(
@@ -425,14 +431,14 @@ impl WorkerJournal {
             return Ok(false);
         }
 
-        let changed = tx.execute(ACKNOWLEDGE, [id])?;
+        let changed = records::execute(&tx, DELETE_OUTBOX, [id])?;
         if changed != 0 {
             management::confirmed(&tx, id)?;
         }
 
         if value.instance.observed == ObservedState::Removed {
             value.completion = None;
-            tx.execute(UPDATE_INTENT, params![records::encode(&value)?, id])?;
+            records::execute(&tx, UPDATE_INTENT, params![records::encode(&value)?, id])?;
         }
 
         tx.commit()?;
@@ -633,7 +639,7 @@ fn retire_attempts(
             ));
         }
 
-        connection.execute(DROP_ATTEMPT, [attempt.id])?;
+        records::execute(connection, DROP_ATTEMPT, [attempt.id])?;
         retire_attempt(connection, attempt.id, incoming.id)?;
         forget_removed(connection, attempt.id)?;
     }
@@ -647,7 +653,7 @@ fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<()> {
         ACTIVE_INTENTS,
         [],
         execution::ACTIVE_CAPACITY,
-        StoreError::quota_exceeded("worker accepted instance capacity reached"),
+        || StoreError::quota_exceeded("worker accepted instance capacity reached"),
     )?;
     if command.instance.previous_attempt.is_some() || command.attempts.len() != 1 {
         return Err(StoreError::conflict(
@@ -673,7 +679,8 @@ fn bind_attempts(connection: &Connection, delivery: &Delivery) -> Result<()> {
             ));
         }
 
-        connection.execute(
+        records::execute(
+            connection,
             BIND_ATTEMPT,
             params![attempt.id, incoming.id, records::encode(attempt)?],
         )?;

@@ -1,8 +1,8 @@
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use capsid_cluster_registry::placement::{placement_candidates, require_worker};
 use capsid_controller::Context;
-use capsid_core::Category;
+use capsid_core::{Category, millis};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
@@ -109,7 +109,8 @@ fn watch(
     match decision(instance.spec.restart, &instance.observed) {
         Decision::Retry => {
             control.consecutive = control.consecutive.saturating_add(1);
-            let delay_ms = fault::restart_delay(root, delay_ms(control.consecutive));
+            let normal = Duration::from_millis(delay_ms(control.consecutive));
+            let delay_ms = millis(fault::restart_delay(root, normal));
             let plan = Plan {
                 attempt: instance.attempt,
                 previous: instance.observed.clone(),

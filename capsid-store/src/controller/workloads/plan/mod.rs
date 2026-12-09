@@ -1,14 +1,15 @@
 use capsid_database::Result;
 use capsid_model::{
-    RequestId, Valid,
-    placement::Blocked,
+    ProjectId, RequestId, Valid,
+    placement::{Blocked, Rules},
     time::UnixMillis,
     workload::{
-        AcquisitionState, Action, Change, DeployPlan, Placement, PlannedReplica, Spec, State,
-        UpdateStrategy, changed_paths,
+        AcquisitionState, Action, Change, DeployPlan, Placement, PlannedReplica, Revision, Spec,
+        State, UpdateStrategy, Workload, changed_paths,
     },
 };
 use capsid_placement::{Candidate, Demand};
+use rusqlite::Connection;
 
 use crate::controller::{
     ControllerStore,
@@ -22,8 +23,6 @@ use crate::controller::{
     },
 };
 
-// How many changed fields a plan lists; past it, the last entry says how many
-// more there are.
 impl ControllerStore {
     // What deploying `spec` would do. The plan runs the deploy in a
     // transaction it drops, so it checks what a deploy checks and writes
@@ -63,36 +62,7 @@ impl ControllerStore {
             Some(before) if before.generation != after.generation => Action::Scale,
             Some(_) => Action::Unchanged,
         };
-
-        let mut replicas = Vec::with_capacity(after.replicas.len());
-        for replica in &after.replicas {
-            let change = match replica.state {
-                State::Pending => Change::Launch,
-                State::Retiring { .. } | State::Deleting { .. } => Change::Retire,
-                State::Removed => continue,
-                State::Bound { .. } if replica.revision != after.revision => Change::Replace,
-                State::Bound { .. } | State::Failed { .. } => Change::Keep,
-            };
-            let instance = match replica.state {
-                State::Bound { instance } => Some(instance),
-                State::Retiring { .. } | State::Deleting { .. } => {
-                    created(&tx, replica.run_request)?.map(|instance| instance.id)
-                }
-                _ => None,
-            };
-            replicas.push(PlannedReplica {
-                ordinal: replica.ordinal,
-                id: replica.id,
-                change,
-                instance,
-                worker: replica.node,
-                blocked: None,
-                preempts: Vec::new(),
-            });
-        }
-
-        replicas.sort_by_key(|replica| (replica.change, replica.ordinal));
-
+        let mut replicas = planned_replicas(&tx, &after)?;
         let resolved = match workload_sources::find(&tx, after.revision)?.state {
             AcquisitionState::Ready { resolved, .. } => Some(resolved),
             _ => None,
@@ -106,53 +76,17 @@ impl ControllerStore {
                 None => Demand::from(&current.spec.launch),
             };
             let candidates = policy::placement(&tx, project, candidates, None)?;
-            let launching = replicas
-                .iter_mut()
-                .filter(|replica| matches!(replica.change, Change::Launch | Change::Replace))
-                .collect::<Vec<_>>();
-            let replacing = launching
-                .iter()
-                .map(|replica| {
-                    replica
-                        .instance
-                        .filter(|_| replica.change == Change::Replace)
-                })
-                .collect::<Vec<_>>();
-            let placed = placement::preview(
-                &tx,
-                project,
-                after.id,
-                &demand,
+            let preview = Preview {
+                workload: &after,
+                revision: &current,
+                demand: &demand,
                 rules,
-                &current.mounts,
-                &candidates,
-                &replacing,
-                after.update.strategy == UpdateStrategy::StopBeforeStart,
-            )?;
-            for (replica, Planned { choice, preemption }) in launching.into_iter().zip(placed) {
-                match choice {
-                    Ok(worker) => replica.worker = Some(worker),
-                    Err(refusal) => replica.blocked = Some(Blocked::from(&refusal)),
-                }
-
-                if let Some(preemption) = preemption {
-                    replica.worker = Some(preemption.node);
-                    replica.preempts = preemption.victims;
-                }
-            }
+                candidates: &candidates,
+            };
+            preview.place(&tx, project, &mut replicas)?;
         }
 
-        let mut warnings = Vec::new();
-        if let Some(budget) = after.disruption
-            && after.desired_replicas > 0
-            && budget.required(after.desired_replicas) >= after.desired_replicas
-        {
-            warnings.push(format!(
-                "disruption budget {budget} keeps all {} replicas; drains and moves wait on it",
-                after.desired_replicas
-            ));
-        }
-
+        let warnings = warnings(&after);
         // Dropping the transaction rolls the deploy back; nothing replicates.
         drop(tx);
         Ok(DeployPlan {
@@ -173,6 +107,106 @@ impl ControllerStore {
             admission: Vec::new(),
         })
     }
+}
+
+fn planned_replicas(tx: &Connection, after: &Workload) -> Result<Vec<PlannedReplica>> {
+    let mut replicas = Vec::with_capacity(after.replicas.len());
+    for replica in &after.replicas {
+        let change = match replica.state {
+            State::Pending => Change::Launch,
+            State::Retiring { .. } | State::Deleting { .. } => Change::Retire,
+            State::Removed => continue,
+            State::Bound { .. } if replica.revision != after.revision => Change::Replace,
+            State::Bound { .. } | State::Failed { .. } => Change::Keep,
+        };
+        let instance = match replica.state {
+            State::Bound { instance } => Some(instance),
+            State::Retiring { .. } | State::Deleting { .. } => {
+                created(tx, replica.run_request)?.map(|instance| instance.id)
+            }
+            _ => None,
+        };
+        replicas.push(PlannedReplica {
+            ordinal: replica.ordinal,
+            id: replica.id,
+            change,
+            instance,
+            worker: replica.node,
+            blocked: None,
+            preempts: Vec::new(),
+        });
+    }
+
+    replicas.sort_by_key(|replica| (replica.change, replica.ordinal));
+    Ok(replicas)
+}
+
+struct Preview<'a> {
+    workload: &'a Workload,
+    revision: &'a Revision,
+    demand: &'a Demand,
+    rules: &'a Rules,
+    candidates: &'a [&'a Candidate],
+}
+
+impl Preview<'_> {
+    // Where each launching replica would go, or why it could not.
+    fn place(
+        &self,
+        tx: &Connection,
+        project: ProjectId,
+        replicas: &mut [PlannedReplica],
+    ) -> Result<()> {
+        let launching = replicas
+            .iter_mut()
+            .filter(|replica| matches!(replica.change, Change::Launch | Change::Replace))
+            .collect::<Vec<_>>();
+        let replacing = launching
+            .iter()
+            .map(|replica| {
+                replica
+                    .instance
+                    .filter(|_| replica.change == Change::Replace)
+            })
+            .collect::<Vec<_>>();
+        let placed = placement::preview(
+            tx,
+            project,
+            self.workload.id,
+            self.demand,
+            self.rules,
+            &self.revision.mounts,
+            self.candidates,
+            &replacing,
+            self.workload.update.strategy == UpdateStrategy::StopBeforeStart,
+        )?;
+        for (replica, Planned { choice, preemption }) in launching.into_iter().zip(placed) {
+            match choice {
+                Ok(worker) => replica.worker = Some(worker),
+                Err(refusal) => replica.blocked = Some(Blocked::from(&refusal)),
+            }
+
+            if let Some(preemption) = preemption {
+                replica.worker = Some(preemption.node);
+                replica.preempts = preemption.victims;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn warnings(after: &Workload) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Some(budget) = after.disruption
+        && after.desired_replicas > 0
+        && budget.required(after.desired_replicas) >= after.desired_replicas
+    {
+        warnings.push(format!(
+            "disruption budget {budget} keeps all {} replicas; drains and moves wait on it",
+            after.desired_replicas
+        ));
+    }
+    warnings
 }
 
 #[cfg(test)]

@@ -4,7 +4,6 @@ use std::{
     num::NonZeroU64,
 };
 
-use capsid_authority::Transaction;
 use capsid_core::is_default;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -24,7 +23,7 @@ use crate::{
     OfflineDatabase,
     controller::{
         ControllerStore, checkpoints, failure,
-        instances::{find_instance, update_instance},
+        instances::{self, update_instance},
         management, retention,
     },
 };
@@ -46,13 +45,31 @@ const REFERENCED_IMAGES: &str = "
 const NODE_INSTANCES: &str = "
     SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";
 
-const SAVE_ASSIGNMENT: &str = "
+const PUT_ASSIGNMENT: &str = "
     INSERT INTO execution_assignments VALUES (?1, ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
-const SAVE_CHANNEL: &str = "
+const PUT_CHANNEL: &str = "
     INSERT INTO execution_channels VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
+
+const EXECUTION_ASSIGNMENT_BY_INSTANCE: &str =
+    "SELECT record FROM execution_assignments WHERE instance = ?1";
+
+const EXECUTION_CHANNEL_BY_NODE: &str = "SELECT record FROM execution_channels WHERE node = ?1";
+
+const UPDATE_EXECUTION_ASSIGNMENT: &str =
+    "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2";
+
+const DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE: &str =
+    "DELETE FROM execution_assignments WHERE instance = ?1";
+
+const DELETE_ATTEMPT_HISTORY_BY_INSTANCE: &str = "DELETE FROM attempt_history WHERE instance = ?1";
+
+const ATTEMPT_HISTORY_BY_INSTANCE: &str = "SELECT record FROM attempt_history WHERE instance = ?1";
+
+const ATTEMPT_HISTORY_BY_ID: &str =
+    "SELECT record FROM attempt_history WHERE id = ?1 AND instance = ?2";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,11 +176,7 @@ fn fingerprint(
 }
 
 fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignment>> {
-    records::get(
-        connection,
-        "SELECT record FROM execution_assignments WHERE instance = ?1",
-        [id],
-    )
+    records::get(connection, EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])
 }
 
 // Takes a worker's accepted sequence as the base of its assignments and
@@ -174,8 +187,9 @@ fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<
         if let Some(mut entry) = assignment(connection, instance.id)? {
             entry.command = entry.command.max(accepted);
             entry.fingerprint.clear();
-            connection.execute(
-                SAVE_ASSIGNMENT,
+            records::execute(
+                connection,
+                PUT_ASSIGNMENT,
                 params![instance.id, records::encode(&entry)?],
             )?;
         }
@@ -184,11 +198,7 @@ fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<
 }
 
 fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>> {
-    records::get(
-        connection,
-        "SELECT record FROM execution_channels WHERE node = ?1",
-        [node],
-    )
+    records::get(connection, EXECUTION_CHANNEL_BY_NODE, [node])
 }
 
 pub(crate) fn recovery_ownership(
@@ -285,7 +295,7 @@ impl ControllerStore {
         }
 
         channel.resend = false;
-        tx.execute(SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+        records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
         tx.commit()?;
         Ok(true)
     }
@@ -333,7 +343,7 @@ impl ControllerStore {
             }
         }
 
-        tx.execute(SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+        records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
         tx.commit()?;
         Ok(channel.pending)
     }
@@ -341,7 +351,7 @@ impl ControllerStore {
     pub fn worker_observation(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
         let id = observation.instance.id;
         check_accepted(&self.connection, node, observation)?;
-        let current = match find_instance(&self.connection, id) {
+        let current = match instances::find(&self.connection, id) {
             // The reaper deleted the instance a day after its removal; a
             // worker repeating that removal tells nothing new.
             Err(error)
@@ -350,27 +360,7 @@ impl ControllerStore {
             {
                 return Ok(());
             }
-            // An instance made after the snapshot this controller was
-            // restored from: the worker stops it when the reply names it.
-            Err(error) if error.is_not_found() => {
-                let mut channel = channel(&self.connection, node)?.unwrap_or_default();
-                if !channel.restored {
-                    return Err(StoreError::missing(Resource::Instance, id.to_string()));
-                }
-
-                let changed = match observation.instance.observed {
-                    ObservedState::Pending { .. } | ObservedState::Running { .. } => {
-                        channel.strays.insert(id)
-                    }
-                    _ => channel.strays.remove(&id),
-                };
-                if changed {
-                    let tx = self.connection.write()?;
-                    tx.execute(SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
-                    tx.commit()?;
-                }
-                return Ok(());
-            }
+            Err(error) if error.is_not_found() => return self.observe_stray(node, observation),
             current => current?,
         };
         if current.worker != Some(node) {
@@ -414,6 +404,54 @@ impl ControllerStore {
             self.observe_current(observation, &current, proof)?;
         }
 
+        self.prune_collected(&mut assigned, collected)?;
+        assigned.observation = Some(Observed {
+            sequence: observation.sequence,
+            digest,
+            observation: without_log_tails(observation),
+        });
+        let tx = self.connection.write()?;
+        management::apply_observations(&tx, &management)?;
+        checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
+        records::execute(
+            &tx,
+            UPDATE_EXECUTION_ASSIGNMENT,
+            params![records::encode(&assigned)?, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // An instance made after the snapshot this controller was restored
+    // from: the worker stops it when the reply names it.
+    fn observe_stray(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
+        let id = observation.instance.id;
+        let mut channel = channel(&self.connection, node)?.unwrap_or_default();
+        if !channel.restored {
+            return Err(StoreError::missing(Resource::Instance, id.to_string()));
+        }
+
+        let changed = match observation.instance.observed {
+            ObservedState::Pending { .. } | ObservedState::Running { .. } => {
+                channel.strays.insert(id)
+            }
+            _ => channel.strays.remove(&id),
+        };
+        if changed {
+            let tx = self.connection.write()?;
+            records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    // Prunes the attempts a worker collected and drops them from the
+    // assignment's collection grant.
+    fn prune_collected(
+        &mut self,
+        assigned: &mut Assignment,
+        collected: Vec<CollectedAttempt>,
+    ) -> Result<()> {
         for collected in collected {
             if let Some(history) = &collected.history {
                 self.prune_attempt(history)?;
@@ -426,24 +464,10 @@ impl ControllerStore {
         if assigned
             .collection
             .as_ref()
-            .is_some_and(|g| g.attempts.is_empty())
+            .is_some_and(|grant| grant.attempts.is_empty())
         {
             assigned.collection = None;
         }
-
-        assigned.observation = Some(Observed {
-            sequence: observation.sequence,
-            digest,
-            observation: without_log_tails(observation),
-        });
-        let tx = self.connection.write()?;
-        management::apply_observations(&tx, &management)?;
-        checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
-        tx.execute(
-            "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2",
-            params![records::encode(&assigned)?, id],
-        )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -552,12 +576,9 @@ impl ControllerStore {
 // Places a restarted instance on another worker. Its earlier attempts and
 // their disks stayed on the lost worker, so the new attempt starts fresh.
 pub(crate) fn rehome(connection: &Connection, id: InstanceId, node: NodeId) -> Result<()> {
-    let mut instance = find_instance(connection, id)?;
-    connection.execute(
-        "DELETE FROM execution_assignments WHERE instance = ?1",
-        [id],
-    )?;
-    connection.execute("DELETE FROM attempt_history WHERE instance = ?1", [id])?;
+    let mut instance = instances::find(connection, id)?;
+    records::execute(connection, DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])?;
+    records::execute(connection, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
     instance.worker = Some(node);
     instance.previous_attempt = None;
     update_instance(connection, &instance)?;
@@ -583,17 +604,9 @@ pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result
         }))
 }
 
-fn next_command(
-    tx: &Transaction<'_>,
-    channel: &Channel,
-    instance: Instance,
-) -> Result<Option<Command>> {
+fn next_command(tx: &Connection, channel: &Channel, instance: Instance) -> Result<Option<Command>> {
     let old = assignment(tx, instance.id)?;
-    let mut attempts: Vec<Attempt> = records::list(
-        tx,
-        "SELECT record FROM attempt_history WHERE instance = ?1",
-        [instance.id],
-    )?;
+    let mut attempts: Vec<Attempt> = records::list(tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
     attempts.push(Attempt {
         id: instance.attempt,
         instance: instance.id,
@@ -640,8 +653,9 @@ fn next_command(
         fingerprint: hash,
         observation: old.and_then(|a| a.observation),
     };
-    tx.execute(
-        SAVE_ASSIGNMENT,
+    records::execute(
+        tx,
+        PUT_ASSIGNMENT,
         params![instance.id, records::encode(&entry)?],
     )?;
     management::publish(tx, instance.id, sequence)?;
@@ -732,7 +746,7 @@ fn collected_attempts(
 
         let history: Option<Attempt> = records::get(
             connection,
-            "SELECT record FROM attempt_history WHERE id = ?1 AND instance = ?2",
+            ATTEMPT_HISTORY_BY_ID,
             params![proof.attempt, id],
         )?;
         if !granted {

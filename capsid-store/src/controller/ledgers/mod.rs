@@ -15,25 +15,29 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, instances::find_instance, projects::quota},
+    controller::{ControllerStore, instances, projects::quota},
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const NAME_TAKEN: &str = "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)";
 
-const INSERT: &str = "
+const INSERT_LEDGER: &str = "
     INSERT INTO ledgers (id, name, record, project)
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
-const LOAD: &str = "SELECT record FROM ledgers WHERE id = ?1";
+const LEDGER_BY_ID: &str = "SELECT record FROM ledgers WHERE id = ?1";
 
-const LIST: &str = "
+const LIST_LEDGERS: &str = concat!(
+    "
     SELECT record FROM ledgers
     WHERE name IS NOT NULL
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
 const UPDATE_LEDGER: &str = "UPDATE ledgers SET record = ?2 WHERE id = ?1";
 
@@ -83,23 +87,31 @@ impl Named for Ledger {
 
     const RESOURCE: Resource = Resource::Ledger;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM ledgers
         WHERE name IS NOT NULL AND id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM ledgers
         WHERE name IS NOT NULL AND name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
-    connection.prepare_cached(INSERT)?.execute(params![
-        ledger.id,
-        ledger.name,
-        records::encode(ledger)?
-    ])?;
+    records::execute(
+        connection,
+        INSERT_LEDGER,
+        params![ledger.id, ledger.name, records::encode(ledger)?],
+    )?;
     Ok(())
 }
 
@@ -129,7 +141,7 @@ enum Receipt {
 }
 
 fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
-    records::find(connection, LOAD, [id], Resource::Ledger, id)
+    records::find(connection, LEDGER_BY_ID, [id], Resource::Ledger, id)
 }
 
 // A removed ledger keeps its record for receipts but is gone for every reader.
@@ -210,7 +222,7 @@ impl ControllerStore {
     }
 
     pub fn list_ledgers(&self) -> Result<Vec<Ledger>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_LEDGERS, [self.scope.glob()])
     }
 
     pub fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger> {
@@ -247,8 +259,8 @@ impl ControllerStore {
             ));
         }
 
-        tx.prepare_cached(DELETE_ENTRIES)?.execute([ledger.id])?;
-        tx.prepare_cached(DELETE_SNAPSHOT)?.execute([ledger.id])?;
+        records::execute(&tx, DELETE_ENTRIES, [ledger.id])?;
+        records::execute(&tx, DELETE_SNAPSHOT, [ledger.id])?;
         ledger.state = State::Removed;
         ledger.first = ledger.next;
         ledger.bytes = 0;
@@ -330,12 +342,11 @@ impl ControllerStore {
             committed_ms: now.as_ms(),
             data: request.data.clone(),
         };
-        tx.prepare_cached(INSERT_ENTRY)?.execute(params![
-            ledger,
-            entry.index,
-            size,
-            records::encode(&entry)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_ENTRY,
+            params![ledger, entry.index, size, records::encode(&entry)?],
+        )?;
         tx.ledger_appended(ledger);
         current.next += 1;
         current.bytes += size;
@@ -448,19 +459,19 @@ impl ControllerStore {
             ));
         }
 
-        let released: u64 = tx
-            .prepare_cached(RELEASED_THROUGH)?
-            .query_row(params![ledger, request.index], |row| row.get(0))?;
-        tx.prepare_cached(DELETE_THROUGH)?
-            .execute(params![ledger, request.index])?;
+        let released: u64 = records::one(&tx, RELEASED_THROUGH, params![ledger, request.index])?;
+        records::execute(&tx, DELETE_THROUGH, params![ledger, request.index])?;
         let snapshot = Snapshot {
             index: request.index,
             writer,
             committed_ms: now.as_ms(),
             data: request.data.clone(),
         };
-        tx.prepare_cached(PUT_SNAPSHOT)?
-            .execute(params![ledger, records::encode(&snapshot)?])?;
+        records::execute(
+            &tx,
+            PUT_SNAPSHOT,
+            params![ledger, records::encode(&snapshot)?],
+        )?;
         current.first = current.first.max(request.index + 1);
         current.bytes = current.bytes.saturating_sub(released);
         update_ledger(&tx, &current)?;
@@ -533,13 +544,12 @@ impl ControllerStore {
         let limit = query.limit.clamp(1, MAX_READ_ENTRIES);
         // No entry lies past the tail, so a later start reads nothing either way.
         let start = from.min(current.next);
-        let rows = self
-            .connection
-            .prepare_cached(READ_ENTRIES)?
-            .query_map(params![ledger, start, limit], |row| {
-                Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = records::rows(
+            &self.connection,
+            READ_ENTRIES,
+            params![ledger, start, limit],
+            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
+        )?;
         let mut entries = Vec::new();
         let mut bytes = 0;
         for (size, record) in rows {
@@ -583,7 +593,7 @@ fn holds(connection: &Connection, holder: Writer) -> Result<bool> {
     Ok(match holder {
         Writer::Operator => true,
         Writer::Attempt { instance, attempt } => {
-            let instance = find_instance(connection, instance)?;
+            let instance = instances::find(connection, instance)?;
             instance.attempt == attempt && instance.desired == DesiredState::Running
         }
     })

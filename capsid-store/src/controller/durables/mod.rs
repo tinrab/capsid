@@ -23,7 +23,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const INSERT_CLASS: &str = "
@@ -33,19 +33,23 @@ const INSERT_CLASS: &str = "
 const UPDATE_CLASS: &str =
     "UPDATE durable_classes SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
-const CLASSES: &str = "
+const CLASSES: &str = concat!(
+    "
     SELECT record FROM durable_classes
     WHERE state <> 'removed'
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM durable_classes WHERE name = ?1 AND project = ?2)";
 
-const INSERT: &str =
+const INSERT_DURABLE: &str =
     "INSERT INTO durables (id, project, class, key, state, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
-const UPDATE: &str = "UPDATE durables SET key = ?2, state = ?3, record = ?4 WHERE id = ?1";
+const UPDATE_DURABLE: &str = "UPDATE durables SET key = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
 const BY_ID: &str = "SELECT record FROM durables WHERE id = ?1";
 
@@ -104,15 +108,23 @@ impl Named for DurableClass {
 
     const RESOURCE: Resource = Resource::Durable;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM durable_classes
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM durable_classes
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn save_class(connection: &Connection, class: &DurableClass) -> Result<()> {
@@ -140,7 +152,7 @@ fn save(connection: &Connection, durable: &Durable) -> Result<()> {
     let live = durable.state != State::Removed;
     records::update(
         connection,
-        UPDATE,
+        UPDATE_DURABLE,
         params![
             durable.id,
             live.then_some(&durable.key),
@@ -150,7 +162,7 @@ fn save(connection: &Connection, durable: &Durable) -> Result<()> {
         Resource::Durable,
         durable.id,
     )?;
-    events::durable(connection, before.as_ref(), durable, UnixMillis::now())
+    events::record(connection, before.as_ref(), durable, UnixMillis::now())
 }
 
 fn find(connection: &Connection, id: DurableId) -> Result<Durable> {
@@ -265,13 +277,17 @@ impl ControllerStore {
             state: ClassState::Active,
             created_at: now,
         };
-        tx.prepare_cached(INSERT_CLASS)?.execute(params![
-            class.id,
-            project,
-            class.spec.name,
-            class.state.as_str(),
-            records::encode(&class)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_CLASS,
+            params![
+                class.id,
+                project,
+                class.spec.name,
+                class.state.as_str(),
+                records::encode(&class)?
+            ],
+        )?;
         let receipt = Receipt {
             class: class.id,
             input,
@@ -412,7 +428,11 @@ impl ControllerStore {
                     LIVE_IN_CLASS,
                     [record.id],
                     MAX_DURABLES_PER_CLASS,
-                    StoreError::quota_exceeded("the durable class holds its maximum of sandboxes"),
+                    || {
+                        StoreError::quota_exceeded(
+                            "the durable class holds its maximum of sandboxes",
+                        )
+                    },
                 )?;
                 // Another key's hash or an instance of the project's own may
                 // hold the name; the sandbox would then adopt an instance that
@@ -448,15 +468,19 @@ impl ControllerStore {
                     blocked: None,
                     created_at: now,
                 };
-                tx.prepare_cached(INSERT)?.execute(params![
-                    durable.id,
-                    durable.project,
-                    durable.class,
-                    durable.key,
-                    durable.state.as_str(),
-                    records::encode(&durable)?
-                ])?;
-                events::durable(&tx, None, &durable, now)?;
+                records::execute(
+                    &tx,
+                    INSERT_DURABLE,
+                    params![
+                        durable.id,
+                        durable.project,
+                        durable.class,
+                        durable.key,
+                        durable.state.as_str(),
+                        records::encode(&durable)?
+                    ],
+                )?;
+                events::record(&tx, None, &durable, now)?;
                 durable
             }
         };

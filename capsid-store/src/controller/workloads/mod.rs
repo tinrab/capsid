@@ -10,7 +10,7 @@ mod rollout;
 pub(crate) mod scaling;
 pub(crate) mod system;
 
-use capsid_authority::Transaction;
+use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
@@ -33,7 +33,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::in_scope,
 };
 
 pub use self::actions::ActionRun;
@@ -62,11 +62,11 @@ const PUBLISHED_REVISIONS: &str = "
         AND w.job IS NULL
         AND json_array_length(json_extract(r.record, '$.spec.published_ports')) > 0";
 
-const INSERT: &str = "
+const INSERT_WORKLOAD: &str = "
     INSERT INTO workloads (id, name, state, revision, job, record, project)
     VALUES (?1, ?2, json_extract(?5, '$.state.kind'), ?3, ?4, ?5, json_extract(?5, '$.project'))";
 
-const UPDATE: &str = "
+const UPDATE_WORKLOAD: &str = "
     UPDATE workloads SET name = ?2, state = json_extract(?5, '$.state.kind'), revision = ?3,
         job = ?4, record = ?5
     WHERE id = ?1";
@@ -83,20 +83,45 @@ const IMAGES: &str = "
     JOIN workloads w ON w.id = l.workload
     WHERE w.name IS NOT NULL";
 
+const WORKLOAD_REVISION_BY_ID: &str = "SELECT record FROM workload_revisions WHERE id = ?1";
+
+const WORKLOAD_REVISIONS_BY_WORKLOAD: &str =
+    "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY number";
+
+const WORKLOAD_LAUNCH_EXISTS_BY_REQUEST: &str =
+    "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)";
+
+const LIST_WORKLOADS: &str = concat!(
+    "SELECT record FROM workloads
+            WHERE name IS NOT NULL
+                AND (",
+    in_scope!("?1"),
+    ")
+            ORDER BY rowid"
+);
+
 impl Named for Workload {
     type Id = WorkloadId;
 
     const RESOURCE: Resource = Resource::Workload;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM workloads
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM workloads
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 #[derive(Serialize, Deserialize)]
@@ -148,22 +173,14 @@ pub(crate) enum Request {
     },
 }
 
-pub(crate) fn find(
-    connection: &Connection,
-    scope: Scope,
-    target: impl Into<Target<WorkloadId>>,
-) -> Result<Workload> {
-    named::find_named(connection, scope, target)
-}
-
-pub(crate) fn find_by_id(connection: &Connection, id: WorkloadId) -> Result<Workload> {
+pub(crate) fn find(connection: &Connection, id: WorkloadId) -> Result<Workload> {
     named::find_id::<Workload>(connection, &id)
 }
 
 pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revision> {
     records::find(
         connection,
-        "SELECT record FROM workload_revisions WHERE id = ?1",
+        WORKLOAD_REVISION_BY_ID,
         [id],
         Resource::Revision,
         id,
@@ -171,19 +188,23 @@ pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revisi
 }
 
 fn write(connection: &Connection, sql: &str, workload: &Workload) -> Result<()> {
-    connection.prepare_cached(sql)?.execute(params![
-        workload.id,
-        (workload.state != Lifecycle::Removed).then_some(&workload.name),
-        workload.revision,
-        workload.job,
-        records::encode(workload)?,
-    ])?;
+    records::execute(
+        connection,
+        sql,
+        params![
+            workload.id,
+            (workload.state != Lifecycle::Removed).then_some(&workload.name),
+            workload.revision,
+            workload.job,
+            records::encode(workload)?,
+        ],
+    )?;
     Ok(())
 }
 
 fn insert(connection: &Connection, workload: &Workload, wall: UnixMillis) -> Result<()> {
-    write(connection, INSERT, workload)?;
-    events::workload(connection, None, workload, wall)
+    write(connection, INSERT_WORKLOAD, workload)?;
+    events::record(connection, None, workload, wall)
 }
 
 pub(crate) fn update_workload(
@@ -196,8 +217,8 @@ pub(crate) fn update_workload(
         return Ok(());
     }
 
-    write(connection, UPDATE, workload)?;
-    events::workload(connection, before.as_ref(), workload, wall)
+    write(connection, UPDATE_WORKLOAD, workload)?;
+    events::record(connection, before.as_ref(), workload, wall)
 }
 
 pub(crate) fn owner(connection: &Connection, instance: InstanceId) -> Result<Option<Workload>> {
@@ -238,7 +259,7 @@ pub(crate) fn manual_stop(connection: &Connection, instance: &Instance) -> Resul
 }
 
 fn cleanup_request(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     instance: InstanceId,
     request: RequestId,
     action: OperationKind,
@@ -282,7 +303,9 @@ impl ControllerStore {
             .iter()
             .map(|revision| revision.spec.http.as_ref().map_or(0, Http::memory_mib))
             .sum();
-        Ok(revisions.len() as u64 * PUBLISHER_MEMORY_MIB + additional)
+        Ok(len_u64(revisions.len())
+            .saturating_mul(PUBLISHER_MEMORY_MIB)
+            .saturating_add(additional))
     }
 
     pub fn get_workload_selection(&self, id: RequestId) -> Result<Option<DesiredSelection>> {
@@ -305,10 +328,10 @@ impl ControllerStore {
         target: impl Into<Target<WorkloadId>>,
     ) -> Result<Vec<Revision>> {
         let target = target.into();
-        let workload = find(&self.connection, self.scope, &target)?;
+        let workload = named::find_named::<Workload>(&self.connection, self.scope, &target)?;
         records::list(
             &self.connection,
-            "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY number",
+            WORKLOAD_REVISIONS_BY_WORKLOAD,
             [workload.id],
         )
     }
@@ -333,15 +356,11 @@ impl ControllerStore {
     }
 
     pub fn workload_launch(&self, id: RequestId) -> Result<bool> {
-        records::exists(
-            &self.connection,
-            "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)",
-            [id],
-        )
+        records::exists(&self.connection, WORKLOAD_LAUNCH_EXISTS_BY_REQUEST, [id])
     }
 
     pub fn find_workload(&self, target: impl Into<Target<WorkloadId>>) -> Result<Workload> {
-        find(&self.connection, self.scope, target)
+        named::find_named::<Workload>(&self.connection, self.scope, target)
     }
 
     pub fn find_workload_revision(&self, id: RevisionId) -> Result<Revision> {
@@ -349,14 +368,7 @@ impl ControllerStore {
     }
 
     pub fn list_workloads(&self) -> Result<Vec<Workload>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM workloads
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-            ORDER BY rowid",
-            [self.scope.glob()],
-        )
+        records::list(&self.connection, LIST_WORKLOADS, [self.scope.glob()])
     }
 
     pub fn list_volume_workloads(&self, volume: VolumeId) -> Result<Vec<WorkloadId>> {

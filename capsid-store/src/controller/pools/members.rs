@@ -7,7 +7,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, pools::find_by_id};
+use crate::controller::{ControllerStore, pools::find};
 
 const MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
 
@@ -40,11 +40,15 @@ pub(crate) fn update_member(connection: &Connection, member: &Member) -> Result<
 }
 
 fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Result<()> {
-    let changed = connection.prepare_cached(COMPARE_MEMBER)?.execute(params![
-        old.run_request,
-        records::encode(next)?,
-        records::encode(old)?
-    ])?;
+    let changed = records::execute(
+        connection,
+        COMPARE_MEMBER,
+        params![
+            old.run_request,
+            records::encode(next)?,
+            records::encode(old)?
+        ],
+    )?;
     if changed != 1 {
         return Err(StoreError::conflict(
             "pool member observation was superseded",
@@ -72,7 +76,7 @@ pub(crate) fn launch_source(
     let Some(owner) = records::value::<PoolId>(connection, MEMBER_POOL, [request])? else {
         return Ok(None);
     };
-    let record = find_by_id(connection, owner)?;
+    let record = find(connection, owner)?;
     let mut run = record.spec.run();
     run.name = Name::create(format!("pool-{request}"))?;
     let mut spec = record.sandbox;
@@ -98,7 +102,7 @@ impl ControllerStore {
         boot: &BootTime,
     ) -> Result<Option<Member>> {
         let tx = self.connection.write()?;
-        let record = find_by_id(&tx, pool)?;
+        let record = find(&tx, pool)?;
         if record.state != State::Active
             || record.failures >= pool::MAX_REPLENISH_FAILURES
             || record
@@ -124,13 +128,9 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        records::ensure_capacity(
-            &tx,
-            LIVE_MEMBERS,
-            [],
-            pool::MAX_LIVE_MEMBERS,
-            StoreError::quota_exceeded("the cluster holds its maximum of pool members"),
-        )?;
+        records::ensure_capacity(&tx, LIVE_MEMBERS, [], pool::MAX_LIVE_MEMBERS, || {
+            StoreError::quota_exceeded("the cluster holds its maximum of pool members")
+        })?;
 
         let member = Member {
             pool,
@@ -140,11 +140,11 @@ impl ControllerStore {
             state: MemberState::Starting,
             ready_deadline: None,
         };
-        tx.prepare_cached(INSERT_MEMBER)?.execute(params![
-            member.run_request,
-            pool,
-            records::encode(&member)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_MEMBER,
+            params![member.run_request, pool, records::encode(&member)?],
+        )?;
         tx.commit()?;
         Ok(Some(member))
     }

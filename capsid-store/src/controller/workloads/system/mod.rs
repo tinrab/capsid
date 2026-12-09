@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use capsid_authority::Transaction;
 use capsid_database::Result;
 use capsid_model::{
     NodeId, RequestId, WorkloadId,
@@ -8,15 +7,19 @@ use capsid_model::{
     workload::{Lifecycle, MAX_OWNED_REPLICAS, MAX_SYSTEM_REPLICAS, Placement, Template, Workload},
 };
 use capsid_placement::{Candidate, Demand, covers};
+use rusqlite::Connection;
 
-use crate::controller::{
-    ControllerStore, drain, failure,
-    projects::policy,
-    workloads::{
-        find_by_id, revision,
-        scaling::{active, add_replica, retire},
-        update_workload,
+use crate::{
+    controller::{
+        ControllerStore, drain, failure,
+        projects::policy,
+        workloads::{
+            find, revision,
+            scaling::{active, add_replica, retire},
+            update_workload,
+        },
     },
+    conversion::to_u16,
 };
 
 impl ControllerStore {
@@ -31,7 +34,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if !workload.system || workload.state != Lifecycle::Active {
             return Ok(());
         }
@@ -44,7 +47,7 @@ impl ControllerStore {
 }
 
 pub(crate) fn follow_workers(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     candidates: &[Candidate],
 ) -> Result<()> {
@@ -82,7 +85,7 @@ pub(crate) fn follow_workers(
         }
     }
 
-    workload.desired_replicas = covered.len().try_into().unwrap_or(MAX_SYSTEM_REPLICAS);
+    workload.desired_replicas = to_u16(covered.len(), "system replicas")?;
     Ok(())
 }
 
@@ -90,7 +93,7 @@ pub(crate) fn follow_workers(
 // that are not draining or unavailable, and that pass `covers`, up to
 // `MAX_SYSTEM_REPLICAS` in node order.
 fn covered(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &Workload,
     template: &Template,
     candidates: &[Candidate],

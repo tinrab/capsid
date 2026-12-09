@@ -5,17 +5,24 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, projects::quota, workloads};
+use crate::{
+    controller::{ControllerStore, projects::quota, workloads},
+    scope::in_scope,
+};
 
 const MAX_PENDING_ACQUISITIONS: u64 = 128;
 
-const PENDING: &str = "
+const PENDING: &str = concat!(
+    "
     SELECT COUNT(*) FROM workload_sources s
     JOIN workload_revisions r ON r.id = s.revision
     JOIN workloads w ON w.id = r.workload
     WHERE w.name IS NOT NULL
         AND s.state IN ('queued', 'acquiring')
-        AND (?1 IS NULL OR w.project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
+        AND (",
+    in_scope!("w.project", "?1"),
+    ")"
+);
 
 const LIVE: &str = "
     SELECT s.record FROM workload_sources s
@@ -24,10 +31,20 @@ const LIVE: &str = "
     WHERE w.name IS NOT NULL
     ORDER BY s.rowid";
 
+const WORKLOAD_SOURCE_BY_REVISION: &str = "SELECT record FROM workload_sources WHERE revision = ?1";
+
+const UPDATE_WORKLOAD_SOURCE: &str = "
+    UPDATE workload_sources SET state = json_extract(?1, '$.state.kind'), record = ?1
+    WHERE revision = ?2";
+
+const INSERT_WORKLOAD_SOURCE: &str = "
+    INSERT INTO workload_sources (revision, state, record)
+    VALUES (?1, json_extract(?2, '$.state.kind'), ?2)";
+
 pub(crate) fn find(connection: &Connection, revision: RevisionId) -> Result<Acquisition> {
     records::find(
         connection,
-        "SELECT record FROM workload_sources WHERE revision = ?1",
+        WORKLOAD_SOURCE_BY_REVISION,
         [revision],
         Resource::Revision,
         revision,
@@ -35,9 +52,9 @@ pub(crate) fn find(connection: &Connection, revision: RevisionId) -> Result<Acqu
 }
 
 fn update_source(connection: &Connection, source: &Acquisition) -> Result<()> {
-    connection.execute(
-        "UPDATE workload_sources SET state = json_extract(?1, '$.state.kind'), record = ?1
-        WHERE revision = ?2",
+    records::execute(
+        connection,
+        UPDATE_WORKLOAD_SOURCE,
         params![records::encode(source)?, source.revision],
     )?;
     Ok(())
@@ -68,9 +85,9 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
         request_id: RequestId::new(),
         state: AcquisitionState::Deferred,
     };
-    connection.execute(
-        "INSERT INTO workload_sources (revision, state, record)
-        VALUES (?1, json_extract(?2, '$.state.kind'), ?2)",
+    records::execute(
+        connection,
+        INSERT_WORKLOAD_SOURCE,
         params![revision, records::encode(&source)?],
     )?;
     Ok(())
@@ -86,7 +103,7 @@ impl ControllerStore {
         let mut source = find(&tx, revision)?;
         if source.state == AcquisitionState::Deferred {
             let definition = workloads::revision(&tx, revision)?;
-            let workload = workloads::find_by_id(&tx, definition.workload)?;
+            let workload = workloads::find(&tx, definition.workload)?;
             if workload.state == Lifecycle::Active {
                 quota::admit_queued(
                     &tx,
@@ -112,7 +129,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let revision = workloads::revision(&tx, expected.revision)?;
-        let workload = workloads::find_by_id(&tx, revision.workload)?;
+        let workload = workloads::find(&tx, revision.workload)?;
         if let AcquisitionState::Ready { resolved, .. } = &state
             && resolved.egress != revision.spec.launch.egress
         {

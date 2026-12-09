@@ -15,7 +15,7 @@ use capsid_model::{
     },
 };
 use capsid_network as network;
-use capsid_placement::reservation::Footprint;
+use capsid_placement::{Demand, reservation::Footprint};
 use capsid_store::{ActionRun, ControllerStore};
 use capsid_workload::{inspect, reconcile_system};
 
@@ -151,7 +151,7 @@ impl Request for Plan {
             None => context
                 .worker
                 .admit_replacement(
-                    Footprint::from(&spec.template.launch),
+                    Footprint::from(&Demand::from(&spec.template.launch)),
                     &context.store.all_instances()?,
                 )
                 .err()

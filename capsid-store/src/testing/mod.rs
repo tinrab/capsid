@@ -9,7 +9,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::secret::{Keyring, SealingKey};
 use capsid_model::{
-    ClusterId, InstanceSpec, Name, NodeId, RequestId, Resources, Runtime,
+    ClusterId, InstanceSpec, NodeId, RequestId, Resources, Runtime,
     cluster::{Role, WorkerSession},
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
@@ -21,10 +21,7 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{ControllerStore, NewSeal};
 
-pub fn valid_name(value: impl Into<String>) -> Name {
-    let value = value.into();
-    Name::create(value.clone()).unwrap_or_else(|error| panic!("invalid test name {value}: {error}"))
-}
+pub use capsid_model::testing::{image_id, valid_name};
 
 // A project under a profile of its own name that sets `limits`.
 pub fn limited_project(
@@ -48,13 +45,6 @@ pub fn limited_project(
         labels: Default::default(),
     };
     Ok(store.create_project(&request, UnixMillis::from_ms(1))?)
-}
-
-// A well-formed prepared image identity made of one repeated hex digit.
-
-pub fn image_id(digit: char) -> ContentDigest {
-    ContentDigest::from_hex(&digit.to_string().repeat(64))
-        .unwrap_or_else(|error| panic!("invalid test image digit {digit}: {error}"))
 }
 
 pub fn spec(name: impl Into<String>) -> InstanceSpec {

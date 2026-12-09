@@ -14,10 +14,9 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
-        workloads::{self, deploy, find, owner, revision},
+        workloads::{self, deploy, owner, revision},
     },
     receipts::{self, RequestKind},
-    scope::Scope,
 };
 
 const CHILDREN: &str = "
@@ -94,12 +93,9 @@ fn workload_name(parent: InstanceId, name: &str) -> String {
 }
 
 fn current(connection: &Connection, parent: InstanceId) -> Result<Vec<Child>> {
-    let rows = connection
-        .prepare_cached(CHILDREN)?
-        .query_map([parent], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let rows = records::rows(connection, CHILDREN, [parent], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut children = Vec::new();
     for (name, record) in rows {
         let workload: Workload = records::decode(&record)?;
@@ -276,7 +272,7 @@ impl ControllerStore {
         }
 
         let workload = deploy(&tx, &by, parent.project, request_id, spec, wall)?;
-        tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
+        records::execute(&tx, INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
         Ok(Child { name, workload })
     }
@@ -286,22 +282,19 @@ impl ControllerStore {
     }
 
     pub fn find_child(&self, parent: InstanceId, name: &str) -> Result<Workload> {
-        let id = records::value::<WorkloadId>(&self.connection, CHILD, params![parent, name])?
+        let tx = self.connection.snapshot()?;
+        let id = records::value::<WorkloadId>(&tx, CHILD, params![parent, name])?
             .ok_or_else(|| StoreError::missing(Resource::Workload, name))?;
-        find(&self.connection, Scope::All, id)
+        workloads::find(&tx, id)
     }
 
     pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>> {
-        let rows = self
-            .connection
-            .prepare_cached(ACTIVE_CHILDREN)?
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, WorkloadId>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = records::rows(&self.connection, ACTIVE_CHILDREN, [], |row| {
+            Ok((
+                row.get::<_, WorkloadId>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })?;
         let mut orphaned = BTreeSet::new();
         for (workload, parent) in rows {
             let ended = match parent {

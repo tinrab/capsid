@@ -14,7 +14,7 @@ use serde::Serialize;
 
 const ENABLED: bool = cfg!(feature = "fault-injection");
 const HOLD_INTERVAL: Duration = Duration::from_millis(10);
-const FAST_RESTART_DELAY_MS: u64 = 10;
+const FAST_RESTART_DELAY: Duration = Duration::from_millis(10);
 
 const MAX_SELECTION_BYTES: u64 = 32;
 
@@ -48,29 +48,22 @@ pub trait Subject: Display {
     fn record(&self) -> Record;
 }
 
-impl Subject for AttemptId {
-    fn record(&self) -> Record {
-        Record::Attempt(*self)
-    }
+macro_rules! subjects {
+    ($($id:ty => $variant:ident),+ $(,)?) => {$(
+        impl Subject for $id {
+            fn record(&self) -> Record {
+                Record::$variant(*self)
+            }
+        }
+    )+};
 }
 
-impl Subject for TransferId {
-    fn record(&self) -> Record {
-        Record::Transfer(*self)
-    }
-}
-
-impl Subject for RequestId {
-    fn record(&self) -> Record {
-        Record::Request(*self)
-    }
-}
-
-impl Subject for WorkloadId {
-    fn record(&self) -> Record {
-        Record::Workload(*self)
-    }
-}
+subjects!(
+    AttemptId => Attempt,
+    TransferId => Transfer,
+    RequestId => Request,
+    WorkloadId => Workload,
+);
 
 struct Fault {
     flag: PathBuf,
@@ -198,11 +191,11 @@ pub fn service_capacity(root: &Path, request: RequestId) -> Result<()> {
     )
 }
 
-pub fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
+pub fn restart_delay(root: &Path, normal: Duration) -> Duration {
     if matches!(Fault::armed(root, "restart_fast_backoff"), Ok(Some(_))) {
-        FAST_RESTART_DELAY_MS
+        FAST_RESTART_DELAY
     } else {
-        normal_ms
+        normal
     }
 }
 

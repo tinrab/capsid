@@ -27,7 +27,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories() -> Resul
                 observed: ObservedState::Stopped { outcome: None },
             };
             store.connection.execute_unreplicated(
-                "INSERT INTO attempt_history (id,instance,record) VALUES (?1,?2,?3)",
+                "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
                 params![attempt.id, instance.id, serde_json::to_string(&attempt)?],
             )?;
         }

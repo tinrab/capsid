@@ -14,14 +14,15 @@ use capsid_model::{
     workload::{Lifecycle, State, UpdatePhase, UpdateStatus, Workload},
 };
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{ControllerStore, projects::quota},
+    conversion::to_u16,
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const WORKLOAD_OWNER: &str = "
@@ -49,13 +50,17 @@ const WORKLOAD_DECLARATIONS: &str = "
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)";
 
-const LIST: &str = "
+const LIST_PRIVATE_NETWORKS: &str = concat!(
+    "
     SELECT record FROM private_networks
     WHERE name IS NOT NULL
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
-const INSERT: &str = "
+const INSERT_PRIVATE_NETWORK: &str = "
     INSERT INTO private_networks (id, name, record, project)
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
@@ -82,15 +87,23 @@ impl Named for Network {
 
     const RESOURCE: Resource = Resource::PrivateNetwork;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM private_networks
         WHERE name IS NOT NULL AND id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM private_networks
         WHERE name IS NOT NULL AND name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 #[derive(Clone, Default)]
@@ -274,12 +287,10 @@ fn admitted<'a>(
 
 impl ControllerStore {
     fn private_role(&self, instance: &Instance) -> Result<PrivateRole> {
-        let owner: Option<(String, RequestId)> = self
-            .connection
-            .query_row(WORKLOAD_OWNER, [instance.id], |row| {
+        let owner: Option<(String, RequestId)> =
+            records::row(&self.connection, WORKLOAD_OWNER, [instance.id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()?;
+            })?;
         let Some((record, request)) = owner else {
             return Ok(PrivateRole {
                 may_call: instance.publisher.is_none(),
@@ -543,7 +554,7 @@ impl ControllerStore {
             name: service.name.clone(),
             address: service.address,
             ports: bindings.iter().map(|binding| binding.port).collect(),
-            ready: u16::try_from(ready.len()).unwrap_or(u16::MAX),
+            ready: to_u16(ready.len(), "ready service instances")?,
             ordinals,
             version,
         })
@@ -652,12 +663,16 @@ impl ControllerStore {
     }
 
     pub fn list_private_networks(&self) -> Result<Vec<Network>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_PRIVATE_NETWORKS, [self.scope.glob()])
     }
 
     // Every project's networks, for the worker's catalogue.
     pub fn all_private_networks(&self) -> Result<Vec<Network>> {
-        records::list(&self.connection, LIST, [Option::<ProjectId>::None])
+        records::list(
+            &self.connection,
+            LIST_PRIVATE_NETWORKS,
+            [Option::<ProjectId>::None],
+        )
     }
 
     pub fn validate_private_attachment(&self, attachment: Option<&Attachment>) -> Result<()> {
@@ -699,11 +714,11 @@ impl ControllerStore {
             name: spec.name.clone(),
             services: allocate_services(&tx, &spec)?,
         };
-        tx.prepare_cached(INSERT)?.execute(params![
-            network.id,
-            spec.name.as_str(),
-            records::encode(&network)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_PRIVATE_NETWORK,
+            params![network.id, spec.name.as_str(), records::encode(&network)?],
+        )?;
         let receipt = Receipt::Create {
             spec,
             network: network.clone(),
@@ -752,7 +767,7 @@ impl ControllerStore {
             ));
         }
 
-        tx.prepare_cached(RELEASE_NAME)?.execute([network.id])?;
+        records::execute(&tx, RELEASE_NAME, [network.id])?;
         let receipt = Receipt::Remove {
             target: target.to_string(),
             network: network.clone(),
@@ -779,10 +794,10 @@ fn allocate_address(connection: &Connection, service: ServiceId) -> Result<Ipv4A
         ));
     }
 
-    connection
-        .prepare_cached(ALLOCATE_ADDRESS)?
-        .execute(params![number, service])?;
-    Ok(Ipv4Addr::new(198, 19, (number >> 8) as u8, number as u8))
+    records::execute(connection, ALLOCATE_ADDRESS, params![number, service])?;
+    // ADDRESSES keeps the number within the low two bytes.
+    let [_, _, high, low] = number.to_be_bytes();
+    Ok(Ipv4Addr::new(198, 19, high, low))
 }
 
 // Gives each declared service its ports, an address, and one for each of its

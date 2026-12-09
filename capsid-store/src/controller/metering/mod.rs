@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{ControllerStore, projects::quota},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 // How often the leader adds to the buckets.
@@ -55,16 +55,24 @@ const BACKUPS: &str = "SELECT record FROM volume_backups";
 
 const CHECKPOINTS: &str = "SELECT record FROM checkpoints";
 
-const BUCKETS: &str = "
+const BUCKETS: &str = concat!(
+    "
     SELECT hour, project, meter, resource, name, milli FROM usage_buckets
-    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+    WHERE (",
+    in_scope!("?1"),
+    ")
         AND hour >= ?2 AND hour < ?3
-    ORDER BY hour, project, meter, resource";
+    ORDER BY hour, project, meter, resource"
+);
 
-const SINCE: &str = "
+const SINCE: &str = concat!(
+    "
     SELECT COALESCE(SUM(milli), 0) FROM usage_buckets
-    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-        AND meter = ?2 AND hour >= ?3";
+    WHERE (",
+    in_scope!("?1"),
+    ")
+        AND meter = ?2 AND hour >= ?3"
+);
 
 // What one resource holds of one meter while the sample lasts.
 struct Reading {
@@ -185,9 +193,11 @@ fn buckets(
     from: UnixMillis,
     to: UnixMillis,
 ) -> Result<Vec<Bucket>> {
-    let mut statement = connection.prepare_cached(BUCKETS)?;
-    let rows = statement
-        .query_map(params![scope.glob(), from, to], |row| {
+    let rows = records::rows(
+        connection,
+        BUCKETS,
+        params![scope.glob(), from, to],
+        |row| {
             Ok((
                 row.get::<_, UnixMillis>(0)?,
                 row.get::<_, ProjectId>(1)?,
@@ -196,8 +206,8 @@ fn buckets(
                 row.get::<_, String>(4)?,
                 row.get::<_, u64>(5)?,
             ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        },
+    )?;
     rows.into_iter()
         .map(|(hour, project, meter, resource, name, milli)| {
             Ok(Bucket {
@@ -223,27 +233,30 @@ impl ControllerStore {
         }
 
         if let Some(last) = last {
-            let from = last.as_ms().max(now.as_ms().saturating_sub(MAX_GAP_MS));
+            let from = last.max(now.before(MAX_GAP_MS)).as_ms();
             let readings = measure(&tx)?;
-            let mut add = tx.prepare_cached(ADD)?;
             for (start, end) in hours(from, now.as_ms()) {
                 let hour = hour_of(UnixMillis::from_ms(start));
                 for reading in &readings {
-                    add.execute(params![
-                        hour,
-                        reading.project,
-                        reading.meter.as_str(),
-                        reading.resource,
-                        reading.name,
-                        reading.units.saturating_mul(end - start)
-                    ])?;
+                    records::execute(
+                        &tx,
+                        ADD,
+                        params![
+                            hour,
+                            reading.project,
+                            reading.meter.as_str(),
+                            reading.resource,
+                            reading.name,
+                            reading.units.saturating_mul(end - start)
+                        ],
+                    )?;
                 }
             }
         }
 
-        let expired = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
-        tx.prepare_cached(PRUNE)?.execute([hour_of(expired)])?;
-        tx.prepare_cached(SET_CLOCK)?.execute([now])?;
+        let expired = now.before(RETENTION_MS);
+        records::execute(&tx, PRUNE, [hour_of(expired)])?;
+        records::execute(&tx, SET_CLOCK, [now])?;
         tx.commit()?;
         Ok(true)
     }
@@ -292,9 +305,10 @@ impl ControllerStore {
 
     // Closed hours after `after`, at most a day of them.
     pub fn export_usage(&self, after: Option<UnixMillis>) -> Result<Export> {
-        let closed_before = hour_of(sampled_at(&self.connection)?.unwrap_or_default());
+        let tx = self.connection.snapshot()?;
+        let closed_before = hour_of(sampled_at(&tx)?.unwrap_or_default());
         let from = after.map_or_else(UnixMillis::default, |after| hour_of(after).after(HOUR_MS));
-        let first = buckets(&self.connection, Scope::All, from, closed_before)?
+        let first = buckets(&tx, Scope::All, from, closed_before)?
             .first()
             .map(|bucket| bucket.hour);
         let Some(first) = first else {
@@ -306,7 +320,7 @@ impl ControllerStore {
         };
 
         let to = first.after(MAX_EXPORT_HOURS * HOUR_MS).min(closed_before);
-        let buckets = buckets(&self.connection, Scope::All, first, to)?;
+        let buckets = buckets(&tx, Scope::All, first, to)?;
         let next = buckets.last().map(|bucket| bucket.hour).or(after);
         Ok(Export {
             buckets,
@@ -327,14 +341,11 @@ pub(crate) fn add(
     name: &str,
     milli: u64,
 ) -> Result<()> {
-    connection.prepare_cached(ADD)?.execute(params![
-        hour,
-        project,
-        meter.as_str(),
-        resource,
-        name,
-        milli
-    ])?;
+    records::execute(
+        connection,
+        ADD,
+        params![hour, project, meter.as_str(), resource, name, milli],
+    )?;
     Ok(())
 }
 

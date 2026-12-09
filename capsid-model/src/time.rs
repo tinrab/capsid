@@ -66,6 +66,10 @@ impl UnixMillis {
     pub fn after(self, delay_ms: u64) -> Self {
         Self(self.0.saturating_add(delay_ms))
     }
+
+    pub fn before(self, delay_ms: u64) -> Self {
+        Self(self.0.saturating_sub(delay_ms))
+    }
 }
 
 impl Add<Duration> for UnixMillis {

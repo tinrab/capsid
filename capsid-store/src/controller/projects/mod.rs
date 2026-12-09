@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{ControllerStore, access, profiles, tokens},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_projects},
 };
 
 const BY_ID: &str = "SELECT record FROM projects WHERE id = ?1";
@@ -23,24 +23,29 @@ const BY_PATH: &str = "SELECT record FROM projects WHERE path = ?1";
 
 const ANCESTRY: &str = "SELECT ancestry FROM projects WHERE id = ?1";
 
-const LIST: &str = "SELECT record FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1 ORDER BY path";
+const LIST_PROJECTS: &str =
+    "SELECT record FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1 ORDER BY path";
 
-const INSERT: &str = "
+const INSERT_PROJECT: &str = "
     INSERT INTO projects (id, parent, name, path, ancestry, record)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
-const UPDATE: &str = "UPDATE projects SET record = ?2 WHERE id = ?1";
+const UPDATE_PROJECT: &str = "UPDATE projects SET record = ?2 WHERE id = ?1";
 
-const DELETE: &str = "DELETE FROM projects WHERE id = ?1";
+const DELETE_PROJECT: &str = "DELETE FROM projects WHERE id = ?1";
 
 const COUNT: &str = "SELECT COUNT(*) FROM projects";
 
 const SUBTREE: &str = "SELECT record FROM projects WHERE ancestry GLOB ?1 ORDER BY path";
 
-const RUNNING: &str = "
+const RUNNING: &str = concat!(
+    "
     SELECT record FROM instances
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) AND state <> 'removed'
-        AND json_extract(record, '$.desired') = 'running'";
+    WHERE ",
+    in_projects!("?1"),
+    " AND state <> 'removed'
+        AND json_extract(record, '$.desired') = 'running'"
+);
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
@@ -155,6 +160,16 @@ pub(crate) fn get(connection: &Connection, id: ProjectId) -> Result<Option<Proje
     records::get(connection, BY_ID, [id])
 }
 
+// A project that a request may change: the default project is refused with
+// `refusal`, since its settings are fixed.
+fn find_mutable(connection: &Connection, id: ProjectId, refusal: &'static str) -> Result<Project> {
+    let project = find(connection, id)?;
+    if project.is_default() {
+        return Err(StoreError::invalid(refusal));
+    }
+    Ok(project)
+}
+
 pub(crate) fn find(connection: &Connection, id: ProjectId) -> Result<Project> {
     get(connection, id)?.ok_or_else(|| StoreError::missing(Resource::Project, id.to_string()))
 }
@@ -178,17 +193,21 @@ fn insert(connection: &Connection, project: &Project) -> Result<()> {
         Some(parent) => ancestry(connection, parent)?,
         None => "/".to_owned(),
     };
-    connection.prepare_cached(INSERT)?.execute(params![
-        project.id,
-        project
-            .parent
-            .map(|parent| parent.to_string())
-            .unwrap_or_default(),
-        project.name,
-        project.path,
-        format!("{parent}{}/", project.id),
-        records::encode(project)?
-    ])?;
+    records::execute(
+        connection,
+        INSERT_PROJECT,
+        params![
+            project.id,
+            project
+                .parent
+                .map(|parent| parent.to_string())
+                .unwrap_or_default(),
+            project.name,
+            project.path,
+            format!("{parent}{}/", project.id),
+            records::encode(project)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -374,7 +393,7 @@ impl ControllerStore {
     // or every project for root and tokens on the cluster.
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let scope = self.home.map_or(Scope::All, Scope::Subtree);
-        records::list::<Project>(&self.connection, LIST, [scope.glob()])?
+        records::list::<Project>(&self.connection, LIST_PROJECTS, [scope.glob()])?
             .into_iter()
             .map(|project| self.present(project))
             .collect()
@@ -445,13 +464,9 @@ impl ControllerStore {
             profiles::find(&tx, parent_id, profile)?;
         }
 
-        records::ensure_capacity(
-            &tx,
-            COUNT,
-            [],
-            MAX_PROJECTS,
-            StoreError::quota_exceeded("the cluster holds the maximum number of projects"),
-        )?;
+        records::ensure_capacity(&tx, COUNT, [], MAX_PROJECTS, || {
+            StoreError::quota_exceeded("the cluster holds the maximum number of projects")
+        })?;
         if let Some(parent) = parent_id {
             quota::admit(
                 &tx,
@@ -496,12 +511,11 @@ impl ControllerStore {
     ) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let mut project = find(&tx, id)?;
-        if project.is_default() {
-            return Err(StoreError::invalid(
-                "the default project keeps the unrestricted profile and has no labels",
-            ));
-        }
+        let mut project = find_mutable(
+            &tx,
+            id,
+            "the default project keeps the unrestricted profile and has no labels",
+        )?;
 
         match &update.profile {
             Some(Some(profile)) => {
@@ -518,7 +532,7 @@ impl ControllerStore {
         update.apply(&mut project)?;
         records::update(
             &tx,
-            UPDATE,
+            UPDATE_PROJECT,
             params![project.id, records::encode(&project)?],
             Resource::Project,
             project.id,
@@ -532,12 +546,11 @@ impl ControllerStore {
     pub fn restrict_project(&mut self, update: &LimitsUpdate) -> Result<Project> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let mut project = find(&tx, project)?;
-        if project.is_default() {
-            return Err(StoreError::invalid(
-                "the default project has no restriction; restrict a project of its own",
-            ));
-        }
+        let mut project = find_mutable(
+            &tx,
+            project,
+            "the default project has no restriction; restrict a project of its own",
+        )?;
 
         let restriction = &mut project.restriction;
         update.apply(&mut restriction.quota, &mut restriction.ceilings)?;
@@ -638,12 +651,7 @@ impl ControllerStore {
     ) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let mut project = find(&tx, id)?;
-        if project.is_default() {
-            return Err(StoreError::invalid(
-                "the default project cannot be suspended",
-            ));
-        }
+        let mut project = find_mutable(&tx, id, "the default project cannot be suspended")?;
 
         quota::check_removal(&project)?;
 
@@ -651,7 +659,7 @@ impl ControllerStore {
         project.suspension = suspension;
         records::update(
             &tx,
-            UPDATE,
+            UPDATE_PROJECT,
             params![project.id, records::encode(&project)?],
             Resource::Project,
             project.id,
@@ -664,10 +672,7 @@ impl ControllerStore {
     pub fn remove_project(&mut self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let project = find(&tx, id)?;
-        if project.is_default() {
-            return Err(StoreError::invalid("the default project cannot be removed"));
-        }
+        let project = find_mutable(&tx, id, "the default project cannot be removed")?;
 
         quota::check_removal(&project)?;
 
@@ -695,10 +700,7 @@ impl ControllerStore {
     ) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let project = find(&tx, id)?;
-        if project.is_default() {
-            return Err(StoreError::invalid("the default project cannot be removed"));
-        }
+        let project = find_mutable(&tx, id, "the default project cannot be removed")?;
 
         if project.removal.is_some() {
             drop(tx);
@@ -734,7 +736,7 @@ impl ControllerStore {
 fn save(connection: &Connection, project: &Project) -> Result<()> {
     records::update(
         connection,
-        UPDATE,
+        UPDATE_PROJECT,
         params![project.id, records::encode(project)?],
         Resource::Project,
         project.id,
@@ -747,10 +749,10 @@ fn delete(connection: &Connection, project: ProjectId) -> Result<()> {
     access::remove_project(connection, project)?;
     profiles::remove_owned(connection, project)?;
     for sql in LEFTOVERS {
-        connection.prepare_cached(sql)?.execute([project])?;
+        records::execute(connection, sql, [project])?;
     }
 
-    connection.execute(DELETE, [project])?;
+    records::execute(connection, DELETE_PROJECT, [project])?;
     Ok(())
 }
 

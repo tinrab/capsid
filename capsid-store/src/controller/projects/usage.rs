@@ -11,90 +11,83 @@ use capsid_model::{
 use rusqlite::Connection;
 
 use crate::{
-    controller::{ControllerStore, projects::quota, workloads::revision},
-    scope::Scope,
+    controller::{ControllerStore, instances, projects::quota, workloads::revision},
+    scope::{Scope, in_projects, in_scope},
 };
 
 // Children draw from their parent's budget, which the parent was charged for.
-const INSTANCES: &str = "
+const INSTANCES: &str = concat!(
+    "
     SELECT record FROM instances
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) AND state <> 'removed'
+    WHERE ",
+    in_projects!("?1"),
+    " AND state <> 'removed'
         AND creation_request NOT IN (SELECT l.request FROM workload_launches l
-            JOIN guest_children g ON g.workload = l.workload)";
-
-const INSTANCE: &str = "SELECT record FROM instances WHERE id = ?1";
+            JOIN guest_children g ON g.workload = l.workload)"
+);
 
 // Replicas the controller has yet to create are already promised.
-const WORKLOADS: &str = "
+const WORKLOADS: &str = concat!(
+    "
     SELECT record FROM workloads
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
-        AND id NOT IN (SELECT workload FROM guest_children)";
+    WHERE ",
+    in_projects!("?1"),
+    "
+        AND id NOT IN (SELECT workload FROM guest_children)"
+);
 
-const RUNS: &str = "
+const RUNS: &str = concat!(
+    "
     SELECT record FROM run_intents
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
-        AND request NOT IN (SELECT request FROM workload_launches)";
+    WHERE ",
+    in_projects!("?1"),
+    "
+        AND request NOT IN (SELECT request FROM workload_launches)"
+);
 
-const VOLUMES: &str =
-    "SELECT record FROM volumes WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
+const VOLUMES: &str = concat!("SELECT record FROM volumes WHERE ", in_projects!("?1"));
 
-const BACKUPS: &str = "
+const BACKUPS: &str = concat!(
+    "
     SELECT record FROM volume_backups
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
+    WHERE ",
+    in_projects!("?1")
+);
 
-const CHECKPOINTS: &str = "
+const CHECKPOINTS: &str = concat!(
+    "
     SELECT record FROM checkpoints
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
+    WHERE ",
+    in_projects!("?1")
+);
+
+// The named records of `$table` in scope.
+macro_rules! count_named {
+    ($table:literal) => {
+        concat!(
+            "SELECT COUNT(*) FROM ",
+            $table,
+            " WHERE name IS NOT NULL AND (",
+            in_scope!("?1"),
+            ")"
+        )
+    };
+}
 
 // The live records a counted limit covers, in one project or, without one,
 // across the cluster. A removed record gives up its name.
 fn counted(limit: Limit) -> Option<&'static str> {
     Some(match limit {
-        Limit::Networks => {
-            "SELECT COUNT(*) FROM private_networks
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
-        }
-        Limit::Ledgers => {
-            "SELECT COUNT(*) FROM ledgers
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
-        }
-        Limit::Pools => {
-            "SELECT COUNT(*) FROM sandbox_pools
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
-        }
-        Limit::DurableClasses => {
-            "SELECT COUNT(*) FROM durable_classes
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
-        }
-        Limit::Scripts => {
-            "SELECT COUNT(*) FROM scripts
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
-        }
-        Limit::Workloads => {
-            "SELECT COUNT(*) FROM workloads
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
-        }
-        Limit::JobGroups => {
-            "SELECT COUNT(*) FROM job_groups
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
-        }
-        Limit::Workspaces => {
-            "SELECT COUNT(*) FROM workspaces
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
-        }
+        Limit::Networks => count_named!("private_networks"),
+        Limit::Ledgers => count_named!("ledgers"),
+        Limit::Pools => count_named!("sandbox_pools"),
+        Limit::DurableClasses => count_named!("durable_classes"),
+        Limit::Scripts => count_named!("scripts"),
+        Limit::Workloads => count_named!("workloads"),
+        Limit::JobGroups => count_named!("job_groups"),
+        Limit::Workspaces => count_named!("workspaces"),
         // A cluster token has no project and counts only toward the cluster.
-        Limit::Tokens => {
-            "SELECT COUNT(*) FROM api_tokens
-            WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)"
-        }
+        Limit::Tokens => concat!("SELECT COUNT(*) FROM api_tokens WHERE ", in_scope!("?1")),
         // Every project in the subtree, the subtree's own project included.
         Limit::Projects => "SELECT COUNT(*) FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1",
         Limit::Vcpus
@@ -184,9 +177,7 @@ pub(crate) fn usage_except(
             (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}
             (_, Some(manifest)) => usage.snapshot_mib += manifest.stored_bytes().div_ceil(MIB),
             (_, None) => {
-                if let Some(instance) =
-                    records::get::<Instance>(connection, INSTANCE, [checkpoint.instance])?
-                {
+                if let Some(instance) = instances::get(connection, checkpoint.instance)? {
                     usage.add(&quota::capture_estimate(&instance.spec));
                 }
             }
