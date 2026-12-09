@@ -6,9 +6,9 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
-    events, identity, image, instance, issuer, job_group, keyring, ledger, node, output, peer,
-    pool, private_network, profile, project, proxy, recovery, registry, script, secret, service,
-    ssh, token, usage, volume, workload, workspace,
+    events, hook, identity, image, instance, issuer, job_group, keyring, ledger, node, output,
+    peer, pool, private_network, profile, project, proxy, recovery, registry, script, secret,
+    service, ssh, token, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -18,7 +18,7 @@ Commands are listed by concept:
   Jobs and services    deploy workload scale job-group events
   Images               image pull commit pool bundle
   Resources            volume network secret issuer keyring identity egress workspace
-                       ledger
+                       ledger hook
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        doctor version";
 
@@ -102,6 +102,11 @@ pub(crate) enum Commands {
     // Database credentials made for each attempt and dropped when it ends.
     #[command(subcommand)]
     Issuer(issuer::Command),
+
+    // Admission hooks: scripts or HTTPS endpoints that may refuse or change
+    // each deploy, create, and run.
+    #[command(subcommand)]
+    Hook(hook::Command),
 
     // The cluster's keyring, which seals every secret value: its seals,
     // unsealing, and rotation.
@@ -243,6 +248,7 @@ impl Commands {
             | Self::Usage(_)
             | Self::Secret(_)
             | Self::Issuer(_)
+            | Self::Hook(_)
             | Self::Identity(_)
             | Self::Cluster(_) => Scope::Daemon,
             Self::Keyring(command) => command.scope(),

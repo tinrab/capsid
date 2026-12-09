@@ -224,6 +224,7 @@ fn entry(pattern: &str) -> Option<Entry> {
         SECRET | SECRET_REMOVE => record(ObjectKind::Secret),
         // An issuer wraps an admin secret, so the secret grants cover it.
         ISSUERS | ISSUER | ISSUER_REMOVE => collection(ObjectKind::Secret),
+        HOOKS | HOOK | HOOK_REMOVE => collection(ObjectKind::Hook),
         LEDGERS => collection(ObjectKind::Ledger),
         LEDGER | LEDGER_REMOVE | LEDGER_SNAPSHOT | LEDGER_ENTRIES => record(ObjectKind::Ledger),
         EGRESS | EGRESS_REMOVE | EGRESS_NAME | EGRESS_REVISION => collection(ObjectKind::Egress),

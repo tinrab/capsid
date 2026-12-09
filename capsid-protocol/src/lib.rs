@@ -45,11 +45,11 @@ pub use frame::{
 };
 pub use ids::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, CredentialId, DiskStagingId,
-    DurableClassId, DurableId, EgressGrantId, InstanceId, IssuerId, JobGroupId, JobRunId, LeaseId,
-    LeaseToken, LedgerId, NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId,
-    ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ScriptId,
-    ServiceId, TicketId, TokenId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId,
-    WorkspaceGrantId, WorkspaceId,
+    DurableClassId, DurableId, EgressGrantId, HookId, InstanceId, IssuerId, JobGroupId, JobRunId,
+    LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, ObserverId, OperationId, PoolId,
+    PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RequestId,
+    RevisionId, ScriptId, ServiceId, TicketId, TokenId, TransferId, VolumeId, WorkloadId,
+    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use process::{
     CommandProbe, ExecOverrides, HttpProbe, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT,

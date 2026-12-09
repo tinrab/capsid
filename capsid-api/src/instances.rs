@@ -19,6 +19,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
+    admission::Operation as AdmissionOperation,
     api::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
         FILES_PROTOCOL, InstanceRequest, RunRequest, route,
@@ -32,7 +33,7 @@ use capsid_runtime::label;
 use serde::Deserialize;
 
 use crate::{
-    ApiState, PeerSocket,
+    ApiState, PeerSocket, admission,
     attachments::{self, Client},
     control::{
         bundles::Check,
@@ -56,8 +57,19 @@ const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);
 pub(crate) async fn create(
     state: ApiState,
     headers: HeaderMap,
-    Json(request): Json<CreateRequest>,
+    Json(mut request): Json<CreateRequest>,
 ) -> Result<Json<Creation>> {
+    let name = request.spec.name.to_string();
+    request.spec = admission::admit(
+        &state,
+        AdmissionOperation::Create,
+        request.request_id,
+        Some(name),
+        request.spec,
+        true,
+    )
+    .await?
+    .spec;
     state
         .call(control::Create {
             request,
@@ -89,8 +101,19 @@ pub(crate) async fn cancel_run(
 
 pub(crate) async fn run(
     state: ApiState,
-    Json(request): Json<RunRequest>,
+    Json(mut request): Json<RunRequest>,
 ) -> Result<Json<RunResponse>> {
+    let name = request.run.name.to_string();
+    request.run = admission::admit(
+        &state,
+        AdmissionOperation::Run,
+        request.request_id,
+        Some(name),
+        request.run,
+        true,
+    )
+    .await?
+    .spec;
     state.call(control::Run { request }).await.map(Json)
 }
 

@@ -16,6 +16,10 @@ use capsid_model::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
         RevokeRequest, SubjectTarget,
     },
+    admission::{
+        Failure as HookFailure, HookSpec, Mode as HookMode, Operation as HookOperation,
+        Target as HookTarget,
+    },
     api::{CopyRequest, CreateRequest, InstanceRequest, RegistryLogin, RunRequest, route},
     bundle::{Bundle, Mount},
     checkpoint::{self, ForkRequest},
@@ -53,9 +57,9 @@ use serde_json::json;
 use crate::{
     access::{Rule, rule},
     control::{
-        access, bundles, checkpoints, commits, durables, egress, events, groups, images, instances,
-        issuers, ledgers, networks, pools, profiles, projects, registry_logins, relocations,
-        scripts, secrets, tokens, usage, volumes, workloads, workspaces,
+        access, bundles, checkpoints, commits, durables, egress, events, groups, hooks, images,
+        instances, issuers, ledgers, networks, pools, profiles, projects, registry_logins,
+        relocations, scripts, secrets, tokens, usage, volumes, workloads, workspaces,
     },
     testing::{self, Result},
 };
@@ -398,6 +402,18 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         username: "operator".into(),
         secret: "token".into(),
     })?;
+    core.store.put_hook(
+        "policy",
+        HookSpec {
+            target: HookTarget::Script {
+                script: "policy".into(),
+            },
+            operations: [HookOperation::Deploy].into(),
+            mode: HookMode::Validate,
+            timeout_ms: 1_000,
+            failure: HookFailure::Deny,
+        },
+    )?;
     core.store.put_issuer(
         "orders",
         IssuerSpec::Postgres(PostgresIssuer {
@@ -1484,6 +1500,40 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         ),
     );
     cases.empty(&[route::ISSUERS], dispatch(issuers::List, &mut core))?;
+    cases.empty(&[route::HOOKS], dispatch(hooks::List, &mut core))?;
+    cases.hidden(
+        &[route::HOOK_REMOVE],
+        dispatch(
+            hooks::Remove {
+                name: "policy".into(),
+            },
+            &mut core,
+        ),
+    );
+    // Setting a hook of that name makes one in the caller's own project.
+    let own = dispatch(
+        hooks::Put {
+            name: "policy".into(),
+            spec: HookSpec {
+                target: HookTarget::Script {
+                    script: "policy".into(),
+                },
+                operations: [HookOperation::Run].into(),
+                mode: HookMode::Validate,
+                timeout_ms: 1_000,
+                failure: HookFailure::Deny,
+            },
+        },
+        &mut core,
+    )?;
+    assert_ne!(own.project, a.id);
+    cases.covered.insert(route::HOOK);
+    dispatch(
+        hooks::Remove {
+            name: "policy".into(),
+        },
+        &mut core,
+    )?;
     cases.hidden(
         &[route::ISSUER],
         dispatch(

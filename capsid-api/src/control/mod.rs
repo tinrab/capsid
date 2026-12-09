@@ -8,6 +8,7 @@ pub(crate) mod durables;
 pub(crate) mod egress;
 pub(crate) mod events;
 pub(crate) mod groups;
+pub(crate) mod hooks;
 pub(crate) mod identity;
 pub(crate) mod images;
 pub(crate) mod instances;

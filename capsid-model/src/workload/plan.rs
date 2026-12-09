@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
     InstanceId, NodeId, ReplicaId, RevisionId, WorkloadId,
+    admission::Outcome,
     placement::Blocked,
     workload::{Spec, UpdateSettings},
 };
@@ -120,4 +122,78 @@ pub struct DeployPlan {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+
+    // What each admission hook did to the spec, in the order they ran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admission: Vec<Outcome>,
+}
+
+const MAX_CHANGES: usize = 64;
+
+// The dotted paths at which two manifests differ: objects are compared key by
+// key, and anything else as a whole.
+pub fn changed_paths(before: &Value, after: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    collect(before, after, "", &mut paths);
+    if paths.len() > MAX_CHANGES {
+        let more = paths.len() - (MAX_CHANGES - 1);
+        paths.truncate(MAX_CHANGES - 1);
+        paths.push(format!("and {more} more"));
+    }
+    paths
+}
+
+fn collect(before: &Value, after: &Value, prefix: &str, paths: &mut Vec<String>) {
+    match (before, after) {
+        (Value::Object(before), Value::Object(after)) => {
+            let mut keys = before.keys().chain(after.keys()).collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys.dedup();
+            for key in keys {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                let missing = Value::Null;
+                collect(
+                    before.get(key).unwrap_or(&missing),
+                    after.get(key).unwrap_or(&missing),
+                    &path,
+                    paths,
+                );
+            }
+        }
+        (before, after) if before != after => paths.push(prefix.to_owned()),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn test_changed_paths_name_nested_fields_up_to_a_bound() {
+        let before = json!({"argv": ["serve"], "resources": {"memory_mib": 128, "vcpus": 1}});
+        let after = json!({
+            "argv": ["serve"],
+            "egress": "none",
+            "resources": {"memory_mib": 256, "vcpus": 1},
+        });
+        assert_eq!(
+            changed_paths(&before, &after),
+            vec!["egress", "resources.memory_mib"]
+        );
+        let many = Value::Object(
+            (0..100)
+                .map(|field| (format!("f{field:03}"), json!(field)))
+                .collect(),
+        );
+        let paths = changed_paths(&json!({}), &many);
+        assert_eq!(paths.len(), MAX_CHANGES);
+        assert_eq!(paths.last().map(String::as_str), Some("and 37 more"));
+    }
 }

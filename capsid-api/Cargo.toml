@@ -53,8 +53,11 @@ capsid-volume.workspace = true
 capsid-worker.workspace = true
 capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
+http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = [

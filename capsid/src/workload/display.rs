@@ -54,6 +54,10 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
         writeln!(out, "warning\t{warning}")?;
     }
 
+    for outcome in &plan.admission {
+        writeln!(out, "admission\t{outcome}")?;
+    }
+
     // An update replaces its canaries first, in this order.
     let mut canaries = usize::from(plan.update.canary);
     for replica in &plan.replicas {

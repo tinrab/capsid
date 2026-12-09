@@ -5,11 +5,10 @@ use capsid_model::{
     time::UnixMillis,
     workload::{
         AcquisitionState, Action, Change, DeployPlan, Placement, PlannedReplica, Spec, State,
-        UpdateStrategy,
+        UpdateStrategy, changed_paths,
     },
 };
 use capsid_placement::{Candidate, Demand};
-use serde_json::Value;
 
 use crate::controller::{
     ControllerStore,
@@ -25,8 +24,6 @@ use crate::controller::{
 
 // How many changed fields a plan lists; past it, the last entry says how many
 // more there are.
-const MAX_CHANGES: usize = 64;
-
 impl ControllerStore {
     // What deploying `spec` would do. The plan runs the deploy in a
     // transaction it drops, so it checks what a deploy checks and writes
@@ -173,46 +170,8 @@ impl ControllerStore {
             replicas,
             image_unresolved: resolved.is_none(),
             warnings,
+            admission: Vec::new(),
         })
-    }
-}
-
-// The dotted paths at which two manifests differ: objects are compared key by
-// key, and anything else as a whole.
-fn changed_paths(before: &Value, after: &Value) -> Vec<String> {
-    let mut paths = Vec::new();
-    collect(before, after, "", &mut paths);
-    if paths.len() > MAX_CHANGES {
-        let more = paths.len() - (MAX_CHANGES - 1);
-        paths.truncate(MAX_CHANGES - 1);
-        paths.push(format!("and {more} more"));
-    }
-    paths
-}
-
-fn collect(before: &Value, after: &Value, prefix: &str, paths: &mut Vec<String>) {
-    match (before, after) {
-        (Value::Object(before), Value::Object(after)) => {
-            let mut keys = before.keys().chain(after.keys()).collect::<Vec<_>>();
-            keys.sort_unstable();
-            keys.dedup();
-            for key in keys {
-                let path = if prefix.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{prefix}.{key}")
-                };
-                let missing = Value::Null;
-                collect(
-                    before.get(key).unwrap_or(&missing),
-                    after.get(key).unwrap_or(&missing),
-                    &path,
-                    paths,
-                );
-            }
-        }
-        (before, after) if before != after => paths.push(prefix.to_owned()),
-        _ => {}
     }
 }
 

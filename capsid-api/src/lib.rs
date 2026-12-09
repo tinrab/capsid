@@ -1,5 +1,6 @@
 mod access;
 mod activity;
+mod admission;
 mod attachments;
 mod bundles;
 mod cache;
@@ -15,6 +16,7 @@ mod files;
 mod grants;
 mod groups;
 mod health;
+mod hooks;
 mod identity;
 mod images;
 mod instances;

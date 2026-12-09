@@ -46,6 +46,7 @@ fn object_kind(kind: Kind) -> ObjectKind {
         Kind::Volume => ObjectKind::Volume,
         Kind::Durable => ObjectKind::Durable,
         Kind::JobGroup => ObjectKind::JobGroup,
+        Kind::Admission => ObjectKind::Hook,
     }
 }
 

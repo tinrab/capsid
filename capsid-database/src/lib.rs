@@ -248,6 +248,8 @@ pub enum Resource {
 
     PrivateService,
 
+    Hook,
+
     EgressGrant,
 
     EgressRevision,
@@ -293,6 +295,7 @@ impl fmt::Display for Resource {
             Self::Script => "script",
             Self::PrivateNetwork => "private network",
             Self::PrivateService => "private service",
+            Self::Hook => "hook",
             Self::EgressGrant => "network grant",
             Self::EgressRevision => "network policy revision",
             Self::ManagementIntent => "management intent",

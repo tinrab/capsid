@@ -200,25 +200,3 @@ fn test_a_deploy_fails_when_the_workload_changed_since_its_plan() -> Result {
     ));
     Ok(())
 }
-
-#[test]
-fn test_changed_paths_name_nested_fields_up_to_a_bound() {
-    let before = json!({"argv": ["serve"], "resources": {"memory_mib": 128, "vcpus": 1}});
-    let after = json!({
-        "argv": ["serve"],
-        "egress": "none",
-        "resources": {"memory_mib": 256, "vcpus": 1},
-    });
-    assert_eq!(
-        changed_paths(&before, &after),
-        vec!["egress", "resources.memory_mib"]
-    );
-    let many = Value::Object(
-        (0..100)
-            .map(|field| (format!("f{field:03}"), json!(field)))
-            .collect(),
-    );
-    let paths = changed_paths(&json!({}), &many);
-    assert_eq!(paths.len(), MAX_CHANGES);
-    assert_eq!(paths.last().map(String::as_str), Some("and 37 more"));
-}

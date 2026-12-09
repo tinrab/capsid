@@ -88,6 +88,8 @@ pub const SECRETS: &str = "/v1/secrets";
 
 pub const ISSUERS: &str = "/v1/issuers";
 
+pub const HOOKS: &str = "/v1/hooks";
+
 pub const REGISTRY_LOGINS: &str = "/v1/registry-logins";
 
 pub const REGISTRY_LOGOUT: &str = "/v1/registry-logins/remove";
@@ -288,6 +290,9 @@ routes! {
     ISSUER, issuer = "/v1/issuers/{name}" (name);
     ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
 
+    HOOK, hook = "/v1/hooks/{name}" (name);
+    HOOK_REMOVE, hook_remove = "/v1/hooks/{name}/remove" (name);
+
     LEDGER, ledger = "/v1/ledgers/{target}" (target);
     LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
     LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshot" (target);
@@ -349,6 +354,11 @@ pub fn secret_name(name: &str) -> Result<&str> {
 }
 
 pub fn issuer_name(name: &str) -> Result<&str> {
+    NAME.validate(name)?;
+    Ok(name)
+}
+
+pub fn hook_name(name: &str) -> Result<&str> {
     NAME.validate(name)?;
     Ok(name)
 }

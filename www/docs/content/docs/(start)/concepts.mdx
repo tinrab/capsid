@@ -439,6 +439,58 @@ A refusal names the layer, so a tenant knows whether its own admins or the provi
 Queues that every project shares, such as pending runs, waiting pool claims, registry pulls, and image builds, take at most a quarter of their entries from one project other than `default`.
 Registry pulls and image builds start in turns by project, so a long queue from one project does not delay another project's first image.
 
+## Admission hooks
+
+A hook is a script or an HTTPS endpoint that sees each deploy, create, or run before Capsid stores it, and may refuse it or change its spec.
+It applies to requests in its project and in every project below, so a platform can hold its tenants to rules that profiles and restrictions do not express:
+
+```sh
+capsid --project platform hook set policy --script policy --on deploy,create,run
+capsid --project platform hook set defaults --script defaults --on deploy --mode mutate
+capsid --project platform hook set audit --url https://hooks.example.com/admit --failure allow --timeout-ms 1000
+```
+
+Capsid posts JSON with `operation`, `project` (the request's project path), `principal`, `request_id`, and `spec`, the spec as the hooks before this one left it.
+A hook answers `{"allow": true}`, or `{"allow": false, "reason": "..."}` to refuse; a hook with `--mode mutate` may also answer the whole new `spec`.
+This script refuses images from outside `registry.example`:
+
+```js
+export default {
+  async fetch(request) {
+    const { spec } = await request.json();
+    if (!spec.image.startsWith('registry.example/')) {
+      return Response.json({ allow: false, reason: 'use an image from registry.example' });
+    }
+    return Response.json({ allow: true });
+  },
+};
+```
+
+A mutating script returns the spec it changed, here with one more environment variable:
+
+```js
+export default {
+  async fetch(request) {
+    const { spec } = await request.json();
+    spec.environment = { ...spec.environment, LOG_SHIPPER: 'logs.example:5140' };
+    return Response.json({ allow: true, spec });
+  },
+};
+```
+
+Mutating hooks run first and validating hooks after, each from the request's own project up to the top of the tree.
+A platform's hooks therefore see its tenants' changes, and its validating hooks decide last; a project cannot list, change, or remove the hooks of the projects above it.
+A refusal names the hook and its reason, and the request changes nothing.
+A script hook runs in a ready script host of the hook's project on the controller's host.
+An HTTPS hook must resolve to an address outside the ranges guests cannot reach, redirects count as failures, and its answer is at most 1 MiB.
+
+A hook that times out, fails, or answers something unreadable refuses the request unless it was set with `--failure allow`, which lets the request through.
+`capsid hook ls` shows each hook's last failure.
+Every refusal, change, and failure is an `admission` event, which callers with `hook.read` see in `capsid events --kind admission`.
+`capsid deploy --plan` runs the hooks too and lists what each changed, without recording anything.
+A retried request with the same request ID reuses what the hooks admitted the first time and calls none of them.
+Hooks are read by `viewer` and `member`, and set by `admin` and `operator`.
+
 ## Permissions
 
 A token acts through the roles it holds.
@@ -449,13 +501,13 @@ A relationship grants a role on an object to a subject, such as `member` on `pro
 A role granted on the cluster applies in every project, one granted on a project applies to everything in it and in the projects below it, and one granted on a record, such as `instance/web`, applies to that record alone.
 A token that holds roles only on some records lists only those records.
 
-| Role            | Actions                                                                                                                                    |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `viewer`        | Reads every record in its project, without output or exec.                                                                                 |
-| `member`        | Everything on the project's records, including output, exec, and workload actions.                                                         |
-| `admin`         | What `member` can do, plus tokens, grants, the activity log, the project's restriction, and the projects, profiles, and roles below it.    |
-| `operator`      | Projects, profiles, tokens, grants, activity, usage, and metrics, but no record's contents. On a project, it covers the projects below it. |
-| `cluster-admin` | Every action.                                                                                                                              |
+| Role            | Actions                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer`        | Reads every record in its project, without output or exec.                                                                                        |
+| `member`        | Everything on the project's records, including output, exec, and workload actions.                                                                |
+| `admin`         | What `member` can do, plus tokens, grants, the activity log, the project's restriction and hooks, and the projects, profiles, and roles below it. |
+| `operator`      | Projects, profiles, hooks, tokens, grants, activity, usage, and metrics, but no record's contents. On a project, it covers the projects below it. |
+| `cluster-admin` | Every action.                                                                                                                                     |
 
 `capsid token create` grants one role when it creates the token, `member` on the selected project unless `--role` and `--on` say otherwise.
 `capsid access grant` and `capsid access revoke` change grants later, and `capsid role create` defines a role from action patterns.

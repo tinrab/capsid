@@ -12,6 +12,7 @@ mod durable;
 mod egress;
 mod events;
 mod exit;
+mod hook;
 mod http;
 mod identity;
 mod image;
@@ -120,6 +121,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }),
         Commands::Secret(command) => connected(target, async |client| {
             secret::run(command, client, json).await
+        }),
+        Commands::Hook(command) => connected(target, async |client| {
+            hook::run(command, client, json).await
         }),
         Commands::Issuer(command) => connected(target, async |client| {
             issuer::run(command, client, json).await
