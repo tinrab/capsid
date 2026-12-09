@@ -184,15 +184,7 @@ fn insert_receipt(
     receipts::insert(connection, scope, RequestKind::JobGroup, id, receipt)
 }
 
-pub(crate) fn find(
-    connection: &Connection,
-    scope: Scope,
-    target: impl Into<Target<JobGroupId>>,
-) -> Result<Group> {
-    named::find_named(connection, scope, target)
-}
-
-fn find_by_id(connection: &Connection, id: JobGroupId) -> Result<Group> {
+fn find(connection: &Connection, id: JobGroupId) -> Result<Group> {
     named::find_id::<Group>(connection, &id)
 }
 
@@ -275,8 +267,8 @@ pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<
     let Some((group, slot)) = row else {
         return Ok(true);
     };
-    let workload = workloads::find_by_id(connection, workload)?;
-    Ok(find_by_id(connection, group)?.state == State::Active
+    let workload = workloads::find(connection, workload)?;
+    Ok(find(connection, group)?.state == State::Active
         && slot.is_some_and(|slot| workload.job == Some(slot))
         && workload
             .job
@@ -326,7 +318,7 @@ pub(crate) fn retry_member(
     let Some(member) = membership(connection, workload)? else {
         return Ok(());
     };
-    if find_by_id(connection, member.group)?.state != State::Active {
+    if find(connection, member.group)?.state != State::Active {
         return Err(StoreError::conflict(
             "cancelled or removing groups cannot retry members",
         ));
@@ -395,7 +387,7 @@ impl ControllerStore {
     }
 
     pub fn find_job_group(&self, target: impl Into<Target<JobGroupId>>) -> Result<Group> {
-        find(&self.connection, self.scope, target)
+        named::find_named::<Group>(&self.connection, self.scope, target)
     }
 
     pub fn list_job_groups(&self) -> Result<Vec<Group>> {

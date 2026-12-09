@@ -24,7 +24,7 @@ use crate::{
     OfflineDatabase,
     controller::{
         ControllerStore, checkpoints, failure,
-        instances::{find_instance, update_instance},
+        instances::{self, update_instance},
         management, retention,
     },
 };
@@ -352,7 +352,7 @@ impl ControllerStore {
     pub fn worker_observation(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
         let id = observation.instance.id;
         check_accepted(&self.connection, node, observation)?;
-        let current = match find_instance(&self.connection, id) {
+        let current = match instances::find(&self.connection, id) {
             // The reaper deleted the instance a day after its removal; a
             // worker repeating that removal tells nothing new.
             Err(error)
@@ -564,7 +564,7 @@ impl ControllerStore {
 // Places a restarted instance on another worker. Its earlier attempts and
 // their disks stayed on the lost worker, so the new attempt starts fresh.
 pub(crate) fn rehome(connection: &Connection, id: InstanceId, node: NodeId) -> Result<()> {
-    let mut instance = find_instance(connection, id)?;
+    let mut instance = instances::find(connection, id)?;
     records::execute(connection, DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])?;
     records::execute(connection, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
     instance.worker = Some(node);

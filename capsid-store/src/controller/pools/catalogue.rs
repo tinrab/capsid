@@ -12,7 +12,7 @@ use crate::{
     controller::{
         ControllerStore,
         instances::{INSTANCE_BY_CREATION, get_intent},
-        pools::{Receipt, budget, claims, find_by_id, members, previous, update_pool},
+        pools::{Receipt, budget, claims, find, members, previous, update_pool},
         projects::{policy, quota},
     },
     named,
@@ -224,7 +224,7 @@ impl ControllerStore {
 
     pub fn observe_pool(&mut self, old: &Pool, next: &Pool) -> Result<()> {
         let tx = self.connection.write()?;
-        if records::encode(&find_by_id(&tx, old.id)?)? != records::encode(old)? {
+        if records::encode(&find(&tx, old.id)?)? != records::encode(old)? {
             return Err(StoreError::conflict("pool observation was superseded"));
         }
 

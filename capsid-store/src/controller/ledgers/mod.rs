@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, instances::find_instance, projects::quota},
+    controller::{ControllerStore, instances, projects::quota},
     named::{self, Named},
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
@@ -593,7 +593,7 @@ fn holds(connection: &Connection, holder: Writer) -> Result<bool> {
     Ok(match holder {
         Writer::Operator => true,
         Writer::Attempt { instance, attempt } => {
-            let instance = find_instance(connection, instance)?;
+            let instance = instances::find(connection, instance)?;
             instance.attempt == attempt && instance.desired == DesiredState::Running
         }
     })

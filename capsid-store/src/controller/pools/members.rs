@@ -7,7 +7,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, pools::find_by_id};
+use crate::controller::{ControllerStore, pools::find};
 
 const MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
 
@@ -76,7 +76,7 @@ pub(crate) fn launch_source(
     let Some(owner) = records::value::<PoolId>(connection, MEMBER_POOL, [request])? else {
         return Ok(None);
     };
-    let record = find_by_id(connection, owner)?;
+    let record = find(connection, owner)?;
     let mut run = record.spec.run();
     run.name = Name::create(format!("pool-{request}"))?;
     let mut spec = record.sandbox;
@@ -102,7 +102,7 @@ impl ControllerStore {
         boot: &BootTime,
     ) -> Result<Option<Member>> {
         let tx = self.connection.write()?;
-        let record = find_by_id(&tx, pool)?;
+        let record = find(&tx, pool)?;
         if record.state != State::Active
             || record.failures >= pool::MAX_REPLENISH_FAILURES
             || record

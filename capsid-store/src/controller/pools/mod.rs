@@ -58,7 +58,7 @@ impl Named for Pool {
     );
 }
 
-fn find_by_id(connection: &Connection, id: PoolId) -> Result<Pool> {
+fn find(connection: &Connection, id: PoolId) -> Result<Pool> {
     named::find_id::<Pool>(connection, &id)
 }
 
@@ -103,7 +103,7 @@ fn previous(
         |old: Receipt| (old.input == input).then_some(old.pool),
     )?;
     if let Some(pool) = replayed {
-        return find_by_id(connection, pool).map(Some);
+        return find(connection, pool).map(Some);
     }
 
     if records::exists(connection, CLAIM_EXISTS, [request])? {

@@ -72,7 +72,7 @@ fn observe_member(
         return Ok(None);
     }
 
-    let workload = workloads::find_by_id(tx, member.workload)?;
+    let workload = workloads::find(tx, member.workload)?;
     if workload.job != Some(observation.run.id)
         || jobs::find(tx, observation.run.id)? != observation.run
     {
@@ -182,7 +182,7 @@ fn settle(tx: &Transaction<'_>, group: &mut Group) -> Result<()> {
     let mut all_finished = true;
     let mut all_removed = true;
     for member in &members(tx, Some(group.id))? {
-        let workload = workloads::find_by_id(tx, member.workload)?;
+        let workload = workloads::find(tx, member.workload)?;
         let run = jobs::find(
             tx,
             workload

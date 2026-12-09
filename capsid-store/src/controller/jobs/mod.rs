@@ -18,11 +18,12 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore, events,
-        instances::{find_instance, find_operation, request_in_transaction},
+        instances::{self, find_operation, request_in_transaction},
         job_groups, placement,
         restarts::start_again,
         workloads,
     },
+    named,
     receipts::{self, RequestKind},
     scope::Scope,
 };
@@ -186,7 +187,7 @@ fn settle_removal(
 }
 
 fn selected(tx: &Transaction<'_>, expected: &Run) -> Result<Option<Workload>> {
-    let workload = workloads::find_by_id(tx, expected.workload)?;
+    let workload = workloads::find(tx, expected.workload)?;
     if workload.job != Some(expected.id)
         || matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
         || find(tx, expected.id)? != *expected
@@ -238,7 +239,7 @@ fn replayed_retry(
             _ => None,
         },
     )?
-    .map(|workload| workloads::find_by_id(connection, workload))
+    .map(|workload| workloads::find(connection, workload))
     .transpose()
 }
 
@@ -265,7 +266,7 @@ fn retry_instance(connection: &Connection, workload: &Workload, current: &Run) -
     let WorkloadState::Bound { instance } = replica.state else {
         return Err(StoreError::conflict("job has no instance"));
     };
-    let instance = find_instance(connection, instance)?;
+    let instance = instances::find(connection, instance)?;
     if instance.desired == DesiredState::Absent {
         return Err(StoreError::conflict(
             "job instance was removed; deploy a fresh declaration",
@@ -323,7 +324,7 @@ fn retry_run(workload: &Workload, current: &Run, instance: &Instance, boot: &Boo
 
 impl ControllerStore {
     pub fn find_job_run(&self, target: impl Into<Target<WorkloadId>>, id: JobRunId) -> Result<Run> {
-        let workload = workloads::find(&self.connection, self.scope, target)?;
+        let workload = named::find_named::<Workload>(&self.connection, self.scope, target)?;
         let run = find(&self.connection, id)?;
         // A run of another workload, perhaps another project's, reads as missing.
         if run.workload != workload.id {
@@ -333,7 +334,7 @@ impl ControllerStore {
     }
 
     pub fn list_job_runs(&self, target: impl Into<Target<WorkloadId>>) -> Result<Vec<Run>> {
-        let workload = workloads::find(&self.connection, self.scope, target)?;
+        let workload = named::find_named::<Workload>(&self.connection, self.scope, target)?;
         if workload.job.is_none() {
             return Err(StoreError::conflict(
                 "workload is a service, not a finite job",
@@ -386,7 +387,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let mut workload = workloads::find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         let current = find(
             &tx,
             workload
@@ -429,7 +430,7 @@ impl ControllerStore {
         boot: &BootTime,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = workloads::find_by_id(&tx, workload)?;
+        let mut workload = workloads::find(&tx, workload)?;
         let settings = workloads::revision(&tx, workload.revision)?.spec.job;
         let (Some(settings), Some(id), Lifecycle::Active) =
             (settings, workload.job, workload.state)
@@ -516,7 +517,7 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        let previous = find_instance(&tx, instance)?;
+        let previous = instances::find(&tx, instance)?;
         if previous.attempt != plan.attempt || previous.desired == DesiredState::Absent {
             return Ok(false);
         }
@@ -536,7 +537,7 @@ impl ControllerStore {
             },
         )?;
 
-        let current = find_instance(&tx, instance)?;
+        let current = instances::find(&tx, instance)?;
         let mut next = run.clone();
         next.state = State::Preparing {
             attempt: current.attempt,

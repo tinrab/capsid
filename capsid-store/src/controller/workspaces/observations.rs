@@ -8,8 +8,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore,
-        instances::find_instance,
+        ControllerStore, instances,
         workspaces::{
             accepts_attachment, attachment, attachments, find, update_attachment, update_workspace,
         },
@@ -29,7 +28,7 @@ const TERMINATED_ATTACHMENTS: &str = "
     OR (workspace IN (SELECT id FROM workspaces WHERE storage = ?1) AND storage_attempt = ?2)";
 
 fn current_execution(connection: &Connection, value: &Attachment) -> Result<bool> {
-    let client = find_instance(connection, value.instance)?;
+    let client = instances::find(connection, value.instance)?;
     Ok(accepts_attachment(&client) && client.attempt == value.execution.attempt)
 }
 
@@ -38,7 +37,7 @@ fn current_storage(
     workspace: &Workspace,
     attempt: AttemptId,
 ) -> Result<bool> {
-    let storage = find_instance(connection, workspace.storage)?;
+    let storage = instances::find(connection, workspace.storage)?;
     Ok(accepts_attachment(&storage) && storage.attempt == attempt)
 }
 
@@ -119,7 +118,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut value = find(&tx, Scope::All, id)?;
-        if value.state != *expected || find_instance(&tx, value.storage)?.attempt != attempt {
+        if value.state != *expected || instances::find(&tx, value.storage)?.attempt != attempt {
             return Ok(());
         }
 
@@ -366,7 +365,7 @@ impl ControllerStore {
     ) -> Result<bool> {
         let tx = self.connection.write()?;
         let mut value = attachment(&tx, self.scope, id)?;
-        let client = find_instance(&tx, value.instance)?;
+        let client = instances::find(&tx, value.instance)?;
         if value.execution.id != previous
             || value.intent != Intent::Attached
             || value.execution.grant != Grant::Revoked

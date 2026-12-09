@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore, checkpoints, durables, failure,
-        instances::{find_instance, update_instance},
+        instances::{self, update_instance},
         workloads::{self, budget, moves},
     },
     named,
@@ -56,7 +56,7 @@ const ON_WORKER: &str = "
 
 const TRIED: &str = "SELECT EXISTS(SELECT 1 FROM relocations WHERE instance = ?1)";
 
-fn find_by_id(connection: &Connection, id: RelocationId) -> Result<Relocation> {
+fn find(connection: &Connection, id: RelocationId) -> Result<Relocation> {
     records::find(connection, BY_ID, [id], Resource::Relocation, id)
 }
 
@@ -339,13 +339,13 @@ impl ControllerStore {
     }
 
     pub fn find_relocation(&self, id: RelocationId) -> Result<Relocation> {
-        find_by_id(&self.connection, id)
+        find(&self.connection, id)
     }
 
     // Saves the next step of a relocation if nothing else changed it first.
     pub fn advance_relocation(&mut self, expected: &Relocation, next: &Relocation) -> Result<bool> {
         let tx = self.connection.write()?;
-        if find_by_id(&tx, expected.id)? != *expected {
+        if find(&tx, expected.id)? != *expected {
             return Ok(false);
         }
 
@@ -374,10 +374,10 @@ impl ControllerStore {
     // stopped holding it.
     pub fn reclaim_relocated_name(&mut self, record: &Relocation) -> Result<Instance> {
         let tx = self.connection.write()?;
-        let mut source = find_instance(&tx, record.instance)?;
+        let mut source = instances::find(&tx, record.instance)?;
         if source.replaced_by.is_some() {
             if let Some(replacement) = record.replacement {
-                let replacement = find_instance(&tx, replacement)?;
+                let replacement = instances::find(&tx, replacement)?;
                 if replacement.observed != ObservedState::Removed {
                     return Err(StoreError::busy(
                         "the replacement still holds the sandbox's name",

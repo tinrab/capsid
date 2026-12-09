@@ -5,8 +5,10 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, projects::quota, workloads};
-use crate::scope::in_scope;
+use crate::{
+    controller::{ControllerStore, projects::quota, workloads},
+    scope::in_scope,
+};
 
 const MAX_PENDING_ACQUISITIONS: u64 = 128;
 
@@ -101,7 +103,7 @@ impl ControllerStore {
         let mut source = find(&tx, revision)?;
         if source.state == AcquisitionState::Deferred {
             let definition = workloads::revision(&tx, revision)?;
-            let workload = workloads::find_by_id(&tx, definition.workload)?;
+            let workload = workloads::find(&tx, definition.workload)?;
             if workload.state == Lifecycle::Active {
                 quota::admit_queued(
                     &tx,
@@ -127,7 +129,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let revision = workloads::revision(&tx, expected.revision)?;
-        let workload = workloads::find_by_id(&tx, revision.workload)?;
+        let workload = workloads::find(&tx, revision.workload)?;
         if let AcquisitionState::Ready { resolved, .. } = &state
             && resolved.egress != revision.spec.launch.egress
         {

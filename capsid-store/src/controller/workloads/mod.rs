@@ -33,7 +33,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::{Scope, in_scope},
+    scope::in_scope,
 };
 
 pub use self::actions::ActionRun;
@@ -173,15 +173,7 @@ pub(crate) enum Request {
     },
 }
 
-pub(crate) fn find(
-    connection: &Connection,
-    scope: Scope,
-    target: impl Into<Target<WorkloadId>>,
-) -> Result<Workload> {
-    named::find_named(connection, scope, target)
-}
-
-pub(crate) fn find_by_id(connection: &Connection, id: WorkloadId) -> Result<Workload> {
+pub(crate) fn find(connection: &Connection, id: WorkloadId) -> Result<Workload> {
     named::find_id::<Workload>(connection, &id)
 }
 
@@ -334,7 +326,7 @@ impl ControllerStore {
         target: impl Into<Target<WorkloadId>>,
     ) -> Result<Vec<Revision>> {
         let target = target.into();
-        let workload = find(&self.connection, self.scope, &target)?;
+        let workload = named::find_named::<Workload>(&self.connection, self.scope, &target)?;
         records::list(
             &self.connection,
             WORKLOAD_REVISIONS_BY_WORKLOAD,
@@ -366,7 +358,7 @@ impl ControllerStore {
     }
 
     pub fn find_workload(&self, target: impl Into<Target<WorkloadId>>) -> Result<Workload> {
-        find(&self.connection, self.scope, target)
+        named::find_named::<Workload>(&self.connection, self.scope, target)
     }
 
     pub fn find_workload_revision(&self, id: RevisionId) -> Result<Revision> {

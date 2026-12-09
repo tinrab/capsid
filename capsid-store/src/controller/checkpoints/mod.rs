@@ -15,7 +15,7 @@ use crate::{
     controller::{
         ControllerStore,
         instances::{
-            find_instance, find_operation_for_request, request_in_transaction, update_instance,
+            self, find_operation_for_request, request_in_transaction, update_instance,
             update_operation,
         },
         projects::quota,
@@ -124,7 +124,7 @@ impl Named for Checkpoint {
     );
 }
 
-fn find_by_id(connection: &Connection, id: CheckpointId) -> Result<Checkpoint> {
+fn find(connection: &Connection, id: CheckpointId) -> Result<Checkpoint> {
     named::find_id::<Checkpoint>(connection, &id)
 }
 
@@ -279,7 +279,7 @@ fn mutation_target(
         },
     )?;
     match replayed {
-        Some(checkpoint) => Ok((find_by_id(connection, checkpoint)?, true)),
+        Some(checkpoint) => Ok((find(connection, checkpoint)?, true)),
         None => Ok((named::find_named(connection, scope, target)?, false)),
     }
 }
@@ -293,7 +293,7 @@ pub(crate) fn admit_fork(
     checkpoint: CheckpointId,
     fork: &Instance,
 ) -> Result<()> {
-    let mut record = find_by_id(connection, checkpoint)?;
+    let mut record = find(connection, checkpoint)?;
     if !matches!(record.state, State::Ready) {
         return Err(StoreError::conflict("checkpoint is not ready to fork"));
     }
@@ -304,7 +304,7 @@ pub(crate) fn admit_fork(
         ));
     }
 
-    let source = find_instance(connection, record.instance)?;
+    let source = instances::find(connection, record.instance)?;
     if source.worker != fork.worker && record.export.is_none() {
         request_export(&mut record, &source)?;
     }
@@ -376,7 +376,7 @@ pub(crate) fn observe_worker(
     reported: &[Checkpoint],
 ) -> Result<()> {
     for report in reported {
-        let mut record = find_by_id(connection, report.id)?;
+        let mut record = find(connection, report.id)?;
         if record.instance != instance || record.source_attempt != report.source_attempt {
             return Err(StoreError::conflict(
                 "worker checkpoint progress belongs to another instance",
@@ -566,7 +566,7 @@ impl ControllerStore {
                 _ => None,
             },
         )?
-        .map(|checkpoint| find_by_id(&self.connection, checkpoint))
+        .map(|checkpoint| find(&self.connection, checkpoint))
         .transpose()
     }
 
@@ -705,7 +705,8 @@ impl ControllerStore {
             ));
         }
 
-        if record.in_place && find_instance(&tx, record.instance)?.attempt != record.source_attempt
+        if record.in_place
+            && instances::find(&tx, record.instance)?.attempt != record.source_attempt
         {
             return Err(StoreError::conflict(
                 "the sandbox ran again after its idle checkpoint",
@@ -720,7 +721,7 @@ impl ControllerStore {
             OperationKind::Start,
             origin,
         )?;
-        let instance = find_instance(&tx, record.instance)?;
+        let instance = instances::find(&tx, record.instance)?;
         if operation.instance != instance.id {
             return Err(StoreError::conflict(
                 "restore operation belongs to another instance",
@@ -795,7 +796,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut record: Checkpoint = named::find_named(&tx, self.scope, &target)?;
         if record.export.is_none() {
-            let source = find_instance(&tx, record.instance)?;
+            let source = instances::find(&tx, record.instance)?;
             request_export(&mut record, &source)?;
             update_checkpoint(&tx, &record)?;
         }
@@ -806,7 +807,7 @@ impl ControllerStore {
 
     pub fn finish_checkpoint_export(&mut self, id: CheckpointId) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut record = find_by_id(&tx, id)?;
+        let mut record = find(&tx, id)?;
         if record.export != Some(Export::Requested) {
             return Err(StoreError::conflict("checkpoint export was not requested"));
         }
@@ -826,7 +827,7 @@ impl ControllerStore {
 }
 
 fn observe(tx: &Connection, record: &Checkpoint) -> Result<()> {
-    let old = find_by_id(tx, record.id)?;
+    let old = find(tx, record.id)?;
     // A fork may have added a restore since the observer read the record.
     if old.instance != record.instance
         || old.source_attempt != record.source_attempt
@@ -850,7 +851,7 @@ fn observe(tx: &Connection, record: &Checkpoint) -> Result<()> {
         ..
     } = record.state
     {
-        let mut instance = find_instance(tx, record.instance)?;
+        let mut instance = instances::find(tx, record.instance)?;
         if instance.attempt == record.source_attempt && instance.desired == DesiredState::Stopped {
             instance.desired = DesiredState::Running;
             instance.restart.phase = if instance.spec.restart.is_never() {
@@ -871,7 +872,7 @@ fn observe(tx: &Connection, record: &Checkpoint) -> Result<()> {
         && matches!(record.state, State::Ready)
         && record.last_error.is_some()
     {
-        let mut instance = find_instance(tx, record.instance)?;
+        let mut instance = instances::find(tx, record.instance)?;
         if instance.attempt == attempt {
             instance.desired = DesiredState::Stopped;
             instance.restart.phase = Phase::Suspended;

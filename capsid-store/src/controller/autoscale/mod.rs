@@ -10,6 +10,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{ControllerStore, autoscale_queue, projects, workloads},
+    named,
     receipts::{self, RequestKind},
 };
 
@@ -173,10 +174,10 @@ impl ControllerStore {
             },
         )?;
         if let Some(workload) = replayed {
-            return workloads::find_by_id(&tx, workload);
+            return workloads::find(&tx, workload);
         }
 
-        let workload = workloads::find(&tx, self.scope, &target)?;
+        let workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         if workload.state != Lifecycle::Active {
             return Err(StoreError::conflict(
                 "autoscale ownership requires an active service",
@@ -237,7 +238,7 @@ impl ControllerStore {
         let Some(current) = get(&tx, next.workload)? else {
             return Ok(false);
         };
-        let mut workload = workloads::find_by_id(&tx, next.workload)?;
+        let mut workload = workloads::find(&tx, next.workload)?;
         if workload.state != Lifecycle::Active
             || workload.generation != expected_workload
             || current.generation != next.generation

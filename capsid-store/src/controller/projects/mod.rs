@@ -158,6 +158,16 @@ pub(crate) fn get(connection: &Connection, id: ProjectId) -> Result<Option<Proje
     records::get(connection, BY_ID, [id])
 }
 
+// A project that a request may change: the default project is refused with
+// `refusal`, since its settings are fixed.
+fn find_mutable(connection: &Connection, id: ProjectId, refusal: &'static str) -> Result<Project> {
+    let project = find(connection, id)?;
+    if project.is_default() {
+        return Err(StoreError::invalid(refusal));
+    }
+    Ok(project)
+}
+
 pub(crate) fn find(connection: &Connection, id: ProjectId) -> Result<Project> {
     get(connection, id)?.ok_or_else(|| StoreError::missing(Resource::Project, id.to_string()))
 }
@@ -499,12 +509,11 @@ impl ControllerStore {
     ) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let mut project = find(&tx, id)?;
-        if project.is_default() {
-            return Err(StoreError::invalid(
-                "the default project keeps the unrestricted profile and has no labels",
-            ));
-        }
+        let mut project = find_mutable(
+            &tx,
+            id,
+            "the default project keeps the unrestricted profile and has no labels",
+        )?;
 
         match &update.profile {
             Some(Some(profile)) => {
@@ -535,12 +544,11 @@ impl ControllerStore {
     pub fn restrict_project(&mut self, update: &LimitsUpdate) -> Result<Project> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let mut project = find(&tx, project)?;
-        if project.is_default() {
-            return Err(StoreError::invalid(
-                "the default project has no restriction; restrict a project of its own",
-            ));
-        }
+        let mut project = find_mutable(
+            &tx,
+            project,
+            "the default project has no restriction; restrict a project of its own",
+        )?;
 
         let restriction = &mut project.restriction;
         update.apply(&mut restriction.quota, &mut restriction.ceilings)?;
@@ -641,12 +649,7 @@ impl ControllerStore {
     ) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let mut project = find(&tx, id)?;
-        if project.is_default() {
-            return Err(StoreError::invalid(
-                "the default project cannot be suspended",
-            ));
-        }
+        let mut project = find_mutable(&tx, id, "the default project cannot be suspended")?;
 
         quota::check_removal(&project)?;
 
@@ -667,10 +670,7 @@ impl ControllerStore {
     pub fn remove_project(&mut self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let project = find(&tx, id)?;
-        if project.is_default() {
-            return Err(StoreError::invalid("the default project cannot be removed"));
-        }
+        let project = find_mutable(&tx, id, "the default project cannot be removed")?;
 
         quota::check_removal(&project)?;
 
@@ -698,10 +698,7 @@ impl ControllerStore {
     ) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let project = find(&tx, id)?;
-        if project.is_default() {
-            return Err(StoreError::invalid("the default project cannot be removed"));
-        }
+        let project = find_mutable(&tx, id, "the default project cannot be removed")?;
 
         if project.removal.is_some() {
             drop(tx);

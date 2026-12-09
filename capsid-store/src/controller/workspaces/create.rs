@@ -13,7 +13,7 @@ use crate::{
     controller::{
         ControllerStore,
         projects::quota,
-        volumes::find_volume,
+        volumes,
         workspaces::{
             INSERT_WORKSPACE, Receipt, VOLUME_RESERVATIONS, VOLUME_RETAINED, find, insert_receipt,
         },
@@ -135,7 +135,7 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume>
                 "storage instance requires a writable quota volume mounted at /storage",
             )
         })?;
-    let volume = find_volume(connection, Scope::All, mount.volume)?;
+    let volume = volumes::find(connection, mount.volume)?;
     if volume.spec.filesystem != Filesystem::Ext4Quota
         || volume.state != volume::State::Ready
         || volume.worker != storage.worker

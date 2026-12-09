@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use crate::controller::{
     ControllerStore,
     workloads::{
-        created, find_by_id, revision,
+        created, find, revision,
         rollout::renew_revision,
         scaling::{add_replica, retire},
         update_workload,
@@ -117,7 +117,7 @@ impl ControllerStore {
             return Ok(());
         }
 
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state != Lifecycle::Active {
             return Err(StoreError::conflict("the service is being removed"));
         }

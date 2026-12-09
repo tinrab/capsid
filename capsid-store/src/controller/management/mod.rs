@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::{
     ControllerStore, dispatch,
-    instances::{bind_copy_in, find_instance},
+    instances::{self, bind_copy_in},
 };
 
 const LEASES: &str = "
@@ -190,7 +190,7 @@ pub(crate) fn reservations(
             .disk_bytes
             .saturating_add(lease.intent.temporary_bytes);
         if !lease.state.terminated() {
-            let parent = find_instance(connection, lease.intent.instance)?;
+            let parent = instances::find(connection, lease.intent.instance)?;
             reserved.memory_mib = reserved
                 .memory_mib
                 .saturating_add(memory_delta(&parent, report));
@@ -289,7 +289,7 @@ impl ControllerStore {
     ) -> Result<ManagementLease> {
         request.action.validate()?;
         let tx = self.connection.write()?;
-        let parent = find_instance(&tx, request.instance)?;
+        let parent = instances::find(&tx, request.instance)?;
         if parent.attempt != request.expected_attempt {
             return Err(StoreError::conflict(
                 "management application attempt changed",

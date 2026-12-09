@@ -9,7 +9,7 @@ use capsid_placement::Candidate;
 
 use crate::controller::{
     ControllerStore, dispatch,
-    instances::{find_instance, request_in_transaction, update_instance},
+    instances::{self, request_in_transaction, update_instance},
     placement,
 };
 
@@ -22,7 +22,7 @@ impl ControllerStore {
         control: Control,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut instance = find_instance(&tx, id)?;
+        let mut instance = instances::find(&tx, id)?;
         if instance.attempt != attempt
             || instance.desired == DesiredState::Absent
             || &instance.restart != expected
@@ -41,7 +41,7 @@ impl ControllerStore {
 
     pub fn quiesce_restart(&mut self, id: InstanceId, plan: &Plan) -> Result<()> {
         let tx = self.connection.write()?;
-        let instance = find_instance(&tx, id)?;
+        let instance = instances::find(&tx, id)?;
         if instance.attempt == plan.attempt
             && matches!(&instance.restart.phase, Phase::Backoff { plan: current, .. } if current.as_ref() == plan)
             && instance.desired != DesiredState::Absent
@@ -70,7 +70,7 @@ impl ControllerStore {
         candidates: &[Candidate],
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let instance = find_instance(&tx, id)?;
+        let instance = instances::find(&tx, id)?;
         if decision(instance.spec.restart, &plan.previous) != Decision::Retry {
             return Err(StoreError::conflict(
                 "restart policy does not permit this recorded outcome",

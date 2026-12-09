@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{
         ControllerStore, placement,
-        volumes::{find_volume, insert_volume, resolve_mounts, update_volume},
+        volumes::{self, insert_volume, resolve_mounts, update_volume},
         workloads::claims,
     },
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -91,7 +92,7 @@ pub(crate) fn created(
             _ => None,
         },
     )?
-    .map(|volume| find_volume(connection, Scope::All, volume))
+    .map(|volume| volumes::find(connection, volume))
     .transpose()
 }
 
@@ -163,7 +164,7 @@ pub struct VolumeReferences {
 
 impl ControllerStore {
     pub fn find_volume(&self, target: impl Into<Target<VolumeId>>) -> Result<Volume> {
-        find_volume(&self.connection, self.scope, target)
+        named::find_named::<Volume>(&self.connection, self.scope, target)
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {

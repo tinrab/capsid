@@ -6,7 +6,7 @@ mod sync;
 pub use catalog::VolumeReferences;
 
 use capsid_core::units::mib;
-use capsid_database::{Resource, Result, StoreError, records, target::Target};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     NodeId, ProjectId, VolumeId, VolumeMount, VolumeMountRequest,
     time::UnixMillis,
@@ -54,12 +54,8 @@ impl Named for Volume {
     );
 }
 
-pub(crate) fn find_volume(
-    connection: &Connection,
-    scope: Scope,
-    target: impl Into<Target<VolumeId>>,
-) -> Result<Volume> {
-    named::find_named(connection, scope, target)
+pub(crate) fn find(connection: &Connection, id: VolumeId) -> Result<Volume> {
+    named::find_id::<Volume>(connection, &id)
 }
 
 pub(crate) fn resolve_mounts(
@@ -70,7 +66,8 @@ pub(crate) fn resolve_mounts(
     VolumeMountRequest::validate_all(mounts)?;
     let mut selected = Vec::<VolumeMount>::new();
     for mount in mounts {
-        let volume = find_volume(connection, Scope::Project(project), &mount.volume)?;
+        let volume =
+            named::find_named::<Volume>(connection, Scope::Project(project), &mount.volume)?;
         if volume.state != State::Ready {
             return Err(StoreError::conflict(format!(
                 "volume {} is not ready",
@@ -109,7 +106,8 @@ pub(crate) fn validate_placed_mounts(
         .collect();
     resolve_mounts(connection, project, &requests)?;
     for mount in mounts {
-        let volume = find_volume(connection, Scope::Project(project), mount.volume)?;
+        let volume =
+            named::find_named::<Volume>(connection, Scope::Project(project), mount.volume)?;
         if volume.worker != worker {
             return Err(StoreError::conflict(
                 "volume storage belongs to a different node than the selected execution target",

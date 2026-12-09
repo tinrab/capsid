@@ -5,6 +5,7 @@ use capsid_model::{
     profile::Ceiling,
     project::Limit,
     time::UnixMillis,
+    volume::Volume,
     workload::{
         AcquisitionState, Expectation, Kind, Lifecycle, Placement, Revision, Spec, State, Template,
         UpdateStrategy, Workload,
@@ -17,10 +18,10 @@ use crate::{
         ControllerStore, autoscale, autoscale_queue, bundles, egress, job_groups, jobs, ledgers,
         private_network,
         projects::{self, policy, quota},
-        volumes::{find_volume, resolve_mounts, validate_placed_mounts},
+        volumes::{resolve_mounts, validate_placed_mounts},
         workload_sources,
         workloads::{
-            Request, claims, find, find_by_id, insert, progress, revision, scale_in_transaction,
+            Request, claims, find, insert, progress, revision, scale_in_transaction,
             scaling::{
                 desired, increment, reconcile_slots, start_rollout, validate_template_change,
             },
@@ -28,6 +29,7 @@ use crate::{
         },
         workspaces::declarations,
     },
+    named,
     receipts::{self, RequestKind},
     scope::{Requester, Scope},
 };
@@ -46,7 +48,7 @@ fn template_mounts(
         Placement::Local => None,
         Placement::Cluster(_) => match mounts.first() {
             Some(mount) => Some(
-                find_volume(
+                named::find_named::<Volume>(
                     connection,
                     Scope::Project(project),
                     mount.volume.to_string(),
@@ -107,7 +109,7 @@ fn replayed_deployment(
             _ => None,
         },
     )?
-    .map(|workload| find_by_id(connection, workload))
+    .map(|workload| find(connection, workload))
     .transpose()
 }
 
@@ -133,7 +135,7 @@ fn replayed_scale(
             _ => None,
         },
     )?
-    .map(|workload| find_by_id(connection, workload))
+    .map(|workload| find(connection, workload))
     .transpose()
 }
 
@@ -159,7 +161,7 @@ fn replayed_rollback(
             _ => None,
         },
     )?
-    .map(|workload| find_by_id(connection, workload))
+    .map(|workload| find(connection, workload))
     .transpose()
 }
 
@@ -280,11 +282,12 @@ pub(crate) fn deploy(
     }
 
     admit_deployment(tx, by.home, project, &spec)?;
-    let mut workload = match find(tx, Scope::Project(project), &spec.template.name) {
-        Ok(old) => redeclare(tx, old, &spec)?,
-        Err(error) if error.is_not_found() => declare(tx, by, project, &spec, wall)?,
-        Err(error) => return Err(error),
-    };
+    let mut workload =
+        match named::find_named::<Workload>(tx, Scope::Project(project), &spec.template.name) {
+            Ok(old) => redeclare(tx, old, &spec)?,
+            Err(error) if error.is_not_found() => declare(tx, by, project, &spec, wall)?,
+            Err(error) => return Err(error),
+        };
 
     if autoscale::configure(tx, &workload, spec.autoscale.as_ref())? {
         workload.generation = increment(workload.generation)?;
@@ -313,7 +316,7 @@ pub(crate) fn existing(
     project: ProjectId,
     name: &str,
 ) -> Result<Option<Workload>> {
-    match find(connection, Scope::Project(project), name) {
+    match named::find_named::<Workload>(connection, Scope::Project(project), name) {
         Ok(workload) => Ok(Some(workload)),
         Err(error) if error.is_not_found() => Ok(None),
         Err(error) => Err(error),
@@ -487,7 +490,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let mut workload = find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         projects::terms(&tx, workload.project)?
             .check(Ceiling::WorkloadReplicas, u64::from(replicas))?;
         let added = replicas.saturating_sub(workload.desired_replicas);
@@ -530,7 +533,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let mut workload = find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         roll_back(&tx, &mut workload, selected)?;
         autoscale::pause(&tx, workload.id, "manual rollback")?;
         start_rollout(&tx, &mut workload, wall)?;

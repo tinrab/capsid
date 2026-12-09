@@ -15,17 +15,20 @@ use capsid_model::{
 use capsid_protocol::secrets::OnChange;
 use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore, drain,
-    instances::{find_instance, get_intent, update_intent},
-    workload_sources,
-    workloads::{
-        budget, cleanup_request, created,
-        deploy::insert_revision,
-        find, find_by_id, manual_stop, progress, revision,
-        scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
-        update_workload,
+use crate::{
+    controller::{
+        ControllerStore, drain,
+        instances::{self, get_intent, update_intent},
+        workload_sources,
+        workloads::{
+            budget, cleanup_request, created,
+            deploy::insert_revision,
+            find, manual_stop, progress, revision,
+            scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
+            update_workload,
+        },
     },
+    named,
 };
 
 const INSERT_WORKLOAD_LAUNCH: &str =
@@ -149,7 +152,7 @@ pub(crate) fn restart_for_secret(
     wall: UnixMillis,
 ) -> Result<()> {
     for id in workloads {
-        let mut workload = find_by_id(tx, *id)?;
+        let mut workload = find(tx, *id)?;
         if workload.state != Lifecycle::Active {
             continue;
         }
@@ -225,7 +228,7 @@ fn migration_target(
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = find_instance(connection, instance)?;
+        let instance = instances::find(connection, instance)?;
         let Some(node) = instance.worker else {
             continue;
         };
@@ -309,7 +312,7 @@ pub(crate) fn retire_selected(
                 && replica.revision == target.revision
         })
         .ok_or_else(|| StoreError::conflict("selected idle replica is no longer current"))?;
-    let instance = find_instance(tx, target.instance)?;
+    let instance = instances::find(tx, target.instance)?;
     if instance.attempt != target.attempt || instance.desired != DesiredState::Running {
         return Err(StoreError::conflict(
             "selected idle attempt is no longer current",
@@ -346,7 +349,7 @@ pub(crate) fn scale_in_transaction(
 impl ControllerStore {
     pub fn reconcile_workload(&mut self, id: WorkloadId, wall: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state != Lifecycle::Active || workload.job.is_some() {
             return Ok(());
         }
@@ -369,7 +372,7 @@ impl ControllerStore {
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
-        let mut workload = find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         progress::track(&tx, &mut workload, wall)?;
         progress::promote(&mut workload, wall)?;
         start_rollout(&tx, &mut workload, wall)?;
@@ -386,7 +389,7 @@ impl ControllerStore {
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
-        let mut workload = find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         progress::track(&tx, &mut workload, wall)?;
         progress::set_traffic(&mut workload, percent)?;
         update_workload(&tx, &workload, wall)?;
@@ -404,7 +407,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state != Lifecycle::Active {
             return Ok(());
         }
@@ -451,7 +454,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state != Lifecycle::Active && state != State::Removed {
             return Ok(());
         }
@@ -480,7 +483,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state == Lifecycle::Active
             && let Some(replica) = workload
                 .replicas

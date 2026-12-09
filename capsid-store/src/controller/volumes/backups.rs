@@ -14,18 +14,18 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, checkpoints,
-        instances::find_instance,
+        ControllerStore, checkpoints, instances,
         projects::quota,
         volumes::{
+            self,
             catalog::{Receipt, created, insert_created, insert_new},
-            find_volume, update_volume,
+            update_volume,
         },
         workloads,
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::{Requester, Scope, in_scope},
+    scope::{Requester, in_scope},
 };
 
 const INSERT_BACKUP: &str = "
@@ -96,12 +96,8 @@ impl Named for Backup {
     );
 }
 
-fn find_backup(
-    connection: &Connection,
-    scope: Scope,
-    target: impl Into<Target<BackupId>>,
-) -> Result<Backup> {
-    named::find_named(connection, scope, target)
+fn find(connection: &Connection, id: BackupId) -> Result<Backup> {
+    named::find_id::<Backup>(connection, &id)
 }
 
 fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
@@ -117,7 +113,7 @@ fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
 // Drops a backup's record; each controller then discards its copy.
 fn delete_backup(connection: &Connection, backup: &Backup) -> Result<()> {
     records::execute(connection, DELETE_VOLUME_BACKUP, [backup.id])?;
-    let mut volume = find_volume(connection, Scope::All, backup.volume)?;
+    let mut volume = volumes::find(connection, backup.volume)?;
     if volume.backup == Some(backup.id) {
         volume.backup = None;
         update_volume(connection, &volume)?;
@@ -219,7 +215,7 @@ fn insert_backup(
 
 impl ControllerStore {
     pub fn find_backup(&self, target: impl Into<Target<BackupId>>) -> Result<Backup> {
-        find_backup(&self.connection, self.scope, target)
+        named::find_named::<Backup>(&self.connection, self.scope, target)
     }
 
     pub fn list_backups(&self, volume: Option<VolumeId>) -> Result<Vec<Backup>> {
@@ -254,7 +250,7 @@ impl ControllerStore {
 
         let by = self.requester();
         let tx = self.connection.write()?;
-        let mut volume = find_volume(&tx, self.scope, &target)?;
+        let mut volume = named::find_named::<Volume>(&tx, self.scope, &target)?;
         let backup = insert_backup(
             &tx,
             &by,
@@ -301,7 +297,7 @@ impl ControllerStore {
             return Ok(*backup);
         }
 
-        let backup = find_backup(&tx, self.scope, &target)?;
+        let backup = named::find_named::<Backup>(&tx, self.scope, &target)?;
         if restoring(&tx, backup.id)? {
             return Err(StoreError::busy(
                 "a volume is being filled from this backup",
@@ -326,7 +322,7 @@ impl ControllerStore {
     // The copy of a backup reached the controllers.
     pub fn finish_backup(&mut self, id: BackupId, taken_at: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut backup = find_backup(&tx, Scope::All, id)?;
+        let mut backup = find(&tx, id)?;
         if backup.state != backup::State::Creating {
             return Ok(());
         }
@@ -334,7 +330,7 @@ impl ControllerStore {
         backup.state = backup::State::Ready;
         backup.taken_at = Some(taken_at);
         update_backup(&tx, &backup)?;
-        let mut volume = find_volume(&tx, Scope::All, backup.volume)?;
+        let mut volume = volumes::find(&tx, backup.volume)?;
         if volume.backup == Some(id) {
             volume.backup = None;
             update_volume(&tx, &volume)?;
@@ -352,7 +348,7 @@ impl ControllerStore {
 
     pub fn fail_backup(&mut self, id: BackupId, reason: &str) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut backup = find_backup(&tx, Scope::All, id)?;
+        let mut backup = find(&tx, id)?;
         if backup.state != backup::State::Creating {
             return Ok(());
         }
@@ -361,7 +357,7 @@ impl ControllerStore {
             reason: capsid_protocol::reason::truncate(reason),
         };
         update_backup(&tx, &backup)?;
-        let mut volume = find_volume(&tx, Scope::All, backup.volume)?;
+        let mut volume = volumes::find(&tx, backup.volume)?;
         if volume.backup == Some(id) {
             volume.backup = None;
             update_volume(&tx, &volume)?;
@@ -383,7 +379,7 @@ impl ControllerStore {
     ) -> Result<Volume> {
         let target = target.into();
         let tx = self.connection.write()?;
-        let mut volume = find_volume(&tx, self.scope, &target)?;
+        let mut volume = named::find_named::<Volume>(&tx, self.scope, &target)?;
         if volume.spec.runtime == Runtime::Docker {
             return Err(StoreError::invalid(
                 "backups cover Firecracker volumes; Docker manages its own volumes",
@@ -508,7 +504,7 @@ impl ControllerStore {
         }
 
         if let Some(backup) = backup {
-            let backup = find_backup(&tx, self.scope, backup)?;
+            let backup = named::find_named::<Backup>(&tx, self.scope, backup)?;
             if backup.state != backup::State::Ready {
                 return Err(StoreError::conflict("the backup is not ready"));
             }
@@ -603,7 +599,7 @@ impl ControllerStore {
 
         let references = self.volume_references(old.id)?;
         for instance in &references.instances {
-            let instance = find_instance(&self.connection, *instance)?;
+            let instance = instances::find(&self.connection, *instance)?;
             let stopped = instance.desired != DesiredState::Running
                 && matches!(
                     instance.observed,

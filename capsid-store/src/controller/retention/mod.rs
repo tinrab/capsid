@@ -7,7 +7,7 @@ use rusqlite::params;
 
 use crate::controller::{
     ControllerStore,
-    instances::{find_instance, update_instance},
+    instances::{self, update_instance},
     workspaces,
 };
 
@@ -115,7 +115,7 @@ impl ControllerStore {
 
     pub fn prune_attempt(&mut self, attempt: &Attempt) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut instance = find_instance(&tx, attempt.instance)?;
+        let mut instance = instances::find(&tx, attempt.instance)?;
         if instance.attempt == attempt.id || instance.previous_attempt == Some(attempt.id) {
             return Err(StoreError::conflict(
                 "attempt is still a current predecessor",

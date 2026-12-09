@@ -20,16 +20,13 @@ use capsid_placement::{
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    controller::{
-        ControllerStore, drain, events, failure,
-        instances::{find_instance, request_in_transaction, update_instance},
-        job_groups, management,
-        projects::{policy, within},
-        volumes::{self, find_volume},
-        workloads::{self, budget, claims, scaling},
-    },
-    scope::Scope,
+use crate::controller::{
+    ControllerStore, drain, events, failure,
+    instances::{self, request_in_transaction, update_instance},
+    job_groups, management,
+    projects::{policy, within},
+    volumes::{self},
+    workloads::{self, budget, claims, scaling},
 };
 
 // How long a worker stays held for an instance that preempted others there;
@@ -265,7 +262,7 @@ pub(crate) fn preempt(
         spec.priority.get()
     );
     for &victim in &preemption.victims {
-        let mut instance = find_instance(tx, victim)?;
+        let mut instance = instances::find(tx, victim)?;
         match workloads::owner(tx, victim)? {
             Some(mut workload) => {
                 let Some(index) = workload
@@ -623,7 +620,7 @@ fn standing(
 fn storage_node(connection: &Connection, mounts: &[VolumeMount]) -> Result<Option<NodeId>> {
     let mut storage_node = None;
     for mount in mounts {
-        let volume = find_volume(connection, Scope::All, mount.volume)?;
+        let volume = volumes::find(connection, mount.volume)?;
         if volume.state != volume::State::Ready {
             return Err(StoreError::conflict(
                 "placement requires ready volume storage",

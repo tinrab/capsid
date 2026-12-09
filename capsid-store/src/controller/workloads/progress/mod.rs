@@ -10,7 +10,7 @@ use capsid_model::{
 };
 
 use crate::controller::{
-    instances::find_instance,
+    instances,
     workloads::{
         deploy::roll_back,
         rollout::abort_rollout,
@@ -64,7 +64,7 @@ fn survey(tx: &Transaction<'_>, workload: &Workload) -> Result<Survey> {
         let serving = match replica.state {
             State::Bound { instance } if replica.generation == generation => {
                 survey.updated += 1;
-                find_instance(tx, instance)?.serves_traffic()
+                instances::find(tx, instance)?.serves_traffic()
             }
             _ => false,
         };

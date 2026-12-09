@@ -8,26 +8,39 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{
-        ControllerStore, access,
-        projects::{self, quota},
-    },
+    controller::{ControllerStore, access, projects::quota},
+    named::{self, Named},
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
 
-const BY_ID: &str = "SELECT record FROM api_tokens WHERE id = ?1";
-
 const DIGEST: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1";
 
-const BY_NAME: &str = concat!(
-    "
-    SELECT record FROM api_tokens
-    WHERE name = ?1
-        AND (",
-    in_scope!("?2"),
-    ")"
-);
+// A cluster token has no project, so only a request across every project
+// sees it.
+impl Named for Token {
+    type Id = TokenId;
+
+    const RESOURCE: Resource = Resource::Token;
+
+    const BY_ID: &'static str = concat!(
+        "
+        SELECT record FROM api_tokens
+        WHERE id = ?1
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
+
+    const BY_NAME: &'static str = concat!(
+        "
+        SELECT record FROM api_tokens
+        WHERE name = ?1
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
+}
 
 const LIST: &str = concat!(
     "
@@ -136,7 +149,7 @@ impl ControllerStore {
 
     // Finds a token by ID or name among the tokens in `scope`.
     pub fn find_token(&self, target: impl Into<Target<TokenId>>, scope: Scope) -> Result<Token> {
-        find(&self.connection, target.into(), scope)
+        named::find_named(&self.connection, scope, target)
     }
 
     pub fn revoke_token(
@@ -146,7 +159,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Token> {
         let tx = self.connection.write()?;
-        let mut token = find(&tx, target.into(), scope)?;
+        let mut token: Token = named::find_named(&tx, scope, target)?;
         if token.revoked_at.is_none() {
             token.revoked_at = Some(now);
             records::update(
@@ -162,32 +175,6 @@ impl ControllerStore {
         tx.commit()?;
         Ok(token)
     }
-}
-
-fn find(connection: &Connection, target: Target<TokenId>, scope: Scope) -> Result<Token> {
-    let not_found = || StoreError::missing(Resource::Token, target.to_string());
-    let token = match &target {
-        Target::Id(id) => records::get::<Token>(connection, BY_ID, [id])?,
-        Target::Name(name) => {
-            let mut found: Vec<Token> =
-                records::list(connection, BY_NAME, params![name, scope.glob()])?;
-            if found.len() > 1 {
-                return Err(StoreError::conflict(format!(
-                    "several tokens are named {name}; use the token's ID"
-                )));
-            }
-            found.pop()
-        }
-    }
-    .ok_or_else(not_found)?;
-    let visible = match token.project {
-        Some(project) => projects::visible(connection, scope, project)?,
-        None => scope == Scope::All,
-    };
-    if !visible {
-        return Err(not_found());
-    }
-    Ok(token)
 }
 
 #[cfg(test)]

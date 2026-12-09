@@ -13,10 +13,9 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
-        workloads::{self, deploy, find, owner, revision},
+        workloads::{self, deploy, owner, revision},
     },
     receipts::{self, RequestKind},
-    scope::Scope,
 };
 
 const CHILDREN: &str = "
@@ -284,7 +283,7 @@ impl ControllerStore {
     pub fn find_child(&self, parent: InstanceId, name: &str) -> Result<Workload> {
         let id = records::value::<WorkloadId>(&self.connection, CHILD, params![parent, name])?
             .ok_or_else(|| StoreError::missing(Resource::Workload, name))?;
-        find(&self.connection, Scope::All, id)
+        workloads::find(&self.connection, id)
     }
 
     pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>> {

@@ -16,9 +16,8 @@ use crate::{
     controller::{
         ControllerStore, bundles, checkpoints, egress, events,
         instances::{
-            CreationLookup, INSTANCE_BY_CREATION, find_instance, find_operation_for_request,
-            get_creation, get_intent, insert_instance, insert_operation, update_instance,
-            update_intent,
+            self, CreationLookup, INSTANCE_BY_CREATION, find_operation_for_request, get_creation,
+            get_intent, insert_instance, insert_operation, update_instance, update_intent,
         },
         job_groups, ledgers,
         placement::{self, Placed},
@@ -437,7 +436,7 @@ impl ControllerStore {
 
         let id = InstanceId::new();
         if let Some(source) = replaces {
-            let mut source = find_instance(&tx, source)?;
+            let mut source = instances::find(&tx, source)?;
             if source.spec.name != spec.name || source.replaced_by.is_some() {
                 return Err(StoreError::conflict(
                     "a replacement takes the name of an instance nothing replaced yet",
@@ -662,7 +661,7 @@ fn launch_project(
     if derived.is_none()
         && let Some(source) = replaces
     {
-        derived = Some(find_instance(tx, source)?.project);
+        derived = Some(instances::find(tx, source)?.project);
     }
 
     if let Some(derived) = derived

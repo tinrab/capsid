@@ -11,7 +11,7 @@ use capsid_model::{
 use rusqlite::Connection;
 
 use crate::{
-    controller::{ControllerStore, projects::quota, workloads::revision},
+    controller::{ControllerStore, instances, projects::quota, workloads::revision},
     scope::{Scope, in_projects, in_scope},
 };
 
@@ -25,8 +25,6 @@ const INSTANCES: &str = concat!(
         AND creation_request NOT IN (SELECT l.request FROM workload_launches l
             JOIN guest_children g ON g.workload = l.workload)"
 );
-
-const INSTANCE: &str = "SELECT record FROM instances WHERE id = ?1";
 
 // Replicas the controller has yet to create are already promised.
 const WORKLOADS: &str = concat!(
@@ -179,9 +177,7 @@ pub(crate) fn usage_except(
             (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}
             (_, Some(manifest)) => usage.snapshot_mib += manifest.stored_bytes().div_ceil(MIB),
             (_, None) => {
-                if let Some(instance) =
-                    records::get::<Instance>(connection, INSTANCE, [checkpoint.instance])?
-                {
+                if let Some(instance) = instances::get(connection, checkpoint.instance)? {
                     usage.add(&quota::capture_estimate(&instance.spec));
                 }
             }

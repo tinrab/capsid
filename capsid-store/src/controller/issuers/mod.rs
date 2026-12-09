@@ -21,13 +21,15 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::controller::{
-    ControllerStore, events,
-    keyring::{current_project_key, project_key},
-    projects,
-    secrets::{self, open_secret},
+use crate::{
+    controller::{
+        ControllerStore, events, instances,
+        keyring::{current_project_key, project_key},
+        projects,
+        secrets::{self, open_secret},
+    },
+    scope::in_scope,
 };
-use crate::scope::in_scope;
 
 // When a failed database operation is tried again.
 const BACKOFF: Backoff = Backoff {
@@ -123,8 +125,6 @@ const FORGET_PASSWORD: &str =
 const REAP: &str = "
     DELETE FROM credentials WHERE state = 'revoked'
         AND json_extract(record, '$.revoked') < ?1";
-
-const INSTANCE: &str = "SELECT record FROM instances WHERE id = ?1";
 
 // What the database work for one credential needs, handed to the runner
 // outside the control actor.
@@ -437,7 +437,7 @@ impl ControllerStore {
         let unended: Vec<Credential> = records::list(&tx, UNENDED, [])?;
         let mut changed = 0;
         for mut credential in unended {
-            let instance: Option<Instance> = records::get(&tx, INSTANCE, [credential.instance])?;
+            let instance: Option<Instance> = instances::get(&tx, credential.instance)?;
             if ended(instance.as_ref(), credential.attempt) {
                 credential.state = CredentialState::Revoking;
                 credential.failures = 0;
@@ -539,8 +539,7 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        let instance: Option<Instance> =
-            records::get(&self.connection, INSTANCE, [credential.instance])?;
+        let instance: Option<Instance> = instances::get(&self.connection, credential.instance)?;
         Ok(running(instance.as_ref(), credential.attempt))
     }
 
@@ -598,7 +597,7 @@ impl ControllerStore {
         put_credential(&tx, &credential)?;
         // A renewal is routine; everything else shows on the instance.
         if step != CredentialStep::Renew || credential.error.is_some() {
-            let instance: Option<Instance> = records::get(&tx, INSTANCE, [credential.instance])?;
+            let instance: Option<Instance> = instances::get(&tx, credential.instance)?;
             events::credential(&tx, instance.as_ref(), &credential, wall)?;
         }
 

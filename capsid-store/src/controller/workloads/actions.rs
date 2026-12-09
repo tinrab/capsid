@@ -3,13 +3,15 @@ use capsid_model::{
     Instance, InstanceId, Name, WorkloadId,
     event::Detail,
     time::UnixMillis,
-    workload::{ActionSpec, State},
+    workload::{ActionSpec, State, Workload},
 };
 
-use crate::controller::{
-    ControllerStore, events,
-    instances::find_instance,
-    workloads::{find, owner, revision},
+use crate::{
+    controller::{
+        ControllerStore, events, instances,
+        workloads::{owner, revision},
+    },
+    named,
 };
 
 // The replica a workload's action runs in, and the action.
@@ -33,7 +35,7 @@ impl ControllerStore {
     ) -> Result<ActionRun> {
         let by = self.requester().actor.map(|actor| actor.to_string());
         let tx = self.connection.write()?;
-        let workload = find(&tx, self.scope, target)?;
+        let workload = named::find_named::<Workload>(&tx, self.scope, target)?;
         let template = revision(&tx, workload.revision)?.spec;
         let spec = template.actions.get(action).cloned().ok_or_else(|| {
             StoreError::missing(Resource::Action, format!("{}/{action}", workload.name))
@@ -43,7 +45,7 @@ impl ControllerStore {
             if let State::Bound { instance } = replica.state
                 && ordinal.is_none_or(|ordinal| ordinal == replica.ordinal)
             {
-                let instance = find_instance(&tx, instance)?;
+                let instance = instances::find(&tx, instance)?;
                 if instance.serves_traffic() {
                     ready.push((replica.ordinal, instance));
                 }
@@ -83,7 +85,7 @@ impl ControllerStore {
         target: impl Into<Target<WorkloadId>>,
         instance: InstanceId,
     ) -> Result<()> {
-        let workload = find(&self.connection, self.scope, target)?;
+        let workload = named::find_named::<Workload>(&self.connection, self.scope, target)?;
         match owner(&self.connection, instance)? {
             Some(owner) if owner.id == workload.id => Ok(()),
             _ => Err(StoreError::missing(

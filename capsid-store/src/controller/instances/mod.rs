@@ -303,7 +303,11 @@ pub(crate) fn get_intent(connection: &Connection, request: RequestId) -> Result<
     records::get(connection, RUN_INTENT_BY_REQUEST, [request])
 }
 
-pub(crate) fn find_instance(connection: &Connection, id: InstanceId) -> Result<Instance> {
+pub(crate) fn get(connection: &Connection, id: InstanceId) -> Result<Option<Instance>> {
+    named::get_id::<Instance>(connection, &id)
+}
+
+pub(crate) fn find(connection: &Connection, id: InstanceId) -> Result<Instance> {
     named::find_id::<Instance>(connection, &id)
 }
 
@@ -414,7 +418,7 @@ impl ControllerStore {
 
     pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         let tx = self.connection.snapshot()?;
-        let instance = find_instance(&tx, id)?;
+        let instance = find(&tx, id)?;
         let mut history: Vec<Attempt> =
             records::list(&tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
         history.push(Attempt {
@@ -484,7 +488,7 @@ impl ControllerStore {
         serial: &RetainedLog,
         capture: Capture,
     ) -> Result<bool> {
-        let mut instance = find_instance(&self.connection, id)?;
+        let mut instance = find(&self.connection, id)?;
         if !capture.admits(&instance, attempt) {
             return Ok(false);
         }
@@ -511,7 +515,7 @@ impl ControllerStore {
         id: InstanceId,
         stream: LogStream,
     ) -> Result<Option<RetainedLog>> {
-        let instance = find_instance(&self.connection, id)?;
+        let instance = find(&self.connection, id)?;
         let Some(completion) = instance.completion else {
             return Ok(None);
         };
@@ -649,7 +653,7 @@ pub(crate) fn request_in_transaction(
         return Ok(old);
     }
 
-    let mut instance = find_instance(tx, id)?;
+    let mut instance = find(tx, id)?;
     admit_owners(tx, &instance, action, origin)?;
     admit_execution(tx, home, &instance, action, origin)?;
     let stopped = check_lifecycle(&instance, action)?;

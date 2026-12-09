@@ -1015,7 +1015,7 @@ fn test_a_stateful_workload_scales_down_from_its_highest_ordinal() -> Result {
 
 fn remove_replicas(store: &mut ControllerStore, id: WorkloadId) -> Result {
     let tx = store.connection.write()?;
-    let mut workload = find_by_id(&tx, id)?;
+    let mut workload = find(&tx, id)?;
     for replica in &mut workload.replicas {
         replica.state = State::Removed;
     }

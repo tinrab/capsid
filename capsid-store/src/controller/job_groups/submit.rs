@@ -12,10 +12,11 @@ use crate::{
     ControllerStore,
     controller::{
         events,
-        job_groups::{INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order},
+        job_groups::{INSERT_MEMBER, Request, find, insert_receipt, next_order},
         projects::quota,
         workloads,
     },
+    named,
     receipts::{self, RequestKind},
     scope::Scope,
 };
@@ -59,7 +60,7 @@ fn submitted(
             _ => None,
         },
     )?
-    .map(|workload| workloads::find_by_id(connection, workload))
+    .map(|workload| workloads::find(connection, workload))
     .transpose()
 }
 
@@ -91,7 +92,7 @@ impl ControllerStore {
                 _ => None,
             },
         )? {
-            return find_by_id(&tx, group);
+            return find(&tx, group);
         }
 
         quota::admit_record(&tx, self.home, project, Limit::JobGroups)?;
@@ -147,7 +148,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let group = find(&tx, self.scope, &target)?;
+        let group = named::find_named::<Group>(&tx, self.scope, &target)?;
         if group.state != State::Active {
             return Err(StoreError::conflict(
                 "job group no longer accepts submissions",

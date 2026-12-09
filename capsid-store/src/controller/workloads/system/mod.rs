@@ -13,7 +13,7 @@ use crate::controller::{
     ControllerStore, drain, failure,
     projects::policy,
     workloads::{
-        find_by_id, revision,
+        find, revision,
         scaling::{active, add_replica, retire},
         update_workload,
     },
@@ -31,7 +31,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if !workload.system || workload.state != Lifecycle::Active {
             return Ok(());
         }

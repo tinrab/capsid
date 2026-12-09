@@ -10,10 +10,9 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore,
-        instances::find_instance,
+        ControllerStore, instances,
         pools::{
-            Receipt, budget, find_by_id,
+            Receipt, budget, find,
             members::{member, members, update_member},
         },
         projects::{self, quota},
@@ -131,7 +130,7 @@ pub(crate) fn access(
     };
     let selected = find_claim(connection, Scope::All, request.into())?;
     if let ClaimState::Active { selection } = selected.state {
-        let current = find_instance(connection, instance)?;
+        let current = instances::find(connection, instance)?;
         if selection.instance == instance
             && selection.attempt == current.attempt
             && current.desired == DesiredState::Running
@@ -154,7 +153,7 @@ fn assign(
     boot: &BootTime,
     wall: UnixMillis,
 ) -> Result<bool> {
-    let record = find_by_id(connection, value.pool)?;
+    let record = find(connection, value.pool)?;
     if record.state != State::Active {
         return Ok(false);
     }
@@ -232,7 +231,7 @@ impl ControllerStore {
         let target = target.into();
         let tx = self.connection.write()?;
         if let Some(old) = get_claim(&tx, request.request_id)? {
-            let owner = find_by_id(&tx, old.pool)?;
+            let owner = find(&tx, old.pool)?;
             // Another project's claim reads the same as different input.
             if old.request != request
                 || !target.matches(&owner.id, owner.spec.name.as_ref())
@@ -337,14 +336,14 @@ impl ControllerStore {
         if let ClaimState::Reserved { selection } = value.state.clone() {
             let owned = member(&tx, selection.member)?;
             if owned.state != (MemberState::Assigned { claim: request })
-                || find_by_id(&tx, value.pool)?.state != State::Active
+                || find(&tx, value.pool)?.state != State::Active
             {
                 return Err(StoreError::conflict(
                     "claim reservation is no longer active",
                 ));
             }
 
-            let current = find_instance(&tx, selection.instance)?;
+            let current = instances::find(&tx, selection.instance)?;
             if current.attempt != selection.attempt || current.desired != DesiredState::Running {
                 return Err(StoreError::conflict(
                     "claim attempt changed during deadline handoff",

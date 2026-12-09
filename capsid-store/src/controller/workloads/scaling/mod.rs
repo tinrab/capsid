@@ -16,7 +16,7 @@ use rusqlite::Connection;
 
 use crate::controller::{
     failure,
-    instances::{find_instance, get_intent, update_instance, update_intent},
+    instances::{self, get_intent, update_instance, update_intent},
     workloads::{
         budget, cleanup_request, created, manual_stop, progress, revision,
         rollout::{begin_rollout, insert_launch},
@@ -120,7 +120,7 @@ pub(crate) fn validate_template_change(
 
     for replica in &workload.replicas {
         if let State::Bound { instance } = replica.state {
-            let instance = find_instance(connection, instance)?;
+            let instance = instances::find(connection, instance)?;
             if instance.desired == DesiredState::Absent {
                 return Err(StoreError::conflict("serving instance is being removed"));
             }
@@ -155,7 +155,7 @@ pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) 
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = find_instance(tx, instance)?;
+        let instance = instances::find(tx, instance)?;
         let Some(node) = instance.worker else {
             continue;
         };
@@ -467,7 +467,7 @@ pub(crate) fn start_rollout(
         }
 
         if let State::Bound { instance } = replica.state {
-            let instance = find_instance(tx, instance)?;
+            let instance = instances::find(tx, instance)?;
             if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
                 continue;
             }

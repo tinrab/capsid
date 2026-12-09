@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, egress::resolve_any, instances::find_instance},
+    controller::{ControllerStore, egress::resolve_any, instances},
     conversion::to_i64,
     receipts::{self, RequestKind},
     scope::Scope as StoreScope,
@@ -133,7 +133,7 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
         ));
     }
 
-    let instance = find_instance(connection, scope.instance)?;
+    let instance = instances::find(connection, scope.instance)?;
     if instance.attempt != scope.attempt
         || instance.desired != DesiredState::Running
         || matches!(
