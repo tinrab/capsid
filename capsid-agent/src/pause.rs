@@ -3,6 +3,7 @@ use std::{fs, time::Duration};
 use capsid_core::{IgnoreNotFound, poll_until, procfs};
 use capsid_guest::{Error, Result};
 use nix::{
+    errno::Errno,
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
@@ -26,7 +27,7 @@ impl Pause {
     // Stops every guest process but PID 1, the agent itself.
     pub(crate) fn stop_all(&mut self) -> Result<()> {
         poll_until(PAUSE_TIMEOUT, PAUSE_POLL, || self.stop_moving())?
-            .ok_or(Error::timed_out("guest process quiescence timed out"))
+            .ok_or_else(|| Error::timed_out("guest process quiescence timed out"))
     }
 
     // Stops every running guest process; Some once none was left running.
@@ -59,7 +60,7 @@ impl Pause {
                         self.stopped.push((pid, task.start_ticks));
                     }
                 }
-                Err(nix::errno::Errno::ESRCH) => {}
+                Err(Errno::ESRCH) => {}
                 Err(failure) => return Err(failure.into()),
             }
         }
@@ -73,7 +74,7 @@ impl Pause {
                 .is_some_and(|task| task.start_ticks == ticks && !task.exited())
             {
                 match kill(Pid::from_raw(to_i32(pid, "guest PID")?), Signal::SIGCONT) {
-                    Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+                    Ok(()) | Err(Errno::ESRCH) => {}
                     Err(failure) => return Err(failure.into()),
                 }
             }

@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use capsid_core::diagnostic;
+use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     reason,
@@ -55,7 +55,7 @@ impl Issued {
     // Why the application cannot start yet, or `None` once every credential
     // is in place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = capsid_core::sync::lock(&self.progress);
+        let progress = lock(&self.progress);
         progress.environment.is_none().then(|| {
             progress
                 .waiting
@@ -65,10 +65,7 @@ impl Issued {
     }
 
     pub(crate) fn environment(&self) -> BTreeMap<String, String> {
-        capsid_core::sync::lock(&self.progress)
-            .environment
-            .clone()
-            .unwrap_or_default()
+        lock(&self.progress).environment.clone().unwrap_or_default()
     }
 }
 
@@ -85,19 +82,19 @@ fn deliver(
             .and_then(|reply: CredentialValues| apply(bindings, &reply, directory, owner));
         match reply {
             Ok(Outcome::Written(environment)) => {
-                let mut progress = capsid_core::sync::lock(progress);
+                let mut progress = lock(progress);
                 progress.waiting = None;
                 progress.environment = Some(environment);
                 return;
             }
             // The host held the call as long as it would; ask again.
             Ok(Outcome::Waiting(waiting)) => {
-                capsid_core::sync::lock(progress).waiting = Some(waiting);
+                lock(progress).waiting = Some(waiting);
             }
             Err(failure) => {
                 let message = format!("credentials: {}", reason::of(&failure));
                 diagnostic::warning!("{message}");
-                capsid_core::sync::lock(progress).waiting = Some(message);
+                lock(progress).waiting = Some(message);
                 thread::sleep(RETRY);
             }
         }

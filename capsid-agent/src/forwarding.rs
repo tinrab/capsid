@@ -25,7 +25,7 @@ impl Forwarding {
     pub(crate) fn start(transport: &Transport, ports: &[u16], attempt: AttemptId) -> Result<Self> {
         let ports: BTreeSet<NonZeroU16> = ports
             .iter()
-            .map(|&port| NonZeroU16::new(port).ok_or(Error::invalid("invalid TCP port")))
+            .map(|&port| NonZeroU16::new(port).ok_or_else(|| Error::invalid("invalid TCP port")))
             .collect::<Result<_>>()?;
         if ports.len() > forwarding::MAX_PORTS {
             return Err(Error::invalid("too many declared TCP ports"));

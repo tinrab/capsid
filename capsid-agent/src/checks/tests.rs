@@ -1,7 +1,7 @@
-use std::net::TcpListener;
+use std::{net::TcpListener, sync::mpsc};
 
 use capsid_core::thread::JoinExt as _;
-use capsid_guest::Result;
+use capsid_guest::{Error, Result};
 use capsid_protocol::HttpProbe;
 
 use super::*;
@@ -73,11 +73,14 @@ fn test_http_checks_reject_redirects_invalid_headers_and_oversized_responses() -
 }
 
 #[test]
-fn test_stale_success_cannot_report_readiness() {
+fn test_stale_success_cannot_report_readiness() -> Result<()> {
+    let checked_at = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .ok_or_else(|| Error::internal("the clock started less than a second ago"))?;
     let monitor = Monitor {
         state: Arc::new(Mutex::new(Observation {
             status: Status::file(true),
-            checked_at: Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap()),
+            checked_at: Some(checked_at),
         })),
         stop: StopFlag::default(),
         worker: None,
@@ -85,13 +88,14 @@ fn test_stale_success_cannot_report_readiness() {
     };
     assert_eq!(monitor.status().last_result, Some(CheckResult::Stale));
     assert!(!monitor.status().ready);
+    Ok(())
 }
 
 #[test]
 fn test_interrupted_sleep_does_not_start_checks_before_the_interval() -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
-    let (send, receive) = std::sync::mpsc::channel();
+    let (send, receive) = mpsc::channel();
     let server = thread::spawn(move || {
         for _ in 0..2 {
             let Ok((mut socket, _)) = listener.accept() else {

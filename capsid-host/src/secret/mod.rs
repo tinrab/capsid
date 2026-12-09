@@ -14,9 +14,15 @@ use std::{
     path::Path,
 };
 
-use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
+use aws_lc_rs::{
+    aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey},
+    rand,
+};
 use capsid_core::len_u64;
-use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
+use rustix::{
+    fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat},
+    process,
+};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -221,8 +227,7 @@ impl SealingKey {
     pub fn random() -> Result<Self> {
         let mut bytes = Zeroizing::new([0; KEY_BYTES]);
         // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        aws_lc_rs::rand::fill(bytes.as_mut())
-            .map_err(|_| Error::internal("key generation failed"))?;
+        rand::fill(bytes.as_mut()).map_err(|_| Error::internal("key generation failed"))?;
         Ok(Self(bytes))
     }
 
@@ -348,7 +353,7 @@ fn key_parent(path: &Path) -> Result<(OwnedFd, OsString)> {
         Mode::empty(),
     )?;
     let metadata = File::from(directory.try_clone()?).metadata()?;
-    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+    if metadata.uid() != process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
         return Err(Error::invalid("the seal file's directory is not protected"));
     }
     Ok((directory, name))

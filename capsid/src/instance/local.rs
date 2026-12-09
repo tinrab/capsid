@@ -17,7 +17,10 @@ use capsid_model::{
     project::{CreateRequest, Inspection, PortRange, Project, RuntimeChoice},
 };
 use rustix::process::{Pid, Signal, kill_process};
-use tokio::signal::unix::{Signal as Interrupts, SignalKind, signal};
+use tokio::{
+    signal::unix::{Signal as Interrupts, SignalKind, signal},
+    time,
+};
 
 use crate::{
     image,
@@ -276,7 +279,7 @@ impl Daemon {
                 )));
             }
 
-            tokio::time::sleep(POLL).await;
+            time::sleep(POLL).await;
         }
     }
 
@@ -290,7 +293,7 @@ impl Daemon {
                 break;
             }
 
-            tokio::time::sleep(POLL).await;
+            time::sleep(POLL).await;
         }
         Ok(())
     }

@@ -27,6 +27,7 @@ use hyper::{
     header::{HeaderMap, HeaderValue},
     server::conn::http1::Builder as ServerBuilder,
     service::service_fn,
+    upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 pub use public::serve_public;
@@ -36,7 +37,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::watch,
     task::{JoinError, JoinSet},
-    time::Instant,
+    time::{self, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -321,7 +322,7 @@ async fn monitor<A: Authority>(
 ) -> Result<()> {
     let mut delay = POLL_INTERVAL;
     loop {
-        tokio::time::sleep(delay).await;
+        time::sleep(delay).await;
         let renewing = deadline.saturating_duration_since(Instant::now()) < RENEW_MARGIN;
         let action = if renewing {
             Action::Renew {
@@ -335,7 +336,7 @@ async fn monitor<A: Authority>(
         } else {
             Instant::now() + AUTHORITY_TIMEOUT
         };
-        let reply = tokio::time::timeout_at(limit, authority.request(action)).await;
+        let reply = time::timeout_at(limit, authority.request(action)).await;
         let update = reply.ok().and_then(Result::ok).and_then(|reply| {
             let Reply::Grant(grant) = &reply.response.reply else {
                 return None;
@@ -374,7 +375,7 @@ async fn collect_cleanup<A: Authority>(
 ) -> Result<()> {
     let mut delay = POLL_INTERVAL;
     loop {
-        tokio::time::sleep(delay).await;
+        time::sleep(delay).await;
         let next = lock(&pending).first().cloned();
         let Some(next) = next else {
             delay = POLL_INTERVAL;
@@ -396,7 +397,7 @@ struct Bound {
 }
 
 struct Tunnel<A> {
-    upgrade: hyper::upgrade::OnUpgrade,
+    upgrade: OnUpgrade,
     upstream: Metered<TcpStream, A>,
 }
 
@@ -444,7 +445,7 @@ fn body(body: Incoming, complete: Option<Arc<AtomicBool>>) -> Body {
     let frames = stream::unfold((body, complete), |(mut body, complete)| async move {
         loop {
             match body.frame().await {
-                Some(Ok(frame)) if frame.is_trailers() => continue,
+                Some(Ok(frame)) if frame.is_trailers() => {}
                 Some(frame) => {
                     // Hyper may stop polling once Content-Length is satisfied.
                     // Observing the final frame must not require another poll.
@@ -527,7 +528,7 @@ impl<A: Authority> Owner<A> {
         };
         let upstream = self.dispatch(id, &prepared, deadline).await?;
         if prepared.tunnel {
-            let upgrade = hyper::upgrade::on(&mut request);
+            let upgrade = upgrade::on(&mut request);
             *lock(&self.tunnel) = Some(Tunnel { upgrade, upstream });
             return Ok(response(StatusCode::OK, ""));
         }
@@ -675,7 +676,7 @@ async fn guard(
             bound.deadline.min(*activity.borrow() + bound.idle)
         });
         tokio::select! {
-            () = tokio::time::sleep_until(deadline) => return,
+            () = time::sleep_until(deadline) => return,
             result = bound.changed() => if result.is_err() { return; },
             result = activity.changed() => if result.is_err() { return; },
             result = alive.changed() => if result.is_err() { return; },

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, len_u64};
+use capsid_core::{ErrorReport, len_u64, sync::lock};
 use capsid_guest::{Error, Result, Server, files::nonblocking, transport::Transport};
 use capsid_protocol::{
     AttemptId, ExitOutcome, FrameDecoder, ports, read_frame,
@@ -22,8 +22,11 @@ use nix::{
     unistd::Pid,
 };
 use rustix::{
-    fs::{Mode, OFlags},
+    event::{self, PollFlags, Timespec},
+    fs::{self, Gid, Mode, OFlags, Uid},
     io::Errno,
+    pipe::{self, PipeFlags},
+    process,
     pty::{self, OpenptFlags},
     termios::{self, Winsize},
 };
@@ -57,15 +60,15 @@ pub(crate) struct Registry(Arc<Mutex<BTreeMap<String, SharedState>>>);
 
 impl Registry {
     pub(crate) fn insert(&self, exec_id: String, session: &Session) {
-        capsid_core::sync::lock(&self.0).insert(exec_id, session.shared());
+        lock(&self.0).insert(exec_id, session.shared());
     }
 
     pub(crate) fn remove(&self, exec_id: &str) {
-        capsid_core::sync::lock(&self.0).remove(exec_id);
+        lock(&self.0).remove(exec_id);
     }
 
     fn get(&self, exec_id: &str) -> Option<SharedState> {
-        capsid_core::sync::lock(&self.0).get(exec_id).cloned()
+        lock(&self.0).get(exec_id).cloned()
     }
 }
 
@@ -166,7 +169,7 @@ impl State {
         self.next = self
             .next
             .checked_add(len_u64(bytes.len()))
-            .ok_or(Error::conflict("session output offset exhausted"))?;
+            .ok_or_else(|| Error::conflict("session output offset exhausted"))?;
         self.output.push_back(Chunk {
             offset,
             stderr,
@@ -224,12 +227,12 @@ impl Session {
     }
 
     pub(crate) fn active(&self) -> bool {
-        let state = capsid_core::sync::lock(&self.state);
+        let state = lock(&self.state);
         state.outcome.is_none() || !state.drained
     }
 
-    pub(crate) fn exited(&mut self, outcome: ExitOutcome) -> bool {
-        let mut state = capsid_core::sync::lock(&self.state);
+    pub(crate) fn exited(&self, outcome: ExitOutcome) -> bool {
+        let mut state = lock(&self.state);
         if state.outcome.is_some() {
             return false;
         }
@@ -239,7 +242,7 @@ impl Session {
     }
 
     pub(crate) fn tick(&mut self) {
-        let mut state = capsid_core::sync::lock(&self.state);
+        let mut state = lock(&self.state);
         if state.outcome.is_none() {
             deliver_controls(&mut state, self.input.as_ref(), self.pid);
             write_input(&mut state, &mut self.input);
@@ -337,7 +340,7 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Err
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error)
                     if state.options.tty && Errno::from_io_error(&error) == Some(Errno::IO) =>
                 {
@@ -403,9 +406,9 @@ pub(crate) fn spawn(
     // locking, or guest-controlled path resolution happens in the parent root.
     unsafe {
         command.pre_exec(move || {
-            rustix::process::setsid()?;
+            process::setsid()?;
             if options.tty {
-                rustix::process::ioctl_tiocsctty(&stdin)?;
+                process::ioctl_tiocsctty(&stdin)?;
             }
 
             confinement.enter()
@@ -445,7 +448,7 @@ fn terminal_streams(
             // Workaround: gVisor does not implement TIOCGPTPEER. Opening the
             // peer by name is the older interface; inside the sandbox nothing
             // can mount over its /dev/pts between the two calls.
-            Err(Errno::NOTTY) => rustix::fs::open(
+            Err(Errno::NOTTY) => fs::open(
                 pty::ptsname(&master, Vec::new())?.as_c_str(),
                 OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
                 Mode::empty(),
@@ -454,10 +457,10 @@ fn terminal_streams(
         },
     );
     // Grant the image user access to its terminal without exposing other PTYs.
-    rustix::fs::fchown(
+    fs::fchown(
         &slave,
-        Some(rustix::fs::Uid::from_raw(context.identity.uid.as_raw())),
-        Some(rustix::fs::Gid::from_raw(context.identity.gid.as_raw())),
+        Some(Uid::from_raw(context.identity.uid.as_raw())),
+        Some(Gid::from_raw(context.identity.gid.as_raw())),
     )?;
     termios::tcsetwinsize(
         &master,
@@ -475,15 +478,15 @@ fn terminal_streams(
 
 fn pipe_streams(command: &mut Command, options: Options) -> Result<Streams> {
     let input = if options.stdin {
-        let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+        let (read, write) = pipe::pipe_with(PipeFlags::CLOEXEC)?;
         command.stdin(Stdio::from(read));
         Some(File::from(write))
     } else {
         command.stdin(Stdio::null());
         None
     };
-    let (stdout_read, stdout_write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
-    let (stderr_read, stderr_write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+    let (stdout_read, stdout_write) = pipe::pipe_with(PipeFlags::CLOEXEC)?;
+    let (stderr_read, stderr_write) = pipe::pipe_with(PipeFlags::CLOEXEC)?;
     command
         .stdout(Stdio::from(stdout_write))
         .stderr(Stdio::from(stderr_write));
@@ -500,7 +503,7 @@ struct Attachment(Arc<Mutex<State>>);
 
 impl Drop for Attachment {
     fn drop(&mut self) {
-        capsid_core::sync::lock(&self.0).attached = false;
+        lock(&self.0).attached = false;
     }
 }
 
@@ -534,16 +537,16 @@ fn attach(
 
         // Leave bytes in the transport when the command cannot accept more input.
         let can_read = {
-            let state = capsid_core::sync::lock(&state);
+            let state = lock(&state);
             state.input.len() <= BUFFER_BYTES - CHUNK && state.signals.len() < 16
         };
         if can_read && let Some(input) = decoder.read::<Input>(&mut socket)? {
             progress = true;
-            capsid_core::sync::lock(&state).apply(input)?;
+            lock(&state).apply(input)?;
         }
 
         let event = if pending.is_none() && !terminal_sent {
-            capsid_core::sync::lock(&state).event(offset)?
+            lock(&state).event(offset)?
         } else {
             None
         };
@@ -560,7 +563,7 @@ fn attach(
                     if frame.written == frame.bytes.len() {
                         offset = frame.next;
                         terminal_sent = frame.terminal;
-                        capsid_core::sync::lock(&state).sent = offset;
+                        lock(&state).sent = offset;
                         pending = None;
                     }
                 }
@@ -593,7 +596,7 @@ fn claim(
         return Err(Rejection::Unknown);
     };
     {
-        let mut claimed = capsid_core::sync::lock(&state);
+        let mut claimed = lock(&state);
         if claimed.attached {
             return Err(Rejection::Busy);
         }
@@ -610,20 +613,17 @@ fn claim(
 }
 
 fn hung_up(socket: &impl AsFd) -> Result<bool> {
-    let mut descriptor = [rustix::event::PollFd::new(
-        socket,
-        rustix::event::PollFlags::RDHUP,
-    )];
-    rustix::event::poll(
+    let mut descriptor = [event::PollFd::new(socket, PollFlags::RDHUP)];
+    event::poll(
         &mut descriptor,
-        Some(&rustix::event::Timespec {
+        Some(&Timespec {
             tv_sec: 0,
             tv_nsec: 0,
         }),
     )?;
     Ok(descriptor[0]
         .revents()
-        .intersects(rustix::event::PollFlags::RDHUP | rustix::event::PollFlags::HUP))
+        .intersects(PollFlags::RDHUP | PollFlags::HUP))
 }
 
 impl Pending {
@@ -670,6 +670,8 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::sync::lock;
+
     use super::*;
 
     fn empty_state() -> State {
@@ -706,15 +708,15 @@ mod tests {
     }
 
     #[test]
-    fn test_a_reused_pid_cannot_overwrite_a_retained_exit_result() -> Result<()> {
-        let mut previous = Session {
+    fn test_a_reused_pid_cannot_overwrite_a_retained_exit_result() {
+        let previous = Session {
             pid: Pid::from_raw(42),
             state: Arc::new(Mutex::new(empty_state())),
             input: None,
             output: Vec::new(),
         };
         assert!(previous.exited(ExitOutcome::Code(7)));
-        let mut current = Session {
+        let current = Session {
             pid: previous.pid,
             state: Arc::new(Mutex::new(empty_state())),
             input: None,
@@ -722,10 +724,6 @@ mod tests {
         };
         assert!(!previous.exited(ExitOutcome::Signal(15)));
         assert!(current.exited(ExitOutcome::Signal(15)));
-        assert_eq!(
-            capsid_core::sync::lock(&previous.shared()).outcome,
-            Some(ExitOutcome::Code(7))
-        );
-        Ok(())
+        assert_eq!(lock(&previous.shared()).outcome, Some(ExitOutcome::Code(7)));
     }
 }

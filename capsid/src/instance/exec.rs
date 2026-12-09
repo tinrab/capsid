@@ -15,6 +15,7 @@ use capsid_model::{
 use capsid_protocol::{ExecOverrides, ExecState, GuestResult, VERSION, session};
 use clap::Args;
 use serde::Serialize;
+use tokio::time::{self, Instant};
 
 use crate::{
     cli::{RequestArgs, parse},
@@ -259,19 +260,18 @@ pub(crate) async fn finish(
 ) -> Result<ExitCode> {
     let status = format!("{status}&wait_ms={}", millis(STATUS_WAIT));
     let mut observed = wait::Observed::new(client, status, first);
-    let mut asked = tokio::time::Instant::now();
+    let mut asked = Instant::now();
     loop {
         let result = observed.next().await?;
         // A daemon that answers at once, such as one relaying to a worker,
         // is asked again only after the interval.
-        let pause =
-            (asked + STATUS_INTERVAL).saturating_duration_since(tokio::time::Instant::now());
+        let pause = (asked + STATUS_INTERVAL).saturating_duration_since(Instant::now());
         match result {
             GuestResult::Exec {
                 state: ExecState::Running,
             } => {
-                tokio::time::sleep(pause).await;
-                asked = tokio::time::Instant::now();
+                time::sleep(pause).await;
+                asked = Instant::now();
             }
             GuestResult::Exec {
                 state:

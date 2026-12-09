@@ -1,5 +1,4 @@
 use std::{
-    fs::File,
     io::{self, Seek},
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
@@ -20,10 +19,16 @@ use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, StatusCode,
     body::{Bytes, Frame},
-    header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue},
+    header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, InvalidHeaderValue},
 };
+use rustix::fs::{self, Mode, OFlags};
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::{io::AsyncWriteExt, net::UnixStream};
+use tokio::{
+    fs::{File, OpenOptions, hard_link, remove_file},
+    io::AsyncWriteExt,
+    net::UnixStream,
+    task, time,
+};
 use tokio_util::io::ReaderStream;
 
 use crate::{
@@ -246,7 +251,7 @@ impl Client {
                             if matches!(kind, Upgrade::Exec)
                                 && error.category() == Category::Conflict =>
                         {
-                            tokio::time::sleep(ATTACH_RETRY_DELAY).await;
+                            time::sleep(ATTACH_RETRY_DELAY).await;
                         }
                         result => return result,
                     }
@@ -281,21 +286,19 @@ impl Client {
 
     pub async fn upload_image(&self, path: &Path) -> Result<ContentDigest> {
         let path = path.to_owned();
-        let (file, digest, length) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (file, digest, length) = task::spawn_blocking(move || -> Result<_> {
             let mut file = if path.is_dir() {
                 let mut file = tempfile::tempfile()?;
                 pack_layout(&path, &mut file, MAX_SOURCE_BYTES)?;
                 file.rewind()?;
                 file
             } else {
-                File::from(rustix::fs::open(
+                fs::open(
                     &path,
-                    rustix::fs::OFlags::RDONLY
-                        | rustix::fs::OFlags::CLOEXEC
-                        | rustix::fs::OFlags::NONBLOCK
-                        | rustix::fs::OFlags::NOCTTY,
-                    rustix::fs::Mode::empty(),
-                )?)
+                    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+                    Mode::empty(),
+                )?
+                .into()
             };
             let metadata = file.metadata()?;
             let length = metadata.len();
@@ -311,9 +314,8 @@ impl Client {
             Ok((file, digest, length))
         })
         .await??;
-        let body =
-            StreamBody::new(ReaderStream::new(tokio::fs::File::from_std(file)).map_ok(Frame::data))
-                .boxed_unsync();
+        let body = StreamBody::new(ReaderStream::new(File::from_std(file)).map_ok(Frame::data))
+            .boxed_unsync();
         self.send(Method::PUT, &route::artifact(&digest), body, length)
             .await?;
         Ok(digest)
@@ -327,13 +329,13 @@ impl Client {
         let digest = match result {
             Ok(digest) => digest,
             Err(error) => {
-                let _ = tokio::fs::remove_file(&partial).await;
+                let _ = remove_file(&partial).await;
                 return Err(error);
             }
         };
         // A link fails rather than replace a file that is already there.
-        let linked = tokio::fs::hard_link(&partial, destination).await;
-        tokio::fs::remove_file(&partial).await?;
+        let linked = hard_link(&partial, destination).await;
+        remove_file(&partial).await?;
         linked?;
         Ok(digest)
     }
@@ -358,7 +360,7 @@ impl Client {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse().ok())
             .ok_or_else(|| Error::internal("an image export has no archive digest"))?;
-        let mut file = tokio::fs::OpenOptions::new()
+        let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(partial)
@@ -607,7 +609,7 @@ impl Client {
         path: &Path,
         length: u64,
     ) -> Result<()> {
-        let file = tokio::fs::File::open(path).await?;
+        let file = File::open(path).await?;
         let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
         self.send(Method::PUT, &route::artifact(digest), body, length)
             .await?;
@@ -623,6 +625,6 @@ impl Client {
     }
 }
 
-fn header_error(error: hyper::header::InvalidHeaderValue) -> Error {
+fn header_error(error: InvalidHeaderValue) -> Error {
     Error::internal("invalid request header").with_source(error)
 }

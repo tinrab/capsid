@@ -1,6 +1,7 @@
 use std::{cell::RefCell, collections::HashMap, num::NonZeroI32};
 
 use capsid_model::script::{Module, ModuleKind};
+use v8::script_compiler;
 
 use crate::executor::failure::LoadError;
 
@@ -110,8 +111,8 @@ fn load(
             true,
             None,
         );
-        let mut compiled = v8::script_compiler::Source::new(text, Some(&origin));
-        let Some(compiled) = v8::script_compiler::compile_module(tc, &mut compiled) else {
+        let mut compiled = script_compiler::Source::new(text, Some(&origin));
+        let Some(compiled) = script_compiler::compile_module(tc, &mut compiled) else {
             failure!(tc, module.name);
         };
         let global = v8::Global::new(tc, compiled);
@@ -171,10 +172,7 @@ fn load(
 }
 
 // An exception as a script author reads it: its stack when it has one.
-pub(crate) fn describe(
-    scope: &mut v8::PinScope<'_, '_>,
-    exception: v8::Local<v8::Value>,
-) -> String {
+pub(crate) fn describe(scope: &v8::PinScope<'_, '_>, exception: v8::Local<v8::Value>) -> String {
     if let Ok(object) = v8::Local::<v8::Object>::try_from(exception)
         && let Some(key) = v8::String::new(scope, "stack")
         && let Some(stack) = object.get(scope, key.into())

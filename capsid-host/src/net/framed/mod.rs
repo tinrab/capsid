@@ -8,7 +8,7 @@ use capsid_protocol::forwarding::{
     DATA_HEADER_BYTES, MAX_DATA_BYTES, RECEIPT, data_header, data_length, verify_receipt,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf},
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf, split},
     net::{
         UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
@@ -192,7 +192,7 @@ where
 {
     let activity = Activity::new();
     let transfer = async {
-        let (incoming, outgoing) = tokio::io::split(framed);
+        let (incoming, outgoing) = split(framed);
         let mut stream = Framed::new(incoming, outgoing);
         copy(&mut Tracked::new(raw, activity.clone()), &mut stream).await?;
         let (mut incoming, mut outgoing) = stream.into_inner();

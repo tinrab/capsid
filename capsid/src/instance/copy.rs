@@ -60,10 +60,10 @@ impl Endpoint {
 pub(crate) async fn run(args: CopyArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let source = Endpoint::parse(args.source)?;
     let destination = Endpoint::parse(args.destination)?;
-    let target = match (&source, &destination) {
-        (Endpoint::Guest { target, .. }, Endpoint::Local(_))
-        | (Endpoint::Local(_), Endpoint::Guest { target, .. }) => target,
-        _ => return Err(Error::invalid(ONE_GUEST_ENDPOINT)),
+    let ((Endpoint::Guest { target, .. }, Endpoint::Local(_))
+    | (Endpoint::Local(_), Endpoint::Guest { target, .. })) = (&source, &destination)
+    else {
+        return Err(Error::invalid(ONE_GUEST_ENDPOINT));
     };
     let instance: Instance = client.get(&route::instance(target)).await?;
     let attempt = args.attempt.unwrap_or(instance.attempt);

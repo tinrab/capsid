@@ -10,6 +10,7 @@ use std::{
 };
 
 use capsid_core::IgnoreNotFound;
+use rustix::process;
 use tokio::{
     io::{Interest, unix::AsyncFd},
     net::{TcpStream, UnixListener, UnixStream},
@@ -64,7 +65,7 @@ pub async fn peer_closed(socket: &impl AsFd) -> io::Result<()> {
 
 // Binds a private socket, replacing a stale socket this user owns.
 pub fn bind_owned_socket(path: &Path) -> Result<UnixListener> {
-    bind_socket_for(path, rustix::process::geteuid().as_raw())
+    bind_socket_for(path, process::geteuid().as_raw())
 }
 
 // Binds a private socket for `uid`, replacing a stale socket that user owns.
@@ -83,7 +84,7 @@ pub fn bind_socket_for(path: &Path, uid: u32) -> Result<UnixListener> {
 
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, Permissions::from_mode(0o600))?;
-    if uid != rustix::process::geteuid().as_raw() {
+    if uid != process::geteuid().as_raw() {
         chown(path, Some(uid), Some(uid))?;
     }
     Ok(listener)

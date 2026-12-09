@@ -6,7 +6,7 @@ use std::{
     sync::OnceLock,
 };
 
-use capsid_guest::{Error, Result};
+use capsid_guest::{Error, Result, boot};
 use capsid_protocol::boot::{BOOT_FILE, BootConfig, CONTAINER_CHANNEL, CONTAINER_DATA, Platform};
 use nix::sys::reboot::{RebootMode, reboot};
 
@@ -22,7 +22,7 @@ const CONTAINER_APPLICATION_ROOT: &CStr = c"/";
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
 
 pub(crate) fn boot() -> Result<BootConfig> {
-    let config = match capsid_guest::boot::load() {
+    let config = match boot::load() {
         Ok(config) if config.platform == Platform::Vm => config,
         Ok(_) => {
             return Err(Error::invalid("kernel boot configuration is not for a VM"));

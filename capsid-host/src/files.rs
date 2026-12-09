@@ -10,6 +10,12 @@ use std::{
 
 use capsid_core::{IgnoreNotFound, files};
 use capsid_protocol::read_bounded;
+use rustix::{
+    fs::{
+        Gid, Mode, OFlags, SeekFrom, Uid, chown, copy_file_range, fchown, ioctl_ficlone, open, seek,
+    },
+    io::Errno,
+};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -39,19 +45,19 @@ pub enum Entries {
 }
 
 pub fn chown_nobody(path: &Path) -> io::Result<()> {
-    rustix::fs::chown(
+    chown(
         path,
-        Some(rustix::fs::Uid::from_raw(NOBODY)),
-        Some(rustix::fs::Gid::from_raw(NOBODY)),
+        Some(Uid::from_raw(NOBODY)),
+        Some(Gid::from_raw(NOBODY)),
     )?;
     Ok(())
 }
 
 pub fn fchown_nobody(file: &File) -> io::Result<()> {
-    rustix::fs::fchown(
+    fchown(
         file,
-        Some(rustix::fs::Uid::from_raw(NOBODY)),
-        Some(rustix::fs::Gid::from_raw(NOBODY)),
+        Some(Uid::from_raw(NOBODY)),
+        Some(Gid::from_raw(NOBODY)),
     )?;
     Ok(())
 }
@@ -115,15 +121,9 @@ pub fn present(path: &Path) -> io::Result<bool> {
 // Shares the source's extents where the filesystem supports reflinks, and
 // otherwise copies only its data extents, so holes stay holes.
 pub fn clone_file(source: &File, target: &File) -> Result<()> {
-    match rustix::fs::ioctl_ficlone(target, source) {
+    match ioctl_ficlone(target, source) {
         Ok(()) => return Ok(()),
-        Err(
-            rustix::io::Errno::OPNOTSUPP
-            | rustix::io::Errno::XDEV
-            | rustix::io::Errno::INVAL
-            | rustix::io::Errno::NOTTY
-            | rustix::io::Errno::PERM,
-        ) => {}
+        Err(Errno::OPNOTSUPP | Errno::XDEV | Errno::INVAL | Errno::NOTTY | Errno::PERM) => {}
         Err(error) => return Err(error.into()),
     }
 
@@ -131,22 +131,17 @@ pub fn clone_file(source: &File, target: &File) -> Result<()> {
     target.set_len(size)?;
     let mut offset = 0;
     while offset < size {
-        let start = match rustix::fs::seek(source, rustix::fs::SeekFrom::Data(offset)) {
+        let start = match seek(source, SeekFrom::Data(offset)) {
             Ok(start) => start,
-            Err(rustix::io::Errno::NXIO) => break,
+            Err(Errno::NXIO) => break,
             Err(error) => return Err(error.into()),
         };
-        let end = rustix::fs::seek(source, rustix::fs::SeekFrom::Hole(start))?.min(size);
+        let end = seek(source, SeekFrom::Hole(start))?.min(size);
         let (mut input, mut output) = (start, start);
         while input < end {
             let length = to_usize(end - input, "copy length")?;
-            let copied = rustix::fs::copy_file_range(
-                source,
-                Some(&mut input),
-                target,
-                Some(&mut output),
-                length,
-            )?;
+            let copied =
+                copy_file_range(source, Some(&mut input), target, Some(&mut output), length)?;
             if copied == 0 {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
             }
@@ -274,10 +269,10 @@ pub fn older_than(path: &Path, age: Duration) -> io::Result<bool> {
 // a source of another length fails, which guards a clone against a file
 // replaced since it was checked.
 pub fn clone_private(source: &Path, target: &Path, expected_len: Option<u64>) -> Result<File> {
-    let input = File::from(rustix::fs::open(
+    let input = File::from(open(
         source,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
     )?);
     let metadata = input.metadata()?;
     if !metadata.is_file() || expected_len.is_some_and(|expected| metadata.len() != expected) {

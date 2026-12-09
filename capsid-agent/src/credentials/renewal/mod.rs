@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use capsid_core::diagnostic;
+use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Result, transport::Transport};
 use capsid_protocol::{
     identity::{
@@ -66,7 +66,7 @@ impl Renewal {
     // Why the application cannot start yet, or `None` once every credential
     // is in place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = capsid_core::sync::lock(&self.progress);
+        let progress = lock(&self.progress);
         (!progress.written).then(|| {
             progress
                 .error
@@ -130,7 +130,7 @@ fn renew(
         }
 
         {
-            let mut progress = capsid_core::sync::lock(progress);
+            let mut progress = lock(progress);
             progress.written = schedules.iter().all(|schedule| schedule.written);
             // The last failure explains a launch that still waits; a success
             // clears it only once nothing waits.

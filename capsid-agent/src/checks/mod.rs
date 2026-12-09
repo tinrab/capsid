@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::sync::lock;
 use capsid_protocol::{
     ExitOutcome, Probe, Timing,
     check::{CheckResult, Status},
@@ -120,7 +121,7 @@ impl Monitor {
                         Target::Http { port, path } => check(*port, path, timeout),
                         Target::Tcp { port } => connect(*port, timeout),
                     };
-                    let mut state = capsid_core::sync::lock(&output);
+                    let mut state = lock(&output);
                     state.status.observe(
                         result,
                         timing.success_threshold,
@@ -152,7 +153,7 @@ impl Monitor {
             return unavailable(CheckResult::WorkerStopped);
         }
 
-        let state = capsid_core::sync::lock(&self.state);
+        let state = lock(&self.state);
         if state
             .checked_at
             .is_some_and(|last| last.elapsed() > self.stale_after)

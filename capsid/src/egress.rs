@@ -1,4 +1,4 @@
-use std::{fs::File, path::PathBuf, process::ExitCode};
+use std::{fmt::Write as _, fs::File, path::PathBuf, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_egress::{
@@ -206,7 +206,7 @@ async fn operations(
 ) -> Result<()> {
     let mut path = format!("{}?state={state}", route::egress_grant_operations(id));
     if let Some(after) = after {
-        path.push_str(&format!("&after={after}"));
+        let _ = write!(path, "&after={after}");
     }
 
     let page: OperationPage = client.get(&path).await?;

@@ -33,6 +33,10 @@ use capsid_protocol::{
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use tokio::{
+    fs::File,
+    runtime::{self, Runtime},
+};
 use tokio_util::io::ReaderStream;
 
 use crate::{
@@ -714,7 +718,7 @@ async fn assigned_gpus(client: &Client, owner: &str) -> Result<Vec<String>> {
 
 async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest) -> Result<()> {
     let reference = manifest.to_string();
-    let file = tokio::fs::File::open(archive).await?;
+    let file = File::open(archive).await?;
     let mut progress =
         client.import_image_stream(ImportImageOptions::default(), ReaderStream::new(file), None);
     while let Some(item) = progress.next().await {
@@ -827,7 +831,7 @@ impl fmt::Debug for Container {
             .field("name", &self.name)
             .field("holder", &self.holder)
             .field("pid", &self.pid)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -872,12 +876,12 @@ fn unless_in_use(result: Result<(), DockerError>) -> Result<bool> {
 // The engine's own runtime. Docker calls come from synchronous worker and
 // supervisor threads, some of them inside another runtime, so they run here and
 // the caller waits for the result.
-struct ClientRuntime(Option<tokio::runtime::Runtime>);
+struct ClientRuntime(Option<Runtime>);
 
 impl ClientRuntime {
     fn create() -> Result<Self> {
         // no-slop-allow: no-runtime-builder -- the engine's own runtime, which synchronous callers inside other runtimes wait on
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("capsid-docker")
             .enable_all()

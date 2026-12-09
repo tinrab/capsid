@@ -76,7 +76,7 @@ impl CertificateGrant {
         let mut fields = self
             .uri
             .strip_prefix(SPIFFE_PREFIX)
-            .ok_or(Error::denied("grant URI is not a capsid identity"))?
+            .ok_or_else(|| Error::denied("grant URI is not a capsid identity"))?
             .split('/');
         let cluster = fields.next().map(field).transpose()?;
         match (cluster, fields.next()) {

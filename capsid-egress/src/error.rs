@@ -1,8 +1,10 @@
-use std::io;
+use std::{io, result};
 
 use capsid_core::{Categorized, Category, Failure, io_category};
+use hyper::http;
+use tokio::task::JoinError;
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -77,14 +79,14 @@ impl From<capsid_client::Error> for Error {
     }
 }
 
-impl From<hyper::http::Error> for Error {
-    fn from(error: hyper::http::Error) -> Self {
+impl From<http::Error> for Error {
+    fn from(error: http::Error) -> Self {
         Self::internal("HTTP response construction failed").with_source(error)
     }
 }
 
-impl From<tokio::task::JoinError> for Error {
-    fn from(error: tokio::task::JoinError) -> Self {
+impl From<JoinError> for Error {
+    fn from(error: JoinError) -> Self {
         Self::internal("background task failed").with_source(error)
     }
 }

@@ -3,11 +3,12 @@ mod checkpoint;
 
 use std::{
     collections::BTreeMap,
+    mem,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use capsid_core::diagnostic;
+use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     AttemptId, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
@@ -451,8 +452,8 @@ impl Agent {
                 initial_size,
             } => self.exec_session(id, argv, overrides, options, initial_size),
             GuestAction::Exec { argv, overrides } => self.exec(id, argv, overrides),
-            GuestAction::ExecStatus { exec_id } => self.exec_status(&exec_id),
-            GuestAction::Logs { offset } => capsid_core::sync::lock(&self.logs).read(offset),
+            GuestAction::ExecStatus { exec_id } => Ok(self.exec_status(&exec_id)),
+            GuestAction::Logs { offset } => lock(&self.logs).read(offset),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::AckExit => self.acknowledge_exit(),
         }
@@ -570,8 +571,8 @@ impl Agent {
                 return;
             }
         }
-        for record in self.sessions.values_mut() {
-            let session = &mut record.session;
+        for record in self.sessions.values() {
+            let session = &record.session;
             if session.pid == pid && session.exited(outcome) {
                 return;
             }
@@ -679,7 +680,7 @@ impl Agent {
         }
 
         let MainProcess::Starting { argv, context, .. } =
-            std::mem::replace(&mut self.main, MainProcess::Ready)
+            mem::replace(&mut self.main, MainProcess::Ready)
         else {
             return;
         };
@@ -752,7 +753,7 @@ fn derive(
     };
     let mut settings = context.settings.clone();
     if let Some(directory) = &overrides.working_directory {
-        settings.working_directory = directory.clone();
+        settings.working_directory.clone_from(directory);
     }
     Ok(LaunchContext {
         identity,

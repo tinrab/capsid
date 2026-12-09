@@ -1,11 +1,13 @@
-use std::io;
+use std::{io, result};
 
+use bollard::errors;
 use capsid_core::{Categorized, Category, Failure, io_category};
 use capsid_model::PendingReason;
+use nix::errno::Errno;
 
 use crate::artifact::ArtifactError;
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -37,7 +39,7 @@ pub enum Error {
     Artifact(#[from] ArtifactError),
 
     #[error(transparent)]
-    Docker(#[from] bollard::errors::Error),
+    Docker(#[from] errors::Error),
 
     #[error(transparent)]
     Image(#[from] capsid_image::Error),
@@ -64,13 +66,13 @@ impl Error {
             Self::Protocol(error) => error.category(),
             Self::Host(error) => error.category(),
             Self::Artifact(error) => error.category(),
-            Self::Docker(bollard::errors::Error::DockerResponseServerError {
-                status_code, ..
-            }) => match Category::from_status(*status_code) {
-                Category::NotFound => Category::NotFound,
-                Category::Conflict => Category::Conflict,
-                _ => Category::Internal,
-            },
+            Self::Docker(errors::Error::DockerResponseServerError { status_code, .. }) => {
+                match Category::from_status(*status_code) {
+                    Category::NotFound => Category::NotFound,
+                    Category::Conflict => Category::Conflict,
+                    _ => Category::Internal,
+                }
+            }
             Self::Docker(_) => Category::Internal,
             Self::Image(error) => error.category(),
         }
@@ -94,8 +96,8 @@ impl From<capsid_host::Error> for Error {
 
 capsid_core::errno_conversion!(Error);
 
-impl From<nix::errno::Errno> for Error {
-    fn from(error: nix::errno::Errno) -> Self {
+impl From<Errno> for Error {
+    fn from(error: Errno) -> Self {
         Self::Io(error.into())
     }
 }

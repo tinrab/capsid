@@ -1,7 +1,7 @@
 use std::{io, time::Duration};
 
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, copy, split},
     net::UnixStream,
 };
 use tokio_util::sync::CancellationToken;
@@ -19,19 +19,19 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut peer_read, mut peer_write) = tokio::io::split(stream);
-    let (mut handler_read, mut handler_write) = tokio::io::split(bridge);
+    let (mut peer_read, mut peer_write) = split(stream);
+    let (mut handler_read, mut handler_write) = split(bridge);
     let incoming = async {
         tokio::select! {
             () = stop_input.cancelled() => {}
-            result = tokio::io::copy(&mut peer_read, &mut handler_write) => {
+            result = copy(&mut peer_read, &mut handler_write) => {
                 result?;
             }
         }
         handler_write.shutdown().await
     };
     let outgoing = async {
-        tokio::io::copy(&mut handler_read, &mut peer_write).await?;
+        copy(&mut handler_read, &mut peer_write).await?;
         peer_write.shutdown().await
     };
     tokio::try_join!(incoming, outgoing).map(|_| ())
@@ -66,21 +66,24 @@ where
             let drained = with_deadline(DRAIN_TIMEOUT, "outbound response drain", transfer);
             result.and(drained.await?.map_err(E::from))
         },
-        result = &mut transfer => serving.await.and(result.map_err(E::from)),
+        result = &mut transfer => serving.await.and_then(|()| result.map_err(E::from)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use capsid_core::{Category, testing::Result};
-    use tokio::io::AsyncReadExt as _;
+    use tokio::{
+        io::{AsyncReadExt as _, duplex},
+        time,
+    };
 
     use super::*;
 
     #[tokio::test]
     async fn test_response_drain_releases_a_peer_that_never_reads() -> Result {
-        let (client, transport) = tokio::io::duplex(32);
-        let result = tokio::time::timeout(
+        let (client, transport) = duplex(32);
+        let result = time::timeout(
             Duration::from_secs(4),
             serve_bridged(transport, |mut socket| async move {
                 Ok::<_, Error>(socket.write_all(&[0x5a; 16 * 1024]).await?)
@@ -97,8 +100,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_finished_handler_does_not_wait_for_the_peers_write_half() -> Result {
-        let (mut client, transport) = tokio::io::duplex(32);
-        let server = tokio::time::timeout(
+        let (mut client, transport) = duplex(32);
+        let server = time::timeout(
             Duration::from_secs(1),
             serve_bridged(transport, |mut socket| async move {
                 Ok::<_, Error>(socket.write_all(b"finished").await?)
@@ -117,8 +120,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_failed_handler_releases_an_idle_peer_without_waiting_for_eof() -> Result {
-        let (client, transport) = tokio::io::duplex(32);
-        let result = tokio::time::timeout(
+        let (client, transport) = duplex(32);
+        let result = time::timeout(
             Duration::from_secs(1),
             serve_bridged(transport, |_socket| async {
                 Err::<(), _>(Error::invalid("handler failed"))
@@ -137,7 +140,7 @@ mod tests {
     async fn test_short_response_is_forwarded_after_its_handler_finishes() -> Result {
         let expected = vec![0x5a; 16 * 1024];
         let response = &expected;
-        let (mut client, transport) = tokio::io::duplex(32);
+        let (mut client, transport) = duplex(32);
         let server = serve_bridged(transport, |mut socket| async move {
             socket.write_all(response).await?;
             Ok::<_, Error>(socket.shutdown().await?)

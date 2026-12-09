@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use tokio::time::{self, Instant};
+
 use crate::error::{Error, Result};
 
 pub fn timed_out(what: &str) -> Error {
@@ -14,18 +16,18 @@ pub async fn poll_until_async<T, E, F>(
 where
     F: Future<Output = Result<Option<T>, E>>,
 {
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(value) = probe().await? {
             return Ok(Some(value));
         }
 
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Ok(None);
         }
 
-        tokio::time::sleep(interval.min(remaining)).await;
+        time::sleep(interval.min(remaining)).await;
     }
 }
 
@@ -34,7 +36,7 @@ pub async fn with_deadline<T>(
     what: &str,
     future: impl Future<Output = T>,
 ) -> Result<T> {
-    tokio::time::timeout(timeout, future)
+    time::timeout(timeout, future)
         .await
         .map_err(|_| timed_out(what))
 }

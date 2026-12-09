@@ -5,11 +5,12 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
+    result,
     time::Duration,
 };
 
 use capsid_core::{Category, ErrorReport, Failure, io_category, units::MIB};
-use capsid_guest::transport::Transport;
+use capsid_guest::{boot, transport::Transport};
 use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::{
     AttemptId,
@@ -95,7 +96,7 @@ impl From<capsid_guest::Error> for Error {
     }
 }
 
-type Result<T, E = Error> = std::result::Result<T, E>;
+type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Parser)]
 struct Arguments {
@@ -107,10 +108,10 @@ struct Arguments {
 }
 
 fn builder_attempt() -> Result<AttemptId> {
-    capsid_guest::boot::kernel_argument(KERNEL_ARGUMENT)?
-        .ok_or(Error::invalid(
-            "capsid-builder can run only inside its managed builder guest",
-        ))?
+    boot::kernel_argument(KERNEL_ARGUMENT)?
+        .ok_or_else(|| {
+            Error::invalid("capsid-builder can run only inside its managed builder guest")
+        })?
         .parse()
         .map_err(|error| Error::invalid("invalid builder attempt").with_source(error))
 }
@@ -163,7 +164,7 @@ fn materialize(image: &VerifiedImage, limits: &ImageLimits) -> Result<Outcome> {
         .parse::<u64>()
         .map_err(|error| Error::internal("invalid builder output capacity").with_source(error))?
         .checked_mul(SECTOR_BYTES)
-        .ok_or(Error::internal("builder output capacity overflow"))?;
+        .ok_or_else(|| Error::internal("builder output capacity overflow"))?;
     let output_bytes = filesystem_size(count, data_bytes, capacity)?;
     status(Command::new(MKE2FS).args([
         "-q",
@@ -206,9 +207,7 @@ fn decide(resolution: &Resolution) -> Result<Action> {
     let listener = Transport::Vsock.listen(ports::BUILDER)?;
     let mut stream = listener
         .accept_within(DECISION_TIMEOUT)?
-        .ok_or(Error::timed_out(
-            "host did not connect for a builder decision",
-        ))?;
+        .ok_or_else(|| Error::timed_out("host did not connect for a builder decision"))?;
     stream.set_read_timeout(Some(DECISION_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     write_frame(&mut stream, resolution)?;
@@ -236,7 +235,7 @@ fn measure_tree(path: &Path, limit: u64) -> Result<(u64, u64)> {
         if metadata.is_file() && inodes.insert((metadata.dev(), metadata.ino())) {
             bytes = bytes
                 .checked_add(metadata.len().div_ceil(BLOCK_SIZE) * BLOCK_SIZE)
-                .ok_or(Error::internal("materialized size overflow"))?;
+                .ok_or_else(|| Error::internal("materialized size overflow"))?;
         }
         if metadata.is_dir() {
             for entry in fs::read_dir(path)? {
@@ -256,7 +255,7 @@ fn filesystem_size(files: u64, data_bytes: u64, capacity: u64) -> Result<u64> {
         .and_then(|bytes| bytes.checked_add(JOURNAL_RESERVE))
         .and_then(|bytes| bytes.checked_add(MIB - 1))
         .map(|bytes| (bytes / MIB * MIB).max(MIN_OUTPUT_MIB * MIB))
-        .ok_or(Error::internal("materialized size overflow"))?;
+        .ok_or_else(|| Error::internal("materialized size overflow"))?;
     if bytes > capacity {
         return Err(Error::invalid(
             "materialized filesystem exceeds output disk limit",
@@ -271,7 +270,7 @@ fn status(command: &mut Command) -> Result<()> {
     let mut stderr = child
         .stderr
         .take()
-        .ok_or(Error::internal("missing tool stderr"))?;
+        .ok_or_else(|| Error::internal("missing tool stderr"))?;
     let mut tail = Vec::with_capacity(2 * STDERR_LIMIT);
     let mut buffer = [0u8; STDERR_LIMIT];
     loop {

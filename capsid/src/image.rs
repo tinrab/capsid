@@ -408,7 +408,7 @@ async fn wait_preparation(
             };
             if progress != previous {
                 output.progress(format_args!("image preparation {id}: {progress}"));
-                previous = progress.to_owned();
+                progress.clone_into(&mut previous);
             }
 
             match &preparation.state {

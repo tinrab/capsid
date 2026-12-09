@@ -1,15 +1,20 @@
 use std::{io, time::Duration};
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use capsid_core::testing::Result;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::UnixListener,
+    time,
+};
 
 use crate::{Client, Error};
 
 #[tokio::test]
 async fn test_complete_control_reply_does_not_wait_for_a_peer_that_keeps_its_write_half_open()
--> capsid_core::testing::Result {
+-> Result {
     let root = tempfile::tempdir()?;
     let socket = root.path().join("api.sock");
-    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let listener = UnixListener::bind(&socket)?;
     let server = async {
         let (mut peer, _) = listener.accept().await?;
         let mut headers = Vec::new();
@@ -36,7 +41,7 @@ async fn test_complete_control_reply_does_not_wait_for_a_peer_that_keeps_its_wri
         assert_eq!(result, serde_json::json!({}));
         Ok::<_, Error>(())
     };
-    let (server, result) = tokio::time::timeout(Duration::from_secs(2), async {
+    let (server, result) = time::timeout(Duration::from_secs(2), async {
         tokio::join!(server, operation)
     })
     .await?;

@@ -1,6 +1,10 @@
 use std::{io, time::Duration};
 
 use capsid_core::{Category, testing::Result};
+use tokio::{
+    io::{duplex, split},
+    time,
+};
 
 use super::*;
 use crate::conversion::to_usize;
@@ -8,13 +12,13 @@ use crate::conversion::to_usize;
 #[tokio::test]
 async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data()
 -> Result {
-    let (left, right) = tokio::io::duplex(37);
-    let (reader, writer) = tokio::io::split(left);
+    let (left, right) = duplex(37);
+    let (reader, writer) = split(left);
     let mut left = Framed::new(reader, writer);
-    let (reader, writer) = tokio::io::split(right);
+    let (reader, writer) = split(right);
     let mut right = Framed::new(reader, writer);
     let payload = vec![0x81; 256 * 1024];
-    tokio::time::timeout(Duration::from_secs(10), async {
+    time::timeout(Duration::from_secs(10), async {
         tokio::try_join!(
             async {
                 left.write_all(b"request").await?;
@@ -41,10 +45,10 @@ async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_re
 #[tokio::test]
 async fn test_physical_disconnect_and_oversized_frames_are_errors() -> Result {
     for bytes in [vec![], vec![0, 0, 0, 5, 1], vec![0xff; 4]] {
-        let (mut source, stream) = tokio::io::duplex(32);
+        let (mut source, stream) = duplex(32);
         source.write_all(&bytes).await?;
         drop(source);
-        let (reader, writer) = tokio::io::split(stream);
+        let (reader, writer) = split(stream);
         let mut framed = Framed::new(reader, writer);
         assert!(framed.read_to_end(&mut Vec::new()).await.is_err());
     }
@@ -53,8 +57,8 @@ async fn test_physical_disconnect_and_oversized_frames_are_errors() -> Result {
 
 #[tokio::test]
 async fn test_half_close_preserves_return_data_and_completion_receipts() -> Result {
-    let (mut application, mut raw) = tokio::io::duplex(65536);
-    let (mut framed, mut guest) = tokio::io::duplex(65536);
+    let (mut application, mut raw) = duplex(65536);
+    let (mut framed, mut guest) = duplex(65536);
     let operation = async {
         application.write_all(b"request").await?;
         application.shutdown().await?;
@@ -84,7 +88,7 @@ async fn test_half_close_preserves_return_data_and_completion_receipts() -> Resu
         guest.write_all(b"DONE").await?;
         Ok(())
     };
-    tokio::time::timeout(Duration::from_secs(3), async {
+    time::timeout(Duration::from_secs(3), async {
         tokio::try_join!(relay_framed(&mut raw, &mut framed), operation, backend)
     })
     .await??;
@@ -93,8 +97,8 @@ async fn test_half_close_preserves_return_data_and_completion_receipts() -> Resu
 
 #[tokio::test]
 async fn test_oversized_guest_frame_is_rejected() -> Result {
-    let (_application, mut raw) = tokio::io::duplex(65536);
-    let (mut framed, mut guest) = tokio::io::duplex(65536);
+    let (_application, mut raw) = duplex(65536);
+    let (mut framed, mut guest) = duplex(65536);
     guest.write_u32(u32::MAX).await?;
     let result = relay_framed(&mut raw, &mut framed).await;
     assert_eq!(

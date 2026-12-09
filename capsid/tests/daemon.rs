@@ -4,6 +4,7 @@ use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
     process::{Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -35,7 +36,7 @@ fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {
             child.wait()?;
             return Err("daemon served instead of rejecting an existing regular file".into());
         }
-        std::thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(10));
     }
     let output = child.wait_with_output()?;
     assert_eq!(output.status.code(), Some(1));

@@ -6,7 +6,10 @@ use std::{
 };
 
 use capsid_core::len_u64;
-use rustix::fs::{Mode, OFlags, open, openat};
+use rustix::{
+    fs::{Mode, OFlags, open, openat},
+    process,
+};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -47,7 +50,7 @@ fn read_checked(file: File, max_bytes: u64) -> Result<Zeroizing<Vec<u8>>> {
     // No links means an atomic write replaced the file after it was opened;
     // the reader still holds the whole earlier version.
     if !metadata.is_file()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.uid() != process::geteuid().as_raw()
         || metadata.mode() & 0o7077 != 0
         || metadata.nlink() > 1
         || metadata.len() > max_bytes

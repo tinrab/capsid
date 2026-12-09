@@ -15,7 +15,10 @@ use std::{
 
 use capsid_protocol::boot::{CONTAINER_CHANNEL, Platform, guest_socket, host_socket};
 use capsid_relay::Handshake;
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::{
+    event::{self, PollFd, PollFlags, Timespec},
+    io::Errno,
+};
 use socket2::Socket;
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
@@ -87,8 +90,8 @@ impl Listener {
         let mut descriptor = [PollFd::new(self, PollFlags::IN)];
         let timeout = Timespec::try_from(timeout)
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        match rustix::event::poll(&mut descriptor, Some(&timeout)) {
-            Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(None),
+        match event::poll(&mut descriptor, Some(&timeout)) {
+            Ok(0) | Err(Errno::INTR) => return Ok(None),
             Ok(_) => {}
             Err(error) => return Err(error.into()),
         }

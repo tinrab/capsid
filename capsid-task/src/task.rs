@@ -182,10 +182,9 @@ impl Task {
     }
 
     fn parse(name: &OsStr, flags: &mut Flags) -> Result<Self> {
-        let kind = name
-            .to_str()
-            .and_then(TaskKind::from_name)
-            .ok_or_else(|| Error::invalid(format!("unknown internal command {name:?}")))?;
+        let kind = name.to_str().and_then(TaskKind::from_name).ok_or_else(|| {
+            Error::invalid(format!("unknown internal command \"{}\"", name.display()))
+        })?;
         Ok(match kind {
             TaskKind::PrepareImage => Self::PrepareImage {
                 id: flags.take(ID)?,
@@ -267,7 +266,7 @@ impl Invocation {
         let mut args = args.into_iter();
         let name = args
             .next()
-            .ok_or(Error::invalid("missing internal command name"))?;
+            .ok_or_else(|| Error::invalid("missing internal command name"))?;
         let mut flags = Flags::parse(args)?;
         let state_dir = StateRoot::new(flags.take_raw(STATE_DIR)?);
         let task = Task::parse(&name, &mut flags)?;
@@ -283,7 +282,10 @@ pub fn executable() -> io::Result<PathBuf> {
 }
 
 fn unexpected(arg: &OsStr) -> Error {
-    Error::invalid(format!("unexpected internal command argument {arg:?}"))
+    Error::invalid(format!(
+        "unexpected internal command argument \"{}\"",
+        arg.display()
+    ))
 }
 
 struct Flags {
@@ -291,9 +293,8 @@ struct Flags {
 }
 
 impl Flags {
-    fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
+    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut values = BTreeMap::new();
-        let mut args = args.peekable();
         while let Some(arg) = args.next() {
             let Some(flag) = arg.to_str().and_then(|arg| arg.strip_prefix("--")) else {
                 return Err(unexpected(&arg));

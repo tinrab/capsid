@@ -8,8 +8,11 @@ use capsid_core::files::ensure_directory_at;
 use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::{read_bounded, workspace};
 use rustix::{
-    fs::{Mode, OFlags, ResolveFlags},
-    mount::{MountFlags, MoveMountFlags, OpenTreeFlags, mount, mount_bind, mount_remount},
+    fs::{CWD, Mode, OFlags, ResolveFlags, open, openat2},
+    mount::{
+        MountFlags, MoveMountFlags, OpenTreeFlags, mount, mount_bind, mount_remount, move_mount,
+        open_tree,
+    },
 };
 
 use crate::{
@@ -38,7 +41,7 @@ pub(crate) struct Target {
 }
 
 fn directory_at(root: &OwnedFd, path: &str) -> Result<OwnedFd> {
-    Ok(rustix::fs::openat2(
+    Ok(openat2(
         root,
         path,
         OPEN_DIRECTORY,
@@ -65,8 +68,8 @@ impl Tree {
         )?;
         fs::create_dir(TREE)?;
         fs::create_dir(SESSIONS)?;
-        let writable = rustix::fs::open(TREE, OPEN_DIRECTORY, Mode::empty())?;
-        let app = rustix::fs::open(platform::application_root(), OPEN_DIRECTORY, Mode::empty())?;
+        let writable = open(TREE, OPEN_DIRECTORY, Mode::empty())?;
+        let app = open(platform::application_root(), OPEN_DIRECTORY, Mode::empty())?;
         let name = workspace::GUEST_ROOT.trim_start_matches('/');
         let destination = ensure_directory(&app, name)?;
         let destination_path = fd_path(&destination);
@@ -79,7 +82,7 @@ impl Tree {
         mount_bind(TREE, &destination_path)?;
         // Reopen through the application root to obtain the new bind mount,
         // rather than the descriptor for the covered overlay directory.
-        let visible = rustix::fs::openat2(
+        let visible = openat2(
             &app,
             name,
             OPEN_DIRECTORY,
@@ -100,9 +103,8 @@ impl Tree {
 
     pub(crate) fn target(&self, target: &str) -> Result<Target> {
         workspace::validate_target(target)?;
-        let tail = workspace::target_path(target).ok_or(Error::invalid(
-            "workspace target is outside the workspace tree",
-        ))?;
+        let tail = workspace::target_path(target)
+            .ok_or_else(|| Error::invalid("workspace target is outside the workspace tree"))?;
         let mut directory = self.writable.try_clone()?;
         for component in tail.split('/') {
             directory = ensure_directory(&directory, component)?;
@@ -121,9 +123,8 @@ impl Tree {
 
 impl Target {
     pub(crate) fn install(&self, staging: &Path) -> Result<()> {
-        let mounted =
-            rustix::mount::open_tree(rustix::fs::CWD, staging, OpenTreeFlags::OPEN_TREE_CLOEXEC)?;
-        rustix::mount::move_mount(
+        let mounted = open_tree(CWD, staging, OpenTreeFlags::OPEN_TREE_CLOEXEC)?;
+        move_mount(
             &mounted,
             "",
             &self.directory,
@@ -141,7 +142,7 @@ impl Target {
 }
 
 pub(crate) fn is_fuse(path: &Path) -> Result<bool> {
-    let fd = rustix::fs::open(path, OPEN_DIRECTORY, Mode::empty())?;
+    let fd = open(path, OPEN_DIRECTORY, Mode::empty())?;
     // statfs on FUSE calls the serving process and can block indefinitely.
     // Kernel mount metadata identifies even a disconnected mount without I/O.
     let info = read_text(
@@ -151,20 +152,16 @@ pub(crate) fn is_fuse(path: &Path) -> Result<bool> {
     let id = info
         .lines()
         .find_map(|line| line.strip_prefix("mnt_id:").map(str::trim))
-        .ok_or(Error::not_found(
-            "workspace target has no kernel mount identity",
-        ))?;
+        .ok_or_else(|| Error::not_found("workspace target has no kernel mount identity"))?;
     let mounts = read_text(Path::new("/proc/self/mountinfo"), MAX_MOUNTINFO_BYTES)?;
     let line = mounts
         .lines()
         .find(|line| line.split_whitespace().next() == Some(id))
-        .ok_or(Error::not_found(
-            "workspace target mount identity disappeared",
-        ))?;
+        .ok_or_else(|| Error::not_found("workspace target mount identity disappeared"))?;
     let filesystem = line
         .split_once(" - ")
         .and_then(|(_, rest)| rest.split_whitespace().next())
-        .ok_or(Error::corrupt("invalid kernel mount metadata"))?;
+        .ok_or_else(|| Error::corrupt("invalid kernel mount metadata"))?;
     Ok(filesystem == "fuse" || filesystem.starts_with("fuse."))
 }
 
@@ -175,24 +172,25 @@ fn read_text(path: &Path, limit: u64) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
+    use rustix::fs::{fstat, open};
+
     use super::*;
 
     #[test]
     fn test_resolution_rejects_symlinks_and_pins_moved_directories() -> Result<()> {
         let root = tempfile::tempdir()?;
         fs::create_dir(root.path().join("safe"))?;
-        std::os::unix::fs::symlink("safe", root.path().join("link"))?;
-        let root_fd = rustix::fs::open(root.path(), OPEN_DIRECTORY, Mode::empty())?;
+        symlink("safe", root.path().join("link"))?;
+        let root_fd = open(root.path(), OPEN_DIRECTORY, Mode::empty())?;
         assert!(directory_at(&root_fd, "link").is_err());
         assert!(directory_at(&root_fd, "../").is_err());
         let original = directory_at(&root_fd, "safe")?;
         fs::rename(root.path().join("safe"), root.path().join("moved"))?;
         fs::create_dir(root.path().join("safe"))?;
         let replacement = directory_at(&root_fd, "safe")?;
-        assert_ne!(
-            rustix::fs::fstat(&original)?.st_ino,
-            rustix::fs::fstat(&replacement)?.st_ino
-        );
+        assert_ne!(fstat(&original)?.st_ino, fstat(&replacement)?.st_ino);
         assert_eq!(
             fs::read_link(fd_path(&original))?,
             root.path().join("moved")

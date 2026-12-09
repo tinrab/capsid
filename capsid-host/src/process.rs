@@ -10,7 +10,11 @@ use capsid_model::{
     ProcessIdentity,
     time::{BootId, BootTime},
 };
-use rustix::process::{Resource, Rlimit};
+use rustix::{
+    io::Errno,
+    process::{self, Pid, PidfdFlags, Resource, Rlimit, Signal},
+    time::{self, ClockId},
+};
 
 use crate::{
     conversion::to_i32,
@@ -52,20 +56,20 @@ pub fn process_is_live(identity: &ProcessIdentity) -> Result<bool> {
 pub fn detach_supervisor_session() -> io::Result<()> {
     // An orphaned process group with a stopped VMM receives kernel SIGHUP.
     // A separate session keeps daemon death from signalling its supervisor.
-    rustix::process::setsid()?;
+    process::setsid()?;
     Ok(())
 }
 
 pub fn terminate_process(identity: &ProcessIdentity) -> Result<()> {
-    let pid = rustix::process::Pid::from_raw(to_i32(identity.pid, "process identity PID")?)
+    let pid = Pid::from_raw(to_i32(identity.pid, "process identity PID")?)
         .ok_or_else(|| Error::invalid("invalid process identity"))?;
-    let fd = match rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) {
+    let fd = match process::pidfd_open(pid, PidfdFlags::empty()) {
         Ok(fd) => fd,
-        Err(rustix::io::Errno::SRCH) => return Ok(()),
+        Err(Errno::SRCH) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
     if process_is_live(identity)? {
-        rustix::process::pidfd_send_signal(&fd, rustix::process::Signal::KILL)?;
+        process::pidfd_send_signal(&fd, Signal::KILL)?;
     }
     Ok(())
 }
@@ -101,8 +105,8 @@ pub fn reap(child: &mut Child) -> io::Result<ExitStatus> {
 // Makes this process die with its parent, and answers whether that parent is
 // still the live process `owner`.
 pub fn bind_to_owner(owner: &ProcessIdentity) -> Result<bool> {
-    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
-    let parent = rustix::process::getppid().map(|pid| pid.as_raw_pid().unsigned_abs());
+    process::set_parent_process_death_signal(Some(Signal::KILL))?;
+    let parent = process::getppid().map(|pid| pid.as_raw_pid().unsigned_abs());
     Ok(parent == Some(owner.pid) && process_is_live(owner)?)
 }
 
@@ -118,7 +122,7 @@ pub fn receive_start_token(reader: &mut impl Read) -> io::Result<bool> {
 }
 
 pub fn boot_time() -> Result<BootTime> {
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    let now = time::clock_gettime(ClockId::Boottime);
     Ok(BootTime {
         boot_id: boot_id()?,
         ms: millis(Duration::try_from(now)?),
@@ -141,8 +145,8 @@ pub fn effective_capabilities() -> Result<u64> {
 // lower inherited one.
 pub fn limit_resources(limits: &[(Resource, u64)]) -> io::Result<()> {
     for &(resource, limit) in limits {
-        let inherited = rustix::process::getrlimit(resource);
-        rustix::process::setrlimit(
+        let inherited = process::getrlimit(resource);
+        process::setrlimit(
             resource,
             Rlimit {
                 current: Some(inherited.current.map_or(limit, |value| value.min(limit))),
@@ -155,17 +159,18 @@ pub fn limit_resources(limits: &[(Resource, u64)]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
+    use std::{env, fs::File, process::Command};
 
     use capsid_core::testing::Result;
+    use rustix::{io::Errno, process};
 
     use super::*;
 
     #[test]
     fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() -> Result {
         const CHILD: &str = "CAPSID_TEST_TERMINATION_FD_LIMIT";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe()?)
+        if env::var_os(CHILD).is_none() {
+            let output = Command::new(env::current_exe()?)
                 .args([
                     "--exact",
                     "process::tests::test_termination_inspection_failure_does_not_certify_a_live_process_dead",
@@ -177,11 +182,11 @@ mod tests {
             return Ok(());
         }
         // Only this isolated test process lowers its descriptor limit.
-        let mut child = std::process::Command::new("sleep").arg("60").spawn()?;
+        let mut child = Command::new("sleep").arg("60").spawn()?;
         let result = (|| -> Result {
             let identity = process_identity(child.id())?;
-            let previous = rustix::process::getrlimit(Resource::Nofile);
-            rustix::process::setrlimit(
+            let previous = process::getrlimit(Resource::Nofile);
+            process::setrlimit(
                 Resource::Nofile,
                 Rlimit {
                     current: Some(64),
@@ -192,10 +197,7 @@ mod tests {
             loop {
                 match File::open("/dev/null") {
                     Ok(fd) => descriptors.push(fd),
-                    Err(error)
-                        if error.raw_os_error()
-                            == Some(rustix::io::Errno::MFILE.raw_os_error()) =>
-                    {
+                    Err(error) if error.raw_os_error() == Some(Errno::MFILE.raw_os_error()) => {
                         break;
                     }
                     Err(error) => return Err(error.into()),
@@ -206,11 +208,11 @@ mod tests {
             drop(descriptors.pop());
             let termination = terminate_process(&identity);
             drop(descriptors);
-            rustix::process::setrlimit(Resource::Nofile, previous)?;
+            process::setrlimit(Resource::Nofile, previous)?;
             let failed_with_emfile = matches!(
                 termination,
                 Err(Error::Io(error))
-                    if error.raw_os_error() == Some(rustix::io::Errno::MFILE.raw_os_error())
+                    if error.raw_os_error() == Some(Errno::MFILE.raw_os_error())
             );
             assert!(
                 failed_with_emfile && process_is_live(&identity)?,

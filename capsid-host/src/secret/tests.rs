@@ -6,8 +6,9 @@ use std::{
     path::PathBuf,
 };
 
-use capsid_core::Category;
+use capsid_core::{Category, testing};
 use capsid_model::SecretReference;
+use rustix::fs::{CWD, FileType, mknodat};
 
 use super::*;
 use crate::secret::shamir::MAX_SHARES;
@@ -41,7 +42,7 @@ fn key_file() -> Result<(tempfile::TempDir, PathBuf)> {
 }
 
 #[test]
-fn test_loaded_key_decrypts_after_independent_reload() -> capsid_core::testing::Result {
+fn test_loaded_key_decrypts_after_independent_reload() -> testing::Result {
     let (_directory, path) = key_file()?;
     let envelope = SealingKey::load(&path)?.seal(context()?, b"database-password")?;
     assert_eq!(
@@ -59,7 +60,7 @@ fn test_loaded_key_decrypts_after_independent_reload() -> capsid_core::testing::
 }
 
 #[test]
-fn test_every_changed_envelope_byte_is_rejected() -> capsid_core::testing::Result {
+fn test_every_changed_envelope_byte_is_rejected() -> testing::Result {
     let key = key()?;
     let envelope = key.seal(context()?, b"credential")?;
     for index in 0..envelope.len() {
@@ -71,8 +72,7 @@ fn test_every_changed_envelope_byte_is_rejected() -> capsid_core::testing::Resul
 }
 
 #[test]
-fn test_every_context_field_and_purpose_is_authenticated_independently()
--> capsid_core::testing::Result {
+fn test_every_context_field_and_purpose_is_authenticated_independently() -> testing::Result {
     let key = key()?;
     let (authority, project, secret) = (Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(2));
     let envelope = key.seal(context()?, b"credential")?;
@@ -92,7 +92,7 @@ fn test_every_context_field_and_purpose_is_authenticated_independently()
 }
 
 #[test]
-fn test_a_key_sealed_under_another_opens_only_in_its_context() -> capsid_core::testing::Result {
+fn test_a_key_sealed_under_another_opens_only_in_its_context() -> testing::Result {
     let (root, term) = (SealingKey::random()?, SealingKey::random()?);
     let authority = Uuid::from_u128(1);
     let envelope = root.seal_key(Context::term(authority, 1)?, &term)?;
@@ -110,8 +110,7 @@ fn test_a_key_sealed_under_another_opens_only_in_its_context() -> capsid_core::t
 }
 
 #[test]
-fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not()
--> capsid_core::testing::Result {
+fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not() -> testing::Result {
     let secret = SealingKey::random()?;
     let shares = split(secret.expose(), 5, 3)?;
     assert_eq!(shares.len(), 5);
@@ -137,7 +136,7 @@ fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not()
 }
 
 #[test]
-fn test_a_sealed_keyring_refuses_its_root_until_unsealed() -> capsid_core::testing::Result {
+fn test_a_sealed_keyring_refuses_its_root_until_unsealed() -> testing::Result {
     let keyring = Keyring::default();
     assert!(keyring.is_sealed());
     assert!(keyring.root().is_err());
@@ -153,7 +152,7 @@ fn test_a_sealed_keyring_refuses_its_root_until_unsealed() -> capsid_core::testi
 }
 
 #[test]
-fn test_different_key_cannot_decrypt_and_error_contains_no_value() -> capsid_core::testing::Result {
+fn test_different_key_cannot_decrypt_and_error_contains_no_value() -> testing::Result {
     let envelope = key()?.seal(context()?, b"sensitive-value")?;
     let error = SealingKey::from_bytes(&[8; 32])?
         .open(context()?, &envelope)
@@ -164,7 +163,7 @@ fn test_different_key_cannot_decrypt_and_error_contains_no_value() -> capsid_cor
 }
 
 #[test]
-fn test_repeated_sealing_uses_distinct_nonces() -> capsid_core::testing::Result {
+fn test_repeated_sealing_uses_distinct_nonces() -> testing::Result {
     let key = key()?;
     let mut nonces = HashSet::new();
     for _ in 0..128 {
@@ -176,8 +175,7 @@ fn test_repeated_sealing_uses_distinct_nonces() -> capsid_core::testing::Result 
 }
 
 #[test]
-fn test_empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected()
--> capsid_core::testing::Result {
+fn test_empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() -> testing::Result {
     let key = key()?;
     for plaintext in [vec![], vec![0xff; MAX_SECRET_BYTES]] {
         let envelope = key.seal(context()?, &plaintext)?;
@@ -198,7 +196,7 @@ fn test_empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected()
 }
 
 #[test]
-fn test_zero_context_identities_and_numbers_are_rejected() -> capsid_core::testing::Result {
+fn test_zero_context_identities_and_numbers_are_rejected() {
     let (authority, project, secret) = (Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(2));
     assert!(Context::value(Uuid::nil(), project, secret, 1, 1).is_err());
     assert!(Context::value(authority, Uuid::nil(), secret, 1, 1).is_err());
@@ -208,11 +206,10 @@ fn test_zero_context_identities_and_numbers_are_rejected() -> capsid_core::testi
     assert!(Context::term(authority, 0).is_err());
     assert!(Context::project_key(authority, project, 0, 1).is_err());
     assert!(Context::root(Uuid::nil()).is_err());
-    Ok(())
 }
 
 #[test]
-fn test_debug_output_redacts_key_and_plaintext() -> capsid_core::testing::Result {
+fn test_debug_output_redacts_key_and_plaintext() -> testing::Result {
     let key = key()?;
     let envelope = key.seal(context()?, b"do-not-log")?;
     assert_eq!(format!("{key:?}"), "SealingKey([redacted])");
@@ -224,7 +221,7 @@ fn test_debug_output_redacts_key_and_plaintext() -> capsid_core::testing::Result
 }
 
 #[test]
-fn test_insecure_permissions_and_writable_parent_are_rejected() -> capsid_core::testing::Result {
+fn test_insecure_permissions_and_writable_parent_are_rejected() -> testing::Result {
     let (directory, path) = key_file()?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
     assert!(SealingKey::load(&path).is_err());
@@ -235,7 +232,7 @@ fn test_insecure_permissions_and_writable_parent_are_rejected() -> capsid_core::
 }
 
 #[test]
-fn test_file_links_and_parent_symlinks_are_rejected() -> capsid_core::testing::Result {
+fn test_file_links_and_parent_symlinks_are_rejected() -> testing::Result {
     let (directory, path) = key_file()?;
     let alias = directory.path().join("alias");
     symlink(&path, &alias)?;
@@ -250,7 +247,7 @@ fn test_file_links_and_parent_symlinks_are_rejected() -> capsid_core::testing::R
 }
 
 #[test]
-fn test_missing_truncated_and_oversize_keys_are_never_replaced() -> capsid_core::testing::Result {
+fn test_missing_truncated_and_oversize_keys_are_never_replaced() -> testing::Result {
     let (_directory, path) = key_file()?;
     for bytes in [vec![], vec![7; 31], vec![7; 33]] {
         fs::write(&path, &bytes)?;
@@ -264,23 +261,17 @@ fn test_missing_truncated_and_oversize_keys_are_never_replaced() -> capsid_core:
 }
 
 #[test]
-fn test_special_file_is_rejected_without_waiting_for_a_writer() -> capsid_core::testing::Result {
+fn test_special_file_is_rejected_without_waiting_for_a_writer() -> testing::Result {
     let (_directory, path) = key_file()?;
     fs::remove_file(&path)?;
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &path,
-        rustix::fs::FileType::Fifo,
-        Mode::RUSR | Mode::WUSR,
-        0,
-    )?;
+    mknodat(CWD, &path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
     assert!(SealingKey::load(&path).is_err());
     Ok(())
 }
 
 #[test]
 fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_paths()
--> capsid_core::testing::Result {
+-> testing::Result {
     let root = tempfile::tempdir()?;
     let first = root.path().join("first.key");
     let second = root.path().join("second.key");
@@ -307,8 +298,8 @@ fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_path
 }
 
 #[test]
-fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections()
--> capsid_core::testing::Result {
+fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections() -> testing::Result
+{
     let reference = SecretReference {
         id: Uuid::from_u128(4),
         revision: NonZeroU64::MIN,
@@ -327,7 +318,7 @@ fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections
 }
 
 #[test]
-fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> capsid_core::testing::Result {
+fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> testing::Result {
     let input = b"password\0\xff\n";
     assert_eq!(Value::read_from(input.as_slice())?.expose(), input);
     assert_eq!(
@@ -341,8 +332,8 @@ fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> capsid_core::t
 }
 
 #[test]
-fn test_private_read_accepts_an_owned_file_and_rejects_links_modes_and_oversize()
--> capsid_core::testing::Result {
+fn test_private_read_accepts_an_owned_file_and_rejects_links_modes_and_oversize() -> testing::Result
+{
     let (directory, path) = key_file()?;
     assert_eq!(read_private(&path, 32)?.as_slice(), &[7; 32]);
     assert_eq!(

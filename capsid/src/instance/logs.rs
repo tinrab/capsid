@@ -7,7 +7,10 @@ use capsid_model::{
 };
 use capsid_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    time,
+};
 
 use crate::{
     exit,
@@ -132,7 +135,7 @@ pub(crate) async fn follow(
         match record.observed {
             ObservedState::Stopped { outcome } => {
                 drain(client, instance.id, offset, options.serial, attempt).await?;
-                return Ok(outcome.map_or(ExitCode::from(exit::NO_OUTCOME), exit::outcome));
+                return Ok(outcome.map_or_else(|| ExitCode::from(exit::NO_OUTCOME), exit::outcome));
             }
             ObservedState::Failed {
                 stage,
@@ -153,7 +156,7 @@ pub(crate) async fn follow(
         }
 
         tokio::select! {
-            () = tokio::time::sleep(wait::INTERVAL) => continue,
+            () = time::sleep(wait::INTERVAL) => continue,
             _ = interrupt.recv() => {}
         }
         if !options.stop_on_interrupt {

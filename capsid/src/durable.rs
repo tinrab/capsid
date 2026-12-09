@@ -18,6 +18,7 @@ use capsid_model::{
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::{
+    io,
     net::{TcpListener, TcpStream},
     time::interval,
 };
@@ -256,7 +257,7 @@ async fn forward(client: &Client, target: &str, local_port: u16) -> Result<()> {
 async fn relay(client: &Client, target: &str, class: &DurableClass, mut socket: TcpStream) {
     let result = async {
         let mut remote = connect(client, target, class).await?;
-        tokio::io::copy_bidirectional(&mut socket, &mut remote).await?;
+        io::copy_bidirectional(&mut socket, &mut remote).await?;
         Ok::<_, Error>(())
     }
     .await;

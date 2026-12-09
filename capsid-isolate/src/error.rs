@@ -1,8 +1,8 @@
-use std::io;
+use std::{io, result};
 
 use capsid_core::{Categorized, Category, Failure, io_category};
 
-pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
+pub(crate) type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {

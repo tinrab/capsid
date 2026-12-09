@@ -1,5 +1,6 @@
 use std::{fmt, io::Read};
 
+use aws_lc_rs::constant_time;
 use capsid_core::len_u64;
 use capsid_protocol::secrets::MAX_SECRET_BYTES;
 use zeroize::Zeroizing;
@@ -30,7 +31,7 @@ impl Value {
 
     // Compares in constant time, so a mismatch reveals nothing about the value.
     pub fn matches(&self, bytes: &[u8]) -> bool {
-        aws_lc_rs::constant_time::verify_slices_are_equal(&self.0, bytes).is_ok()
+        constant_time::verify_slices_are_equal(&self.0, bytes).is_ok()
     }
 }
 

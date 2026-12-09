@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{IgnoreNotFound, files, len_u64};
+use capsid_core::{IgnoreNotFound, files, len_u64, sync::lock};
 use capsid_file::{Durability, Owner, Root, Snapshot, send_failure};
 use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
@@ -200,7 +200,7 @@ struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        capsid_core::sync::lock(&self.live).active.remove(&self.id);
+        lock(&self.live).active.remove(&self.id);
     }
 }
 
@@ -231,10 +231,7 @@ impl Read for Wire {
                         io::ErrorKind::WouldBlock
                             | io::ErrorKind::TimedOut
                             | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
+                    ) => {}
                 result => return result,
             }
         }
@@ -252,10 +249,7 @@ impl Write for Wire {
                         io::ErrorKind::WouldBlock
                             | io::ErrorKind::TimedOut
                             | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
+                    ) => {}
                 result => return result,
             }
         }
@@ -316,7 +310,7 @@ fn transfer(
     stop: StopFlag,
 ) -> Result<()> {
     let request: Request = read_frame(&mut handshake)?;
-    let owner = *capsid_core::sync::lock(owner);
+    let owner = *lock(owner);
     if !valid_request(&request, attempt, owner) {
         return respond(
             &mut handshake,
@@ -325,7 +319,7 @@ fn transfer(
     }
 
     {
-        let mut live = capsid_core::sync::lock(&live);
+        let mut live = lock(&live);
         if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id) {
             return respond(
                 &mut handshake,
@@ -478,7 +472,7 @@ fn admit_upload(
         }
         Some(record) => record,
         None => {
-            let mut live = capsid_core::sync::lock(live);
+            let mut live = lock(live);
             if live.history >= copy::MAX_HISTORY {
                 respond(
                     wire,
@@ -597,7 +591,7 @@ impl Service {
     }
 
     pub(crate) fn set_owner(&self, owner: Option<Owner>) {
-        *capsid_core::sync::lock(&self.owner) = owner;
+        *lock(&self.owner) = owner;
     }
 
     pub(crate) fn check(&mut self) -> Result<()> {

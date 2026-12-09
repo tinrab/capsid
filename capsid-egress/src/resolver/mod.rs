@@ -13,7 +13,7 @@ use hickory_resolver::{
     net::{NetError, runtime::TokioRuntimeProvider},
 };
 use ipnet::Ipv4Net;
-use tokio::{net::TcpStream, sync::Semaphore};
+use tokio::{net::TcpStream, sync::Semaphore, time};
 
 use crate::{
     access::Destination,
@@ -86,8 +86,7 @@ impl Resolved {
                 for address in &self.addresses {
                     self.check_current_protection()?;
                     // One unresponsive address cannot consume every fallback attempt.
-                    match tokio::time::timeout(ADDRESS_DEADLINE, TcpStream::connect(*address)).await
-                    {
+                    match time::timeout(ADDRESS_DEADLINE, TcpStream::connect(*address)).await {
                         Ok(Ok(stream)) => {
                             self.check_current_protection()?;
                             return Ok(stream);

@@ -26,6 +26,7 @@ use crate::{
     lifecycle::Init,
     process::{LaunchContext, Sink, spawn, validate_command},
     sessions, volumes,
+    workspaces::Mounts,
 };
 
 const MAX_EXECS: usize = 256;
@@ -33,16 +34,16 @@ const MAX_EXECS: usize = 256;
 const MAX_FREEZE: Duration = Duration::from_secs(60);
 
 impl Agent {
-    fn mounts(&self) -> Result<&crate::workspaces::Mounts> {
+    fn mounts(&self) -> Result<&Mounts> {
         self.workspaces
             .as_ref()
-            .ok_or(Error::not_found("guest runtime has no workspace client"))
+            .ok_or_else(|| Error::not_found("guest runtime has no workspace client"))
     }
 
-    fn mounts_mut(&mut self) -> Result<&mut crate::workspaces::Mounts> {
+    fn mounts_mut(&mut self) -> Result<&mut Mounts> {
         self.workspaces
             .as_mut()
-            .ok_or(Error::not_found("guest runtime has no workspace client"))
+            .ok_or_else(|| Error::not_found("guest runtime has no workspace client"))
     }
 
     pub(crate) fn mount_workspace(&mut self, binding: Mount) -> Result<GuestResult> {
@@ -135,7 +136,7 @@ impl Agent {
     pub(crate) fn freeze_volume(&mut self, device: u8, thaw_after_ms: u64) -> Result<GuestResult> {
         self.volumes
             .as_mut()
-            .ok_or(Error::not_found("this guest mounts no volumes"))?
+            .ok_or_else(|| Error::not_found("this guest mounts no volumes"))?
             .freeze(device, Duration::from_millis(thaw_after_ms).min(MAX_FREEZE))?;
         Ok(self.state_result())
     }
@@ -143,7 +144,7 @@ impl Agent {
     pub(crate) fn thaw_volume(&mut self, device: u8) -> Result<GuestResult> {
         self.volumes
             .as_mut()
-            .ok_or(Error::not_found("this guest mounts no volumes"))?
+            .ok_or_else(|| Error::not_found("this guest mounts no volumes"))?
             .thaw(device)?;
         Ok(self.state_result())
     }
@@ -504,13 +505,13 @@ impl Agent {
         false
     }
 
-    pub(crate) fn exec_status(&self, exec_id: &str) -> Result<GuestResult> {
-        Ok(GuestResult::Exec {
+    pub(crate) fn exec_status(&self, exec_id: &str) -> GuestResult {
+        GuestResult::Exec {
             state: match self.execs.get(exec_id) {
                 Some(record) => record.process.state(),
                 None => ExecState::Unknown,
             },
-        })
+        }
     }
 
     // Runs the pre-stop hook, then signals the application, and kills what

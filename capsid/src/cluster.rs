@@ -30,6 +30,7 @@ use capsid_protocol::ContentDigest;
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
 use clap::{Args, Subcommand};
 use serde::{Serialize, de::DeserializeOwned};
+use tokio::time;
 
 use crate::{
     cli::{RequestArgs, Scope, parse},
@@ -340,10 +341,12 @@ async fn init(client: &Client, args: InitArgs, output: Output) -> Result<ExitCod
         Some(path) => Some(peer::profile(&path).await?),
         None => None,
     };
-    let control_transport = args.control_transport.unwrap_or(if libp2p.is_some() {
-        ControlTransport::Libp2p
-    } else {
-        ControlTransport::Tcp
+    let control_transport = args.control_transport.unwrap_or_else(|| {
+        if libp2p.is_some() {
+            ControlTransport::Libp2p
+        } else {
+            ControlTransport::Tcp
+        }
     });
     let request = InitRequest {
         endpoint: args.endpoint,
@@ -423,7 +426,7 @@ async fn drain(client: &Client, args: DrainArgs, output: Output) -> Result<ExitC
             });
         }
 
-        tokio::time::sleep(DRAIN_INTERVAL).await;
+        time::sleep(DRAIN_INTERVAL).await;
         drain = client.get(&path).await?;
     }
 }
@@ -473,7 +476,7 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
 }
 
 fn controllers(out: &mut impl Write, status: &ControllerStatus) -> io::Result<()> {
-    let show = |value: Option<u64>| value.map_or("-".to_owned(), |value| value.to_string());
+    let show = |value: Option<u64>| value.map_or_else(|| "-".to_owned(), |value| value.to_string());
     writeln!(
         out,
         "MEMBER\tROLE\tTERM\tLEADER\tVOTERS\tLEARNERS\tLOG\tAPPLIED\tSNAPSHOT"

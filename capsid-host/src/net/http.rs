@@ -5,8 +5,8 @@ use hyper::{
     body::{Body, Incoming},
     client::conn::http1::SendRequest,
     header::{AsHeaderName, CONNECTION, HeaderMap, HeaderValue, UPGRADE},
-    http::request::Builder,
-    upgrade::Upgraded,
+    http::request,
+    upgrade::{self, Upgraded},
 };
 use hyper_util::rt::TokioIo;
 
@@ -35,7 +35,7 @@ pub fn header<T: FromStr>(
         .ok_or_else(invalid)
 }
 
-pub fn upgrade_request(builder: Builder, protocol: &str) -> Builder {
+pub fn upgrade_request(builder: request::Builder, protocol: &str) -> request::Builder {
     builder
         .header(CONNECTION, "upgrade")
         .header(UPGRADE, protocol)
@@ -80,7 +80,7 @@ where
         return Ok(Upgrade::Refused(response));
     }
 
-    let upgraded = hyper::upgrade::on(&mut response)
+    let upgraded = upgrade::on(&mut response)
         .await
         .map_err(|error| Error::internal("HTTP upgrade failed").with_source(error))?;
     Ok(Upgrade::Switched(TokioIo::new(upgraded)))

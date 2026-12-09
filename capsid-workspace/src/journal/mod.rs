@@ -213,10 +213,10 @@ impl Journal {
         {
             bytes = bytes
                 .checked_add(item.quota.bytes + METADATA_BYTES)
-                .ok_or(Error::conflict("workspace byte reservation overflow"))?;
+                .ok_or_else(|| Error::conflict("workspace byte reservation overflow"))?;
             inodes = inodes
                 .checked_add(item.quota.inodes + METADATA_INODES)
-                .ok_or(Error::conflict("workspace inode reservation overflow"))?;
+                .ok_or_else(|| Error::conflict("workspace inode reservation overflow"))?;
         }
 
         if bytes > reservable(capacity) || inodes > reservable(capacity / BYTES_PER_INODE) {
@@ -362,7 +362,7 @@ impl Journal {
         let item = self
             .workspaces
             .get_mut(&id)
-            .ok_or(Error::not_found("unknown workspace"))?;
+            .ok_or_else(|| Error::not_found("unknown workspace"))?;
         if item.state != StorageState::Removed {
             item.state = StorageState::Deleting;
         }

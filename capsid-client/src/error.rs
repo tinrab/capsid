@@ -1,10 +1,11 @@
-use std::io;
+use std::{io, result};
 
-use capsid_core::{Categorized, Category, Failure, io_category};
+use capsid_core::{Categorized, Category, Failure, io_category, thread::Panicked};
 use capsid_model::api::{ErrorBody, NOT_LEADER};
 use hyper::StatusCode;
+use tokio::task::JoinError;
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -95,14 +96,14 @@ impl From<capsid_host::Error> for Error {
     }
 }
 
-impl From<tokio::task::JoinError> for Error {
-    fn from(error: tokio::task::JoinError) -> Self {
+impl From<JoinError> for Error {
+    fn from(error: JoinError) -> Self {
         Self::internal("background task failed").with_source(error)
     }
 }
 
-impl From<capsid_core::thread::Panicked> for Error {
-    fn from(error: capsid_core::thread::Panicked) -> Self {
+impl From<Panicked> for Error {
+    fn from(error: Panicked) -> Self {
         Self::internal(error.to_string())
     }
 }

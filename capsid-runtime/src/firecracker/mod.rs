@@ -13,7 +13,7 @@ use capsid_host::{StateRoot, systemd};
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_protocol::boot::{Network, Platform};
 pub use config::{Drive, VmConfig};
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 
 use crate::{BootFiles, Error, LaunchSpec, Result, boot_config};
@@ -239,7 +239,7 @@ pub fn flush(private: &Path, volumes: &[PathBuf]) -> Result<()> {
 }
 
 fn sync_backing(path: &Path, not_regular: &'static str) -> Result<()> {
-    let file = File::from(rustix::fs::open(
+    let file = File::from(open(
         path,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),

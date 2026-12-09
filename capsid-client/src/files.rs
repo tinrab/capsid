@@ -27,7 +27,10 @@ use hyper::{
     body::Bytes,
     header::{CONTENT_LENGTH, CONTENT_TYPE},
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf, split},
+    runtime, task,
+};
 use tokio_util::{
     io::SyncIoBridge,
     sync::{CancellationToken, WaitForCancellationFutureOwned},
@@ -47,7 +50,7 @@ impl Client {
     // instead of nesting below it.
     pub async fn push_bundle(&self, source: &Path) -> Result<Bundle> {
         let source = fs::canonicalize(source)?.join(".");
-        let stream = tokio::task::spawn_blocking(move || -> Result<_> {
+        let stream = task::spawn_blocking(move || -> Result<_> {
             let snapshot = capture(&source)?;
             let mut stream = Vec::new();
             snapshot.send(&mut stream)?;
@@ -74,7 +77,7 @@ impl Client {
         destination: Vec<u8>,
     ) -> Result<Receipt> {
         let source = local_path(source)?;
-        let snapshot = tokio::task::spawn_blocking(move || capture(&source)).await??;
+        let snapshot = task::spawn_blocking(move || capture(&source)).await??;
         let identity = snapshot.tree().identity()?;
         let expected_entries = snapshot.tree().entries.len();
         let expected_bytes = snapshot.size_bytes();
@@ -124,7 +127,7 @@ impl Client {
         else {
             return Err(Error::internal("download did not open a transfer stream"));
         };
-        tokio::task::spawn_blocking(move || -> Result<Receipt> {
+        task::spawn_blocking(move || -> Result<Receipt> {
             let mut wire = SyncIoBridge::new(stream);
             let snapshot = Snapshot::receive(&mut wire, &env::temp_dir())?;
             snapshot.verify_source(&source)?;
@@ -313,7 +316,7 @@ fn response(response: Response) -> Result<Receipt> {
 }
 
 async fn upload(stream: Attachment, drain: bool, snapshot: Snapshot) -> Result<Receipt> {
-    let (reader, writer) = tokio::io::split(stream);
+    let (reader, writer) = split(stream);
     let cancel = CancellationToken::new();
     let writer = CopyStream {
         inner: writer,
@@ -323,9 +326,9 @@ async fn upload(stream: Attachment, drain: bool, snapshot: Snapshot) -> Result<R
         inner: reader,
         cancelled: Box::pin(cancel.clone().cancelled_owned()),
     };
-    let write_handle = tokio::runtime::Handle::current();
+    let write_handle = runtime::Handle::current();
     let read_handle = write_handle.clone();
-    tokio::task::spawn_blocking(move || -> Result<Receipt> {
+    task::spawn_blocking(move || -> Result<Receipt> {
         let sender_stop = cancel.clone();
         let mut reader = SyncIoBridge::new_with_handle(reader, read_handle);
         let exchange = send_with_reply(
@@ -380,7 +383,7 @@ fn local_path(path: &Path) -> io::Result<PathBuf> {
             let parent = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
+                .unwrap_or_else(|| Path::new("."));
             fs::canonicalize(parent)?.join(name)
         }
         None => fs::canonicalize(path)?,

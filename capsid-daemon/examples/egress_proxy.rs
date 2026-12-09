@@ -1,17 +1,25 @@
 use std::{
+    env,
+    ffi::OsStr,
+    fs, future,
     io::{self, BufRead as _, Write as _},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     path::PathBuf,
+    pin::Pin,
+    process,
     sync::{Arc, Mutex},
 };
 
-use capsid_attempt::network::NetworkOptions;
+use axum::{extract::State, http::StatusCode, routing};
+use capsid_attempt::network::{self, NetworkOptions};
+use capsid_core::sync::lock;
 use capsid_daemon::internal;
 use capsid_database::StoreError;
 use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     gateway::{self, Authority, Authorized},
-    grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
+    grants::{self, Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
+    resolver::Resolver,
 };
 use capsid_error::Error;
 use capsid_host::StateRoot;
@@ -20,9 +28,16 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
+use capsid_protocol::network::PROXY_ADDRESS;
 use capsid_store::{ControllerStore, NewInstance};
+use rustix::process::geteuid;
 use serde::Deserialize;
-use tokio::io::AsyncBufReadExt as _;
+use tokio::{
+    io::{AsyncBufReadExt as _, BufReader, stdin},
+    net::{TcpListener, UnixListener},
+    runtime,
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 const DNS_PORT: u16 = 53;
@@ -50,11 +65,11 @@ struct NetworkConfig {
     network: NetworkOptions,
 }
 
-fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
-    let config: NetworkConfig = serde_json::from_slice(&std::fs::read(path)?)?;
+fn run_network(path: &OsStr) -> io::Result<()> {
+    let config: NetworkConfig = serde_json::from_slice(&fs::read(path)?)?;
     let attempt = config.context.handle.scope.attempt;
     let root = StateRoot::new(config.root);
-    std::fs::create_dir_all(root.attempt(attempt))?;
+    fs::create_dir_all(root.attempt(attempt))?;
     let mut lease = NetworkLease::start(
         &root,
         attempt,
@@ -65,14 +80,14 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
             },
             private: None,
             link: GuestLink::Tap {
-                owner: rustix::process::geteuid().as_raw(),
+                owner: geteuid().as_raw(),
             },
         },
     )
     .map_err(Error::into_io)?;
     serde_json::to_writer(
         io::stdout().lock(),
-        &serde_json::json!({"event":"network_ready", "pid":std::process::id(), "attempt":attempt}),
+        &serde_json::json!({"event":"network_ready", "pid":process::id(), "attempt":attempt}),
     )?;
     println!();
     io::stdout().flush()?;
@@ -90,13 +105,13 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let arguments = env::args_os().skip(1).collect::<Vec<_>>();
     match arguments.as_slice() {
         [subcommand, helper @ ..] if subcommand == capsid_task::SUBCOMMAND => {
             internal::run(helper.iter().cloned()).map_err(Error::into_io)
         }
         [command, path] if command == "--network" => run_network(path),
-        [path] => tokio::runtime::Builder::new_current_thread()
+        [path] => runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(probe(path)),
@@ -122,14 +137,17 @@ enum ReplyLoss {
 }
 
 impl Authority for Fixture {
-    async fn request(&self, action: Action) -> capsid_egress::Result<Authorized> {
-        Ok(self.account(action).await?)
+    fn request(
+        &self,
+        action: Action,
+    ) -> impl Future<Output = capsid_egress::Result<Authorized>> + Send {
+        future::ready(self.account(action).map_err(Into::into))
     }
 }
 
 impl Fixture {
-    async fn account(&self, action: Action) -> io::Result<Authorized> {
-        let sent_at = tokio::time::Instant::now();
+    fn account(&self, action: Action) -> io::Result<Authorized> {
+        let sent_at = Instant::now();
         let stage = match &action {
             Action::Reserve { .. } => "reserve",
             Action::Dispatch { .. } => "dispatch",
@@ -137,11 +155,11 @@ impl Fixture {
             Action::Close { .. } => "close",
             _ => "",
         };
-        let mut store = capsid_core::sync::lock(&self.store);
+        let mut store = lock(&self.store);
         let response = store
             .egress_request(&self.handle, action, UnixMillis::now())
             .map_err(StoreError::into_io)?;
-        let mut loss = capsid_core::sync::lock(&self.loss);
+        let mut loss = lock(&self.loss);
         if matches!(*loss, ReplyLoss::Armed(selected) if selected == stage) {
             let Reply::Reservation(reservation) = response.reply else {
                 return Err(io::Error::other("selected action returned no reservation"));
@@ -165,10 +183,10 @@ fn print(grant: &Grant, event: &str) -> io::Result<()> {
     io::stdout().flush()
 }
 
-async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
-    let config: Config = serde_json::from_slice(&std::fs::read(path)?)?;
+async fn probe(path: &OsStr) -> io::Result<()> {
+    let config: Config = serde_json::from_slice(&fs::read(path)?)?;
     let root = StateRoot::new(config.root);
-    std::fs::create_dir_all(&root)?;
+    fs::create_dir_all(&root)?;
     let replica =
         capsid_authority::Authority::isolated(&root.controller_db()).map_err(io::Error::other)?;
     let mut store = ControllerStore::open(&replica).map_err(io::Error::other)?;
@@ -232,47 +250,56 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         handle,
         loss: Mutex::new(ReplyLoss::Idle),
     });
-    let resolver = capsid_egress::resolver::Resolver::create(
+    let resolver = Resolver::create(
         SocketAddrV4::new(config.dns_upstream, DNS_PORT),
-        capsid_attempt::network::blocked_networks().map_err(Error::into_io)?,
+        network::blocked_networks().map_err(Error::into_io)?,
         config.protected.iter().copied().collect(),
     )
     .map_err(capsid_egress::Error::into_io)?;
     let stop = CancellationToken::new();
-    let serving: std::pin::Pin<Box<dyn Future<Output = io::Result<()>>>> = if let Some(socket) =
-        config.authority_socket
-    {
-        let listener = tokio::net::UnixListener::bind(socket)?;
-        let app = axum::Router::new().route(route::EGRESS_LOCAL, axum::routing::post(
-            |axum::extract::State(authority): axum::extract::State<Arc<Fixture>>, axum::Json(request): axum::Json<capsid_egress::grants::Request>| async move {
-                if request.handle != authority.handle {
-                    return Err(axum::http::StatusCode::FORBIDDEN);
-                }
-                authority.request(request.action).await.map(|value| axum::Json(value.response)).map_err(|_| axum::http::StatusCode::FORBIDDEN)
-            }
-        )).with_state(Arc::clone(&authority));
-        let shutdown = stop.clone();
-        Box::pin(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown.cancelled_owned())
-                .await
-        })
-    } else {
-        let listener = gateway::Listener {
-            tcp: tokio::net::TcpListener::bind(config.listen).await?,
-            proxy: capsid_protocol::network::PROXY_ADDRESS.to_owned(),
+    let serving: Pin<Box<dyn Future<Output = io::Result<()>>>> =
+        if let Some(socket) = config.authority_socket {
+            let listener = UnixListener::bind(socket)?;
+            let app = axum::Router::new()
+                .route(
+                    route::EGRESS_LOCAL,
+                    routing::post(
+                        |State(authority): State<Arc<Fixture>>,
+                         axum::Json(request): axum::Json<grants::Request>| async move {
+                            if request.handle != authority.handle {
+                                return Err(StatusCode::FORBIDDEN);
+                            }
+                            authority
+                                .request(request.action)
+                                .await
+                                .map(|value| axum::Json(value.response))
+                                .map_err(|_| StatusCode::FORBIDDEN)
+                        },
+                    ),
+                )
+                .with_state(Arc::clone(&authority));
+            let shutdown = stop.clone();
+            Box::pin(async move {
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(shutdown.cancelled_owned())
+                    .await
+            })
+        } else {
+            let listener = gateway::Listener {
+                tcp: TcpListener::bind(config.listen).await?,
+                proxy: PROXY_ADDRESS.to_owned(),
+            };
+            let authority = Arc::clone(&authority);
+            let stop = stop.clone();
+            Box::pin(async move {
+                gateway::serve(listener, resolver, authority, stop)
+                    .await
+                    .map_err(capsid_egress::Error::into_io)
+            })
         };
-        let authority = Arc::clone(&authority);
-        let stop = stop.clone();
-        Box::pin(async move {
-            gateway::serve(listener, resolver, authority, stop)
-                .await
-                .map_err(capsid_egress::Error::into_io)
-        })
-    };
     print(&grant, "ready")?;
     tokio::pin!(serving);
-    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    let mut lines = BufReader::new(stdin()).lines();
     loop {
         tokio::select! {
             result = &mut serving => return result,
@@ -321,7 +348,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     stop.cancel();
     serving.await?;
     print(
-        &capsid_core::sync::lock(&authority.store)
+        &lock(&authority.store)
             .find_egress_grant(id)
             .map_err(io::Error::other)?,
         "stopped",

@@ -9,14 +9,14 @@ use capsid_controller::{Context, Core, Job};
 use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::children;
-use capsid_job::{self as job, runs};
+use capsid_job::{self as job, group, runs};
 use capsid_placement::reservation::Reservations;
 use capsid_preparation::pull::{self, AcquisitionAdmission as _};
 use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::Requester;
 use capsid_supervisor::snapshot;
 use capsid_volume as volume;
-use capsid_workload::{self as workload, pool};
+use capsid_workload::{self as workload, autoscale, pool, publishers::Publishers, sources};
 use capsid_workspace_host as workspace;
 
 use crate::{issuers::Issuers, keyring::Sealing};
@@ -36,10 +36,10 @@ pub(crate) const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct Actor {
     pub(crate) core: Core,
-    pub(crate) publishers: workload::publishers::Publishers,
+    pub(crate) publishers: Publishers,
     pub(crate) volumes: volume::Controller,
     pub(crate) workspaces: workspace::Controller,
-    pub(crate) autoscale: workload::autoscale::Controller,
+    pub(crate) autoscale: autoscale::Controller,
     pub(crate) sealing: Sealing,
     pub(crate) leading: bool,
     pub(crate) bundles_swept: Every,
@@ -244,8 +244,8 @@ fn reconcile_controllers(
     workspaces: &mut workspace::Controller,
 ) {
     report("run acquisition", runs::poll(context));
-    report("job-group reconciliation", job::group::poll(context));
-    report("revision acquisition", workload::sources::poll(context));
+    report("job-group reconciliation", group::poll(context));
+    report("revision acquisition", sources::poll(context));
     report("workload reconciliation", workload::poll(context));
     report(
         "remote management expiry",

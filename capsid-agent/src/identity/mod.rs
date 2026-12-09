@@ -6,7 +6,7 @@ use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF, read_boun
 use nix::unistd::{Gid, Uid};
 use rustix::{
     fd::OwnedFd,
-    fs::{AtFlags, Mode, OFlags, ResolveFlags},
+    fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags},
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ struct SavedOwner {
 }
 
 fn owner_directory() -> Result<OwnedFd> {
-    let data = rustix::fs::open(
+    let data = fs::open(
         platform::data_root(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
@@ -64,7 +64,7 @@ pub(crate) fn remember_owner(user: &str, identity: &Identity) -> Result<()> {
 
 pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
     let directory = owner_directory()?;
-    let Some(file) = rustix::fs::openat(
+    let Some(file) = fs::openat(
         &directory,
         OWNER_FILE,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
@@ -80,10 +80,8 @@ pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
             identity.gid.as_raw(),
         )?);
     };
-    let stat = rustix::fs::fstat(&file)?;
-    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile
-        || stat.st_uid != 0
-    {
+    let stat = fs::fstat(&file)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
         return Err(Error::corrupt("invalid retained application identity"));
     }
 
@@ -113,8 +111,8 @@ impl ApplicationRoot {
     // Gives a sandbox whose image has no machine ID its own, as systemd does
     // on a first boot; a commit leaves the file out of the image again.
     pub(crate) fn ensure_machine_id(&self, attempt: AttemptId) -> Result<()> {
-        let existing = rustix::fs::statat(self.etc()?, "machine-id", AtFlags::SYMLINK_NOFOLLOW)
-            .ignore_not_found()?;
+        let existing =
+            fs::statat(self.etc()?, "machine-id", AtFlags::SYMLINK_NOFOLLOW).ignore_not_found()?;
         if existing.is_some_and(|stat| stat.st_size > 0) {
             return Ok(());
         }
@@ -139,7 +137,7 @@ impl ApplicationRoot {
     }
 
     fn open_in_root(&self, path: &str, flags: OFlags) -> Result<OwnedFd> {
-        match rustix::fs::openat2(
+        match fs::openat2(
             &self.0,
             path,
             flags,
@@ -148,7 +146,7 @@ impl ApplicationRoot {
         ) {
             Err(Errno::NOSYS) if platform::current() != Platform::Vm => {
                 let relative = path.trim_start_matches('/');
-                Ok(rustix::fs::openat(
+                Ok(fs::openat(
                     &self.0,
                     if relative.is_empty() { "." } else { relative },
                     flags,
@@ -160,7 +158,7 @@ impl ApplicationRoot {
     }
 
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        Ok(Self(rustix::fs::open(
+        Ok(Self(fs::open(
             path,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
@@ -189,7 +187,7 @@ impl ApplicationRoot {
         String::from_utf8(read_bounded(file, MAX_ACCOUNT_BYTES)?)
             .ok()
             .filter(|text| !text.contains('\0'))
-            .ok_or(Error::corrupt("image account file is invalid"))
+            .ok_or_else(|| Error::corrupt("image account file is invalid"))
     }
 
     pub(crate) fn resolve(&self, user: &str) -> Result<Identity> {
@@ -218,9 +216,9 @@ impl ApplicationRoot {
 
         let uid = numeric
             .or_else(|| entry.as_ref().map(|(_, uid, _)| *uid))
-            .ok_or(Error::not_found(
-                "image user was not found in application /etc/passwd",
-            ))?;
+            .ok_or_else(|| {
+                Error::not_found("image user was not found in application /etc/passwd")
+            })?;
         let need_groups = group.is_some_and(|g| !g.bytes().all(|b| b.is_ascii_digit()))
             || (group.is_none() && entry.is_some());
         let group_file = if need_groups {
@@ -250,9 +248,9 @@ impl ApplicationRoot {
         }
 
         let gid = match group {
-            Some(group) => numeric_id(group)?.or(named_gid).ok_or(Error::not_found(
-                "image group was not found in application /etc/group",
-            ))?,
+            Some(group) => numeric_id(group)?.or(named_gid).ok_or_else(|| {
+                Error::not_found("image group was not found in application /etc/group")
+            })?,
             // An explicit numeric UID without a passwd entry uses GID 0, matching
             // Docker. A failed named-user lookup above can never choose UID 0.
             None => entry.as_ref().map_or(0, |(_, _, gid)| *gid),
@@ -289,7 +287,7 @@ fn account_id(value: &str) -> Result<u32> {
         .parse::<u32>()
         .ok()
         .filter(|id| *id < u32::MAX)
-        .ok_or(Error::invalid("invalid numeric image user or group ID"))
+        .ok_or_else(|| Error::invalid("invalid numeric image user or group ID"))
 }
 
 #[cfg(test)]
