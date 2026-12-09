@@ -248,58 +248,8 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        // A ceiling lowered under the policy's maximum holds the workload
-        // where it is instead of failing every decision.
-        let target = match target {
-            Some(wanted) if wanted > workload.desired_replicas => {
-                let terms = projects::terms(&tx, workload.project)?;
-                match terms.check(Ceiling::WorkloadReplicas, u64::from(wanted)) {
-                    Ok(()) => Some(wanted),
-                    Err(refused) => {
-                        next.progress = Progress::Blocked {
-                            reason: refused.to_string(),
-                        };
-                        None
-                    }
-                }
-            }
-            target => target,
-        };
-
-        if let Some(target) = target {
-            if current.mode != Mode::Active
-                || target < current.policy.min_replicas
-                || target > current.policy.max_replicas
-                || workload.desired_replicas.abs_diff(target) != 1
-            {
-                return Err(StoreError::conflict(
-                    "automatic count change no longer satisfies policy ownership or bounds",
-                ));
-            }
-
-            let demand = next.demand.clone().ok_or_else(|| {
-                StoreError::conflict("automatic decision has no complete demand sample")
-            })?;
-            let decision = Decision {
-                request_id: RequestId::new(),
-                accepted_at: boot.clone(),
-                policy_generation: current.generation,
-                workload_generation: workload.generation,
-                previous_replicas: workload.desired_replicas,
-                desired_replicas: target,
-                demand,
-                reason: match current.policy.source {
-                    Source::Connections { .. } => "sustained connection demand".into(),
-                    Source::Http { .. } if workload.desired_replicas == 0 => {
-                        "HTTP activation from zero".into()
-                    }
-                    Source::Http { .. } => "sustained waiting and active HTTP requests".into(),
-                    Source::Queue { .. } if workload.desired_replicas == 0 => {
-                        "queue activation from zero".into()
-                    }
-                    Source::Queue { .. } => "sustained queued and active task demand".into(),
-                },
-            };
+        if let Some(target) = within_ceiling(&tx, &workload, target, &mut next)? {
+            let decision = decide(&current, &next, &workload, target, boot)?;
             if target < workload.desired_replicas
                 && matches!(current.policy.source, Source::Queue { .. })
             {
@@ -335,6 +285,72 @@ impl ControllerStore {
 
         tx.commit()?;
         Ok(true)
+    }
+}
+
+// A ceiling lowered under the policy's maximum holds the workload where it is
+// instead of failing every decision; `next` says why it is blocked.
+fn within_ceiling(
+    tx: &Connection,
+    workload: &Workload,
+    target: Option<u16>,
+    next: &mut Control,
+) -> Result<Option<u16>> {
+    let Some(wanted) = target.filter(|wanted| *wanted > workload.desired_replicas) else {
+        return Ok(target);
+    };
+    let terms = projects::terms(tx, workload.project)?;
+    match terms.check(Ceiling::WorkloadReplicas, u64::from(wanted)) {
+        Ok(()) => Ok(Some(wanted)),
+        Err(refused) => {
+            next.progress = Progress::Blocked {
+                reason: refused.to_string(),
+            };
+            Ok(None)
+        }
+    }
+}
+
+fn decide(
+    current: &Control,
+    next: &Control,
+    workload: &Workload,
+    target: u16,
+    boot: &BootTime,
+) -> Result<Decision> {
+    if current.mode != Mode::Active
+        || target < current.policy.min_replicas
+        || target > current.policy.max_replicas
+        || workload.desired_replicas.abs_diff(target) != 1
+    {
+        return Err(StoreError::conflict(
+            "automatic count change no longer satisfies policy ownership or bounds",
+        ));
+    }
+
+    let demand = next
+        .demand
+        .clone()
+        .ok_or_else(|| StoreError::conflict("automatic decision has no complete demand sample"))?;
+    Ok(Decision {
+        request_id: RequestId::new(),
+        accepted_at: boot.clone(),
+        policy_generation: current.generation,
+        workload_generation: workload.generation,
+        previous_replicas: workload.desired_replicas,
+        desired_replicas: target,
+        demand,
+        reason: reason(&current.policy.source, workload.desired_replicas).into(),
+    })
+}
+
+fn reason(source: &Source, replicas: u16) -> &'static str {
+    match source {
+        Source::Connections { .. } => "sustained connection demand",
+        Source::Http { .. } if replicas == 0 => "HTTP activation from zero",
+        Source::Http { .. } => "sustained waiting and active HTTP requests",
+        Source::Queue { .. } if replicas == 0 => "queue activation from zero",
+        Source::Queue { .. } => "sustained queued and active task demand",
     }
 }
 

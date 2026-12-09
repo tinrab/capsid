@@ -17,7 +17,7 @@ use crate::{
         ControllerStore, checkpoints, instances,
         projects::quota,
         volumes::{
-            self,
+            self, VolumeReferences,
             catalog::{Receipt, created, insert_created, insert_new},
             update_volume,
         },
@@ -577,28 +577,43 @@ impl ControllerStore {
             return Ok(volume);
         }
 
-        let mut old = self.find_volume(&target)?;
+        let old = self.find_volume(&target)?;
         let backup = self.find_backup(request.backup.as_str())?;
-        if backup.state != backup::State::Ready {
-            return Err(StoreError::conflict("the backup is not ready"));
-        }
-
-        if !matches!(old.state, State::Ready | State::Lost) || old.moving.is_some() {
-            return Err(StoreError::conflict(
-                "only a ready or lost volume that is not moving can be restored",
-            ));
-        }
-
-        if backup.spec.size_mib != old.spec.size_mib
-            || backup.spec.filesystem != old.spec.filesystem
-            || backup.spec.runtime != old.spec.runtime
-        {
-            return Err(StoreError::invalid(
-                "the backup's size, filesystem, or runtime differs from the volume's",
-            ));
-        }
-
+        restorable(&old, &backup)?;
         let references = self.volume_references(old.id)?;
+        self.check_restore_references(&old, &references, mounted_by)?;
+
+        let tx = self.connection.write()?;
+        let new = restore_from(
+            &tx,
+            old,
+            &backup,
+            request.request_id,
+            node,
+            &references.instances,
+        )?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Volume,
+            request.request_id,
+            &Receipt::Restore {
+                volume: new.id,
+                target: target.to_string(),
+            },
+        )?;
+        tx.commit()?;
+        Ok(new)
+    }
+
+    // Only stopped instances may mount a volume being restored, and nothing
+    // else may refer to it but the service that moves with it.
+    fn check_restore_references(
+        &self,
+        old: &Volume,
+        references: &VolumeReferences,
+        mounted_by: Option<InstanceId>,
+    ) -> Result<()> {
         for instance in &references.instances {
             let instance = instances::find(&self.connection, *instance)?;
             let stopped = instance.desired != DesiredState::Running
@@ -630,56 +645,75 @@ impl ControllerStore {
                 "the volume is referenced by a pending run, a workspace, or a workload",
             ));
         }
-
-        let worker = node;
-
-        let tx = self.connection.write()?;
-        // The old allocation gives up its name first, as in a move.
-        old.moving = Some(Moving {
-            to: VolumeId::new(),
-            export: Export::Ready,
-            restore: true,
-        });
-        old.move_error = None;
-        update_volume(&tx, &old)?;
-        for instance in &references.instances {
-            checkpoints::discard_in_place(&tx, *instance, old.state == State::Lost)?;
-        }
-
-        let mut spec = backup.spec.clone();
-        spec.name = old.spec.name.clone();
-        let new = insert_new(
-            &tx,
-            old.project,
-            request.request_id,
-            spec,
-            worker,
-            Some(Source::Backup { id: backup.id }),
-            old.created_by.clone(),
-        )?;
-        let mut new = new;
-        new.backups = old.backups.clone();
-        new.owner = old.owner.clone();
-        update_volume(&tx, &new)?;
-        old.moving = Some(Moving {
-            to: new.id,
-            export: Export::Ready,
-            restore: true,
-        });
-        update_volume(&tx, &old)?;
-        receipts::insert(
-            &tx,
-            self.scope,
-            RequestKind::Volume,
-            request.request_id,
-            &Receipt::Restore {
-                volume: new.id,
-                target: target.to_string(),
-            },
-        )?;
-        tx.commit()?;
-        Ok(new)
+        Ok(())
     }
+}
+
+fn restorable(old: &Volume, backup: &Backup) -> Result<()> {
+    if backup.state != backup::State::Ready {
+        return Err(StoreError::conflict("the backup is not ready"));
+    }
+
+    if !matches!(old.state, State::Ready | State::Lost) || old.moving.is_some() {
+        return Err(StoreError::conflict(
+            "only a ready or lost volume that is not moving can be restored",
+        ));
+    }
+
+    if backup.spec.size_mib != old.spec.size_mib
+        || backup.spec.filesystem != old.spec.filesystem
+        || backup.spec.runtime != old.spec.runtime
+    {
+        return Err(StoreError::invalid(
+            "the backup's size, filesystem, or runtime differs from the volume's",
+        ));
+    }
+    Ok(())
+}
+
+// Inserts the allocation that a restore fills from `backup` and points the
+// old one at it.
+fn restore_from(
+    tx: &Connection,
+    mut old: Volume,
+    backup: &Backup,
+    request: RequestId,
+    worker: Option<NodeId>,
+    mounting: &[InstanceId],
+) -> Result<Volume> {
+    // The old allocation gives up its name first, as in a move.
+    old.moving = Some(Moving {
+        to: VolumeId::new(),
+        export: Export::Ready,
+        restore: true,
+    });
+    old.move_error = None;
+    update_volume(tx, &old)?;
+    for instance in mounting {
+        checkpoints::discard_in_place(tx, *instance, old.state == State::Lost)?;
+    }
+
+    let mut spec = backup.spec.clone();
+    spec.name = old.spec.name.clone();
+    let mut new = insert_new(
+        tx,
+        old.project,
+        request,
+        spec,
+        worker,
+        Some(Source::Backup { id: backup.id }),
+        old.created_by.clone(),
+    )?;
+    new.backups = old.backups.clone();
+    new.owner = old.owner.clone();
+    update_volume(tx, &new)?;
+    old.moving = Some(Moving {
+        to: new.id,
+        export: Export::Ready,
+        restore: true,
+    });
+    update_volume(tx, &old)?;
+    Ok(new)
 }
 
 struct Pruned {

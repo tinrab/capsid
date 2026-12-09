@@ -360,27 +360,7 @@ impl ControllerStore {
             {
                 return Ok(());
             }
-            // An instance made after the snapshot this controller was
-            // restored from: the worker stops it when the reply names it.
-            Err(error) if error.is_not_found() => {
-                let mut channel = channel(&self.connection, node)?.unwrap_or_default();
-                if !channel.restored {
-                    return Err(StoreError::missing(Resource::Instance, id.to_string()));
-                }
-
-                let changed = match observation.instance.observed {
-                    ObservedState::Pending { .. } | ObservedState::Running { .. } => {
-                        channel.strays.insert(id)
-                    }
-                    _ => channel.strays.remove(&id),
-                };
-                if changed {
-                    let tx = self.connection.write()?;
-                    records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
-                    tx.commit()?;
-                }
-                return Ok(());
-            }
+            Err(error) if error.is_not_found() => return self.observe_stray(node, observation),
             current => current?,
         };
         if current.worker != Some(node) {
@@ -424,23 +404,7 @@ impl ControllerStore {
             self.observe_current(observation, &current, proof)?;
         }
 
-        for collected in collected {
-            if let Some(history) = &collected.history {
-                self.prune_attempt(history)?;
-            }
-            if let Some(grant) = &mut assigned.collection {
-                grant.attempts.retain(|id| *id != collected.attempt);
-            }
-        }
-
-        if assigned
-            .collection
-            .as_ref()
-            .is_some_and(|g| g.attempts.is_empty())
-        {
-            assigned.collection = None;
-        }
-
+        self.prune_collected(&mut assigned, collected)?;
         assigned.observation = Some(Observed {
             sequence: observation.sequence,
             digest,
@@ -455,6 +419,55 @@ impl ControllerStore {
             params![records::encode(&assigned)?, id],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    // An instance made after the snapshot this controller was restored
+    // from: the worker stops it when the reply names it.
+    fn observe_stray(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
+        let id = observation.instance.id;
+        let mut channel = channel(&self.connection, node)?.unwrap_or_default();
+        if !channel.restored {
+            return Err(StoreError::missing(Resource::Instance, id.to_string()));
+        }
+
+        let changed = match observation.instance.observed {
+            ObservedState::Pending { .. } | ObservedState::Running { .. } => {
+                channel.strays.insert(id)
+            }
+            _ => channel.strays.remove(&id),
+        };
+        if changed {
+            let tx = self.connection.write()?;
+            records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    // Prunes the attempts a worker collected and drops them from the
+    // assignment's collection grant.
+    fn prune_collected(
+        &mut self,
+        assigned: &mut Assignment,
+        collected: Vec<CollectedAttempt>,
+    ) -> Result<()> {
+        for collected in collected {
+            if let Some(history) = &collected.history {
+                self.prune_attempt(history)?;
+            }
+            if let Some(grant) = &mut assigned.collection {
+                grant.attempts.retain(|id| *id != collected.attempt);
+            }
+        }
+
+        if assigned
+            .collection
+            .as_ref()
+            .is_some_and(|grant| grant.attempts.is_empty())
+        {
+            assigned.collection = None;
+        }
         Ok(())
     }
 

@@ -399,18 +399,39 @@ pub(crate) fn start_rollout(
     }
 
     progress::track(tx, workload, wall)?;
-    let status = workload.update_status.as_ref();
-    if status.is_some_and(|status| status.state.halted())
-        || workload.replicas.iter().any(|replica| {
-            matches!(
-                replica.state,
-                State::Retiring { .. } | State::Deleting { .. }
-            )
-        })
-    {
+    let halted = workload
+        .update_status
+        .as_ref()
+        .is_some_and(|status| status.state.halted());
+    let retiring = workload.replicas.iter().any(|replica| {
+        matches!(
+            replica.state,
+            State::Retiring { .. } | State::Deleting { .. }
+        )
+    });
+    if halted || retiring {
         return Ok(());
     }
 
+    for replica in eligible_for_rollout(tx, workload)? {
+        begin_rollout(
+            tx,
+            workload,
+            replica,
+            Selection {
+                revision: workload.revision,
+                run_request: RequestId::new(),
+            },
+            workload.update.clone(),
+            wall,
+        )?;
+    }
+    Ok(())
+}
+
+// How many rollouts may start now: what `max_parallel` leaves, capped by the
+// canaries until the update is promoted.
+fn rollout_room(workload: &Workload) -> usize {
     let generation = workload.template_generation;
     let settings = &workload.update;
     let running = workload
@@ -429,19 +450,29 @@ pub(crate) fn start_rollout(
             usize::from(settings.max_parallel)
         }
     };
-    let mut room = parallel.saturating_sub(running);
-    if settings.canary > 0 && !status.is_some_and(|status| status.promoted) {
-        let started = workload
-            .replicas
-            .iter()
-            .filter(|replica| active(replica) && replica.targets(generation))
-            .count();
-        room = room.min(usize::from(settings.canary).saturating_sub(started));
+    let room = parallel.saturating_sub(running);
+    let promoted = workload
+        .update_status
+        .as_ref()
+        .is_some_and(|status| status.promoted);
+    if settings.canary == 0 || promoted {
+        return room;
     }
 
+    let started = workload
+        .replicas
+        .iter()
+        .filter(|replica| active(replica) && replica.targets(generation))
+        .count();
+    room.min(usize::from(settings.canary).saturating_sub(started))
+}
+
+// The bound replicas on an older generation that may roll out now.
+fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<ReplicaId>> {
+    let room = rollout_room(workload);
     // A rollout that stops a ready replica before replacing it spends the
     // workload's disruption budget.
-    let mut spare = match settings.strategy {
+    let mut spare = match workload.update.strategy {
         UpdateStrategy::StopBeforeStart => {
             budget::allowance(tx, workload)?.map(|allowance| allowance.spare())
         }
@@ -460,44 +491,31 @@ pub(crate) fn start_rollout(
             break;
         }
 
-        if replica.targets(generation) {
+        if replica.targets(workload.template_generation) {
             continue;
         }
 
-        if let State::Bound { instance } = replica.state {
-            let instance = instances::find(tx, instance)?;
-            if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
+        let State::Bound { instance } = replica.state else {
+            continue;
+        };
+        let instance = instances::find(tx, instance)?;
+        if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
+            continue;
+        }
+
+        if let Some(spare) = &mut spare
+            && budget::instance_ready(tx, &instance)?
+        {
+            if *spare == 0 {
                 continue;
             }
 
-            if let Some(spare) = &mut spare
-                && budget::instance_ready(tx, &instance)?
-            {
-                if *spare == 0 {
-                    continue;
-                }
-
-                *spare -= 1;
-            }
-
-            eligible.push(replica.id);
+            *spare -= 1;
         }
-    }
 
-    for replica in eligible {
-        begin_rollout(
-            tx,
-            workload,
-            replica,
-            Selection {
-                revision: workload.revision,
-                run_request: RequestId::new(),
-            },
-            workload.update.clone(),
-            wall,
-        )?;
+        eligible.push(replica.id);
     }
-    Ok(())
+    Ok(eligible)
 }
 
 #[cfg(test)]
