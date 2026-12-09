@@ -8,13 +8,10 @@ use capsid_model::{
     job::{RetryRequest, Run},
     publication::Http,
     workload::{
-        Change, DeployPlan, DeployRequest, Inspection, Kind, Placement, PlanRequest,
-        PromoteRequest, RemoveRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec,
-        TrafficRequest, Workload,
+        DeployPlan, DeployRequest, Inspection, Kind, PlanRequest, PromoteRequest, RemoveRequest,
+        RevisionInspection, RollbackRequest, ScaleRequest, Spec, TrafficRequest, Workload,
     },
 };
-use capsid_network as network;
-use capsid_placement::{Demand, reservation::Footprint};
 use capsid_store::{ActionRun, ControllerStore};
 use capsid_workload::{inspect, reconcile_system};
 
@@ -88,15 +85,8 @@ impl Request for Deploy {
 fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
     let template = &spec.template;
     context
-        .worker
-        .validate_egress(template.launch.egress, template.launch.runtime)?;
-    context
         .store
         .validate_private_attachment(template.launch.private_network.as_ref())?;
-    if template.launch.private_network.is_some() && matches!(template.placement, Placement::Local) {
-        network::preflight_private()?;
-    }
-
     if template.kind == Kind::Job {
         require_no_restart(&template.launch.secrets)?;
     }
@@ -107,12 +97,11 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
         && context.store.get_workload(&template.name)?.is_none()
     {
         context
-            .worker
+            .admission
             .reserve_publications(context.store.publication_memory_mib()?);
-        context.worker.admit_publication(
-            &context.store.all_instances()?,
-            template.http.as_ref().map_or(0, Http::memory_mib),
-        )?;
+        context
+            .admission
+            .admit_publication(template.http.as_ref().map_or(0, Http::memory_mib))?;
     }
     Ok(())
 }
@@ -129,40 +118,16 @@ impl Request for Plan {
     fn run(self, mut context: Context<'_>) -> Result<DeployPlan> {
         let spec = Valid::create(self.request.spec)?;
         admit(&mut context, &spec)?;
-        let candidates = match &spec.template.placement {
-            Placement::Local => None,
-            Placement::Cluster(_) => match placement_candidates(context.root, context.store) {
-                Ok(candidates) => Some(candidates),
-                Err(error) if error.is_infrastructure() => return Err(error),
-                // Without an inventory there is no worker to place on,
-                // which the plan reports for each replica.
-                Err(_) => Some(Vec::new()),
-            },
+        let candidates = match placement_candidates(context.root, context.store) {
+            Ok(candidates) => candidates,
+            Err(error) if error.is_infrastructure() => return Err(error),
+            // Without an inventory there is no worker to place on, which the
+            // plan reports for each replica.
+            Err(_) => Vec::new(),
         };
-        // The local worker admits a replica only when it launches; the plan
-        // asks it now.
-        let local = match candidates {
-            Some(_) => None,
-            None => context
-                .worker
-                .admit_replacement(
-                    Footprint::from(&Demand::from(&spec.template.launch)),
-                    &context.store.all_instances()?,
-                )
-                .err()
-                .map(|error| error.blocked()),
-        };
-        let mut plan = context
+        Ok(context
             .store
-            .plan_workload(spec, candidates.as_deref(), context.wall)?;
-        if let Some(blocked) = local {
-            for replica in &mut plan.replicas {
-                if matches!(replica.change, Change::Launch | Change::Replace) {
-                    replica.blocked = Some(blocked.clone());
-                }
-            }
-        }
-        Ok(plan)
+            .plan_workload(spec, &candidates, context.wall)?)
     }
 }
 

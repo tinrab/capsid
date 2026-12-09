@@ -1,5 +1,5 @@
 use std::{
-    env, fs,
+    fs,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -8,18 +8,17 @@ use std::{
 
 use capsid_api as api;
 use capsid_artifact::ArtifactCache;
-use capsid_attempt::private_network::GatewayKind;
 use capsid_authority::Authority;
 use capsid_cluster::{
-    self as cluster, Service,
+    Service,
+    agent::{self, HostWorker},
     controllers::{ControllerConnections, RaftPeers},
 };
-use capsid_controller::{Channel, Core};
+use capsid_controller::{Admission, Channel, Core};
 use capsid_core::{thread::JoinExt as _, throttle::Every, units::MIB};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::gateway::{Endpoint as GuestEndpoint, Service as GuestGateway};
 use capsid_host::{
-    FileLock, Shutdown, StateRoot,
+    FileLock, ServiceTask, Shutdown, StateRoot,
     secret::{Keyring, SealingKey},
 };
 use capsid_model::RuntimeMode;
@@ -32,17 +31,12 @@ use capsid_recovery as recovery;
 use capsid_registry::RegistryOptions;
 use capsid_runtime::Drivers;
 use capsid_store::ControllerStore;
-use capsid_volume as volume;
-use capsid_worker::{
-    Host, PrivateGateway, Worker, WorkerConfig,
-    management::{self, Disposal},
-};
+use capsid_worker::{Host, HostBudget};
+use capsid_worker_journal::WorkerJournal;
 use capsid_workload::{autoscale, publishers::Publishers};
-use capsid_workspace_host::{
-    self as workspace,
-    gateway::{Endpoint as WorkspaceEndpoint, Service as WorkspaceGateway},
-};
+use capsid_workspace_host as workspace;
 use tokio::{runtime, sync::Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     actor::{Actor, DURABLE_INTERVAL, PURGE_INTERVAL, REAP_INTERVAL},
@@ -71,6 +65,10 @@ pub struct Config {
     pub registry_ca: Vec<PathBuf>,
 
     pub api_listen: Option<SocketAddr>,
+
+    // The worker this host runs beside its controller; `None` for a host that
+    // only controls.
+    pub worker: Option<agent::Settings>,
 }
 
 pub async fn serve(config: Config) -> Result<()> {
@@ -84,6 +82,7 @@ pub async fn serve(config: Config) -> Result<()> {
         registry_http_loopback,
         registry_ca,
         api_listen,
+        worker,
     } = config;
     let Runtime { host, guest_assets } = runtime.resolve(state_dir)?;
     let cache_limit_bytes = cache_limit_mib
@@ -98,8 +97,8 @@ pub async fn serve(config: Config) -> Result<()> {
     let root = StateRoot::new(fs::canonicalize(&host.root)?);
     let mode = host.mode;
     let seal_file = load_seal_file(seal_file.as_deref(), &root)?;
-    check_state(&root)?;
-    // Preserve the existing formatter upgrade fence before either DB migrates.
+    recovery::check(&root)?;
+    let node = WorkerJournal::open(&root.worker_db())?.node_id()?;
     let authority = Authority::start(
         &root.controller_db(),
         RaftPeers(Arc::new(ControllerConnections::new(&root))),
@@ -114,17 +113,8 @@ pub async fn serve(config: Config) -> Result<()> {
     let leading = store.is_leader();
     keyring::unseal(&mut store, &keyring, leading)?;
     let drivers = host.drivers.clone();
-    let gateways = Gateways::start(&root, mode, &socket);
-    let worker = open_worker(
-        Host {
-            root: root.clone(),
-            ..host
-        },
-        &gateways,
-        &socket,
-        &store,
-    )?;
-    recovery::check_worker_history(&root)?;
+    let budget = HostBudget::open(&root)?;
+    let admission = Admission::new(root.clone(), budget.clone(), host.network.dns_upstream);
     let cache = ArtifactCache::create(&root, cache_limit_bytes)?;
     let controllers = Controllers::open(
         &root,
@@ -137,16 +127,28 @@ pub async fn serve(config: Config) -> Result<()> {
     .recover(&store)?;
     let listener = api::bind(&socket).await?;
     let mut shutdown = Shutdown::listen()?;
-    cluster.resume(worker.inspect_node()?.id).await?;
+    cluster.start(node).await?;
     let (controller, receiver) = Channel::create();
     let commits = store.ledger_commits();
     cluster.attach_execution(controller.execution(Arc::clone(&commits)));
-    let actor = controllers.into_actor(root.clone(), store, worker, keyring.clone(), &cluster);
+    let actor = controllers.into_actor(root.clone(), store, admission, keyring.clone(), &cluster);
     let actor = thread::spawn(move || actor.run(receiver));
     let uploads = Arc::new(Semaphore::new(to_usize(
         api::UPLOAD_CONCURRENCY,
         "upload concurrency",
     )?));
+    let host = Host {
+        root: root.clone(),
+        ..host
+    };
+    let worker = match worker {
+        Some(settings) => HostWorker::open(host, settings, budget).await?,
+        None => None,
+    }
+    .map(HostWorker::start);
+    let failed = worker
+        .as_ref()
+        .map_or_else(CancellationToken::new, ServiceTask::finished);
     let result = api::serve(
         listener,
         api::Config {
@@ -161,70 +163,29 @@ pub async fn serve(config: Config) -> Result<()> {
             leadership,
             api_listen,
         },
-        async move { shutdown.requested().await },
+        async move {
+            tokio::select! {
+                () = shutdown.requested() => {}
+                () = failed.cancelled() => {}
+            }
+        },
     )
     .await;
+    // The worker tells its controller that it leaves, so it goes first.
+    let worked = match worker {
+        Some(worker) => worker.shutdown().await,
+        None => Ok(()),
+    };
     cluster.shutdown().await;
-    gateways.shutdown().await;
     drain(&uploads, &socket, actor).await?;
     drop(authority);
     drop(lock);
-    result
-}
-
-struct Gateways {
-    workspace: WorkspaceGateway,
-    guest: GuestGateway,
-}
-
-impl Gateways {
-    fn start(root: &StateRoot, mode: RuntimeMode, socket: &Path) -> Self {
-        Self {
-            workspace: WorkspaceGateway::start(
-                root.to_owned(),
-                mode,
-                WorkspaceEndpoint::Local(socket.to_owned()),
-            ),
-            guest: GuestGateway::start(
-                root.to_owned(),
-                mode,
-                GuestEndpoint::Local(socket.to_owned()),
-            ),
-        }
-    }
-
-    async fn shutdown(self) {
-        self.workspace.shutdown().await;
-        self.guest.shutdown().await;
-    }
-}
-
-fn open_worker(
-    host: Host,
-    gateways: &Gateways,
-    socket: &Path,
-    store: &ControllerStore,
-) -> Result<Worker> {
-    let mut worker = Worker::open(WorkerConfig {
-        workspace_gateway: Some(gateways.workspace.handle()),
-        guest_gateway: Some(gateways.guest.handle()),
-        private_gateway: Some(PrivateGateway {
-            kind: GatewayKind::ControllerApi,
-            socket: absolute(socket)?,
-        }),
-        private_networks: store.list_private_networks()?,
-        ..WorkerConfig::new(host)
-    })?;
-    worker.bind_controller(store)?;
-    worker.reserve_publications(store.publication_memory_mib()?);
-    Ok(worker)
+    result.and(worked)
 }
 
 struct Controllers {
     images: preparation::Controller,
-    management: management::Controller,
     publishers: Publishers,
-    volumes: volume::Controller,
     pulls: Puller,
     pruner: Pruner,
 }
@@ -238,29 +199,15 @@ impl Controllers {
         builder_concurrency: BuilderConcurrency,
         registry: RegistryOptions,
     ) -> Result<Self> {
-        let images = preparation::Controller::open(
-            root,
-            mode,
-            drivers.clone(),
-            guest_assets,
-            builder_concurrency,
-        )?;
-        let management = management::Controller::open(
-            root,
-            mode,
-            drivers.clone(),
-            images.management_runtime(),
-            Disposal::Release,
-        )?;
-        let publishers = Publishers::open(root, drivers.executable.clone())?;
-        let volumes = volume::Controller::open(root, mode, drivers)?;
+        let executable = drivers.executable.clone();
+        let images =
+            preparation::Controller::open(root, mode, drivers, guest_assets, builder_concurrency)?;
+        let publishers = Publishers::open(root, executable)?;
         let pulls = Puller::open(root, registry)?;
         let pruner = Pruner::open(root)?;
         Ok(Self {
             images,
-            management,
             publishers,
-            volumes,
             pulls,
             pruner,
         })
@@ -275,7 +222,7 @@ impl Controllers {
         self,
         root: StateRoot,
         store: ControllerStore,
-        worker: Worker,
+        admission: Admission,
         keyring: Keyring,
         cluster: &Service,
     ) -> Actor {
@@ -287,17 +234,15 @@ impl Controllers {
             core: Core {
                 root,
                 store,
-                worker,
+                admission,
                 images: self.images,
                 pulls: self.pulls,
                 pruner: self.pruner,
-                management: self.management,
                 pool_claims: capsid_controller::PoolClaimWaiters::default(),
                 failures: capsid_controller::Failures::default(),
                 keyring,
             },
             publishers: self.publishers,
-            volumes: self.volumes,
             workspaces,
             autoscale: autoscale::Controller::new(),
             sealing: Default::default(),
@@ -309,19 +254,6 @@ impl Controllers {
             issuers: Default::default(),
         }
     }
-}
-
-fn check_state(root: &StateRoot) -> Result<()> {
-    recovery::check(root)?;
-    cluster::check_standalone(root)?;
-    Ok(capsid_worker_journal::check_controller_binding(root)?)
-}
-
-fn absolute(socket: &Path) -> Result<PathBuf> {
-    if socket.is_absolute() {
-        return Ok(socket.to_owned());
-    }
-    Ok(env::current_dir()?.join(socket))
 }
 
 async fn drain(

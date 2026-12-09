@@ -23,7 +23,6 @@ capsid-model.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
-capsid-store.workspace = true
 capsid-task.workspace = true
 capsid-transfer.workspace = true
 capsid-worker-journal.workspace = true

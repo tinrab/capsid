@@ -1,20 +1,19 @@
 use std::fs;
 
 use capsid_attachment::{self as attachment, Access, Target};
-use capsid_attempt::local_channel;
 use capsid_cluster_registry::placement::require_online_worker;
 use capsid_controller::{Context, InstanceUse, Request};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, ObservedState, Runtime,
+    ObservedState, Runtime,
     access::{Action, ObjectKind, Verb},
     image::State,
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, ProcessSettings};
 
-use crate::{GuestEndpoint, tokens::Caller};
+use crate::tokens::Caller;
 
 pub(crate) struct Source {
     pub caller: Caller,
@@ -24,9 +23,7 @@ pub(crate) struct Source {
 
 // Where a commit reads a sandbox's layer from, and the image it extends.
 pub(crate) struct Base {
-    pub layer: LayerSource,
-
-    pub attempt: AttemptId,
+    pub target: Target,
 
     pub archive: ContentDigest,
 
@@ -37,12 +34,6 @@ pub(crate) struct Base {
     pub argv: Vec<String>,
 
     pub process: ProcessSettings,
-}
-
-pub(crate) enum LayerSource {
-    Local(GuestEndpoint),
-
-    Remote(Target),
 }
 
 impl Request for Source {
@@ -86,30 +77,20 @@ impl Request for Source {
             ));
         }
 
-        let layer = match instance.worker {
-            Some(node) => {
-                require_online_worker(
-                    context.root,
-                    context.store,
-                    node,
-                    &[Capability::Attachments, Capability::RemoteCopy],
-                )?;
-                let target = Target {
-                    node,
-                    instance: instance.id,
-                    attempt: instance.attempt,
-                };
-                attachment::check(context.store, &target, Access::Application, context.wall)?;
-                LayerSource::Remote(target)
-            }
-            None => LayerSource::Local(GuestEndpoint {
-                channel: local_channel(context.root, &instance)?,
-                attempt: instance.attempt,
-            }),
-        };
-        Ok(Base {
-            layer,
+        let target = Target {
+            node: instance.worker,
+            instance: instance.id,
             attempt: instance.attempt,
+        };
+        require_online_worker(
+            context.root,
+            context.store,
+            target.node,
+            &[Capability::Attachments, Capability::RemoteCopy],
+        )?;
+        attachment::check(context.store, &target, Access::Application, context.wall)?;
+        Ok(Base {
+            target,
             archive,
             reference: preparation.request.reference.clone(),
             manifest: image.manifest.clone(),

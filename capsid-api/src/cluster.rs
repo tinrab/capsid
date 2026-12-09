@@ -11,7 +11,7 @@ use capsid_cluster_protocol::{
 };
 use capsid_cluster_registry::relay;
 use capsid_error::{Error, Result};
-use capsid_identity::{ControlTransport, Info};
+use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
     ClusterId, IdempotentRequest, NodeId,
     api::{Revocation, route},
@@ -19,7 +19,7 @@ use capsid_model::{
     drain::{DrainRequest, Inspection as Drain, Mode},
     failure::LostWorker,
 };
-use capsid_placement::node::{self, NodeAddress};
+use capsid_placement::node::NodeAddress;
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
 use serde::Serialize;
 use tokio::task;
@@ -103,10 +103,6 @@ async fn replace_peer(
         .map(Json)
 }
 
-async fn inspect_node(state: ApiState) -> Result<Json<node::Report>> {
-    state.reply(control::NodeReport).await
-}
-
 async fn info(state: ApiState) -> Result<Json<Info>> {
     state.cluster.info().await.map(Json)
 }
@@ -165,19 +161,17 @@ async fn resume_node(
 }
 
 async fn initialize(state: ApiState, Json(request): Json<InitRequest>) -> Result<Json<Info>> {
-    let node = state.call(control::NodeReport).await?;
     if let Some(config) = request.libp2p {
         state.cluster.configure_peer(config).await?;
     }
 
     let info = state
         .cluster
-        .initialize(node.id, request.endpoint, request.control_transport)
+        .open(request.endpoint, request.control_transport)
         .await?;
     if let Some(api) = request.api_listen.or(state.api_listen) {
-        state
-            .call(control::RecordApi { node: node.id, api })
-            .await?;
+        let node = Identity::load(&state.root)?.node;
+        state.call(control::RecordApi { node, api }).await?;
     }
     Ok(Json(info))
 }
@@ -256,7 +250,6 @@ async fn snapshot(state: ApiState) -> Result<Response> {
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(route::PEER_DATA, Access::Internal, get(peer::data))
-        .route(route::NODE, Access::Internal, get(inspect_node))
         .route(
             route::CLUSTER,
             Access::AuthenticatedRead(CLUSTER_WIDE),

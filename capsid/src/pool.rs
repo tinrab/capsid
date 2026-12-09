@@ -8,12 +8,13 @@ use capsid_model::{
     api::{ClaimRelease, route},
     pool::{
         Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
+        Spec,
     },
 };
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, TargetArgs, parse},
+    cli::{PlacementArgs, RequestArgs, TargetArgs, parse},
     definition::read_definition,
     output::Output,
 };
@@ -22,6 +23,9 @@ use crate::{
 pub(crate) enum Command {
     Create {
         file: PathBuf,
+
+        #[command(flatten)]
+        placement: PlacementArgs,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -108,7 +112,11 @@ pub(crate) enum Command {
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Create { file, request } => create(client, file, request, output).await?,
+        Command::Create {
+            file,
+            placement,
+            request,
+        } => create(client, file, placement, request, output).await?,
         Command::Ls => {
             let result: Vec<Pool> = client.get(route::POOLS).await?;
             output.describe(&result)?;
@@ -187,11 +195,14 @@ async fn release(
 async fn create(
     client: &Client,
     file: PathBuf,
+    placement: PlacementArgs,
     request: RequestArgs,
     output: Output,
 ) -> Result<()> {
+    let mut spec: Spec = read_definition(&file)?;
+    spec.placement = placement.over(spec.placement)?;
     let request = CreateRequest {
-        spec: read_definition(&file)?,
+        spec,
         request_id: request.announce("pool", output),
     };
     let result: Inspection = client.post(route::POOLS, &request).await?;

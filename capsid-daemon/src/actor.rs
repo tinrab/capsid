@@ -5,17 +5,16 @@ use std::{
 };
 
 use capsid_bundle as bundle;
+use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Core, Job};
 use capsid_core::{ErrorReport, diagnostic, throttle::Every};
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_guest_gateway::children;
 use capsid_job::{self as job, group, runs};
-use capsid_placement::reservation::Reservations;
 use capsid_preparation::pull::{self, AcquisitionAdmission as _};
 use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::Requester;
 use capsid_supervisor::snapshot;
-use capsid_volume as volume;
 use capsid_workload::{self as workload, autoscale, pool, publishers::Publishers, sources};
 use capsid_workspace_host as workspace;
 
@@ -37,7 +36,6 @@ pub(crate) const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) struct Actor {
     pub(crate) core: Core,
     pub(crate) publishers: Publishers,
-    pub(crate) volumes: volume::Controller,
     pub(crate) workspaces: workspace::Controller,
     pub(crate) autoscale: autoscale::Controller,
     pub(crate) sealing: Sealing,
@@ -74,16 +72,11 @@ fn meter(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-// Advances each project being purged, with the instances a file-management
-// operation holds left for the next pass.
+// Advances each project being purged.
 fn purge(context: &mut Context<'_>) -> Result<()> {
-    let management = &context.management;
-    let removed =
-        context
-            .store
-            .advance_project_removals(context.wall, &context.boot, |instance| {
-                management.busy(instance)
-            })?;
+    let removed = context
+        .store
+        .advance_project_removals(context.wall, &context.boot)?;
     for project in removed {
         diagnostic::info!("purged project {}", project.name);
     }
@@ -123,6 +116,9 @@ impl Actor {
         if !leader {
             self.leading = false;
             report("service publications", self.publishers.withdraw());
+            // Builds and pulls it started as a leader may still run beside
+            // this host's worker.
+            report("shared resource reservations", self.follow());
             return;
         }
 
@@ -143,11 +139,21 @@ impl Actor {
         self.lead();
     }
 
+    fn follow(&mut self) -> Result<()> {
+        let core = &mut self.core;
+        core.admission.reserve_images(None);
+        core.admission.reserve_publications(0);
+        core.admission
+            .reserve_acquisitions(core.pulls.reservations());
+        core.admission
+            .reserve_images(Some(core.images.reservations()?));
+        Ok(())
+    }
+
     fn lead(&mut self) {
         let Self {
             core,
             publishers,
-            volumes,
             workspaces,
             autoscale,
             bundles_swept,
@@ -158,16 +164,10 @@ impl Actor {
             ..
         } = self;
         report("controller promotion", core.store.promote_controllers());
-        let Some(publication_memory) = report(
-            "service publication reservations",
-            core.store.publication_memory_mib(),
-        ) else {
-            return;
-        };
-        core.worker.reserve_publications(publication_memory);
         let Some(mut context) = report("controller clock", core.context()) else {
             return;
         };
+        report("shared resource reservations", context.refresh_admission());
         report("service publications", publishers.poll(&mut context));
         report(
             "guest children",
@@ -178,36 +178,21 @@ impl Actor {
             report("unused bundles and snapshots", sweep(&context));
         }
 
-        let helpers = report("shared resource reservations", context.refresh_admission());
         report("registry acquisition", poll_pulls(&mut context));
         context
-            .worker
+            .admission
             .reserve_acquisitions(context.pulls.reservations());
 
-        reconcile_controllers(&mut context, volumes, workspaces);
-        report(
-            "worker reconciliation",
-            context.worker.reconcile(context.store),
-        );
+        reconcile_controllers(&mut context, workspaces);
         reconcile_pools(&mut context);
 
         report("service publications", publishers.poll(&mut context));
-        report(
-            "attempt history collection",
-            context.worker.collect_history(context.store),
-        );
         report("autoscale reconciliation", autoscale.poll(&mut context));
         report("automatic restart", restart::poll(&mut context));
         report("usage metering", meter(&mut context));
         report("issued credentials", issuers.poll(&mut context));
         if durables.due() {
-            let worker = &context.worker;
-            report(
-                "durable sandboxes",
-                context.store.advance_durables(context.wall, |instance| {
-                    worker.restart_ready(instance).unwrap_or(false)
-                }),
-            );
+            report("durable sandboxes", advance_durables(&mut context));
         }
 
         if purged.due() {
@@ -218,43 +203,26 @@ impl Actor {
             report("removed records", context.store.reap_removed(context.wall));
         }
 
-        if let Some(helpers) = helpers {
-            let reserved = Reservations {
-                memory_mib: publication_memory,
-                disk_bytes: 0,
-            };
-            report(
-                "image reconciliation",
-                context
-                    .store
-                    .all_instances()
-                    .map_err(Error::from)
-                    .and_then(|instances| context.worker.reservations(&instances, None))
-                    .and_then(|applications| {
-                        context.images.reconcile(applications + helpers + reserved)
-                    }),
-            );
+        // Nothing starts while this host's reservations are unknown.
+        if let Some(beside) = context.admission.beside_images() {
+            report("image reconciliation", context.images.reconcile(beside));
         }
     }
 }
 
-fn reconcile_controllers(
-    context: &mut Context<'_>,
-    volumes: &mut volume::Controller,
-    workspaces: &mut workspace::Controller,
-) {
+fn advance_durables(context: &mut Context<'_>) -> Result<()> {
+    let candidates = placement_candidates(context.root, context.store)?;
+    Ok(context.store.advance_durables(context.wall, &candidates)?)
+}
+
+fn reconcile_controllers(context: &mut Context<'_>, workspaces: &mut workspace::Controller) {
     report("run acquisition", runs::poll(context));
     report("job-group reconciliation", group::poll(context));
     report("revision acquisition", sources::poll(context));
     report("workload reconciliation", workload::poll(context));
     report(
-        "remote management expiry",
+        "file management expiry",
         context.store.expire_management(context.wall),
-    );
-    report("file management", context.management.poll(context.worker));
-    report(
-        "volume provisioning",
-        volumes.poll_admitted(context.store, |_, _| Ok(true)),
     );
     report("workspace storage reconciliation", workspaces.poll(context));
     report("job reconciliation", job::poll(context));
@@ -279,11 +247,9 @@ fn reconcile_pools(context: &mut Context<'_>) {
 }
 
 fn poll_pulls(context: &mut Context<'_>) -> Result<()> {
-    let instances = report("registry admission", context.store.all_instances());
     let launch = pull::Launch {
         store: context.store,
-        worker: context.worker,
-        instances: instances.as_deref(),
+        admission: context.admission,
         keyring: context.keyring,
     };
     context.pulls.poll(context.images, launch)

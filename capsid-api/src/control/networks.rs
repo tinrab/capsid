@@ -1,45 +1,9 @@
-use capsid_attempt::{
-    local_channel,
-    private_network::{Route, verify_source},
-};
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     RequestId, Valid,
-    private_network::{ConnectRequest, Inspection, Network, NetworkSpec},
+    private_network::{Inspection, Network, NetworkSpec},
 };
-use capsid_store::Backend;
-
-pub(crate) struct Connect {
-    pub request: ConnectRequest,
-}
-
-impl Request for Connect {
-    type Reply = Route;
-
-    fn run(self, context: Context<'_>) -> Result<Route> {
-        let request = self.request;
-        let Backend {
-            service,
-            instance: target,
-            http,
-            caller,
-        } = context.store.private_destination(&request)?;
-        verify_source(
-            context.root,
-            &context.store.find_instance(request.instance)?,
-            &request,
-        )?;
-        Ok(Route {
-            service,
-            attempt: target.attempt,
-            port: request.port,
-            channel: local_channel(context.root, &target)?,
-            http,
-            caller,
-        })
-    }
-}
 
 pub(crate) struct Create {
     pub request_id: RequestId,
@@ -54,13 +18,9 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Network> {
-        let network = context
+        Ok(context
             .store
-            .create_private_network(self.request_id, Valid::create(self.spec)?)?;
-        context
-            .worker
-            .update_private_networks(context.store.all_private_networks()?);
-        Ok(network)
+            .create_private_network(self.request_id, Valid::create(self.spec)?)?)
     }
 }
 
@@ -112,12 +72,8 @@ impl Request for Remove {
     }
 
     fn run(self, context: Context<'_>) -> Result<Network> {
-        let network = context
+        Ok(context
             .store
-            .remove_private_network(&self.target, self.request_id)?;
-        context
-            .worker
-            .update_private_networks(context.store.all_private_networks()?);
-        Ok(network)
+            .remove_private_network(&self.target, self.request_id)?)
     }
 }

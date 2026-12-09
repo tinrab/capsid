@@ -74,7 +74,7 @@ pub(crate) fn check_worker_mounts(
     for mount in &instance.spec.mounts {
         if !volumes
             .iter()
-            .any(|v| v.id == mount.volume && v.worker == Some(node) && v.state == State::Ready)
+            .any(|v| v.id == mount.volume && v.worker == node && v.state == State::Ready)
         {
             return Err(StoreError::invalid(
                 "application mount requires ready storage accepted on this worker",
@@ -164,7 +164,7 @@ impl WorkerJournal {
         let mut seen = HashSet::new();
         for intent in &snapshot.volumes {
             intent.spec.validate()?;
-            if intent.worker != Some(snapshot.node) || !seen.insert(intent.id) {
+            if intent.worker != snapshot.node || !seen.insert(intent.id) {
                 return Err(StoreError::invalid(
                     "volume catalogue contains duplicate or foreign storage",
                 ));

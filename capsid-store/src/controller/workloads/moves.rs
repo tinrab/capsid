@@ -3,7 +3,7 @@ use capsid_model::{
     DesiredState, Instance, ObservedState, RequestId,
     relocation::Relocation,
     time::UnixMillis,
-    workload::{Kind, Lifecycle, Placement, State, Workload},
+    workload::{Kind, Lifecycle, State, Workload},
 };
 use rusqlite::Connection;
 
@@ -52,12 +52,6 @@ pub(crate) fn check_movable(
     {
         return Err(StoreError::conflict(
             "a service without volumes moves by draining its worker",
-        ));
-    }
-
-    if !matches!(definition.spec.placement, Placement::Cluster(_)) {
-        return Err(StoreError::conflict(
-            "only a service placed on the cluster can move",
         ));
     }
 

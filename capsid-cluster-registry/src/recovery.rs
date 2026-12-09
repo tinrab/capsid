@@ -8,11 +8,12 @@ use rusqlite::params;
 
 use crate::{
     Registry,
-    certificates::{Receipt, insert_certificate},
+    certificates::{DELETE_MEMBER_CERTIFICATES, Receipt, insert_certificate},
     ensure_capacity,
 };
 
-const LIVE_NODE_ROLE: &str = "SELECT role FROM nodes WHERE id = ?1 AND revoked = 0";
+const LIVE_NODE_ROLE: &str =
+    "SELECT role FROM nodes WHERE id = ?1 AND revoked = 0 AND role <> 'controller'";
 
 const RECOVERY_BY_REQUEST: &str =
     "SELECT node, csr_hash, record FROM credential_recoveries WHERE request = ?1";
@@ -24,8 +25,6 @@ const COUNT_CREDENTIAL_RECOVERIES: &str = "SELECT COUNT(*) FROM credential_recov
 
 const INSERT_CREDENTIAL_RECOVERY: &str =
     "INSERT INTO credential_recoveries VALUES (?1, ?2, ?3, ?4)";
-
-const DELETE_CERTIFICATE_BY_NODE: &str = "DELETE FROM certificates WHERE node = ?1";
 
 const MAX_CSR_BYTES: usize = 16 * 1024;
 
@@ -89,7 +88,7 @@ impl Registry {
             params![request.request_id, request.node, csr_hash, record],
         )?;
         // Preserve sessions and their generation fence, but retire every previous credential.
-        records::execute(&tx, DELETE_CERTIFICATE_BY_NODE, [request.node])?;
+        records::execute(&tx, DELETE_MEMBER_CERTIFICATES, params![request.node, role])?;
         insert_certificate(
             &tx,
             &certificate,

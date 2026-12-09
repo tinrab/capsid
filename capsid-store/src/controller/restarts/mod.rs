@@ -87,7 +87,7 @@ impl ControllerStore {
 
         // Never two executions of one replica: the worker must have reported
         // the previous attempt terminated and its resources released.
-        if instance.worker.is_some() && !dispatch::terminated(&tx, &instance)? {
+        if !dispatch::terminated(&tx, &instance)? {
             return Ok(false);
         }
 
@@ -114,16 +114,10 @@ pub(crate) fn start_again(
     request: RequestId,
     origin: Origin<'_>,
 ) -> Result<()> {
-    let moved = if let Some(node) = instance.worker {
-        let target = placement::admit_restart(tx, instance, candidates)?;
-        placement::admit_node(tx, target)?;
-        (target != node).then_some(target)
-    } else {
-        None
-    };
-
+    let target = placement::admit_restart(tx, instance, candidates)?;
+    placement::admit_node(tx, target)?;
     request_in_transaction(tx, None, instance.id, request, OperationKind::Start, origin)?;
-    if let Some(target) = moved {
+    if target != instance.worker {
         dispatch::rehome(tx, instance.id, target)?;
     }
     Ok(())

@@ -1,11 +1,10 @@
-use std::{num::NonZeroU16, path::PathBuf};
+use std::num::NonZeroU16;
 
 use capsid_artifact::ArtifactCache;
 use capsid_attachment::{
     self as attachment, Access, Target,
     selection::{self, Purpose, Selection},
 };
-use capsid_attempt::local_channel;
 use capsid_cluster::egress_authority;
 use capsid_cluster_registry::placement::{
     placement_candidates, require_online_worker, require_private_worker, require_worker,
@@ -14,8 +13,8 @@ use capsid_controller::{Context, InstanceUse, Request};
 use capsid_error::{Error, Result};
 use capsid_job::runs;
 use capsid_model::{
-    Attempt, AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, NodeId, ObservedState,
-    Operation, OperationId, OperationKind, PublishedPort, RequestId, TransferId,
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationId,
+    OperationKind, RequestId, TransferId,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
     management as remote,
     run::{RunIntent, RunResponse},
@@ -23,30 +22,9 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_protocol::copy;
 use capsid_store::NewInstance;
-use capsid_worker::{
-    self as worker, UploadAllocation,
-    management::{self, Disposal, staging},
-};
+use capsid_worker::{self as worker, UploadAllocation, management::staging};
 
-use crate::{GuestEndpoint, control::secrets::require_no_restart};
-
-fn remote_attachment_guard(instance: &Instance) -> Result<()> {
-    if instance.worker.is_some() {
-        return Err(Error::unsupported(
-            "remote attachment routing is not available yet",
-        ));
-    }
-    Ok(())
-}
-
-fn require_unpublished(published_ports: &[PublishedPort]) -> Result<()> {
-    if !published_ports.is_empty() {
-        return Err(Error::unsupported(
-            "remote runs require no publications; use a cluster service declaration to publish ports",
-        ));
-    }
-    Ok(())
-}
+use crate::control::secrets::require_no_restart;
 
 pub(crate) enum StartReply {
     Waiting { instance: InstanceId },
@@ -54,31 +32,14 @@ pub(crate) enum StartReply {
 }
 
 pub(crate) enum CopyTarget {
-    ManagedRemote {
-        target: Target,
-    },
-    Complete {
-        receipt: copy::Receipt,
-    },
-    Remote {
-        target: Target,
-    },
-    Running {
-        endpoint: GuestEndpoint,
-    },
-    Waiting {
-        instance: InstanceId,
-    },
-    Managed {
-        attempt: AttemptId,
-        staging: PathBuf,
-    },
-}
+    // A management boot copies out of a stopped instance.
+    Managed { target: Target },
 
-pub(crate) enum TcpTarget {
-    Local { endpoint: GuestEndpoint },
+    Running { target: Target },
 
-    Remote { target: Target },
+    Complete { receipt: copy::Receipt },
+
+    Waiting { instance: InstanceId },
 }
 
 pub(crate) struct ReserveUpload {
@@ -92,8 +53,7 @@ impl Request for ReserveUpload {
 
     // Dropping a disconnected receiver also drops its reservation.
     fn run(self, context: Context<'_>) -> Result<UploadAllocation> {
-        let instances = context.store.all_instances()?;
-        context.worker.reserve_upload(self.bytes, &instances)
+        context.admission.reserve_upload(self.bytes)
     }
 }
 
@@ -104,13 +64,13 @@ pub(crate) struct TcpAttach {
 }
 
 impl Request for TcpAttach {
-    type Reply = TcpTarget;
+    type Reply = Target;
 
     fn instance(&self) -> Option<InstanceUse<'_>> {
         Some(InstanceUse::Lease(&self.target))
     }
 
-    fn run(self, context: Context<'_>) -> Result<TcpTarget> {
+    fn run(self, context: Context<'_>) -> Result<Target> {
         tcp_attach(&context, &self.target, self.port)
     }
 }
@@ -311,10 +271,7 @@ impl Request for CopyEndpoint {
     fn run(self, mut context: Context<'_>) -> Result<CopyTarget> {
         let instance = context.store.find_instance(&self.target)?;
         selection::check_expected(&instance, self.request.expected_attempt)?;
-        match instance.worker {
-            Some(node) => remote_copy_target(&mut context, node, &instance, &self.request),
-            None => local_copy_target(&mut context, &instance, &self.request),
-        }
+        copy_target(&mut context, &instance, &self.request)
     }
 }
 
@@ -336,42 +293,16 @@ impl Request for ManagementAccepted {
     }
 }
 
-pub(crate) struct CloseRemoteManagement {
+pub(crate) struct CloseManagement {
     pub attempt: AttemptId,
 }
 
-impl Request for CloseRemoteManagement {
+impl Request for CloseManagement {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
         context.store.close_management(self.attempt)?;
         Ok(())
-    }
-}
-
-pub(crate) struct InspectManagement {
-    pub attempt: AttemptId,
-}
-
-impl Request for InspectManagement {
-    type Reply = management::State;
-
-    fn run(self, context: Context<'_>) -> Result<management::State> {
-        context.management.state(self.attempt)
-    }
-}
-
-pub(crate) struct DisposeManagement {
-    pub attempt: AttemptId,
-
-    pub disposal: Disposal,
-}
-
-impl Request for DisposeManagement {
-    type Reply = ();
-
-    fn run(self, context: Context<'_>) -> Result<()> {
-        context.management.close(self.attempt, self.disposal)
     }
 }
 
@@ -398,7 +329,7 @@ impl Request for Select {
     }
 }
 
-fn tcp_attach(context: &Context<'_>, target: &str, port: NonZeroU16) -> Result<TcpTarget> {
+fn tcp_attach(context: &Context<'_>, target: &str, port: NonZeroU16) -> Result<Target> {
     let instance = context.store.find_instance(target)?;
     if !instance.serves_traffic() {
         return Err(Error::conflict(
@@ -411,22 +342,10 @@ fn tcp_attach(context: &Context<'_>, target: &str, port: NonZeroU16) -> Result<T
             "guest port is not declared for this instance; publish or expose it when creating it",
         ));
     }
-
-    if let Some(node) = instance.worker {
-        return Ok(TcpTarget::Remote {
-            target: Target {
-                node,
-                instance: instance.id,
-                attempt: instance.attempt,
-            },
-        });
-    }
-
-    Ok(TcpTarget::Local {
-        endpoint: GuestEndpoint {
-            channel: local_channel(context.root, &instance)?,
-            attempt: instance.attempt,
-        },
+    Ok(Target {
+        node: instance.worker,
+        instance: instance.id,
+        attempt: instance.attempt,
     })
 }
 
@@ -438,17 +357,8 @@ fn run(mut context: Context<'_>, request: RunRequest) -> Result<RunResponse> {
         let launch = &request.run.launch;
         require_no_restart(&launch.secrets)?;
         store.check_bindings(&launch.secrets)?;
-        if let Some(node) = request.worker {
-            require_remote_worker(&context, node, launch.egress, false)?;
-            require_unpublished(&launch.published_ports)?;
-        }
     }
-    runs::start(
-        &mut context,
-        request.request_id,
-        request.run,
-        request.worker,
-    )
+    runs::start(&mut context, request.request_id, request.run)
 }
 
 fn create(
@@ -458,19 +368,11 @@ fn create(
 ) -> Result<Creation> {
     let store = &*context.store;
     if let Some(creation) = store.replay_create_instance(request.request_id, &request.spec)? {
-        if creation.instance.worker != request.worker {
-            return Err(Error::conflict("request ID belongs to another worker"));
-        }
         return Ok(creation);
     }
 
     let spec = &request.spec;
     store.validate_private_attachment(spec.private_network.as_ref())?;
-    if let Some(node) = request.worker {
-        require_remote_worker(context, node, spec.egress, spec.private_network.is_some())?;
-        require_unpublished(&spec.published_ports)?;
-    }
-
     require_no_restart(&spec.secrets)?;
     store.check_bindings(&spec.secrets)?;
     // A token names an image by digest only when its project published it or
@@ -488,24 +390,8 @@ fn create(
     }
 
     let mut guard = ArtifactCache::open(context.root).try_lock()?;
-    if request.worker.is_some() {
-        context.worker.validate_image(spec)?;
-    } else {
-        context.worker.validate(spec)?;
-    }
-
-    let new = NewInstance::new(request.request_id, request.spec);
-    let creation = match request.worker {
-        // A named worker still has to carry the project's placement labels,
-        // which the store checks against the candidates.
-        Some(node) => {
-            let candidates = placement_candidates(context.root, context.store)?;
-            context
-                .store
-                .create_instance(new.targeted(node, &candidates))?
-        }
-        None => context.store.create_instance(new)?,
-    };
+    worker::validate_image(context.root, spec)?;
+    let creation = context.create_instance(NewInstance::new(request.request_id, request.spec))?;
     if let Some(transfer) = transfer {
         guard.consume(transfer)?;
     }
@@ -543,28 +429,14 @@ pub(crate) fn start(
         return Err(Error::conflict("instance attempt changed"));
     }
 
-    if context.management.busy(instance.id) {
-        return Err(Error::conflict(
-            "instance is in use by a file-management operation",
-        ));
-    }
-
-    if !context.restart_ready(&instance)? {
+    if !context.store.restart_ready(&instance)? {
         return Ok(StartReply::Waiting {
             instance: instance.id,
         });
     }
 
-    if let Some(node) = instance.worker {
-        require_remote_worker(
-            context,
-            node,
-            instance.spec.egress,
-            instance.spec.private_network.is_some(),
-        )?;
-    }
-
-    worker::admit_metadata(context.root)?;
+    require_startable(context, &instance)?;
+    worker::admit_metadata(&context.root.controller_db())?;
     Ok(StartReply::Accepted {
         operation: context.store.request_operation(
             instance.id,
@@ -574,17 +446,12 @@ pub(crate) fn start(
     })
 }
 
-// The checks before an instance is placed or started on a worker.
-fn require_remote_worker(
-    context: &Context<'_>,
-    node: NodeId,
-    egress: EgressPolicy,
-    private_network: bool,
-) -> Result<()> {
-    let (store, root) = (&*context.store, context.root);
+// An instance starts again on the worker that has its disk.
+fn require_startable(context: &Context<'_>, instance: &Instance) -> Result<()> {
+    let (store, root, node) = (&*context.store, context.root, instance.worker);
     require_worker(root, store, node, &[Capability::Execution])?;
-    egress_authority::require(root, store, node, egress)?;
-    if private_network {
+    egress_authority::require(root, store, node, instance.spec.egress)?;
+    if instance.spec.private_network.is_some() {
         require_private_worker(root, store, node)?;
     }
     Ok(())
@@ -610,27 +477,14 @@ fn mutate(
     {
         return Err(Error::conflict("instance attempt changed"));
     }
-
-    if action == OperationKind::Remove && context.management.busy(instance.id) {
-        return Err(Error::conflict(
-            "instance is in use by a file-management operation",
-        ));
-    }
     Ok(store.request_operation(instance.id, request.request_id, action)?)
 }
 
-fn remote_copy_target(
+fn copy_target(
     context: &mut Context<'_>,
-    node: NodeId,
     instance: &Instance,
     request: &CopyRequest,
 ) -> Result<CopyTarget> {
-    if request.expected_attempt.is_none() {
-        return Err(Error::conflict(
-            "remote copy requires expected_attempt, so a retry never targets a new VM",
-        ));
-    }
-
     if instance.desired != DesiredState::Absent
         && instance.observed != ObservedState::Removed
         && let Some(receipt) = context.store.cached_management_upload(
@@ -643,17 +497,17 @@ fn remote_copy_target(
     }
 
     if !matches!(instance.observed, ObservedState::Running { .. }) {
-        return stopped_remote_copy_target(context, node, instance, request);
+        return stopped_copy_target(context, instance, request);
     }
 
     require_online_worker(
         context.root,
         context.store,
-        node,
+        instance.worker,
         &[Capability::Attachments, Capability::RemoteCopy],
     )?;
     let target = Target {
-        node,
+        node: instance.worker,
         instance: instance.id,
         attempt: instance.attempt,
     };
@@ -663,16 +517,16 @@ fn remote_copy_target(
             .store
             .bind_copy(request.request_id, instance.id, &request.action)?;
     }
-    Ok(CopyTarget::Remote { target })
+    Ok(CopyTarget::Running { target })
 }
 
-// A stopped remote instance is copied through a management boot on its worker.
-fn stopped_remote_copy_target(
+// A stopped instance is copied through a management boot on its worker.
+fn stopped_copy_target(
     context: &mut Context<'_>,
-    node: NodeId,
     instance: &Instance,
     request: &CopyRequest,
 ) -> Result<CopyTarget> {
+    let node = instance.worker;
     if instance.desired != DesiredState::Stopped
         || !matches!(
             instance.observed,
@@ -688,10 +542,10 @@ fn stopped_remote_copy_target(
         .into_iter()
         .find(|candidate| candidate.node == node && candidate.report.has(Capability::Management))
         .ok_or_else(|| {
-            Error::conflict("stopped remote copy requires an online worker with management support")
+            Error::conflict("copying from a stopped instance requires its worker online")
         })?
         .report;
-    if !context.store.remote_restart_ready(instance)? {
+    if !context.store.restart_ready(instance)? {
         return Ok(CopyTarget::Waiting {
             instance: instance.id,
         });
@@ -714,58 +568,11 @@ fn stopped_remote_copy_target(
         },
         &report,
     )?;
-    Ok(CopyTarget::ManagedRemote {
+    Ok(CopyTarget::Managed {
         target: Target {
             node,
             instance: instance.id,
             attempt: lease.intent.id,
-        },
-    })
-}
-
-fn local_copy_target(
-    context: &mut Context<'_>,
-    instance: &Instance,
-    request: &CopyRequest,
-) -> Result<CopyTarget> {
-    let id = request.request_id;
-    if matches!(request.action, copy::Action::Upload { .. }) {
-        context.store.bind_copy(id, instance.id, &request.action)?;
-    }
-
-    if !matches!(instance.observed, ObservedState::Running { .. }) {
-        if instance.desired == DesiredState::Absent
-            || !matches!(
-                instance.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            )
-        {
-            return Err(Error::conflict(
-                "copy requires a running or confirmed stopped instance",
-            ));
-        }
-
-        if !context.worker.instance_terminated(instance)? {
-            return Ok(CopyTarget::Waiting {
-                instance: instance.id,
-            });
-        }
-
-        let instances = context.store.all_instances()?;
-        let attempt = context
-            .management
-            .start(instance, id, context.worker, &instances)?;
-        return Ok(CopyTarget::Managed {
-            attempt,
-            staging: context.root.management_attempt(attempt),
-        });
-    }
-
-    remote_attachment_guard(instance)?;
-    Ok(CopyTarget::Running {
-        endpoint: GuestEndpoint {
-            channel: local_channel(context.root, instance)?,
-            attempt: instance.attempt,
         },
     })
 }

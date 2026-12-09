@@ -22,13 +22,13 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use tokio::{
-    net::UnixStream,
+    io,
     time::{self, Instant, Sleep},
 };
 
 use crate::{
     http::{Admission, Clock, Shared},
-    routing::{Endpoint, Upstream},
+    routing::Endpoint,
 };
 
 const ACTIVATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -323,25 +323,20 @@ async fn collect(
     })
 }
 
-async fn connect(endpoint: &Endpoint, port: NonZeroU16) -> Result<UnixStream> {
-    let Upstream::Local(channel) = &endpoint.upstream else {
-        return Err(Error::unsupported("HTTP activation is local only"));
-    };
-    Ok(channel.connect_forwarding(endpoint.attempt, port).await?)
-}
-
 async fn forward(
     endpoint: Endpoint,
     port: NonZeroU16,
     request: Request<UploadBody>,
     lease: Admission,
 ) -> Result<Response<ResponseBody>> {
-    let stream = connect(&endpoint, port)
+    let stream = endpoint
+        .connect(port)
         .await
         .inspect_err(|error| lease.shared.stage_failure(Failure::GuestHandshake, error))?;
+    let (reader, writer) = io::split(stream);
     let (mut client, driver) = http1::Builder::new()
         .max_buf_size(lease.shared.sizes.header_bytes)
-        .handshake(TokioIo::new(Framed::from(stream)))
+        .handshake(TokioIo::new(Framed::new(reader, writer)))
         .await
         .map_err(|error| Error::internal("upstream HTTP handshake failed").with_source(error))
         .inspect_err(|error| lease.shared.stage_failure(Failure::HttpHandshake, error))?;

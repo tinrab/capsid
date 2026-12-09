@@ -1,4 +1,4 @@
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, NodeId, VolumeId, volume::State, worker::CleanupState,
@@ -37,12 +37,10 @@ pub(crate) fn inspect(
     let path = root.controller_db();
     let database = OfflineDatabase::open(&path)?;
     capsid_authority::check_recovery_projection(database.connection(), &path)?;
-    let instances = database.remote_instances()?;
+    let instances = database.instances()?;
     let mut dependencies = Vec::new();
     for instance in instances {
-        let node = instance
-            .worker
-            .ok_or_else(|| Error::internal("remote instance has no worker"))?;
+        let node = instance.worker;
         let recovered = database.recovery_ownership(&instance)?;
         let cleanup = recovered.ownership.map(|ownership| ownership.cleanup);
         let quiescent = match instance.desired {

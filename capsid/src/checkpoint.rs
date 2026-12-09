@@ -8,15 +8,14 @@ use capsid_client::Client;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, Name, NodeId, OperationState, RequestId, Selector,
+    IdempotentRequest, Name, OperationState, RequestId, Selector,
     api::{Creation, route},
     checkpoint::{Checkpoint, CreateRequest, Export, ForkRequest, Manifest, RestoreReply, State},
-    cluster::Labels,
 };
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, TargetArgs, parse},
+    cli::{PlacementArgs, RequestArgs, TargetArgs},
     instance,
     output::{Output, Table},
     wait,
@@ -79,13 +78,13 @@ pub(crate) struct ForkArgs {
     #[arg(long)]
     name: Name,
 
-    #[arg(long = "node", conflicts_with_all = ["labels", "anywhere"])]
-    node: Option<NodeId>,
+    #[command(flatten)]
+    placement: PlacementArgs,
 
-    #[arg(long = "label", value_parser = parse::label)]
-    labels: Vec<(String, String)>,
-
-    #[arg(long, help = "Any online worker that can restore the checkpoint")]
+    #[arg(
+        long,
+        help = "Any online worker that can restore the checkpoint; by default a fork starts beside its source"
+    )]
     anywhere: bool,
 
     #[command(flatten)]
@@ -167,14 +166,13 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
 }
 
 async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCode> {
-    let labels = (args.anywhere || !args.labels.is_empty())
-        .then(|| Labels::from_pairs(args.labels))
+    let placement = (args.anywhere || !args.placement.is_empty())
+        .then(|| args.placement.rules())
         .transpose()?;
     let request = ForkRequest {
         request_id: args.request.announce("fork", output),
         name: args.name,
-        node: args.node,
-        labels,
+        placement,
     };
     let creation: Creation = client
         .post(&route::checkpoint_fork(&args.target), &request)

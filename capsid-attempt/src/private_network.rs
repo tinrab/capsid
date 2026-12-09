@@ -1,12 +1,12 @@
-use std::{num::NonZeroU16, path::PathBuf};
+use std::path::PathBuf;
 
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, ServiceId, StartupStage,
-    private_network::{Attachment, ConnectRequest, HttpRule, Identity, Network},
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, StartupStage,
+    private_network::{Attachment, ConnectRequest, Network},
 };
-use capsid_runtime::{Channel, Purpose};
+use capsid_runtime::Purpose;
 use serde::{Deserialize, Serialize};
 
 use crate::{ProcessState, Snapshot, SupervisorConfig};
@@ -22,18 +22,8 @@ pub struct Context {
 
     pub network: Network,
 
-    pub api_socket: PathBuf,
-
-    pub gateway_kind: GatewayKind,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GatewayKind {
-    #[default]
-    ControllerApi,
-
-    WorkerRelay,
+    // The worker's gateway, which chooses a backend for each connection.
+    pub socket: PathBuf,
 }
 
 pub fn verify_source(
@@ -73,25 +63,6 @@ pub fn verify_source(
         ));
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Route {
-    pub service: ServiceId,
-
-    pub attempt: AttemptId,
-
-    pub channel: Channel,
-
-    pub port: NonZeroU16,
-
-    // The port's HTTP rules, which the caller's gateway enforces on a host
-    // without workers, and the caller as they name it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub http: Vec<HttpRule>,
-
-    pub caller: Identity,
 }
 
 #[cfg(test)]

@@ -72,7 +72,7 @@ fn prepare_enrollment(
     }
 
     check_empty_state(root, grant)?;
-    capsid_worker_journal::check_controller_binding(root)?;
+    capsid_worker_journal::check_journal(root)?;
     capsid_worker_journal::check_enrollment_state(
         root,
         grant.cluster.id,
@@ -223,7 +223,7 @@ async fn join_locked(root: StateRoot, grant: Grant, role: Role) -> Result<Member
     }
 
     check_empty_state(&root, &grant)?;
-    capsid_worker_journal::check_controller_binding(&root)?;
+    capsid_worker_journal::check_journal(&root)?;
     let mut journal = WorkerJournal::open(&root.worker_db())?;
     if !journal.list()?.is_empty() {
         return Err(Error::conflict("worker execution journal is not empty"));

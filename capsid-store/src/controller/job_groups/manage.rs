@@ -83,7 +83,7 @@ fn inspect_member(connection: &Connection, group: &Group, member: Membership) ->
         run,
         instance: instance.as_ref().map(|instance| instance.id),
         attempt: instance.as_ref().map(|instance| instance.attempt),
-        worker: instance.and_then(|instance| instance.worker),
+        worker: instance.map(|instance| instance.worker),
         removed: workload.state == Lifecycle::Removed,
         blocked,
     })

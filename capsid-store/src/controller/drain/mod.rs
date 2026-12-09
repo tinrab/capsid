@@ -6,7 +6,7 @@ use capsid_model::{
     job::State,
     time::UnixMillis,
     volume::Volume,
-    workload::{Lifecycle, Migration, Placement, UpdatePhase, Workload},
+    workload::{Lifecycle, Migration, UpdatePhase, Workload},
 };
 use capsid_protocol::reason;
 use rusqlite::{Connection, params};
@@ -241,7 +241,7 @@ impl ControllerStore {
         for run in self
             .list_pending_runs()?
             .into_iter()
-            .filter(|r| r.worker == Some(drain.node))
+            .filter(|r| r.run.launch.placement.node == Some(drain.node))
         {
             blockers.push(Blocker::PendingRun {
                 request: run.request_id,
@@ -309,7 +309,6 @@ impl ControllerStore {
     ) -> Result<Blocker> {
         let revision = self.find_workload_revision(workload.revision)?;
         let mut progressing = workload.state == Lifecycle::Active
-            && matches!(revision.spec.placement, Placement::Cluster(_))
             && !revision.spec.launch.has_exclusive_storage()
             && (workload.managed_publications() || revision.spec.launch.published_ports.is_empty())
             && !instance.spec.has_exclusive_storage()

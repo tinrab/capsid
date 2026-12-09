@@ -141,9 +141,7 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
             instance.observed,
             ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
         )
-        || instance
-            .worker
-            .is_some_and(|node| node != scope.node || scope.cluster.is_none())
+        || instance.worker != scope.node
     {
         return Err(StoreError::conflict(
             "network grant execution owner is not current",

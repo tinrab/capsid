@@ -4,46 +4,32 @@ use capsid_authority::Authority;
 use capsid_cluster_registry as registry;
 use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, present, try_lock_file};
+use capsid_host::{FileLock, StateRoot, present, try_lock_file};
 use capsid_identity::{ControlTransport, Identity, private_read};
 use capsid_membership::p2p;
 use capsid_model::{NodeId, cluster::Endpoint, time::UnixMillis};
 
-pub fn check_standalone(root: &StateRoot) -> Result<()> {
-    if capsid_worker_journal::cluster_worker(root)?
-        || present(&root.membership())?
-        || present(&root.enrollment_pending())?
-    {
-        return Err(Error::conflict(
-            "state is enrolled or enrolling as a cluster worker; standalone daemon startup is forbidden",
-        ));
-    }
-    Ok(())
+fn lock(root: &StateRoot) -> Result<FileLock> {
+    files::private_directory(&root.cluster())?;
+    try_lock_file(&root.cluster().bootstrap_lock())?
+        .ok_or_else(|| Error::busy("cluster bootstrap is already in progress; try again"))
 }
 
+// The identity of this controller's cluster, which its first start creates.
+// Other hosts can't reach it until `open` gives it an address.
 pub(crate) fn initialize(
     root: &StateRoot,
     authority: &Authority,
     node: NodeId,
-    endpoint: Endpoint,
-    control_transport: ControlTransport,
 ) -> Result<Identity> {
-    if control_transport == ControlTransport::Libp2p && !p2p::configured(root)? {
-        return Err(Error::invalid("libp2p control requires a peer profile"));
-    }
-
-    let directory = root.cluster();
-    files::private_directory(&directory)?;
-    let _lock = try_lock_file(&root.cluster().bootstrap_lock())?.ok_or_else(|| {
-        Error::busy("cluster bootstrap is already in progress; retry its original endpoint")
-    })?;
+    let _lock = lock(root)?;
     let committed = root.cluster().identity();
     let pending = root.cluster().bootstrap();
     if present(&committed)? {
         let identity = Identity::load(root)?;
-        if !same_identity(&identity, node, &endpoint, control_transport) {
+        if identity.node != node {
             return Err(Error::conflict(
-                "cluster already belongs to a different node, endpoint, or control transport",
+                "the cluster identity in this state directory belongs to another node",
             ));
         }
 
@@ -57,41 +43,58 @@ pub(crate) fn initialize(
     } else {
         if registry::Registry::initialized(root)? {
             return Err(Error::conflict(
-                "cluster registry exists without its retained signing identity",
+                "cluster signing identity is missing; restore it before restarting this controller",
             ));
         }
 
-        let mut identity = capsid_identity::bootstrap(node, endpoint, UnixMillis::now())?;
-        identity.info.control_transport = control_transport;
-        if p2p::configured(root)? {
-            identity.info.libp2p = Some(capsid_p2p::Identity::load(&root.peer())?.peer_id());
-        }
-
+        let identity = capsid_identity::bootstrap(node, None, UnixMillis::now())?;
         capsid_host::atomic_json(&pending, &identity)?;
         identity
     };
     identity.info.validate()?;
-    if !same_identity(&identity, node, &endpoint, control_transport) {
+    if identity.node != node {
         return Err(Error::conflict(
-            "resume bootstrap with its original node, endpoint, and control transport",
+            "resume bootstrap with its original node identity",
         ));
     }
 
     registry::Registry::initialize(authority, &identity)?;
     capsid_host::atomic_json(&committed, &identity)?;
     fs::remove_file(pending)?;
-    capsid_host::sync_directory(directory)?;
+    capsid_host::sync_directory(root.cluster())?;
     Ok(identity)
 }
 
-// Whether a retained identity is the one this bootstrap asks for.
-fn same_identity(
-    identity: &Identity,
-    node: NodeId,
-    endpoint: &Endpoint,
+// Opens the cluster to other hosts at `endpoint`, which is final: members hold
+// it. The registry learns it first, so a retry after a crash finishes the rest.
+pub(crate) fn open(
+    root: &StateRoot,
+    authority: &Authority,
+    endpoint: Endpoint,
     control_transport: ControlTransport,
-) -> bool {
-    identity.node == node
-        && identity.endpoint == *endpoint
-        && identity.info.control_transport == control_transport
+) -> Result<Identity> {
+    let _lock = lock(root)?;
+    let mut identity = Identity::load(root)?;
+    if let Some(current) = identity.endpoint {
+        if current != endpoint || identity.info.control_transport != control_transport {
+            return Err(Error::conflict(
+                "cluster is already open at a different endpoint or control transport",
+            ));
+        }
+        return Ok(identity);
+    }
+
+    if p2p::configured(root)? {
+        identity.info.libp2p = Some(capsid_p2p::Identity::load(&root.peer())?.peer_id());
+    } else if control_transport == ControlTransport::Libp2p {
+        return Err(Error::invalid("libp2p control requires a peer profile"));
+    }
+
+    identity.endpoint = Some(endpoint);
+    identity.info.controllers = vec![endpoint];
+    identity.info.control_transport = control_transport;
+    identity.info.validate()?;
+    registry::Registry::open(authority, identity.clone())?.set_endpoint(endpoint)?;
+    capsid_host::atomic_json(&root.cluster().identity(), &identity)?;
+    Ok(identity)
 }

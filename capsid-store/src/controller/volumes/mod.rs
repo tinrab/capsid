@@ -94,7 +94,7 @@ pub(crate) fn validate_placed_mounts(
     connection: &Connection,
     project: ProjectId,
     mounts: &[VolumeMount],
-    worker: Option<NodeId>,
+    worker: NodeId,
 ) -> Result<()> {
     let requests: Vec<_> = mounts
         .iter()
@@ -110,7 +110,7 @@ pub(crate) fn validate_placed_mounts(
             named::find_named::<Volume>(connection, Scope::Project(project), mount.volume)?;
         if volume.worker != worker {
             return Err(StoreError::conflict(
-                "volume storage belongs to a different node than the selected execution target",
+                "a mounted volume is on another worker than the one selected",
             ));
         }
     }

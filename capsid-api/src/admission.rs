@@ -1,8 +1,8 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
+use capsid_attachment::{self as attachment, Broker};
 use capsid_attempt::network;
 use capsid_error::{Error, Result};
-use capsid_host::net;
 use capsid_model::{
     HookId, RequestId,
     admission::{
@@ -24,18 +24,16 @@ use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
-    io::{self, AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite},
     net::{TcpStream, lookup_host},
     time,
 };
 use tokio_rustls::TlsConnector;
 
 use crate::{
-    ApiState, GuestEndpoint,
+    ApiState,
     control::hooks::{Planned, Prepare, Prepared, Record},
 };
-
-const DUPLEX_BYTES: usize = 64 * 1024;
 
 // What admission hooks decided for one request.
 pub(crate) struct Admission<T> {
@@ -175,7 +173,12 @@ async fn decide<T: DeserializeOwned>(
         };
         let answer = time::timeout(
             Duration::from_millis(u64::from(hook.spec.timeout_ms)),
-            call(&hook.spec.target, host, &request),
+            call(
+                &state.cluster.attachments,
+                &hook.spec.target,
+                host,
+                &request,
+            ),
         )
         .await
         .map_err(|_| Error::timed_out("the hook did not answer within its timeout"))
@@ -252,26 +255,21 @@ fn failed(policy: Failure, reason: &str) -> Decision {
 }
 
 async fn call(
+    broker: &Arc<Broker>,
     target: &Target,
-    host: Option<GuestEndpoint>,
+    host: Option<attachment::Target>,
     request: &HookRequest,
 ) -> Result<HookAnswer> {
     let body = serde_json::to_vec(request)?;
     let answer = match target {
         Target::Script { script } => {
-            let host = host.ok_or_else(|| {
-                Error::busy("no ready script host of the hook's project runs on this host")
-            })?;
-            let mut guest = host
-                .channel
-                .connect_forwarding(host.attempt, CONTROL_PORT)
+            let host =
+                host.ok_or_else(|| Error::busy("the hook's project has no ready script host"))?;
+            let port = CONTROL_PORT;
+            let guest = broker
+                .open(host, attachment::Operation::Tcp { port })
                 .await?;
-            // The guest's transport is framed; HTTP runs on the raw side.
-            let (local, mut remote) = io::duplex(DUPLEX_BYTES);
-            tokio::spawn(async move {
-                let _ = net::relay_framed(&mut remote, &mut guest).await;
-            });
-            exchange(local, script, "/", Some(script), body).await?
+            exchange(guest, script, "/", Some(script), body).await?
         }
         Target::Url { url } => {
             let url = validate_url(url)?;

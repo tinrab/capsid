@@ -1,9 +1,4 @@
 CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, record TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS controller_authority (
-    id INTEGER PRIMARY KEY CHECK(id = 1),
-    epoch TEXT
-);
-INSERT OR IGNORE INTO controller_authority (id, epoch) VALUES (1, NULL);
 CREATE TABLE IF NOT EXISTS node_identity (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     node TEXT NOT NULL

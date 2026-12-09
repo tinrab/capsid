@@ -35,7 +35,7 @@ pub fn denied() -> Error {
 pub fn authorize(
     store: &ControllerStore,
     source: Source,
-    node: Option<NodeId>,
+    node: NodeId,
     phase: Phase,
 ) -> Result<(workspace::Attachment, Instance)> {
     let attachment = store.find_workspace_attachment(source.attachment)?;
@@ -94,7 +94,7 @@ pub fn check_destination(
     )?;
     if storage.id != target.instance
         || storage.attempt != target.attempt
-        || storage.worker != Some(target.node)
+        || storage.worker != target.node
     {
         return Err(denied());
     }

@@ -13,7 +13,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     InstanceId, WorkloadId,
     publication::{Publication, PublicationTarget},
-    workload::{Lifecycle, Placement, Replica, Revision, State, UpdateStatus, Workload},
+    workload::{Lifecycle, Replica, Revision, State, UpdateStatus, Workload},
 };
 use capsid_proxy::{ingress, routes};
 use capsid_publication::{self as publication, PublisherState};
@@ -96,7 +96,7 @@ impl Publishers {
             )?;
         }
 
-        let ready = self.ready_targets(store, workload, revision)?;
+        let ready = self.ready_targets(store, workload)?;
         self.ensure_publisher(workload.id)?;
         let split = workload
             .update_status
@@ -112,13 +112,8 @@ impl Publishers {
         &self,
         store: &ControllerStore,
         workload: &Workload,
-        revision: &Revision,
     ) -> Result<Vec<PublicationTarget>> {
-        let nodes = if matches!(revision.spec.placement, Placement::Cluster(_)) {
-            placement_candidates(&self.root, store)?
-        } else {
-            Vec::new()
-        };
+        let nodes = placement_candidates(&self.root, store)?;
         let mut ready = Vec::new();
         for replica in &workload.replicas {
             if !matches!(replica.state, State::Bound { .. }) {
@@ -129,24 +124,22 @@ impl Publishers {
                 continue;
             };
             let instance = store.find_instance(target.instance)?;
-            if let Some(node) = instance.worker {
-                let Some(ingress) = nodes
-                    .iter()
-                    .find(|candidate| candidate.node == node && candidate.report.serves_ingress())
-                    .and_then(|candidate| candidate.report.ingress)
-                else {
-                    continue;
-                };
-                ingress::prepare(
-                    &self.root,
-                    workload.id,
-                    &target,
-                    node,
-                    ingress,
-                    &instance.spec.published_ports,
-                )?;
-            }
-
+            let node = instance.worker;
+            let Some(ingress) = nodes
+                .iter()
+                .find(|candidate| candidate.node == node && candidate.report.serves_ingress())
+                .and_then(|candidate| candidate.report.ingress)
+            else {
+                continue;
+            };
+            ingress::prepare(
+                &self.root,
+                workload.id,
+                &target,
+                node,
+                ingress,
+                &instance.spec.published_ports,
+            )?;
             ready.push(target);
         }
         Ok(ready)

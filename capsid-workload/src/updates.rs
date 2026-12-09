@@ -1,16 +1,12 @@
-use std::io;
-
 use capsid_controller::Context;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
     DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
-    logs::{LogStream, RetainedLog},
     run::State as RunState,
-    workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
+    workload::{Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
-use capsid_placement::{Demand, reservation::Footprint};
 use capsid_protocol::reason;
 
 use crate::{
@@ -50,35 +46,11 @@ pub fn remove_launch(
 }
 
 fn remove_stopped(context: &mut Context<'_>, instance: &Instance, remove: RequestId) -> Result<()> {
-    if instance.worker.is_some() {
-        if context.store.capture_remote_service_completion(instance)? {
-            context
-                .store
-                .service_request(instance.id, remove, OperationKind::Remove)?;
-        }
-        return Ok(());
+    if context.store.capture_service_completion(instance)? {
+        context
+            .store
+            .service_request(instance.id, remove, OperationKind::Remove)?;
     }
-
-    if !context.worker.instance_terminated(instance)? {
-        return Ok(());
-    }
-
-    let directory = context.root.attempt(instance.attempt);
-    let read = |stream: LogStream| -> io::Result<RetainedLog> {
-        Ok(
-            capsid_host::read_json_optional(&directory.join(stream.file_name()))?
-                .unwrap_or_default(),
-        )
-    };
-    context.store.capture_service_completion(
-        instance.id,
-        instance.attempt,
-        &read(LogStream::Application)?,
-        &read(LogStream::Serial)?,
-    )?;
-    context
-        .store
-        .service_request(instance.id, remove, OperationKind::Remove)?;
     Ok(())
 }
 
@@ -290,9 +262,9 @@ fn prepare(
             return Ok(());
         }
 
-        if !context.instance_terminated(old)? || context.management.busy(old.id) {
+        if !context.store.restart_ready(old)? {
             return Err(Error::busy(
-                "previous execution or management VM still owns exclusive storage",
+                "the previous execution still owns exclusive storage",
             ));
         }
     }
@@ -302,14 +274,6 @@ fn prepare(
         .find_workload_revision(rollout.selection.revision)?;
     if update.blocked(context, "rollout_capacity")? {
         return Err(Error::busy("insufficient replacement capacity (injected)"));
-    }
-
-    if matches!(revision.spec.placement, Placement::Local) {
-        let instances = context.store.all_instances()?;
-        context.worker.admit_replacement(
-            Footprint::from(&Demand::from(&revision.spec.launch)),
-            &instances,
-        )?;
     }
 
     context.store.request_revision_source(revision.id)?;

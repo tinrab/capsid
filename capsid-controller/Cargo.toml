@@ -13,29 +13,32 @@ categories = ["concurrency"]
 include.workspace = true
 
 [features]
-testing = ["capsid-runtime/testing", "capsid-worker/testing"]
+testing = ["dep:capsid-attempt", "dep:capsid-runtime", "capsid-runtime/testing"]
 
 [dependencies]
 capsid-core.workspace = true
 capsid-artifact.workspace = true
+capsid-attempt = { workspace = true, optional = true }
 capsid-authority.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
+capsid-membership.workspace = true
 capsid-model.workspace = true
+capsid-network.workspace = true
+capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime = { workspace = true, optional = true }
 capsid-store.workspace = true
-capsid-volume.workspace = true
 capsid-worker.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+capsid-attempt.workspace = true
 capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
-capsid-worker = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

@@ -15,7 +15,7 @@ use axum::{
 };
 use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
-use capsid_cluster::{Service, egress_authority};
+use capsid_cluster::Service;
 use capsid_controller::Channel;
 use capsid_core::{ErrorReport, diagnostic, files, sync};
 use capsid_error::{Error, Result};
@@ -80,7 +80,6 @@ pub async fn serve(
         uploads: config.uploads,
         sessions: Arc::new(Semaphore::new(session::MAX_ACTIVE)),
         copies: Arc::new(Semaphore::new(copy::MAX_ACTIVE)),
-        egress_calls: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
         management_attachments: Arc::new(Mutex::new(HashSet::new())),
         mode: config.mode,
         cache: config.cache,

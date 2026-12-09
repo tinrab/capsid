@@ -11,7 +11,7 @@ use capsid_fault as fault;
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
-    Instance, PendingReason, PreparationId, ProjectId, RequestId,
+    PendingReason, PreparationId, ProjectId, RequestId,
     image::{
         Availability, ImportRequest, ObjectSpec, State as PreparationState,
         pull::{Pinned, PullOperation, PullRequest, State},
@@ -36,21 +36,19 @@ fn owner(request: &PullRequest) -> ProjectId {
     request.project.unwrap_or(ProjectId::DEFAULT)
 }
 
-// The worker's admission as an acquisition sees it: it records what running
+// The host's admission as an acquisition sees it: it records what running
 // acquisitions reserve and decides whether another may start.
 pub trait AcquisitionAdmission {
     fn reserve_acquisitions(&mut self, reservations: Reservations);
 
-    fn acquisition_wait(&self, instances: &[Instance]) -> Result<Option<PendingReason>>;
+    fn acquisition_wait(&self) -> Result<Option<PendingReason>>;
 }
 
 // What launching an acquisition needs from the controller context besides the image catalog.
 pub struct Launch<'a> {
     pub store: &'a mut ControllerStore,
 
-    pub worker: &'a mut dyn AcquisitionAdmission,
-
-    pub instances: Option<&'a [Instance]>,
+    pub admission: &'a mut dyn AcquisitionAdmission,
 
     pub keyring: &'a Keyring,
 }
@@ -59,8 +57,7 @@ impl Launch<'_> {
     fn reborrow(&mut self) -> Launch<'_> {
         Launch {
             store: &mut *self.store,
-            worker: &mut *self.worker,
-            instances: self.instances,
+            admission: &mut *self.admission,
             keyring: self.keyring,
         }
     }
@@ -380,16 +377,11 @@ impl Puller {
     fn launch(&mut self, launch: Launch<'_>, mut job: PullOperation) -> Result<()> {
         let Launch {
             store,
-            worker,
-            instances,
+            admission,
             keyring,
         } = launch;
-        worker.reserve_acquisitions(self.reservations());
-        let waiting = match instances {
-            Some(all) => worker.acquisition_wait(all)?,
-            None => Some(PendingReason::ReservationsUnavailable),
-        };
-        if let Some(reason) = waiting {
+        admission.reserve_acquisitions(self.reservations());
+        if let Some(reason) = admission.acquisition_wait()? {
             if !matches!(&job.state, State::Queued { reason: Some(current) } if *current == reason)
             {
                 job.state = State::Queued {

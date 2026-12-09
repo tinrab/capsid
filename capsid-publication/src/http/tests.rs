@@ -88,7 +88,7 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     let attempt = AttemptId::new();
     let routing = Routing::new(Backends::create(
         vec![Endpoint {
-            upstream: Upstream::Local(Channel::Vsock { socket: path }),
+            upstream: Upstream::Guest(Channel::Vsock { socket: path }),
             attempt,
             revision: None,
             ports: vec![binding.clone()],
@@ -130,7 +130,7 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> Result {
     let attempt = AttemptId::new();
     let routing = Routing::new(Backends::create(
         vec![Endpoint {
-            upstream: Upstream::Local(Channel::Vsock { socket: path }),
+            upstream: Upstream::Guest(Channel::Vsock { socket: path }),
             attempt,
             revision: None,
             ports: vec![binding.clone()],
@@ -256,7 +256,7 @@ fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> R
     let attempt = AttemptId::new();
     let routing = Routing::new(Backends::create(
         vec![Endpoint {
-            upstream: Upstream::Local(Channel::Vsock { socket: path }),
+            upstream: Upstream::Guest(Channel::Vsock { socket: path }),
             attempt,
             revision: None,
             ports: vec![binding.clone()],
@@ -306,7 +306,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
 {
     let binding = binding()?;
     let first = Endpoint {
-        upstream: Upstream::Local(Channel::Vsock {
+        upstream: Upstream::Guest(Channel::Vsock {
             socket: "unused".into(),
         }),
         attempt: AttemptId::new(),
@@ -373,7 +373,7 @@ fn test_http_dispatch_falls_through_from_a_busy_canary_to_the_other_revision() -
         percent: 99,
     };
     let canary = Endpoint {
-        upstream: Upstream::Local(Channel::Vsock {
+        upstream: Upstream::Guest(Channel::Vsock {
             socket: "unused".into(),
         }),
         attempt: AttemptId::new(),
@@ -443,7 +443,7 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
     let attempt = AttemptId::new();
     let routing = Routing::new(Backends::create(
         vec![Endpoint {
-            upstream: Upstream::Local(Channel::Vsock { socket: path }),
+            upstream: Upstream::Guest(Channel::Vsock { socket: path }),
             attempt,
             revision: None,
             ports: vec![binding.clone()],

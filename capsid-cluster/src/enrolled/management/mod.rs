@@ -229,13 +229,7 @@ impl Coordinator {
     }
 
     pub(crate) fn open(worker: &Worker, journal: &WorkerJournal) -> Result<Self> {
-        let jobs = Controller::open(
-            &worker.root,
-            worker.mode,
-            worker.drivers.clone(),
-            None,
-            management::Disposal::Retain,
-        )?;
+        let jobs = Controller::open(&worker.root, worker.mode, worker.drivers.clone())?;
         let intents = journal.list_management_intents()?;
         for id in jobs.ids() {
             if !intents
@@ -319,7 +313,7 @@ impl Coordinator {
 
                     let instance = journal.find_execution_instance(intent.instance)?;
                     let runtime = load_runtime(&worker.root, &intent)?;
-                    worker.reserve_auxiliary(Some(self.jobs.reservations()?));
+                    worker.reserve_management(Some(self.jobs.reservations()?));
                     self.jobs.start_authorized(
                         &instance,
                         &intent,
@@ -367,7 +361,7 @@ impl Coordinator {
 
         self.owners.retain(|id, _| self.jobs.ids().contains(id));
         let reservation = self.jobs.reservations();
-        worker.reserve_auxiliary(reservation.as_ref().ok().copied());
+        worker.reserve_management(reservation.as_ref().ok().copied());
         reservation?;
         failed.map_or(Ok(()), Err)
     }

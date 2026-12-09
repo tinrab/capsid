@@ -4,6 +4,9 @@ use capsid_model::{ClusterId, NodeId, cluster::Role};
 
 pub(crate) const SPIFFE_PREFIX: &str = "spiffe://capsid/";
 
+// What a controller is called on the socket in its own state directory.
+pub const LOCAL_CONTROLLER: &str = "controller.capsid.invalid";
+
 pub fn worker_name(node: NodeId) -> String {
     format!("worker-{node}.capsid.invalid")
 }

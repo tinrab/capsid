@@ -294,7 +294,7 @@ impl Registry {
             return Err(Error::conflict("worker incarnation was closed"));
         };
         let sha = ContentDigest::of(&serde_json::to_vec(request)?);
-        let volumes = request.report.has(Capability::RemoteVolumes);
+        let volumes = request.report.has(Capability::Volumes);
         let repeated = if let Some(last) = last {
             poll::repeated(last.sequence, &last.sha, request.sequence, &sha, "worker")?
         } else {

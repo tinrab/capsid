@@ -24,10 +24,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 
         // A move brings back an instance whose volumes were lost with its
         // worker (`relocation::poll`).
-        if !instance.spec.mounts.is_empty()
-            && let Some(node) = instance.worker
-            && context.store.worker_lost(node)?
-        {
+        if !instance.spec.mounts.is_empty() && context.store.worker_lost(instance.worker)? {
             continue;
         }
 
@@ -41,25 +38,18 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 
 fn admit(context: &Context<'_>, instance: &Instance) -> Result<Vec<Candidate>> {
     let (store, root) = (&*context.store, context.root);
-    match instance.worker {
-        // Placement picks another worker for an instance whose worker was
-        // lost.
-        Some(node) if store.worker_lost(node)? => Ok(placement_candidates(root, store)?),
-        Some(node) => {
-            require_worker(root, store, node, &[Capability::Execution])?;
-            let candidates = placement_candidates(root, store)?;
-            if !candidates.iter().any(|candidate| candidate.node == node) {
-                return Err(Error::busy("the instance's worker is not available"));
-            }
-            Ok(candidates)
-        }
-        None => {
-            context
-                .worker
-                .admit_restart(instance, &store.all_instances()?)?;
-            Ok(Vec::new())
-        }
+    let node = instance.worker;
+    // Placement picks another worker for an instance whose worker was lost.
+    if store.worker_lost(node)? {
+        return Ok(placement_candidates(root, store)?);
     }
+
+    require_worker(root, store, node, &[Capability::Execution])?;
+    let candidates = placement_candidates(root, store)?;
+    if !candidates.iter().any(|candidate| candidate.node == node) {
+        return Err(Error::busy("the instance's worker is not available"));
+    }
+    Ok(candidates)
 }
 
 fn save(store: &mut ControllerStore, instance: &Instance, control: Control) -> Result<()> {
@@ -174,7 +164,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
 
     if matches!(instance.observed, ObservedState::Unknown { .. })
         && instance.desired == DesiredState::Running
-        && !context.instance_terminated(instance)?
+        && !context.store.restart_ready(instance)?
     {
         context.store.quiesce_restart(instance.id, plan)?;
         return Ok(());
@@ -195,25 +185,6 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
             return wait(context.store, instance, plan, Waiting::Capacity { reason });
         }
     };
-    // A remote worker checks its own retained disk when it launches.
-    let ready = if instance.worker.is_some() {
-        Ok(true)
-    } else {
-        context.worker.restart_ready(instance)
-    };
-    match ready {
-        Ok(true) => {}
-        Ok(false) => return Ok(()),
-        Err(error) if error.is_busy() => return Ok(()),
-        Err(error) => {
-            let mut control = instance.restart.clone();
-            control.phase = Phase::Blocked {
-                reason: reason::of(&error),
-            };
-            return save(context.store, instance, control);
-        }
-    }
-
     if fault::run_blocked(context.root, "restart_ready", plan.start_request)? {
         return Ok(());
     }
@@ -221,29 +192,19 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
     let placed = context
         .store
         .start_restart(instance.id, plan, &context.boot, &candidates);
-    let started = match placed {
-        Ok(started) => started,
+    match placed {
+        Ok(_) => Ok(()),
         // Placement on the instance's worker can be full, or the worker draining.
         Err(error) if error.is_temporary_refusal() || error.category() == Category::Conflict => {
             let reason = reason::of(&error);
-            return wait(context.store, instance, plan, Waiting::Capacity { reason });
+            wait(context.store, instance, plan, Waiting::Capacity { reason })
         }
-        Err(error) => return Err(error.into()),
-    };
-    if started && instance.worker.is_none() {
-        let restarted = context.store.find_instance(instance.id)?;
-        context.reserve_committed(&restarted);
-        fault::point(context.root, "restart_committed", plan.start_request)?;
+        Err(error) => Err(error.into()),
     }
-    Ok(())
 }
 
 fn waiting(context: &Context<'_>, instance: &Instance) -> Result<Option<Waiting>> {
-    if context.management.busy(instance.id) {
-        return Ok(Some(Waiting::Management));
-    }
-
-    if !context.instance_terminated(instance)? {
+    if !context.store.restart_ready(instance)? {
         return Ok(Some(Waiting::Termination));
     }
 

@@ -7,7 +7,6 @@ use axum::{
 };
 use capsid_authority::MAX_READ_WAIT;
 use capsid_error::Result;
-use capsid_guest_gateway::{GuestCall, GuestReply, answer};
 use capsid_model::{
     IdempotentRequest,
     access::ObjectKind,
@@ -22,7 +21,7 @@ use tokio::time;
 
 use crate::{
     ApiState,
-    access::{Access, Routes, collection, record},
+    access::{Routes, collection, record},
     control::ledgers as control,
 };
 
@@ -110,17 +109,8 @@ async fn snapshot(
     state.reply(control::Snapshot { target, request }).await
 }
 
-async fn guest(state: ApiState, Json(call): Json<GuestCall>) -> Result<Json<GuestReply>> {
-    answer(&state.commits, &state.cluster.attachments, &call, || {
-        state.call(control::Guest { call: call.clone() })
-    })
-    .await
-    .map(Json)
-}
-
 pub(crate) fn routes() -> Routes {
     Routes::new()
-        .route(route::GUEST, Access::Internal, post(guest))
         .route(
             route::LEDGERS,
             collection(ObjectKind::Ledger),

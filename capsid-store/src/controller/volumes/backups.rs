@@ -52,10 +52,6 @@ const VOLUME_BACKUP_CREATING: &str =
 
 const COUNT_VOLUME_BACKUPS: &str = "SELECT COUNT(*) FROM volume_backups WHERE volume = ?1";
 
-const CREATING_LOCAL: &str = "
-    SELECT record FROM volume_backups
-    WHERE state = 'creating' AND json_extract(record, '$.worker') IS NULL ORDER BY rowid";
-
 const SCHEDULED_VOLUMES: &str = "
     SELECT record FROM volumes
     WHERE json_extract(record, '$.backups') IS NOT NULL AND state = 'ready' ORDER BY rowid";
@@ -205,12 +201,9 @@ fn insert_backup(
             records::encode(&backup)?
         ],
     )?;
-    // A worker learns of the backup through its volume catalogue; the
-    // controller takes backups of its own volumes itself.
-    if volume.worker.is_some() {
-        volume.backup = Some(backup.id);
-        update_volume(connection, volume)?;
-    }
+    // The worker learns of the backup through its volume catalogue.
+    volume.backup = Some(backup.id);
+    update_volume(connection, volume)?;
     Ok(backup)
 }
 
@@ -369,11 +362,6 @@ impl ControllerStore {
         Ok(())
     }
 
-    // Backups of the controller's own volumes, which it takes itself.
-    pub fn list_local_backups(&self) -> Result<Vec<Backup>> {
-        records::list(&self.connection, CREATING_LOCAL, [])
-    }
-
     pub fn set_backup_policy(
         &mut self,
         target: impl Into<Target<VolumeId>>,
@@ -460,7 +448,7 @@ impl ControllerStore {
     // The backup that a worker's new volume imports.
     pub fn backup_import(&self, volume: VolumeId, node: NodeId) -> Result<Backup> {
         let volume = self.find_volume(volume)?;
-        if volume.worker != Some(node) || volume.state != State::Creating {
+        if volume.worker != node || volume.state != State::Creating {
             return Err(StoreError::denied(
                 "the volume is not being created on this worker",
             ));
@@ -482,7 +470,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         spec: Valid<volume::Spec>,
-        worker: Option<NodeId>,
+        worker: NodeId,
         backup: Option<BackupId>,
         policy: Option<Valid<Policy>>,
     ) -> Result<Volume> {
@@ -493,7 +481,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         spec: Valid<volume::Spec>,
-        worker: Option<NodeId>,
+        worker: NodeId,
         backup: Option<BackupId>,
         policy: Option<Valid<Policy>>,
         owner: Option<Owner>,
@@ -501,7 +489,7 @@ impl ControllerStore {
         let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
-        if let Some(volume) = created(&tx, self.scope, request, &spec, worker)? {
+        if let Some(volume) = created(&tx, self.scope, request, &spec, Some(worker))? {
             return Ok(volume);
         }
 
@@ -570,7 +558,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<VolumeId>>,
         request: &backup::RestoreRequest,
-        node: Option<NodeId>,
+        node: NodeId,
         mounted_by: Option<InstanceId>,
     ) -> Result<Volume> {
         let target = target.into();
@@ -679,7 +667,7 @@ fn restore_from(
     mut old: Volume,
     backup: &Backup,
     request: RequestId,
-    worker: Option<NodeId>,
+    worker: NodeId,
     mounting: &[InstanceId],
 ) -> Result<Volume> {
     // The old allocation gives up its name first, as in a move.

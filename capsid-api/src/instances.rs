@@ -1,4 +1,4 @@
-use std::{fs, io, sync::Arc, time::Duration};
+use std::time::Duration;
 
 use axum::{
     Json, body,
@@ -12,8 +12,6 @@ use capsid_attachment::{
     direct::Held,
     selection::{Purpose, Selection},
 };
-use capsid_attempt::logs;
-use capsid_bundle as bundle;
 use capsid_controller::reject_internal;
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
@@ -25,24 +23,20 @@ use capsid_model::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
         FILES_PROTOCOL, InstanceRequest, RunRequest, route,
     },
-    bundle::Mount,
     logs::LogStream,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
 };
 use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES, copy};
 use capsid_runtime::label;
 use serde::Deserialize;
-use tokio::{task, time};
+use tokio::time;
 
 use crate::{
     ApiState, PeerSocket,
     access::{Routes, collection, record},
     admission,
     attachments::{self, Client},
-    control::{
-        bundles::Check,
-        instances::{self as control, StartReply},
-    },
+    control::instances::{self as control, StartReply},
     octet_stream, tcp,
 };
 
@@ -191,7 +185,7 @@ async fn exec(
         .attachment_target(target, request.expected_attempt, Purpose::Command)
         .await?;
     if !request.bundles.is_empty() {
-        deliver_bundles(&state, &selection, request.bundles).await?;
+        attachments::deliver_bundles(&state, &selection, request.bundles).await?;
     }
 
     state
@@ -205,38 +199,6 @@ async fn exec(
             attachments::accepts_proxy(&headers),
         )
         .await
-}
-
-// A retried exec delivers its bundles again; the same identity publishes the
-// same files, so the command still sees exactly what it named.
-async fn deliver_bundles(
-    state: &ApiState,
-    selection: &Selection,
-    mounts: Vec<Mount>,
-) -> Result<()> {
-    state
-        .call(Check {
-            mounts: mounts.clone(),
-        })
-        .await?;
-    let Selection::Local {
-        channel: Some(channel),
-        attempt,
-        running: true,
-    } = selection
-    else {
-        return Err(Error::unsupported(
-            "exec delivers bundles only into running instances on this host",
-        ));
-    };
-    let (root, channel, attempt) = (Arc::clone(&state.root), channel.clone(), *attempt);
-    task::spawn_blocking(move || {
-        bundle::check(&root, &mounts)?;
-        mounts
-            .iter()
-            .try_for_each(|mount| bundle::deliver(&channel, attempt, &root, mount))
-    })
-    .await?
 }
 
 async fn exec_session(
@@ -348,49 +310,38 @@ pub(crate) async fn exec_outcome(
         exec_id: id.to_string(),
     };
     let deadline = time::Instant::now() + Duration::from_millis(wait_ms).min(MAX_STATUS_WAIT);
-    match state
-        .attachment_target(target, attempt, Purpose::Command)
+    let target = match state
+        .attachment_target(target, attempt, Purpose::Status)
         .await?
     {
-        Selection::Local {
-            channel: Some(channel),
-            attempt,
-            ..
-        } => loop {
-            let (channel, action) = (channel.clone(), action.clone());
-            // A status lookup reports an unreachable guest as an unknown outcome.
-            let result =
-                task::spawn_blocking(move || channel.request(attempt, label::EXEC_STATUS, action))
-                    .await?
-                    .unwrap_or(GuestResult::Exec {
-                        state: ExecState::Unknown,
-                    });
-            let running = matches!(
-                result,
-                GuestResult::Exec {
-                    state: ExecState::Running
-                }
-            );
-            if !running || time::Instant::now() + STATUS_INTERVAL > deadline {
-                return Ok(Json(result).into_response());
-            }
-
-            time::sleep(STATUS_INTERVAL).await;
-        },
-        Selection::Local { channel: None, .. } => Ok(Json(GuestResult::Exec {
-            state: ExecState::Unknown,
-        })
-        .into_response()),
-        selection => {
-            state
-                .guest_control(
-                    selection,
-                    label::EXEC_STATUS.into(),
-                    action,
-                    attachments::accepts_proxy(headers),
-                )
-                .await
+        Selection::Complete { result } => return Ok(Json(result).into_response()),
+        Selection::Worker { target } => target,
+    };
+    loop {
+        let selection = Selection::Worker {
+            target: target.clone(),
+        };
+        let proxy = attachments::accepts_proxy(headers);
+        if proxy && state.relay_plan(target.node, proxy).await?.is_some() {
+            return state
+                .guest_control(selection, label::EXEC_STATUS.into(), action, proxy)
+                .await;
         }
+
+        let result = state
+            .guest_result(selection, label::EXEC_STATUS.into(), action.clone())
+            .await?;
+        let running = matches!(
+            result,
+            GuestResult::Exec {
+                state: ExecState::Running
+            }
+        );
+        if !running || time::Instant::now() + STATUS_INTERVAL > deadline {
+            return Ok(Json(result).into_response());
+        }
+
+        time::sleep(STATUS_INTERVAL).await;
     }
 }
 
@@ -415,7 +366,7 @@ async fn logs(
         .await?
     {
         Selection::Complete { result } => Ok(Json(result).into_response()),
-        Selection::Remote { target } => {
+        Selection::Worker { target } => {
             let operation = AttachmentOperation::Logs { offset, stream };
             if let Some(plan) = state
                 .relay_plan(target.node, attachments::accepts_proxy(&headers))
@@ -427,12 +378,6 @@ async fn logs(
             }
 
             let result = state.cluster.attachments.request(target, operation).await?;
-            Ok(Json(result).into_response())
-        }
-        Selection::Local { attempt, .. } => {
-            let root = Arc::clone(&state.root);
-            let result =
-                task::spawn_blocking(move || logs::local(&root, attempt, offset, stream)).await??;
             Ok(Json(result).into_response())
         }
     }
@@ -448,34 +393,16 @@ async fn result(
     Path(target): Path<String>,
     Query(query): Query<ResultQuery>,
 ) -> Result<Response> {
-    let attempt = match state
+    match state
         .attachment_target(target, query.attempt, Purpose::Result)
         .await?
     {
-        Selection::Local { attempt, .. } => attempt,
-        Selection::Remote { target } => {
-            let bytes = remote_result(&state, target).await?;
-            return Ok(octet_stream(bytes));
-        }
-        Selection::Complete { .. } => {
-            return Err(Error::internal("a result selection is never complete"));
-        }
-    };
-    let root = Arc::clone(&state.root);
-    let bytes = task::spawn_blocking(move || {
-        fs::read(root.attempt(attempt).result()).map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                Error::not_found(format!("attempt {attempt} has posted no result"))
-            } else {
-                error.into()
-            }
-        })
-    })
-    .await??;
-    Ok(octet_stream(bytes))
+        Selection::Worker { target } => Ok(octet_stream(read_result(&state, target).await?)),
+        Selection::Complete { .. } => Err(Error::internal("a result selection is never complete")),
+    }
 }
 
-async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
+async fn read_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     loop {
         let chunk = state
@@ -505,7 +432,7 @@ async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
                     return Ok(bytes);
                 }
                 if part.is_empty() {
-                    return Err(Error::internal("remote result ended before its size"));
+                    return Err(Error::internal("the result ended before its size"));
                 }
             }
             _ => return Err(Error::internal("worker sent an invalid result response")),

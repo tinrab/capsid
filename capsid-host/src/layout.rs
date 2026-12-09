@@ -118,6 +118,7 @@ directory! {
         relay_status = "relay-status.json";
         egress_socket = "egress.sock";
         private_socket = "private.sock";
+        ingress_socket = "ingress.sock";
     }
 
     CacheDir {
@@ -131,6 +132,7 @@ directory! {
         identity = "identity.json";
         bootstrap = "bootstrap.json";
         bootstrap_lock = "bootstrap.lock";
+        socket = "control.sock";
     }
 
     PeerDir {
@@ -207,8 +209,6 @@ directory! {
         ready = "ready.json";
         // Where the provisioner formats a new backing file.
         staging = "staging.ext4";
-        // Where a backup's data is cloned before it becomes the backing file.
-        restore_staging = "restore.ext4";
         // Where imported data is published before it becomes the backing file.
         import = "import";
         worker = "worker.json";

@@ -52,8 +52,7 @@ impl ControllerStore {
     // nothing that would follow its identifier, except the stopped sandbox
     // that moves with it.
     pub fn volume_movable(&self, volume: &Volume, mounted_by: Option<InstanceId>) -> Result<bool> {
-        if volume.worker.is_none()
-            || volume.state != State::Ready
+        if volume.state != State::Ready
             || volume.moving.is_some()
             || volume.spec.runtime == Runtime::Docker
         {
@@ -134,7 +133,7 @@ impl ControllerStore {
         }
 
         let mut old = self.find_volume(&target)?;
-        if old.worker == Some(node) {
+        if old.worker == node {
             return Err(StoreError::conflict("the volume is already on that worker"));
         }
 
@@ -154,7 +153,7 @@ impl ControllerStore {
         let new = Volume {
             created_by: old.created_by.clone(),
             project: old.project,
-            worker: Some(node),
+            worker: node,
             source: Some(Source::Volume { id: old.id }),
             moving: None,
             move_error: None,
@@ -214,7 +213,7 @@ impl ControllerStore {
             .as_ref()
             .ok_or_else(|| StoreError::conflict("the volume is not moving"))?
             .to;
-        if self.find_volume(to)?.worker != Some(node) {
+        if self.find_volume(to)?.worker != node {
             return Err(StoreError::conflict("the volume moves to another worker"));
         }
         Ok(old)

@@ -75,7 +75,7 @@ pub fn reject_internal(request: RequestId) -> Result<()> {
 
 fn admit<R: Request>(request: &R, context: &mut Context<'_>) -> Result<()> {
     context
-        .worker
+        .admission
         .reserve_acquisitions(context.pulls.reservations());
     if let Some(id) = request.request_id() {
         reject_internal(id)?;
@@ -89,7 +89,7 @@ fn admit<R: Request>(request: &R, context: &mut Context<'_>) -> Result<()> {
         && let Err(error) = context.refresh_admission()
     {
         // Existing receipts remain replayable. New admission fails closed
-        // through the unavailable worker budget, while stop remains usable.
+        // through the unavailable host budget, while stop remains usable.
         diagnostic::error!("shared resource reservations: {}", error.report());
     }
     Ok(())

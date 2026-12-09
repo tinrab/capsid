@@ -13,7 +13,7 @@ use crate::{
     authority::{CLOCK_SKEW, certificate_time, issuer},
     cluster::{Identity, Info},
     error::{Error, Result},
-    names::controller_name,
+    names::{LOCAL_CONTROLLER, controller_name},
     pem::{certificates, key, roots},
 };
 
@@ -48,7 +48,13 @@ pub fn node_server(
 pub fn server(identity: &Identity, current: UnixMillis) -> Result<ServerConfig> {
     let server_key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
-    params.subject_alt_names = vec![SanType::IpAddress(identity.endpoint.address().ip())];
+    params.subject_alt_names = vec![SanType::DnsName(LOCAL_CONTROLLER.try_into()?)];
+    if let Some(endpoint) = identity.endpoint {
+        params
+            .subject_alt_names
+            .push(SanType::IpAddress(endpoint.address().ip()));
+    }
+
     params.distinguished_name = DistinguishedName::new();
     params.distinguished_name.push(
         DnType::CommonName,

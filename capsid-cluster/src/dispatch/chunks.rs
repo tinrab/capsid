@@ -52,8 +52,7 @@ pub(crate) fn asset(worker: Worker<'_>, request: &Asset) -> Result<Vec<u8>> {
             None => Some(store.find_instance(request.instance)?.spec.image),
         };
         let instance = store.find_instance(request.instance)?;
-        if instance.worker != Some(request.session.node)
-            || allowed_image.as_ref() != Some(&request.image)
+        if instance.worker != request.session.node || allowed_image.as_ref() != Some(&request.image)
         {
             return Err(Error::denied(
                 "artifact does not belong to an assigned worker image",
@@ -75,7 +74,7 @@ pub(crate) fn bundle(worker: Worker<'_>, request: &BundleChunk) -> Result<Vec<u8
     } = worker;
     registry.with_execution(peer, request.session, epoch, now, |_| {
         let instance = store.find_instance(request.instance)?;
-        if instance.worker != Some(request.session.node)
+        if instance.worker != request.session.node
             || !instance
                 .spec
                 .bundles
@@ -105,7 +104,7 @@ pub(crate) fn checkpoint(worker: Worker<'_>, request: &CheckpointChunk) -> Resul
     registry.with_execution(peer, request.session, epoch, now, |_| {
         let instance = store.find_instance(request.instance)?;
         let source = store.checkpoint_restore(instance.id, instance.attempt)?;
-        if instance.worker != Some(request.session.node)
+        if instance.worker != request.session.node
             || source.map(|source| source.checkpoint) != Some(request.checkpoint)
         {
             return Err(Error::denied(
@@ -178,7 +177,7 @@ pub(crate) fn upload(worker: Worker<'_>, request: Upload) -> Result<bool> {
 }
 
 fn source_worker(store: &ControllerStore, instance: InstanceId, node: NodeId) -> Result<()> {
-    if store.find_instance(instance)?.worker != Some(node) {
+    if store.find_instance(instance)?.worker != node {
         return Err(Error::denied(
             "the upload belongs to an instance of another worker",
         ));
@@ -224,7 +223,7 @@ fn receive_volume(
     step: Step,
 ) -> Result<bool> {
     let record = store.find_volume(id)?;
-    if record.worker != Some(node) {
+    if record.worker != node {
         return Err(Error::denied(
             "the upload belongs to a volume of another worker",
         ));
@@ -258,7 +257,7 @@ fn receive_backup(
     now: UnixMillis,
 ) -> Result<bool> {
     let record = store.find_backup(id)?;
-    if record.worker != Some(node) {
+    if record.worker != node {
         return Err(Error::denied(
             "the upload belongs to a backup of another worker",
         ));
@@ -318,7 +317,7 @@ pub(crate) fn instance_image(
     id: InstanceId,
 ) -> Result<Option<Image>> {
     let instance = store.find_instance(id)?;
-    if instance.worker != Some(node) {
+    if instance.worker != node {
         return Err(Error::denied("image request belongs to another worker"));
     }
 

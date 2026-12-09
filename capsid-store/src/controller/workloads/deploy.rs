@@ -6,7 +6,7 @@ use capsid_model::{
     time::UnixMillis,
     volume::Volume,
     workload::{
-        AcquisitionState, Expectation, Kind, Lifecycle, Placement, Revision, Spec, State, Template,
+        AcquisitionState, Expectation, Kind, Lifecycle, Revision, Spec, State, Template,
         UpdateStrategy, Workload,
     },
 };
@@ -43,24 +43,16 @@ fn template_mounts(
     template: &Template,
 ) -> Result<Vec<VolumeMount>> {
     let mounts = resolve_mounts(connection, project, &template.launch.mounts)?;
-    let target = match &template.placement {
-        Placement::Local => None,
-        Placement::Cluster(_) => match mounts.first() {
-            Some(mount) => Some(
-                named::find_named::<Volume>(
-                    connection,
-                    Scope::Project(project),
-                    mount.volume.to_string(),
-                )?
-                .worker
-                .ok_or_else(|| {
-                    StoreError::conflict("cluster mounts require a volume on an enrolled worker")
-                })?,
-            ),
-            None => None,
-        },
-    };
-    validate_placed_mounts(connection, project, &mounts, target)?;
+    if let Some(mount) = mounts.first() {
+        let worker = match template.launch.placement.node {
+            Some(node) => node,
+            None => {
+                named::find_named::<Volume>(connection, Scope::Project(project), mount.volume)?
+                    .worker
+            }
+        };
+        validate_placed_mounts(connection, project, &mounts, worker)?;
+    }
     Ok(mounts)
 }
 

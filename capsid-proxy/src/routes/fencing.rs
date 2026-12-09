@@ -157,7 +157,10 @@ pub fn fence(registry: &mut Registry, node: NodeId, request: FenceRequest) -> Re
         fenced_at: UnixMillis::now(),
     };
     record.closed = true;
-    tx.execute("UPDATE nodes SET revoked=1 WHERE id=?1", [node])?;
+    tx.execute(
+        "UPDATE nodes SET revoked=1 WHERE id=?1 AND role='proxy'",
+        [node],
+    )?;
     tx.execute(
         "UPDATE proxy_routes SET record=?1 WHERE node=?2",
         params![serde_json::to_string(&record)?, node],

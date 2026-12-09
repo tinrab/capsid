@@ -1,13 +1,12 @@
 mod routes;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
-use capsid_client::Client;
 use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_model::{
-    Isolation, Runtime, RuntimeMode, api::route, cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
+    Isolation, Runtime, RuntimeMode, cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
 };
 use capsid_protocol::ports;
 use capsid_worker::InstanceFeed;
@@ -44,13 +43,6 @@ const MAX_LISTENERS: usize = 256;
 
 const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
 
-#[derive(Clone)]
-pub enum Endpoint {
-    Local(PathBuf),
-
-    Worker,
-}
-
 pub struct Service {
     handle: InstanceFeed,
     session: watch::Sender<Option<WorkerSession>>,
@@ -58,11 +50,10 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(root: StateRoot, mode: RuntimeMode, endpoint: Endpoint) -> Self {
+    pub fn start(root: StateRoot, mode: RuntimeMode) -> Self {
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
             root: root.clone(),
-            endpoint,
             session: current,
         };
         let (handle, task) = listen(root, mode, Arc::new(gateway), HOST_CONNECTIONS);
@@ -90,7 +81,6 @@ impl Service {
 
 struct Gateway {
     root: StateRoot,
-    endpoint: Endpoint,
     session: watch::Receiver<Option<WorkerSession>>,
 }
 
@@ -167,16 +157,9 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
         operation,
     };
     let decided = async {
-        match &gateway.endpoint {
-            Endpoint::Local(socket) => Ok(Client::new(socket.clone())
-                .post(route::GUEST, &call)
-                .await?),
-            Endpoint::Worker => {
-                let session = (*gateway.session.borrow())
-                    .ok_or_else(|| Error::internal("worker is disconnected"))?;
-                Ok(calls::call(&gateway.root, session, call).await?)
-            }
-        }
+        let session =
+            (*gateway.session.borrow()).ok_or_else(|| Error::internal("worker is disconnected"))?;
+        calls::call(&gateway.root, session, call).await
     };
     capsid_host::with_deadline(timeout, "guest authority", decided).await?
 }

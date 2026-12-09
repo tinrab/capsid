@@ -17,7 +17,7 @@ use capsid_model::{
     publication::{Publication, Route},
     time::UnixMillis,
     versions,
-    workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Workload},
+    workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Workload},
 };
 use capsid_protocol::ContentDigest;
 use capsid_publication::load_route;
@@ -292,7 +292,6 @@ fn published_service(store: &ControllerStore, request: &RoutePoll) -> Result<Wor
     let revision = store.find_workload_revision(workload.revision)?;
     if revision.spec.kind != Kind::Service
         || !workload.managed_publications()
-        || !matches!(revision.spec.placement, Placement::Cluster(_))
         || request.ports.iter().any(|p| {
             !revision
                 .spec
@@ -394,7 +393,7 @@ fn ingress(
         .map(|target| {
             let instance = store.find_instance(target.instance)?;
             let config = ingress::export(root, workload, target, ports)?;
-            if instance.worker != Some(config.node)
+            if instance.worker != config.node
                 || instance.attempt != target.attempt
                 || instance.publisher != Some(workload)
             {
@@ -417,7 +416,7 @@ pub fn close(
     let record: Option<String> = registry
         .connection
         .query_row(
-            "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE
+            "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node AND n.role=c.role WHERE
             c.hash=?1 AND c.expires>?2 AND n.role='proxy'",
             params![peer, now],
             |r| r.get(0),

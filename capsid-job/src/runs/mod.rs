@@ -1,16 +1,14 @@
 use capsid_artifact::ArtifactCache;
-use capsid_cluster_registry::placement::require_private_worker;
-use capsid_controller::{Context, Destination};
+use capsid_controller::Context;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Validate, VolumeMount, WorkspaceMount,
+    InstanceSpec, NamedCreation, RequestId, RunSpec, Validate, VolumeMount, WorkspaceMount,
     api::Creation,
     placement::Blocked,
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
 };
-use capsid_network as network;
 use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance};
@@ -39,30 +37,26 @@ pub fn cancel(store: &mut ControllerStore, request: RequestId) -> Result<RunInte
 enum Attempt {
     Created(Box<Creation>),
 
-    // No host or worker has room yet; the run waits in its capacity stage.
+    // No worker has room yet; the run waits in its capacity stage.
     Waiting(Blocked),
 }
 
-// Busy before the instance is stored means no host or worker has room yet;
-// a Busy after the commit, such as from the worker journal, is a failure.
+// Busy before the instance is stored means no worker has room yet; a
+// Busy after the commit is a failure.
 fn try_create(
     context: &mut Context<'_>,
     request: RequestId,
     input: NamedCreation,
     spec: InstanceSpec,
-    target: Option<NodeId>,
 ) -> Result<Attempt> {
-    let destination = match target {
-        Some(node) => Destination::Worker(node),
-        None if fault::run_blocked(context.root, "run_capacity", request)? => {
-            return Ok(Attempt::Waiting(Blocked::new(
-                "run capacity is busy (injected)",
-                None,
-            )));
-        }
-        None => Destination::Local,
-    };
-    match context.create_instance(NewInstance::new(request, spec).run(input), destination) {
+    if fault::run_blocked(context.root, "run_capacity", request)? {
+        return Ok(Attempt::Waiting(Blocked::new(
+            "run capacity is busy (injected)",
+            None,
+        )));
+    }
+
+    match context.create_instance(NewInstance::new(request, spec).run(input)) {
         Ok(creation) => Ok(Attempt::Created(Box::new(creation))),
         Err(error) if error.is_busy() && context.store.get_creation(request)?.is_none() => {
             Ok(Attempt::Waiting(error.blocked()))
@@ -78,18 +72,13 @@ fn pending(stage: RunStage) -> State {
     }
 }
 
-pub fn start(
-    context: &mut Context<'_>,
-    request: RequestId,
-    run: RunSpec,
-    target: Option<NodeId>,
-) -> Result<RunResponse> {
-    if let Some(response) = replay(context.store, request, &run, target)? {
+pub fn start(context: &mut Context<'_>, request: RequestId, run: RunSpec) -> Result<RunResponse> {
+    if let Some(response) = replay(context.store, request, &run)? {
         return Ok(response);
     }
 
     let _guard = ArtifactCache::open(context.root).try_lock()?;
-    let storage = admit(context, &run, target)?;
+    let storage = admit(context, &run)?;
     let lineage = context.store.lineage(context.store.project())?;
     let selection = acquisition::select(
         context.images,
@@ -103,7 +92,7 @@ pub fn start(
         Selection::Ready { preparation, image } => (image, preparation),
         Selection::Pending(source) => {
             return Ok(RunResponse::Pending(Box::new(
-                context.store.begin_run_on(request, run, source, target)?,
+                context.store.begin_run(request, run, source)?,
             )));
         }
     };
@@ -113,14 +102,14 @@ pub fn start(
         run: run.clone(),
         manifest: image.manifest,
     };
-    let blocked = match try_create(context, request, input, spec, target)? {
+    let blocked = match try_create(context, request, input, spec)? {
         Attempt::Created(creation) => return Ok(RunResponse::Created(creation)),
         Attempt::Waiting(blocked) => blocked,
     };
 
     context
         .store
-        .begin_run_on(request, run, RunSource::Preparation { preparation }, target)?;
+        .begin_run(request, run, RunSource::Preparation { preparation })?;
     let intent = context.store.advance_run(request, waiting(blocked))?;
     Ok(RunResponse::Pending(Box::new(intent)))
 }
@@ -129,17 +118,13 @@ fn replay(
     store: &ControllerStore,
     request: RequestId,
     run: &RunSpec,
-    target: Option<NodeId>,
 ) -> Result<Option<RunResponse>> {
     if let Some(creation) = store.replay_create_run(request, run)? {
-        if creation.instance.worker != target {
-            return Err(Error::conflict("run request belongs to another worker"));
-        }
         return Ok(Some(RunResponse::Created(Box::new(creation))));
     }
 
     if let Some(intent) = store.get_run_intent(request)? {
-        if intent.run != *run || intent.worker != target {
+        if intent.run != *run {
             return Err(Error::conflict(
                 "run request was already accepted with different creation input",
             ));
@@ -150,31 +135,13 @@ fn replay(
 }
 
 // Validates a new run and resolves its volume and workspace mounts.
-fn admit(
-    context: &Context<'_>,
-    run: &RunSpec,
-    target: Option<NodeId>,
-) -> Result<(Vec<VolumeMount>, Vec<WorkspaceMount>)> {
+fn admit(context: &Context<'_>, run: &RunSpec) -> Result<(Vec<VolumeMount>, Vec<WorkspaceMount>)> {
     run.validate()?;
     context
         .store
         .validate_private_attachment(run.launch.private_network.as_ref())?;
-    if run.launch.private_network.is_some()
-        && let Some(node) = target
-    {
-        require_private_worker(context.root, context.store, node)?;
-    }
-
     let mounts = context.store.resolve_mounts(&run.launch.mounts)?;
     let workspaces = context.store.resolve_workspaces(&run.launch.workspaces)?;
-    if target.is_none() {
-        context
-            .worker
-            .validate_egress(run.launch.egress, run.launch.runtime)?;
-        if run.launch.private_network.is_some() {
-            network::preflight_private()?;
-        }
-    }
     Ok((mounts, workspaces))
 }
 
@@ -225,13 +192,7 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State
             run: intent.run.clone(),
             manifest: manifest.clone(),
         };
-        let attempt = try_create(
-            context,
-            intent.request_id,
-            input,
-            *spec.clone(),
-            intent.worker,
-        )?;
+        let attempt = try_create(context, intent.request_id, input, *spec.clone())?;
         return Ok(capacity(attempt));
     }
 
@@ -262,7 +223,7 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State
         run: intent.run.clone(),
         manifest: image.manifest,
     };
-    let attempt = try_create(context, intent.request_id, input, spec, intent.worker)?;
+    let attempt = try_create(context, intent.request_id, input, spec)?;
     Ok(capacity(attempt))
 }
 

@@ -1,74 +1,25 @@
-use std::{num::NonZeroU64, time::Duration};
+use std::num::NonZeroU64;
 
 use axum::{
     Json,
-    body::Bytes,
-    extract::{DefaultBodyLimit, FromRequest, Path, Query, Request as HttpRequest},
-    http::header::{CACHE_CONTROL, CONTENT_TYPE},
-    response::{IntoResponse, Response},
+    extract::{Path, Query},
     routing::{get, post},
 };
-use capsid_cluster::egress_authority::SecretBody;
 use capsid_egress::{
     access::{Entry, PutRequest, RemoveRequest},
-    grants::{
-        CredentialRequest, Grant, Inspection, OperationFilter, OperationPage, Request,
-        Response as Granted,
-    },
+    grants::{Grant, Inspection, OperationFilter, OperationPage},
 };
 use capsid_error::{Error, Result};
-use capsid_host::net;
 use capsid_model::{
-    EgressGrantId, IdempotentRequest, PolicyReference, RequestId,
-    access::ObjectKind,
-    api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
+    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, access::ObjectKind, api::route,
 };
-use serde::{Deserialize, de::DeserializeOwned};
-use tokio::{sync::OwnedSemaphorePermit, time};
+use serde::Deserialize;
 
 use crate::{
-    ApiState, OCTET_STREAM,
-    access::{Access, CLUSTER_WIDE, Routes, collection, record},
+    ApiState,
+    access::{CLUSTER_WIDE, Routes, collection, record},
     control::egress as control,
 };
-
-const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
-
-const MAX_FRAME_BYTES: usize = 8192;
-
-async fn input<T: DeserializeOwned + Send>(
-    state: &ApiState,
-    request: HttpRequest,
-) -> Result<(OwnedSemaphorePermit, T)> {
-    let slot = net::admit(&state.egress_calls, "gateway authority")?;
-    let Json(value) = time::timeout(
-        REQUEST_BODY_TIMEOUT,
-        Json::<T>::from_request(request, state),
-    )
-    .await
-    .map_err(|_| Error::timed_out("gateway authority frame timed out"))?
-    .map_err(|_| Error::invalid("invalid gateway authority frame"))?;
-    Ok((slot, value))
-}
-
-async fn credential(state: ApiState, request: HttpRequest) -> Result<Response> {
-    let (slot, request) = input::<CredentialRequest>(&state, request).await?;
-    let value = state.call(control::Credential { request }).await?;
-    Ok((
-        [
-            (CONTENT_TYPE.as_str(), OCTET_STREAM),
-            (CACHE_CONTROL.as_str(), "no-store"),
-            (CREDENTIAL_VERSION_HEADER, CREDENTIAL_VERSION),
-        ],
-        Bytes::from_owner(SecretBody::new(value, slot)),
-    )
-        .into_response())
-}
-
-async fn local(state: ApiState, request: HttpRequest) -> Result<Json<Granted>> {
-    let (_slot, request) = input::<Request>(&state, request).await?;
-    state.reply(control::Local { request }).await
-}
 
 async fn grant(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Grant>> {
     state.reply(control::GetGrant { id }).await
@@ -171,16 +122,6 @@ pub(crate) fn routes() -> Routes {
             route::EGRESS_REMOVE,
             collection(ObjectKind::Egress),
             post(remove),
-        )
-        .route(
-            route::EGRESS_LOCAL,
-            Access::Internal,
-            post(local).layer(DefaultBodyLimit::max(MAX_FRAME_BYTES)),
-        )
-        .route(
-            route::EGRESS_CREDENTIAL,
-            Access::Internal,
-            post(credential).layer(DefaultBodyLimit::max(MAX_FRAME_BYTES)),
         )
         .route(route::EGRESS_GRANT, CLUSTER_WIDE, get(grant))
         .route(

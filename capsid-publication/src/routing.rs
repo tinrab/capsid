@@ -26,36 +26,37 @@ pub struct Endpoint {
 
 pub type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Attachment>> + Send + 'a>>;
 
-// A route to a published port on another worker.
-pub trait RemoteUpstream: Send + Sync {
+// A route to a published port through the worker that runs the attempt.
+pub trait WorkerUpstream: Send + Sync {
     fn connect(&self, port: NonZeroU16) -> Connecting<'_>;
 }
 
-// Opens routes to attempts on other workers; the cluster implements it, so the
-// publication data plane does not depend on the cluster.
-pub trait RemoteConnector {
+// Opens routes to attempts through their workers; the cluster implements it, so
+// the publication data plane does not depend on the cluster.
+pub trait WorkerConnector {
     fn open(
         &self,
         root: &StateRoot,
         workload: WorkloadId,
         target: &PublicationTarget,
         node: NodeId,
-    ) -> Result<Arc<dyn RemoteUpstream>>;
+    ) -> Result<Arc<dyn WorkerUpstream>>;
 }
 
 #[derive(Clone)]
 pub enum Upstream {
-    Local(Channel),
-    Remote(Arc<dyn RemoteUpstream>),
+    // A supervisor publishes its own guest's ports over the guest's channel.
+    Guest(Channel),
+    Worker(Arc<dyn WorkerUpstream>),
 }
 
 impl Endpoint {
     pub async fn connect(&self, port: NonZeroU16) -> Result<Attachment> {
         match &self.upstream {
-            Upstream::Local(channel) => Ok(Box::new(
+            Upstream::Guest(channel) => Ok(Box::new(
                 channel.connect_forwarding(self.attempt, port).await?,
             )),
-            Upstream::Remote(remote) => remote.connect(port).await,
+            Upstream::Worker(worker) => worker.connect(port).await,
         }
     }
 }
@@ -85,12 +86,6 @@ impl Backends {
             PublishedPort::validate_all(&endpoint.ports)?;
         }
         Ok(Self { endpoints, split })
-    }
-
-    pub(crate) fn has_remote(&self) -> bool {
-        self.endpoints
-            .iter()
-            .any(|endpoint| matches!(endpoint.upstream, Upstream::Remote(_)))
     }
 
     // The endpoints that publish `binding`, in the order this pick tries

@@ -2,108 +2,24 @@ mod management;
 
 use std::{
     fs,
-    num::NonZeroU64,
-    path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
 };
 
 use capsid_core::{ErrorReport, diagnostic, sync, units::MIB};
-use capsid_egress::grants::{Handle, Scope};
-use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
-use capsid_model::{
-    Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, checkpoint::RestoreSource,
-    logs::RetainedLog, worker::WorkerRecord,
-};
 use capsid_placement::{
     node::{Capability, Report},
     reservation::Reservations,
 };
 use capsid_relocation::capture;
 use capsid_volume::{self as volume, Controller as Volumes};
-use capsid_worker::{IntentStore, Worker};
+use capsid_worker::Worker;
 use capsid_worker_journal::WorkerJournal;
 pub use management::Handle as ManagementHandle;
 
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-struct Journal<'a> {
-    journal: &'a mut WorkerJournal,
-    egress: Option<&'a Source>,
-}
-
-impl Journal<'_> {
-    fn egress(&self) -> Result<&Source> {
-        self.egress
-            .ok_or_else(|| Error::unsupported("this worker has no network authority adapter"))
-    }
-}
-
-impl IntentStore for Journal<'_> {
-    fn accepted_command(&self, instance: &Instance) -> Result<NonZeroU64> {
-        self.journal.accepted_command(instance)
-    }
-
-    fn restricted_authority(&self) -> Option<PathBuf> {
-        self.egress.map(Source::socket)
-    }
-
-    fn finish_egress(&mut self, owner: Scope, proof: Option<WorkerRecord>) -> Result<()> {
-        let source = self.egress()?;
-        let proof =
-            proof.ok_or_else(|| Error::internal("network cleanup ownership proof missing"))?;
-        source.finish(owner, proof)
-    }
-
-    fn launch_egress_grant(&mut self, instance: &Instance, _node: NodeId) -> Result<Handle> {
-        self.egress()?
-            .launch(instance, self.journal.accepted_command(instance)?)
-    }
-
-    fn management_busy(&self, id: InstanceId) -> Result<bool> {
-        Ok(self.journal.management_busy(id)?)
-    }
-
-    fn checkpoint_capture_pending(&self, instance: InstanceId) -> Result<bool> {
-        Ok(self.journal.checkpoint_capture_pending(instance)?)
-    }
-
-    fn checkpoint_restore_source(
-        &self,
-        instance: InstanceId,
-        attempt: AttemptId,
-    ) -> Result<Option<RestoreSource>> {
-        Ok(self.journal.checkpoint_restore_source(instance, attempt)?)
-    }
-
-    fn instances(&self) -> Result<Vec<Instance>> {
-        self.journal.instances()
-    }
-
-    fn instance(&self, id: InstanceId) -> Result<Instance> {
-        self.journal.instance(id)
-    }
-
-    fn attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
-        self.journal.attempts(id)
-    }
-
-    fn observe(&mut self, id: InstanceId, attempt: AttemptId, state: ObservedState) -> Result<()> {
-        self.journal.observe(id, attempt, state)
-    }
-
-    fn complete(
-        &mut self,
-        id: InstanceId,
-        attempt: AttemptId,
-        application: &RetainedLog,
-        serial: &RetainedLog,
-    ) -> Result<bool> {
-        self.journal.complete(id, attempt, application, serial)
-    }
-}
 
 // How the worker thread ends: a graceful stop shuts management helpers down
 // first, and a crash, which tests stage, leaves them for recovery.
@@ -121,11 +37,7 @@ pub struct Enrolled {
 }
 
 impl Enrolled {
-    pub fn start(mut worker: Worker, egress: Option<Source>) -> Result<Self> {
-        if egress.is_some() {
-            worker.enable_egress_authority();
-        }
-
+    pub fn start(mut worker: Worker) -> Result<Self> {
         let mut intents = WorkerJournal::open(&worker.root.worker_db())?;
         intents.check_execution_history()?;
         let known = intents.list_worker_volumes()?;
@@ -149,6 +61,7 @@ impl Enrolled {
         worker.reserve_volumes(reserved);
         let mut management = management::Coordinator::open(&worker, &intents)?;
         management.poll(&mut worker, &mut intents)?;
+        worker.publish_reservations()?;
         let report = Arc::new(Mutex::new(Ok(inspect(&worker)?)));
         let saved = Arc::clone(&report);
         let (stop, stopping) = mpsc::sync_channel(1);
@@ -158,7 +71,6 @@ impl Enrolled {
             intents,
             volumes,
             management,
-            egress,
         };
         let task = thread::Builder::new()
             .name("capsid-worker".into())
@@ -207,7 +119,6 @@ struct Runtime {
     intents: WorkerJournal,
     volumes: Volumes,
     management: management::Coordinator,
-    egress: Option<Source>,
 }
 
 impl Runtime {
@@ -259,20 +170,17 @@ impl Runtime {
             diagnostic::error!("worker volume reconciliation: {}", error.report());
         }
 
-        worker
-            .reconcile(&mut Journal {
-                journal: intents,
-                egress: self.egress.as_ref(),
-            })
-            .and_then(|()| worker.collect_remote_history(intents))
-            .and_then(|()| inspect(worker))
+        let reconciled = worker.reconcile().and_then(|()| worker.collect_history());
+        worker.publish_reservations()?;
+        reconciled?;
+        inspect(worker)
     }
 }
 
 fn inspect(worker: &Worker) -> Result<Report> {
     let mut report = worker.inspect_node()?;
     if volume::check_backend(&worker.root).is_ok() {
-        report.capabilities.insert(Capability::RemoteVolumes);
+        report.capabilities.insert(Capability::Volumes);
     }
     Ok(report)
 }

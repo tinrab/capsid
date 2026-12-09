@@ -4,8 +4,8 @@ use capsid_model::{
     placement::{Blocked, Rules},
     time::UnixMillis,
     workload::{
-        AcquisitionState, Action, Change, DeployPlan, Placement, PlannedReplica, Revision, Spec,
-        State, UpdateStrategy, Workload, changed_paths,
+        AcquisitionState, Action, Change, DeployPlan, PlannedReplica, Revision, Spec, State,
+        UpdateStrategy, Workload, changed_paths,
     },
 };
 use capsid_placement::{Candidate, Demand};
@@ -26,12 +26,11 @@ use crate::controller::{
 impl ControllerStore {
     // What deploying `spec` would do. The plan runs the deploy in a
     // transaction it drops, so it checks what a deploy checks and writes
-    // nothing. `candidates` are the workers a cluster workload could use;
-    // a local one gets no placement.
+    // nothing. `candidates` are the workers its replicas could use.
     pub fn plan_workload(
         &mut self,
         spec: Valid<Spec>,
-        candidates: Option<&[Candidate]>,
+        candidates: &[Candidate],
         wall: UnixMillis,
     ) -> Result<DeployPlan> {
         let project = self.project();
@@ -51,7 +50,7 @@ impl ControllerStore {
             None => Vec::new(),
         };
         let mut after = deploy(&tx, &by, project, RequestId::new(), spec, wall)?;
-        if let (Some(candidates), true) = (candidates, after.system) {
+        if after.system {
             system::follow_workers(&tx, &mut after, candidates)?;
         }
 
@@ -68,9 +67,7 @@ impl ControllerStore {
             _ => None,
         };
         // A system replica's worker is its own; there is nothing to choose.
-        if let (Some(candidates), Placement::Cluster(rules), false) =
-            (candidates, &current.spec.placement, after.system)
-        {
+        if !after.system {
             let demand = match &resolved {
                 Some(resolved) => Demand::from(&**resolved),
                 None => Demand::from(&current.spec.launch),
@@ -80,7 +77,7 @@ impl ControllerStore {
                 workload: &after,
                 revision: &current,
                 demand: &demand,
-                rules,
+                rules: &current.spec.launch.placement,
                 candidates: &candidates,
             };
             preview.place(&tx, project, &mut replicas)?;

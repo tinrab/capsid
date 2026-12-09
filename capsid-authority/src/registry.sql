@@ -12,14 +12,16 @@ CREATE TABLE IF NOT EXISTS tokens (
     certificate TEXT
 );
 CREATE TABLE IF NOT EXISTS nodes (
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
     role TEXT NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0,
-    forgotten INTEGER NOT NULL DEFAULT 0
+    forgotten INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (id, role)
 );
 CREATE TABLE IF NOT EXISTS certificates (
     hash TEXT PRIMARY KEY,
     node TEXT NOT NULL,
+    role TEXT NOT NULL,
     receipt TEXT UNIQUE NOT NULL,
     csr_hash TEXT NOT NULL,
     expires INTEGER NOT NULL,
@@ -64,7 +66,7 @@ CREATE TABLE IF NOT EXISTS retired_peer_keys (peer TEXT PRIMARY KEY, node TEXT N
 CREATE TABLE IF NOT EXISTS controllers (
     member INTEGER PRIMARY KEY CHECK(member > 0),
     node TEXT UNIQUE NOT NULL,
-    address TEXT NOT NULL,
+    address TEXT,
     api TEXT,
     join_token TEXT UNIQUE
 );

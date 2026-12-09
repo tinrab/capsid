@@ -41,9 +41,9 @@ const ACCEPT_TOKEN: &str =
 
 const NODE_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM nodes WHERE id = ?1)";
 
-const COUNT_NODES: &str = "SELECT COUNT(*) FROM nodes";
+const COUNT_NODES: &str = "SELECT COUNT(DISTINCT id) FROM nodes";
 
-const NODE_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1";
+const NODE_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = ?2";
 
 const MAX_TOKENS: u64 = 4096;
 
@@ -147,6 +147,9 @@ impl Registry {
             )));
         }
 
+        let mut cluster = self.identity.info.clone();
+        cluster.controllers = self.controller_endpoints()?;
+        cluster.primary()?;
         let token = random_hex(TOKEN_LENGTH / 2)?;
         let expires_at = current + Duration::from_secs(u64::from(ttl));
         let tx = self.connection.write()?;
@@ -164,8 +167,6 @@ impl Registry {
             params![ContentDigest::of(token.as_bytes()), role, expires_at],
         )?;
         tx.commit()?;
-        let mut cluster = self.identity.info.clone();
-        cluster.controllers = self.controller_endpoints()?;
         Ok(Grant {
             cluster,
             role,
@@ -250,7 +251,7 @@ fn replay_enrollment(
         ));
     }
 
-    let revoked: bool = records::one(tx, NODE_REVOKED, [accepted.node])?;
+    let revoked: bool = records::one(tx, NODE_REVOKED, params![accepted.node, request.role])?;
     if revoked {
         return Err(Error::denied("node enrollment was revoked"));
     }

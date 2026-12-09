@@ -411,7 +411,7 @@ pub struct Member {
 
     pub attempt: AttemptId,
 
-    pub worker: Option<NodeId>,
+    pub worker: NodeId,
 
     pub active: bool,
 

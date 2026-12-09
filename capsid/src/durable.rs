@@ -24,7 +24,7 @@ use tokio::{
 };
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
+    cli::{PlacementArgs, RequestArgs, TargetArgs},
     definition::read_definition,
     http,
     output::Output,
@@ -97,6 +97,9 @@ pub(crate) enum ClassCommand {
         file: PathBuf,
 
         #[command(flatten)]
+        placement: PlacementArgs,
+
+        #[command(flatten)]
         request: RequestArgs,
     },
 
@@ -165,9 +168,15 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
 async fn class(command: ClassCommand, client: &Client, output: Output) -> Result<()> {
     match command {
-        ClassCommand::Create { file, request } => {
+        ClassCommand::Create {
+            file,
+            placement,
+            request,
+        } => {
+            let mut spec: ClassSpec = read_definition(&file)?;
+            spec.placement = placement.over(spec.placement)?;
             let request = ClassRequest {
-                spec: read_definition::<ClassSpec>(&file)?,
+                spec,
                 request_id: request.announce("durable class", output),
             };
             let result: DurableClass = client.post(route::DURABLE_CLASSES, &request).await?;

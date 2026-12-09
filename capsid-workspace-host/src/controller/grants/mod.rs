@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_attachment::Broker;
+use capsid_attachment::{Broker, Target};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -20,7 +20,7 @@ use capsid_protocol::{
 use capsid_store::{ControllerStore, GrantReport};
 use tokio::runtime::Handle;
 
-use crate::controller::{CAPACITY, RETRY_DELAY, Route, Side, exchange, select_route, tasks::Tasks};
+use crate::controller::{CAPACITY, RETRY_DELAY, Side, exchange, select_target, tasks::Tasks};
 
 const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -37,7 +37,7 @@ struct Work {
     storage: InstanceId,
     current_storage_attempt: AttemptId,
     issued_storage_attempt: AttemptId,
-    route: Route,
+    target: Target,
     action: Action,
 }
 
@@ -198,14 +198,14 @@ impl Controller {
         mut value: Attachment,
         storage: &Instance,
     ) -> Result<()> {
-        let route = match select_route(
+        let target = match select_target(
             context.root,
             context.store,
             storage,
             Side::Storage,
             context.wall,
         ) {
-            Ok(route) => route,
+            Ok(target) => target,
             Err(error) => {
                 context.store.block_workspace_attachment(
                     value.id,
@@ -243,7 +243,7 @@ impl Controller {
             storage: storage.id,
             current_storage_attempt: storage.attempt,
             issued_storage_attempt,
-            route,
+            target,
             action,
         };
         let id = work.attachment.id;
@@ -315,14 +315,9 @@ fn observe_terminations(context: &mut Context<'_>) -> Result<()> {
                 continue;
             }
 
-            let mut instance = context.store.find_instance(id)?;
-            // A remote worker proves termination only for its current attempt.
-            if instance.worker.is_some() && instance.attempt != attempt {
-                continue;
-            }
-
-            instance.attempt = attempt;
-            if context.instance_terminated(&instance)? {
+            // A worker proves termination only of the current attempt.
+            let instance = context.store.find_instance(id)?;
+            if instance.attempt == attempt && context.store.restart_ready(&instance)? {
                 context.store.observe_workspace_termination(id, attempt)?;
             }
         }
@@ -352,7 +347,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> Result<StorageResult> {
         Action::Inspect => StorageAction::GrantStatus { grant: grant.id },
         Action::Revoke => StorageAction::Revoke { grant },
     };
-    exchange(&work.route, work.current_storage_attempt, action, broker)
+    exchange(&work.target, work.current_storage_attempt, action, broker)
         .await
         .map(|response| response.result)
 }

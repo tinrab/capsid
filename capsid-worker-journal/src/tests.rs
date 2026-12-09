@@ -22,7 +22,7 @@ use capsid_protocol::{ContentDigest, workspace};
 use crate::{
     WorkerJournal,
     agent::{self, AgentState},
-    authority, check_controller_binding,
+    check_journal,
     execution::remapped,
     node::check_worker_cluster,
     testing::{Fixture, enrolled_journal},
@@ -94,21 +94,6 @@ fn test_enrolled_proxy_role_cannot_change_or_start_a_worker_agent() -> Result {
     assert!(journal.begin_agent().is_err());
     check_worker_cluster(&state, node, cluster, &ca, Role::Proxy)?;
     assert!(check_worker_cluster(&state, node, cluster, &ca, Role::Worker).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Result {
-    let root = tempfile::tempdir()?;
-    let first = epoch();
-    let mut worker = WorkerJournal::open(&StateRoot::new(root.path()).worker_db())?;
-    worker.bind_authority(&first)?;
-    worker.bind_authority(&first)?;
-    assert!(matches!(
-        worker.bind_authority(&epoch()),
-        Err(StoreError::Authority(_))
-    ));
-    assert_eq!(authority(&worker.connection)?, Some(first));
     Ok(())
 }
 
@@ -594,52 +579,14 @@ fn test_a_stopped_instance_takes_a_restored_volume_but_a_running_one_does_not() 
 }
 
 #[test]
-fn test_another_roots_history_is_rejected_before_controller_open() -> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    let path = state.controller_db();
-    let mut worker = WorkerJournal::open(&state.worker_db())?;
-    worker.bind_authority(&controller_epoch(&path)?)?;
-    drop(worker);
-    let other = root.path().join("other.db");
-    controller_epoch(&other)?;
-    fs::copy(log_path(&other), log_path(&path))?;
-    assert!(matches!(
-        check_controller_binding(&state),
-        Err(StoreError::Authority(_))
-    ));
-    Ok(())
-}
-
-#[test]
-fn test_an_empty_staged_worker_database_is_not_modified_by_binding_preflight() -> Result {
+fn test_an_empty_staged_worker_database_is_not_modified_by_its_check() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
     let path = state.worker_db();
     File::create(&path)?;
-    check_controller_binding(&state)?;
+    check_journal(&state)?;
     assert_eq!(fs::metadata(path)?.len(), 0);
     assert!(!state.controller_db().exists());
-    Ok(())
-}
-
-#[test]
-fn test_missing_worker_binding_is_not_treated_as_a_fresh_initialization() -> Result {
-    for mutation in [
-        "DELETE FROM controller_authority",
-        "DROP TABLE controller_authority",
-    ] {
-        let root = tempfile::tempdir()?;
-        let state = StateRoot::new(root.path());
-        let mut worker = WorkerJournal::open(&state.worker_db())?;
-        worker.bind_authority(&controller_epoch(&state.controller_db())?)?;
-        worker.connection.execute_batch(mutation)?;
-        drop(worker);
-        assert!(matches!(
-            check_controller_binding(&state),
-            Err(StoreError::Authority(_))
-        ));
-    }
     Ok(())
 }
 
@@ -657,7 +604,7 @@ fn test_damaged_modern_agent_history_is_not_reinitialized() -> Result {
         journal.connection.execute_batch(damage)?;
         drop(journal);
         let before = fs::read(&path)?;
-        assert!(check_controller_binding(&state).is_err(), "{damage}");
+        assert!(check_journal(&state).is_err(), "{damage}");
         assert!(!state.controller_db().exists());
         assert_eq!(fs::read(&path)?, before);
         assert!(WorkerJournal::open(&path).is_err(), "{damage}");
@@ -681,32 +628,11 @@ fn test_damaged_modern_execution_projection_is_refused_before_initialization() -
         journal.connection.execute_batch(mutation)?;
         drop(journal);
         let before = fs::read(&path)?;
-        assert!(check_controller_binding(&state).is_err());
+        assert!(check_journal(&state).is_err());
         assert_eq!(before, fs::read(&path)?);
         assert!(WorkerJournal::open(&path).is_err());
         assert!(!state.controller_db().exists());
     }
-    Ok(())
-}
-
-#[test]
-fn test_worker_identity_survives_reopen_and_controller_rebuild() -> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    let path = state.worker_db();
-    let controller = state.controller_db();
-    let expected_epoch = controller_epoch(&controller)?;
-    let mut journal = WorkerJournal::open(&path)?;
-    let id = journal.node_id()?;
-    journal.bind_authority(&expected_epoch)?;
-    drop(journal);
-    fs::remove_file(&controller)?;
-    assert_eq!(controller_epoch(&controller)?, expected_epoch);
-    assert_eq!(WorkerJournal::open(&path)?.node_id()?, id);
-    assert_ne!(
-        WorkerJournal::open(&root.path().join("other.db"))?.node_id()?,
-        id
-    );
     Ok(())
 }
 
@@ -724,7 +650,7 @@ fn test_modern_missing_or_malformed_identity_is_not_regenerated() -> Result {
         journal.connection.execute_batch(damage)?;
         drop(journal);
         let before = fs::read(&path)?;
-        assert!(check_controller_binding(&state).is_err(), "{damage}");
+        assert!(check_journal(&state).is_err(), "{damage}");
         assert!(!state.controller_db().exists());
         assert_eq!(fs::read(&path)?, before);
         assert!(WorkerJournal::open(&path).is_err(), "{damage}");
@@ -742,7 +668,7 @@ fn test_modern_role_damage_is_rejected_before_migration_can_recreate_it() -> Res
         journal.connection.execute_batch(damage)?;
         drop(journal);
         assert!(WorkerJournal::open(&path).is_err());
-        assert!(check_controller_binding(&state).is_err());
+        assert!(check_journal(&state).is_err());
     }
     Ok(())
 }

@@ -37,7 +37,7 @@ pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data
         }
         Ok(())
     })?;
-    data::select(root, store, request.source, Some(request.session.node))
+    data::select(root, store, request.source, request.session.node)
 }
 
 pub fn connector(root: StateRoot) -> Connector {
@@ -51,7 +51,7 @@ async fn connect(root: &StateRoot, session: WorkerSession, source: Source) -> Re
     let member = load_membership(root, Role::Worker)?;
     // Only the leader serves workspace data; try each controller in turn.
     let (info, credentials) = (&member.cluster, member.credentials());
-    any_controller(info, |target| async move {
+    any_controller(root, info, |target| async move {
         let route = Route::WorkspaceData;
         let tls = connect_tls(root, info, target, route.traffic(), Some(credentials)).await?;
         data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source }).await

@@ -60,7 +60,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
         completion: Some(completion("old-output")?),
     };
     store.worker_observation(node, &observed)?;
-    assert!(!store.remote_completion_ready(&first)?);
+    assert!(!store.completion_ready(&first)?);
     assert!(
         store
             .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
@@ -69,7 +69,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     observed.sequence = NonZeroU64::new(2).ok_or("zero")?;
     observed.ownership.as_mut().ok_or("no owner")?.cleanup = CleanupState::TerminationConfirmed;
     store.worker_observation(node, &observed)?;
-    assert!(store.remote_completion_ready(&first)?);
+    assert!(store.completion_ready(&first)?);
     store.worker_observation(node, &observed)?;
     let record: String = store.connection.query_row(
         "SELECT record FROM execution_assignments WHERE instance = ?1",
@@ -92,7 +92,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
     let next = store.find_instance("remote")?;
     assert_ne!(next.attempt, first.attempt);
-    assert!(!store.remote_completion_ready(&next)?);
+    assert!(!store.completion_ready(&next)?);
     store.retain_remote_completion(first.id, next.attempt, &completion("new-output")?)?;
     observed.sequence = NonZeroU64::new(3).ok_or("zero")?;
     observed.completion = Some(completion("stale-output")?);

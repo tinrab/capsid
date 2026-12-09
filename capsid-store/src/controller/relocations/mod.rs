@@ -79,14 +79,11 @@ pub(crate) fn moving(connection: &Connection, instance: &Instance) -> Result<Opt
 // without volumes, and the rest move cold. On a lost worker nothing runs, so
 // only the shape is checked.
 fn movable(connection: &Connection, instance: &Instance) -> Result<bool> {
-    let Some(worker) = instance.worker else {
-        return Ok(false);
-    };
     if instance.replaced_by.is_some() {
         return Ok(false);
     }
 
-    let lost = failure::lost(connection, worker)?;
+    let lost = failure::lost(connection, instance.worker)?;
     let checked = match workloads::owner(connection, instance.id)? {
         Some(workload) => moves::check_movable(connection, &workload, instance, lost),
         None if lost => checkpoints::check_standalone_shape(connection, instance),
@@ -237,12 +234,7 @@ impl ControllerStore {
         }
 
         let instance: Instance = named::find_named(&tx, self.scope, &target)?;
-        let Some(worker) = instance.worker else {
-            return Err(StoreError::conflict(
-                "only a sandbox on a cluster worker can move",
-            ));
-        };
-
+        let worker = instance.worker;
         if request.node == Some(worker) {
             return Err(StoreError::conflict(
                 "the sandbox already runs on that worker",

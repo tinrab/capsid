@@ -111,10 +111,7 @@ fn waits(connection: &Connection, replica: &Replica, update: Option<u64>) -> Res
         return Ok(true);
     }
 
-    let Some(node) = instance.worker else {
-        return Ok(false);
-    };
-    match drain::draining(connection, node)? {
+    match drain::draining(connection, instance.worker)? {
         Some(drain) => relocations::drain_pending(connection, &instance, drain.request_id),
         None => Ok(false),
     }
@@ -138,10 +135,7 @@ pub(crate) fn instance_ready(connection: &Connection, instance: &Instance) -> Re
     if !instance.serves_traffic() || relocations::moving(connection, instance)?.is_some() {
         return Ok(false);
     }
-    match instance.worker {
-        Some(node) => Ok(failure::unavailable(connection, node)?.is_none()),
-        None => Ok(true),
-    }
+    Ok(failure::unavailable(connection, instance.worker)?.is_none())
 }
 
 impl ControllerStore {

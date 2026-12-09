@@ -5,12 +5,12 @@ use capsid_model::{
     DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId, RequestId,
     RevisionId, ServiceId, Valid,
     private_network::{
-        self, Addressed, Attachment, CallRoute, Canary, ConnectRequest, ConnectionStatus, Denial,
-        Endpoint, HttpRule, Identity, Inspection, Member, Network, NetworkSpec, OrdinalView,
-        Routes, ServeRoute, Service, ServicePort, ServiceView,
+        self, Addressed, Attachment, CallRoute, Canary, ConnectionStatus, Denial, Endpoint,
+        Identity, Inspection, Member, Network, NetworkSpec, OrdinalView, Routes, ServeRoute,
+        Service, ServicePort, ServiceView,
     },
     project::Limit,
-    publication::{self, Split},
+    publication::Split,
     workload::{Lifecycle, State, UpdatePhase, UpdateStatus, Workload},
 };
 use capsid_protocol::ContentDigest;
@@ -139,14 +139,6 @@ pub(crate) fn validate_attachment(
     Ok(())
 }
 
-pub struct Backend {
-    pub service: ServiceId,
-    pub instance: Instance,
-    // The port's HTTP rules, and the caller as they name it.
-    pub http: Vec<HttpRule>,
-    pub caller: Identity,
-}
-
 // The canaries among `backends` and their share, from the first backend
 // whose workload's update splits its traffic.
 fn canary(backends: &[&Party]) -> Option<Canary> {
@@ -182,13 +174,6 @@ impl Refusal {
             Self::BroaderEgress => Denial::BroaderEgress,
             Self::NotACaller => Denial::NotACaller,
         }
-    }
-
-    fn error(self) -> StoreError {
-        StoreError::conflict(match self {
-            Self::BroaderEgress => "private service backend has broader egress than its caller",
-            Self::NotACaller => "private service backends do not list this caller",
-        })
     }
 }
 
@@ -251,18 +236,12 @@ impl Party {
         }
     }
 
-    // The HTTP rules of the provided `binding`.
-    fn rules(&self, binding: &ServicePort) -> Vec<HttpRule> {
-        self.attachment()
-            .map_or_default(|attachment| attachment.rules(binding))
-    }
-
-    fn endpoint(&self) -> Option<Endpoint> {
-        Some(Endpoint {
+    fn endpoint(&self) -> Endpoint {
+        Endpoint {
             instance: self.instance.id,
             attempt: self.instance.attempt,
-            node: self.instance.worker?,
-        })
+            node: self.instance.worker,
+        }
     }
 }
 
@@ -381,10 +360,7 @@ impl ControllerStore {
                         let (backends, refusal) = admitted(
                             member,
                             parties.iter().filter(|backend| {
-                                backend.instance.worker.is_some()
-                                    == member.instance.worker.is_some()
-                                    && backend.serving()
-                                    && backend.provides(network.id, destination)
+                                backend.serving() && backend.provides(network.id, destination)
                             }),
                         );
                         let ready_backends: Vec<_> =
@@ -424,78 +400,6 @@ impl ControllerStore {
             })
             .collect();
         Ok(Inspection { network, members })
-    }
-
-    // A ready backend for a caller on this host, chosen at random so that
-    // connections spread over the replicas, weighted by a canary split. Only
-    // a daemon with no workers decides here; a cluster's workers decide from
-    // their routes.
-    pub fn private_destination(&self, request: &ConnectRequest) -> Result<Backend> {
-        let caller = self.party(self.find_instance(request.instance)?)?;
-        if caller.instance.attempt != request.attempt
-            || caller.instance.worker.is_some()
-            || !caller.calling()
-        {
-            return Err(StoreError::conflict(
-                "private caller attempt is not active on this host",
-            ));
-        }
-
-        let attachment = caller
-            .attachment()
-            .ok_or_else(|| StoreError::conflict("caller has no private network attachment"))?;
-        let network = self.find_private_network(attachment.network)?;
-        let (service, addressed) = network
-            .services
-            .iter()
-            .filter(|s| s.ports.contains(&request.port))
-            .find_map(|s| Some((s, s.addressed(request.address)?)))
-            .ok_or_else(|| {
-                StoreError::conflict("private destination is not a declared service port")
-            })?;
-        let binding = ServicePort {
-            service: service.name.clone(),
-            port: request.port,
-        };
-        if !caller.allows(network.id, &binding) {
-            return Err(StoreError::conflict(
-                "private service access denied for this caller",
-            ));
-        }
-
-        let parties = self.parties()?;
-        let (backends, refusal) = admitted(
-            &caller,
-            parties.iter().filter(|backend| {
-                backend.instance.worker.is_none()
-                    && backend.serving()
-                    && backend.provides(network.id, &binding)
-                    && backend.addressed(addressed)
-            }),
-        );
-        let canary = canary(&backends);
-        let backends = publication::ordered(
-            backends,
-            publication::random_turn(),
-            canary.as_ref().map(|canary| canary.percent),
-            |backend| {
-                canary
-                    .as_ref()
-                    .is_some_and(|canary| canary.backends.contains(&backend.instance.id))
-            },
-        );
-        match (backends.first(), refusal) {
-            (Some(backend), _) => Ok(Backend {
-                service: service.id,
-                instance: backend.instance.clone(),
-                http: backend.rules(&binding),
-                caller: caller.identity(),
-            }),
-            (None, Some(reason)) => Err(reason.error()),
-            (None, None) => Err(StoreError::conflict(
-                "private service has no ready backend on this host",
-            )),
-        }
     }
 
     // The private service `name` as the instance `caller` sees it, by the
@@ -562,9 +466,7 @@ impl ControllerStore {
     // A worker's routes: for each caller on it, the backends behind each
     // address of each service it allows (an ordinal name's address reaches
     // only the replica with that ordinal), and for each backend on it, the
-    // callers of each service it provides. The checks are those of
-    // `private_destination`, so a worker decides as the controller would have
-    // when it compiled them.
+    // callers of each service it provides.
     pub fn private_routes(&self, node: NodeId) -> Result<Routes> {
         let parties = self.parties()?;
         let networks: BTreeMap<NetworkId, Network> = self
@@ -572,13 +474,13 @@ impl ControllerStore {
             .into_iter()
             .map(|network| (network.id, network))
             .collect();
-        let local = |party: &&Party| party.instance.worker == Some(node);
+        let local = |party: &&Party| party.instance.worker == node;
         let mut routes = Routes::default();
         for caller in parties.iter().filter(local).filter(|p| p.calling()) {
-            let (Some(attachment), Some(endpoint)) = (caller.attachment(), caller.endpoint())
-            else {
+            let Some(attachment) = caller.attachment() else {
                 continue;
             };
+            let endpoint = caller.endpoint();
             let Some(network) = networks.get(&attachment.network) else {
                 continue;
             };
@@ -601,10 +503,7 @@ impl ControllerStore {
                         address,
                         port: binding.port,
                         service: service.id,
-                        backends: backends
-                            .iter()
-                            .filter_map(|backend| backend.endpoint())
-                            .collect(),
+                        backends: backends.iter().map(|backend| backend.endpoint()).collect(),
                         canary: canary(&backends),
                     });
                 }
@@ -612,10 +511,10 @@ impl ControllerStore {
         }
 
         for backend in parties.iter().filter(local).filter(|p| p.serving()) {
-            let (Some(attachment), Some(endpoint)) = (backend.attachment(), backend.endpoint())
-            else {
+            let Some(attachment) = backend.attachment() else {
                 continue;
             };
+            let endpoint = backend.endpoint();
             let Some(network) = networks.get(&attachment.network) else {
                 continue;
             };
@@ -645,10 +544,7 @@ impl ControllerStore {
                     backend: endpoint,
                     service: service.id,
                     port: binding.port,
-                    callers: callers
-                        .iter()
-                        .filter_map(|caller| caller.endpoint())
-                        .collect(),
+                    callers: callers.iter().map(|caller| caller.endpoint()).collect(),
                     http,
                     identities,
                 });

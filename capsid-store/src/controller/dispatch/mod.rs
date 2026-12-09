@@ -23,7 +23,7 @@ use crate::{
     OfflineDatabase,
     controller::{
         ControllerStore, checkpoints, failure,
-        instances::{self, update_instance},
+        instances::{self, Capture, update_instance},
         management, retention,
     },
     conversion::to_i64,
@@ -251,7 +251,7 @@ impl ControllerStore {
         command: NonZeroU64,
     ) -> Result<Instance> {
         let instance = self.find_instance(id)?;
-        if instance.worker != Some(node)
+        if instance.worker != node
             || instance.attempt != attempt
             || instance.desired != DesiredState::Running
         {
@@ -364,7 +364,7 @@ impl ControllerStore {
             Err(error) if error.is_not_found() => return self.observe_stray(node, observation),
             current => current?,
         };
-        if current.worker != Some(node) {
+        if current.worker != node {
             return Err(StoreError::conflict(
                 "worker observation belongs to another node",
             ));
@@ -517,12 +517,12 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn remote_restart_ready(&self, instance: &Instance) -> Result<bool> {
+    pub fn restart_ready(&self, instance: &Instance) -> Result<bool> {
         terminated(&self.connection, instance)
     }
 
-    pub fn capture_remote_service_completion(&mut self, instance: &Instance) -> Result<bool> {
-        if !self.remote_restart_ready(instance)? {
+    pub fn capture_service_completion(&mut self, instance: &Instance) -> Result<bool> {
+        if !self.restart_ready(instance)? {
             return Ok(false);
         }
 
@@ -533,17 +533,10 @@ impl ControllerStore {
         // the controller.
         let completion = match completion {
             Some(completion) => completion,
-            None if instance
-                .worker
-                .map(|node| failure::lost(&self.connection, node))
-                .transpose()?
-                == Some(true) =>
-            {
-                Default::default()
-            }
+            None if failure::lost(&self.connection, instance.worker)? => Default::default(),
             None => return Ok(false),
         };
-        self.capture_service_completion(
+        self.capture_completion(
             instance.id,
             instance.attempt,
             &self
@@ -552,19 +545,18 @@ impl ControllerStore {
             &self
                 .get_remote_completion_log(instance.id, instance.attempt, LogStream::Serial)?
                 .unwrap_or(completion.serial),
+            Capture::Service,
         )?;
         Ok(true)
     }
 
-    pub fn remote_completion_ready(&self, instance: &Instance) -> Result<bool> {
+    pub fn completion_ready(&self, instance: &Instance) -> Result<bool> {
         // A lost worker never reports the completion logs.
-        if let Some(node) = instance.worker
-            && failure::lost(&self.connection, node)?
-        {
+        if failure::lost(&self.connection, instance.worker)? {
             return Ok(true);
         }
 
-        Ok(self.remote_restart_ready(instance)?
+        Ok(self.restart_ready(instance)?
             && assignment(&self.connection, instance.id)?
                 .and_then(|a| a.observation)
                 .is_some_and(|observed| observed.observation.completion.is_some()))
@@ -580,16 +572,14 @@ pub(crate) fn rehome(connection: &Connection, id: InstanceId, node: NodeId) -> R
     let mut instance = instances::find(connection, id)?;
     records::execute(connection, DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])?;
     records::execute(connection, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
-    instance.worker = Some(node);
+    instance.worker = node;
     instance.previous_attempt = None;
     update_instance(connection, &instance)?;
     Ok(())
 }
 
 pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result<bool> {
-    if let Some(node) = instance.worker
-        && failure::lost(connection, node)?
-    {
+    if failure::lost(connection, instance.worker)? {
         return Ok(true);
     }
 

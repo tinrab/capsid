@@ -71,6 +71,14 @@ pub struct Enrollment {
     pub csr: Vec<u8>,
 }
 
+// A controller asks for the worker certificate of its own host.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostEnrollment {
+    #[serde(with = "capsid_core::encoding")]
+    pub csr: Vec<u8>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Renewal {

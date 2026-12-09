@@ -78,7 +78,7 @@ pub(crate) fn check_execution(
     }
 
     // Logs stay readable after the attempt stops or is replaced.
-    if instance.worker != Some(target.node)
+    if instance.worker != target.node
         || (access != Access::Logs && !runs_attempt(&instance, target.attempt, access))
         || !ran_attempt(store, instance.id, target.attempt)?
     {

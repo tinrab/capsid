@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fmt, num::NonZeroU16, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Name, Validate,
+    Name, NodeId, Validate,
     cluster::{Labels, valid_key},
     error::{Error, Result},
 };
@@ -14,12 +14,16 @@ pub const MAX_AVOIDED: usize = 8;
 
 pub const MAX_WEIGHT: u8 = 100;
 
-// Where an instance may run and which workers it favors. The labels and the
-// taints it tolerates decide whether a worker may take it at all; the
+// Where an instance may run and which workers it favors. The node, the labels,
+// and the taints it tolerates decide whether a worker may take it at all; the
 // preferences, the spread, and the rest only rank the workers that may.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
+    // The one worker that may take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub labels: Labels,
 
@@ -53,6 +57,13 @@ pub struct Preference {
 }
 
 impl Rules {
+    pub fn on(node: NodeId) -> Self {
+        Self {
+            node: Some(node),
+            ..Self::default()
+        }
+    }
+
     // The sum of the weights of the preferences `labels` satisfy.
     pub fn preference(&self, labels: &Labels) -> u32 {
         self.prefer

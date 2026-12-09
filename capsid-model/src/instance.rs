@@ -226,8 +226,7 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_group: Option<JobGroupId>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<NodeId>,
+    pub worker: NodeId,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<WorkloadId>,

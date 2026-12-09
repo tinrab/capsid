@@ -1,25 +1,10 @@
 use capsid_controller::{Context, Request};
 use capsid_egress::{
     access::{Definition, Entry, RemoveRequest},
-    grants::{
-        self, CredentialRequest, Grant, Handle, Inspection, OperationFilter, OperationPage,
-        Response,
-    },
+    grants::{Grant, Inspection, OperationFilter, OperationPage},
 };
 use capsid_error::{Error, Result};
-use capsid_host::secret;
-use capsid_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, versions};
-use capsid_store::ControllerStore;
-use capsid_worker::Worker;
-
-fn local_owner(worker: &Worker, store: &ControllerStore, handle: &Handle) -> Result<()> {
-    let node = worker.inspect_node()?.id;
-    let grant = store.find_egress_grant(handle.grant)?;
-    if handle.scope != grant.scope || grant.scope.node != node || grant.scope.cluster.is_some() {
-        return Err(Error::denied("local gateway owner denied"));
-    }
-    Ok(())
-}
+use capsid_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid};
 
 pub(crate) struct Put {
     pub request_id: RequestId,
@@ -167,21 +152,6 @@ impl Request for Operations {
     }
 }
 
-pub(crate) struct Local {
-    pub request: grants::Request,
-}
-
-impl Request for Local {
-    type Reply = Response;
-
-    fn run(self, context: Context<'_>) -> Result<Response> {
-        local_owner(context.worker, context.store, &self.request.handle)?;
-        Ok(context
-            .store
-            .egress_request(&self.request.handle, self.request.action, context.wall)?)
-    }
-}
-
 pub(crate) struct Revoke {
     pub id: EgressGrantId,
 
@@ -199,28 +169,5 @@ impl Request for Revoke {
         Ok(context
             .store
             .revoke_egress_grant(self.request.request_id, self.id, context.wall)?)
-    }
-}
-
-pub(crate) struct Credential {
-    pub request: CredentialRequest,
-}
-
-impl Request for Credential {
-    type Reply = secret::Value;
-
-    fn run(self, context: Context<'_>) -> Result<secret::Value> {
-        let request = self.request;
-        if request.version != versions::CLUSTER_PROTOCOL {
-            return Err(Error::invalid("unsupported broker credential contract"));
-        }
-
-        local_owner(context.worker, context.store, &request.handle)?;
-        Ok(context.store.egress_credential(
-            &request.handle,
-            request.operation,
-            context.keyring,
-            context.wall,
-        )?)
     }
 }

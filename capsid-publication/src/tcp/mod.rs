@@ -42,7 +42,7 @@ impl TcpPorts {
 
     pub fn start(&mut self, channel: Channel, attempt: AttemptId) -> Result<()> {
         let endpoint = Endpoint {
-            upstream: Upstream::Local(channel),
+            upstream: Upstream::Guest(channel),
             attempt,
             revision: None,
             ports: self.bindings.clone(),

@@ -115,19 +115,12 @@ pub struct Controller {
     root: StateRoot,
     mode: RuntimeMode,
     drivers: Drivers,
-    assets: Option<ManagementRuntime>,
     jobs: HashMap<AttemptId, Job>,
     launches: HashMap<AttemptId, Instant>,
 }
 
 impl Controller {
-    pub fn open(
-        root: &StateRoot,
-        mode: RuntimeMode,
-        drivers: Drivers,
-        assets: Option<ManagementRuntime>,
-        disposal: Disposal,
-    ) -> Result<Self> {
+    pub fn open(root: &StateRoot, mode: RuntimeMode, drivers: Drivers) -> Result<Self> {
         let directory = root.management();
         files::private_directory(&directory)?;
         let garbage = root.management_garbage();
@@ -176,7 +169,7 @@ impl Controller {
             // HTTP tasks from the old controller no longer exist. Stop and
             // collect their helper before permitting another writer.
             job.close();
-            job.disposal = disposal;
+            job.disposal = Disposal::Retain;
             capsid_host::atomic_json(&path, &job)?;
             jobs.insert(attempt, job);
         }
@@ -184,7 +177,6 @@ impl Controller {
             root: root.to_owned(),
             mode,
             drivers,
-            assets,
             jobs,
             launches: HashMap::new(),
         })
@@ -225,26 +217,6 @@ impl Controller {
                         disk_bytes: staging_bytes(runtime),
                     })
             })
-    }
-
-    pub fn start(
-        &mut self,
-        instance: &Instance,
-        request: RequestId,
-        worker: &mut Worker,
-        all: &[Instance],
-    ) -> Result<AttemptId> {
-        self.start_job(
-            instance,
-            Boot {
-                id: AttemptId::new(),
-                request,
-                expires_at: UnixMillis::now() + copy::DEADLINE,
-                runtime: self.assets.clone(),
-            },
-            worker,
-            all,
-        )
     }
 
     pub fn start_authorized(

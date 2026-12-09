@@ -227,7 +227,7 @@ fn save_completion(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Capture {
+pub(crate) enum Capture {
     AutoRemove,
 
     Service,
@@ -458,7 +458,7 @@ impl ControllerStore {
         Ok(operation)
     }
 
-    pub fn begin_auto_remove(
+    pub(crate) fn begin_auto_remove(
         &mut self,
         id: InstanceId,
         attempt: AttemptId,
@@ -468,18 +468,7 @@ impl ControllerStore {
         self.capture_completion(id, attempt, application, serial, Capture::AutoRemove)
     }
 
-    pub fn capture_service_completion(
-        &mut self,
-        id: InstanceId,
-        attempt: AttemptId,
-        application: &RetainedLog,
-        serial: &RetainedLog,
-    ) -> Result<()> {
-        self.capture_completion(id, attempt, application, serial, Capture::Service)?;
-        Ok(())
-    }
-
-    fn capture_completion(
+    pub(crate) fn capture_completion(
         &mut self,
         id: InstanceId,
         attempt: AttemptId,
@@ -810,11 +799,8 @@ fn admit_execution(
     origin: Origin<'_>,
 ) -> Result<()> {
     let id = instance.id;
-    if action == OperationKind::Start
-        && matches!(origin, Origin::Operator)
-        && let Some(node) = instance.worker
-    {
-        placement::admit_node(tx, node)?;
+    if action == OperationKind::Start && matches!(origin, Origin::Operator) {
+        placement::admit_node(tx, instance.worker)?;
     }
 
     if matches!(action, OperationKind::Start | OperationKind::Remove) && management::busy(tx, id)? {

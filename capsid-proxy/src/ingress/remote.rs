@@ -7,26 +7,26 @@ use capsid_identity::private_read;
 use capsid_membership::p2p;
 use capsid_model::{NodeId, WorkloadId, publication::PublicationTarget, time::UnixMillis};
 use capsid_protocol::forwarding;
-use capsid_publication::routing::{Connecting, RemoteConnector, RemoteUpstream};
+use capsid_publication::routing::{Connecting, WorkerConnector, WorkerUpstream};
 
 use crate::ingress::credentials::Configuration;
 
-// Opens publisher routes to attempts on other workers.
+// Opens publisher routes to attempts through their workers.
 pub struct Remotes;
 
-impl RemoteConnector for Remotes {
+impl WorkerConnector for Remotes {
     fn open(
         &self,
         root: &StateRoot,
         workload: WorkloadId,
         target: &PublicationTarget,
         node: NodeId,
-    ) -> Result<Arc<dyn RemoteUpstream>> {
+    ) -> Result<Arc<dyn WorkerUpstream>> {
         Ok(Arc::new(Remote::create(root, workload, target, node)?))
     }
 }
 
-// A route to a published port on another worker, carried over the cluster's
+// A route to a published port through its worker, carried over the cluster's
 // data path with the per-port credential the controller issued for it.
 #[derive(Clone)]
 pub struct Remote {
@@ -96,7 +96,7 @@ impl Remote {
     }
 }
 
-impl RemoteUpstream for Remote {
+impl WorkerUpstream for Remote {
     fn connect(&self, port: NonZeroU16) -> Connecting<'_> {
         Box::pin(self.attach(port))
     }

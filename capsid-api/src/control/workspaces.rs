@@ -1,36 +1,9 @@
-use capsid_attachment::workspace::{Phase, Source, authorize};
 use capsid_controller::{Context, InstanceUse, Request};
 use capsid_error::Result;
 use capsid_model::{
     RequestId, WorkspaceAttachmentId,
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
-use capsid_workspace_host::data::{self, Plan};
-
-pub(crate) struct DataPlan {
-    pub source: Source,
-}
-
-impl Request for DataPlan {
-    type Reply = Plan;
-
-    fn run(self, context: Context<'_>) -> Result<Plan> {
-        data::select(context.root, context.store, self.source, None)
-    }
-}
-
-pub(crate) struct DataCheck {
-    pub source: Source,
-}
-
-impl Request for DataCheck {
-    type Reply = ();
-
-    fn run(self, context: Context<'_>) -> Result<()> {
-        authorize(context.store, self.source, None, Phase::Serving)?;
-        Ok(())
-    }
-}
 
 pub(crate) struct Create {
     pub request: CreateRequest,

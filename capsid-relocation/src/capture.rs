@@ -15,20 +15,12 @@ use capsid_protocol::reason;
 use capsid_transfer::MANIFEST;
 use capsid_worker_journal::WorkerJournal;
 
+// The worker that ran the source captures and deletes its checkpoint files
+// (`poll_worker`) and reports through its observations.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for record in context.store.list_checkpoints()? {
         let mut next = record.clone();
-        // The worker that ran the source captures and deletes its checkpoint
-        // files and reports through its observations.
-        let remote = !matches!(record.state, State::Deleted)
-            && context
-                .store
-                .find_instance(record.instance)?
-                .worker
-                .is_some();
         match &record.state {
-            State::Creating | State::Deleting if remote => {}
-            State::Creating => capture_or_explain(context.root, &mut next),
             State::Captured => {
                 let instance = context.store.find_instance(record.instance)?;
                 // A restore starts only an instance observed stopped, which
@@ -38,7 +30,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
                     ObservedState::Stopped { .. } | ObservedState::Failed { .. }
                 );
                 if instance.attempt == record.source_attempt
-                    && context.instance_terminated(&instance)?
+                    && context.store.restart_ready(&instance)?
                     && stopped
                 {
                     next.state = State::Ready;
@@ -68,8 +60,11 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
                     _ => {}
                 }
             }
-            State::Deleting => delete(context.root, &mut next)?,
-            State::Ready | State::Failed { .. } | State::Deleted => {}
+            State::Creating
+            | State::Deleting
+            | State::Ready
+            | State::Failed { .. }
+            | State::Deleted => {}
         }
         if next != record {
             context.store.observe_checkpoint(&next)?;
@@ -78,7 +73,6 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-// A worker's share of `poll` for the checkpoints of instances it runs.
 pub fn poll_worker(root: &StateRoot, journal: &mut WorkerJournal) -> Result<()> {
     for record in journal.list_checkpoint_work()? {
         let mut next = record.clone();

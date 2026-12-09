@@ -6,7 +6,6 @@ use capsid_model::{
     workload::State,
 };
 use capsid_store::PoolAccess;
-use capsid_worker::IntentStore;
 
 pub(crate) struct Move {
     pub target: String,
@@ -26,7 +25,7 @@ impl Request for Move {
         context
             .store
             .pool_access(instance.id, PoolAccess::Lifecycle)?;
-        if context.management.busy(instance.id) || context.store.management_busy(instance.id)? {
+        if context.store.management_busy(instance.id)? {
             return Err(Error::conflict(
                 "instance is owned by a file-management operation",
             ));

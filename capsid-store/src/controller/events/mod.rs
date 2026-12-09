@@ -4,7 +4,7 @@ use capsid_database::{
     records::{self, decode, encode},
 };
 use capsid_model::{
-    Instance, InstanceId, NodeId, ObservedState, ProjectId, RequestId, RevisionId,
+    Instance, InstanceId, ObservedState, ProjectId, RequestId, RevisionId,
     durable::Durable,
     event::{Change, Detail, Event, Kind, MAX_EVENTS, Page, Phase, RETENTION_MS},
     issuer::Credential,
@@ -116,11 +116,7 @@ impl Evented for Instance {
 
     fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
         let mut details = Vec::new();
-        if moved(
-            before.is_some(),
-            before.and_then(|before| before.worker),
-            after.worker,
-        ) {
+        if before.is_none_or(|before| before.worker != after.worker) {
             details.push(Detail::Worker {
                 worker: after.worker,
             });
@@ -257,11 +253,7 @@ impl Evented for Volume {
 
     fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
         let mut details = Vec::new();
-        if moved(
-            before.is_some(),
-            before.and_then(|before| before.worker),
-            after.worker,
-        ) {
+        if before.is_none_or(|before| before.worker != after.worker) {
             details.push(Detail::Worker {
                 worker: after.worker,
             });
@@ -522,16 +514,6 @@ fn append(
         ],
     )?;
     Ok(())
-}
-
-// Whether a record's worker is news: a new record placed on one, or an
-// existing record whose worker changed.
-fn moved(existed: bool, before: Option<NodeId>, after: Option<NodeId>) -> bool {
-    if existed {
-        before != after
-    } else {
-        after.is_some()
-    }
 }
 
 // What changed in a workload's revision, scale, update, and traffic split.

@@ -1,81 +1,48 @@
-use std::fs;
+use std::{fs, path::Path};
 
 use capsid_attempt::Snapshot;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, units::MIB};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::StateRoot;
 use capsid_model::{
     Attempt, versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::ControllerStore;
-use capsid_worker_journal::WorkerJournal;
 use rustix::fs::statvfs;
 
 use crate::Worker;
 
 pub(crate) const METADATA_HEADROOM: u64 = 16 * MIB;
 
-pub fn admit_metadata(root: &StateRoot) -> Result<()> {
-    for path in [root.controller_db(), root.worker_db()] {
-        let space = statvfs(path.as_path())?;
-        if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
-            return Err(Error::busy(
-                "insufficient metadata disk headroom; free storage before starting another attempt",
-            ));
-        }
+// Checks that the file system of a database has room for another attempt's
+// records.
+pub fn admit_metadata(database: &Path) -> Result<()> {
+    let space = statvfs(database)?;
+    if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
+        return Err(Error::busy(
+            "insufficient metadata disk headroom; free storage before starting another attempt",
+        ));
     }
     Ok(())
 }
 
 impl Worker {
-    pub fn collect_history(&mut self, store: &mut ControllerStore) -> Result<()> {
-        // Finish a crash between the controller commit and journal deletion.
-        for record in self.journal.list()? {
-            if record.cleanup == CleanupState::ResourcesRemoved
-                && !store.retains_attempt(record.attempt)?
-            {
-                self.journal.forget_removed(record.attempt)?;
-            }
-        }
-
-        for attempt in store.list_history_candidates(self.history_cursor)? {
-            self.history_cursor = Some(attempt.instance);
-            if store.checkpoint_pins_attempt(attempt.id)? {
-                continue;
-            }
-
-            if store.find_instance(attempt.instance)?.worker.is_some() {
-                continue;
-            }
-            if let Err(error) = self.collect_attempt(store, &attempt) {
-                // One blocked owner must not prevent other instances' collection
-                // or ordinary stop and removal from progressing.
-                diagnostic::error!("attempt history {}: {}", attempt.id, error.report());
-            }
-        }
-        Ok(())
-    }
-
-    fn collect_attempt(&mut self, store: &mut ControllerStore, attempt: &Attempt) -> Result<()> {
-        self.collect_attempt_files(attempt)?;
-        store.prune_attempt(attempt)?;
-        fault::point(&self.root, "history_committed", attempt.id)?;
-        self.journal.forget_removed(attempt.id).map_err(Error::from)
-    }
-
-    pub fn collect_remote_history(&mut self, intents: &mut WorkerJournal) -> Result<()> {
-        for attempt in intents.list_execution_collections(self.history_cursor)? {
+    // Removes the files of the attempts that the controller let go, one
+    // blocked owner not holding back the others.
+    pub fn collect_history(&mut self) -> Result<()> {
+        for attempt in self
+            .journal
+            .list_execution_collections(self.history_cursor)?
+        {
             self.history_cursor = Some(attempt.instance);
             match self
                 .collect_attempt_files(&attempt)
-                .and_then(|record| Ok(intents.collected_execution(&record)?))
+                .and_then(|record| Ok(self.journal.collected_execution(&record)?))
             {
                 Ok(()) => {}
                 Err(error) => {
-                    diagnostic::error!("remote attempt history {}: {}", attempt.id, error.report());
+                    diagnostic::error!("attempt history {}: {}", attempt.id, error.report());
                 }
             }
         }

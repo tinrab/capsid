@@ -3,19 +3,22 @@ use std::collections::HashSet;
 use capsid_core::{len_u64, units::mib};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    ClusterId, NodeId, ObservedState, versions,
+    ClusterId, NodeId, ObservedState, ProjectId, versions,
     volume::{
-        MAX_PROVISIONING_JOBS,
+        MAX_PROVISIONING_JOBS, Spec,
         remote::{self as protocol, Snapshot},
     },
 };
 use capsid_placement::{
+    Candidate,
     node::Report,
     reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
 };
 use capsid_worker_journal::compatible;
 
-use crate::controller::{ControllerStore, management, volumes::reservations};
+use crate::controller::{
+    ControllerStore, management, placement, projects::policy, volumes::reservations,
+};
 
 const PENDING_ON_WORKER: &str = "
     SELECT COUNT(*) FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
@@ -23,7 +26,45 @@ const PENDING_ON_WORKER: &str = "
 const ON_WORKER: &str = "SELECT record FROM volumes WHERE worker = ?1 ORDER BY id";
 
 impl ControllerStore {
-    pub fn admit_remote_volume(&self, node: NodeId, report: &Report, size_mib: u64) -> Result<()> {
+    // The worker for a new volume that names none: of those the project may
+    // use that store volumes of its runtime and have room, the one left with
+    // the most free disk.
+    pub fn place_volume(
+        &self,
+        project: ProjectId,
+        spec: &Spec,
+        candidates: &[Candidate],
+        except: Option<NodeId>,
+    ) -> Result<NodeId> {
+        let mut best = None;
+        let mut refused = None;
+        for candidate in policy::placement(&self.connection, project, candidates, None)? {
+            let node = candidate.node;
+            if Some(node) == except
+                || !candidate.report.stores(spec.runtime)
+                || placement::admit_node(&self.connection, node).is_err()
+            {
+                continue;
+            }
+
+            match self.admit_volume(node, &candidate.report, spec.size_mib) {
+                Ok(free) => best = best.max(Some((free, node))),
+                Err(error) if error.is_temporary_refusal() => refused = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+
+        match (best, refused) {
+            (Some((_, node)), _) => Ok(node),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(StoreError::busy(
+                "no worker that may hold the volume is online",
+            )),
+        }
+    }
+
+    // The disk the worker has left once it holds the volume.
+    pub fn admit_volume(&self, node: NodeId, report: &Report, size_mib: u64) -> Result<u64> {
         let tx = self.connection.snapshot()?;
         records::ensure_capacity(
             &tx,
@@ -41,7 +82,7 @@ impl ControllerStore {
         for instance in self
             .all_instances()?
             .into_iter()
-            .filter(|i| i.worker == Some(node) && i.observed != ObservedState::Removed)
+            .filter(|i| i.worker == node && i.observed != ObservedState::Removed)
         {
             resources.memory_mib = resources.memory_mib.saturating_add(
                 u64::from(instance.spec.resources.memory_mib)
@@ -70,7 +111,11 @@ impl ControllerStore {
                 "owning worker has insufficient unreserved volume capacity",
             ));
         }
-        Ok(())
+        Ok(report
+            .capacity
+            .storage_available_bytes
+            .saturating_sub(reserved.disk_bytes)
+            .saturating_sub(mib(size_mib)))
     }
 
     pub fn volume_snapshot(&self, cluster: ClusterId, node: NodeId) -> Result<Snapshot> {

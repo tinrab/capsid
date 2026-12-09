@@ -4,7 +4,6 @@ mod marker;
 mod remote;
 
 pub use crate::{
-    history::check_worker_history,
     inventory::{Blocker, Inventory, inspect},
     marker::check,
     remote::{RemoteInstance, RemoteVolume},

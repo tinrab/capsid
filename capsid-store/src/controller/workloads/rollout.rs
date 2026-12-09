@@ -7,7 +7,7 @@ use capsid_model::{
     run::State as RunState,
     time::UnixMillis,
     workload::{
-        Lifecycle, Migration, Placement, Replica, Revision, Rollout, Selection, State, UpdatePhase,
+        Lifecycle, Migration, Replica, Revision, Rollout, Selection, State, UpdatePhase,
         UpdateSettings, Workload,
     },
 };
@@ -197,8 +197,7 @@ fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<boo
     }
 
     let definition = revision(connection, workload.revision)?;
-    Ok(!matches!(definition.spec.placement, Placement::Cluster(_))
-        || definition.spec.launch.has_exclusive_storage()
+    Ok(definition.spec.launch.has_exclusive_storage()
         || !workload.managed_publications() && !definition.spec.launch.published_ports.is_empty())
 }
 
@@ -224,9 +223,7 @@ fn migration_target(
             continue;
         };
         let instance = instances::find(connection, instance)?;
-        let Some(node) = instance.worker else {
-            continue;
-        };
+        let node = instance.worker;
         let Some(cause) = drain::draining(connection, node)? else {
             continue;
         };

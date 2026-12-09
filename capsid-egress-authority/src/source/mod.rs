@@ -158,7 +158,7 @@ impl Source {
         let handle: Handle = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
         if handle.scope.instance != instance.id
             || handle.scope.attempt != instance.attempt
-            || Some(handle.scope.node) != instance.worker
+            || handle.scope.node != instance.worker
         {
             return Err(unavailable());
         }

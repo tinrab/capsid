@@ -26,7 +26,11 @@ pub(crate) const CLOCK_SKEW: time::Duration = time::Duration::minutes(5);
 
 const AUTHORITY_TTL: time::Duration = time::Duration::days(365 * 5);
 
-pub fn bootstrap(node: NodeId, endpoint: Endpoint, current: UnixMillis) -> Result<Identity> {
+pub fn bootstrap(
+    node: NodeId,
+    endpoint: Option<Endpoint>,
+    current: UnixMillis,
+) -> Result<Identity> {
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
@@ -37,7 +41,7 @@ pub fn bootstrap(node: NodeId, endpoint: Endpoint, current: UnixMillis) -> Resul
     let certificate = params.self_signed(&key)?;
     Ok(Identity {
         info: Info {
-            controllers: vec![endpoint],
+            controllers: endpoint.into_iter().collect(),
             version: versions::STATE_RECORD,
             id: ClusterId::new(),
             ca_certificate: certificate.pem(),

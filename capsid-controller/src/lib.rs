@@ -1,3 +1,4 @@
+mod admission;
 mod channel;
 mod context;
 mod creation;
@@ -10,9 +11,9 @@ pub mod testing;
 #[cfg(any(test, feature = "testing"))]
 pub use crate::request::execute;
 pub use crate::{
+    admission::Admission,
     channel::{Channel, ExecutionHandle},
     context::{Context, Core},
-    creation::Destination,
     failures::Failures,
     pool_claims::PoolClaimWaiters,
     request::{InstanceUse, Job, Reply, Request, reject_internal},

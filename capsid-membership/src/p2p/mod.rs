@@ -7,7 +7,7 @@ use capsid_client::Attachment;
 use capsid_cluster_protocol::{
     BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination,
 };
-use capsid_core::{IgnoreNotFound, diagnostic, procfs};
+use capsid_core::{diagnostic, procfs};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, present};
 use capsid_identity::{Identity as ClusterIdentity, Info, private_read};
@@ -18,7 +18,7 @@ use capsid_p2p::{
     MemoryReservation, PeerId, Runtime, Status,
 };
 use capsid_placement::{node::Ingress, reservation::Reservations};
-use tokio::{sync::mpsc, task::JoinSet};
+use tokio::{net::UnixStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::peers::check_activation;
@@ -32,15 +32,12 @@ pub fn configured(root: &StateRoot) -> Result<bool> {
     Ok(present(&root.peer().config())?)
 }
 
-// The cluster a controller's peer runtime belongs to, from its identity or
-// bootstrap record.
+// The cluster a controller's peer runtime belongs to, once it is open to
+// other hosts.
 pub(crate) fn controller_trust(root: &StateRoot) -> Result<Option<Info>> {
-    for path in [root.cluster().identity(), root.cluster().bootstrap()] {
-        if let Some(identity) = private_read::<ClusterIdentity>(&path).ignore_not_found()? {
-            return Ok(Some(identity.info));
-        }
-    }
-    Ok(None)
+    Ok(ClusterIdentity::load_if_present(root)?
+        .filter(|identity| identity.endpoint.is_some())
+        .map(|identity| identity.info))
 }
 
 pub async fn connect_data(root: &StateRoot, ingress: Ingress) -> Result<Attachment> {
@@ -50,7 +47,12 @@ pub async fn connect_data(root: &StateRoot, ingress: Ingress) -> Result<Attachme
             "worker data route is unavailable or unsupported",
         ));
     }
-    connect_destination(Some(&root.peer()), ingress.destination(), DATA_PROTOCOL).await
+    match ingress.destination() {
+        Some(destination) => {
+            connect_destination(Some(&root.peer()), destination, DATA_PROTOCOL).await
+        }
+        None => Ok(Box::new(UnixStream::connect(root.ingress_socket()).await?)),
+    }
 }
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -199,12 +201,12 @@ pub fn install_peer_profile(root: &StateRoot, config: &Config) -> Result<()> {
         return Ok(());
     }
 
-    if present(&root.cluster().identity())?
-        || present(&root.cluster().bootstrap())?
-        || present(&root.membership())?
+    // A controller's host holds the membership of its own worker.
+    if controller_trust(root)?.is_some()
+        || present(&root.membership())? && !present(&root.cluster().identity())?
     {
         return Err(Error::conflict(
-            "select libp2p before cluster bootstrap or node enrollment",
+            "select libp2p before opening the cluster or enrolling the node",
         ));
     }
 

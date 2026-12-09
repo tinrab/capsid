@@ -3,9 +3,8 @@ use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, RequestId, Valid,
     job::group::{self, Inspection},
-    workload::{self, Placement, Spec},
+    workload::{self, Spec},
 };
-use capsid_network as network;
 use capsid_workload::inspect;
 
 use crate::control::secrets::require_no_restart;
@@ -84,17 +83,8 @@ impl Request for Submit {
         } else {
             let launch = &spec.template.launch;
             context
-                .worker
-                .validate_egress(launch.egress, launch.runtime)?;
-            context
                 .store
                 .validate_private_attachment(launch.private_network.as_ref())?;
-            if launch.private_network.is_some()
-                && matches!(spec.template.placement, Placement::Local)
-            {
-                network::preflight_private()?;
-            }
-
             require_no_restart(&launch.secrets)?;
             context.store.check_bindings(&launch.secrets)?;
 

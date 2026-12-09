@@ -3,8 +3,8 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, InstanceSpec, NodeId, PreparationId, ProjectId, RegistryReference, RequestId,
-    RunSpec, VolumeMount, WorkspaceMount, api::Creation, placement::Blocked,
+    InstanceId, InstanceSpec, PreparationId, ProjectId, RegistryReference, RequestId, RunSpec,
+    VolumeMount, WorkspaceMount, api::Creation, placement::Blocked,
 };
 
 // Larger outputs belong in a volume or a ledger.
@@ -93,9 +93,6 @@ impl State {
 pub struct RunIntent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMount>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<NodeId>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<VolumeMount>,

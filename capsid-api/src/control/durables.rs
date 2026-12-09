@@ -1,3 +1,4 @@
+use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
@@ -5,12 +6,13 @@ use capsid_model::{
     durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection},
 };
 use capsid_store::ClassSource;
+use capsid_worker as worker;
 
 // Resolves the image a class names into the instance spec its sandboxes run.
 fn source(context: &Context<'_>, spec: &ClassSpec) -> Result<ClassSource> {
     let run = spec.run(spec.name.clone(), None);
     let (manifest, sandbox) = context.resolve_prepared(&run)?;
-    context.worker.validate(&sandbox)?;
+    worker::validate_image(context.root, &sandbox)?;
     Ok(ClassSource { manifest, sandbox })
 }
 
@@ -144,12 +146,10 @@ impl Request for Activate {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let worker = &context.worker;
+        let candidates = placement_candidates(context.root, context.store)?;
         Ok(context
             .store
-            .activate_durable(&self.class, &self.key, context.wall, |instance| {
-                worker.restart_ready(instance).unwrap_or(false)
-            })?)
+            .activate_durable(&self.class, &self.key, context.wall, &candidates)?)
     }
 }
 

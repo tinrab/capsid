@@ -258,7 +258,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         store.find_instance("remote")?.observed,
         ObservedState::Running { .. }
     ));
-    assert!(!store.remote_restart_ready(&instance)?);
+    assert!(!store.restart_ready(&instance)?);
     let stopped = observation(
         &command,
         3,
@@ -272,7 +272,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         store.find_instance("remote")?.observed,
         ObservedState::Stopped { .. }
     ));
-    assert!(store.remote_restart_ready(&instance)?);
+    assert!(store.restart_ready(&instance)?);
     store.worker_observation(node, &running)?;
     assert!(matches!(
         store.find_instance("remote")?.observed,

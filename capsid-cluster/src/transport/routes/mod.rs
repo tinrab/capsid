@@ -4,8 +4,8 @@ mod workspaces;
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use capsid_cluster_protocol::{
-    Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, LEADER_HEADER, Renewal, Route,
-    Traffic,
+    Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, HostEnrollment, LEADER_HEADER,
+    Renewal, Route, Traffic,
     sessions::{Connect, Disconnect, Heartbeat},
 };
 use capsid_cluster_registry::{Moment, Registry};
@@ -17,7 +17,7 @@ use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::{StateRoot, net, secret::Value};
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId,
+    AttemptId, NodeId,
     api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER},
     cluster::Role,
     time::UnixMillis,
@@ -95,6 +95,7 @@ pub(crate) async fn handle(
         Route::Raft => reply(raft(request, connection).await, JSON),
         Route::ControllerArtifact => reply(controller_artifact(request, connection).await, JSON),
         Route::ControllerKeyring => reply(controller_keyring(request, connection).await, JSON),
+        Route::EnrollHost => reply(enroll_host(request, connection).await, JSON),
         Route::Enroll => reply(enroll(request, connection).await, JSON),
         Route::Guest => json_reply(guest(request, peer, connection).await),
         Route::WorkspaceData => workspaces::open(request, peer, connection.clone())
@@ -373,6 +374,17 @@ async fn enroll(request: Request<Incoming>, connection: &Connection) -> Result<V
         .await
 }
 
+async fn enroll_host(request: Request<Incoming>, connection: &Connection) -> Result<Vec<u8>> {
+    let node = controller_member(connection).await?;
+    let body = body(request, Route::EnrollHost).await?;
+    connection
+        .registry(move |registry| {
+            let request: HostEnrollment = parse(&body, "invalid host enrollment")?;
+            json(&registry.enroll_host(node, &request.csr, UnixMillis::now())?)
+        })
+        .await
+}
+
 // Registry metadata, such as relay liveness, must not wait behind image
 // preparation or execution work in the controller actor.
 async fn registry(
@@ -473,7 +485,7 @@ fn traffic_allows(protocol: Option<&str>, traffic: Traffic) -> bool {
 
 // Raft and artifact replication come only from current members of the
 // controller group, on the controller listener.
-async fn controller_member(connection: &Connection) -> Result<()> {
+async fn controller_member(connection: &Connection) -> Result<NodeId> {
     controller_listener(connection)?;
     let certificate = connection
         .certificate
@@ -487,7 +499,8 @@ async fn controller_member(connection: &Connection) -> Result<()> {
     connection
         .operations
         .run(move || controllers::check_removed(&authority, &identity, node))
-        .await
+        .await?;
+    Ok(node)
 }
 
 fn controller_listener(connection: &Connection) -> Result<()> {

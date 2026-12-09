@@ -380,11 +380,7 @@ impl Running<'_> {
     fn tcp(&self, port: NonZeroU16) -> Result<Prepared> {
         let attempt = self.ticket.target.attempt;
         let instance = self.instance;
-        if !instance
-            .spec
-            .published_ports
-            .iter()
-            .any(|declared| declared.guest_port == port)
+        if !instance.spec.declares_port(port)
             || !self
                 .snapshot
                 .observed

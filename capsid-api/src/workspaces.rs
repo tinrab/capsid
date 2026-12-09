@@ -1,31 +1,21 @@
-use std::sync::Arc;
-
 use axum::{
     Json,
-    body::to_bytes,
-    extract::{Path, Request},
-    response::Response,
+    extract::Path,
     routing::{get, post},
 };
-use capsid_attachment::workspace::Source;
-use capsid_error::{Error, Result};
-use capsid_host::net;
+use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, WorkspaceAttachmentId,
     access::ObjectKind,
     api::route,
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
-use capsid_workspace_host::data;
-use hyper::upgrade;
 
 use crate::{
     ApiState,
-    access::{Access, Routes, collection, record},
+    access::{Routes, collection, record},
     control::workspaces as control,
 };
-
-const MAX_SOURCE_BYTES: usize = 4096;
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Workspace>> {
     state.reply(control::Create { request }).await
@@ -75,28 +65,8 @@ async fn remove(
         .await
 }
 
-async fn data(state: ApiState, mut request: Request) -> Result<Response> {
-    data::require_upgrade(request.headers())?;
-    let upgrade = upgrade::on(&mut request);
-    let body = to_bytes(request.into_body(), MAX_SOURCE_BYTES)
-        .await
-        .map_err(|error| Error::invalid("workspace data source is too large").with_source(error))?;
-    let source: Source = serde_json::from_slice(&body)
-        .map_err(|error| Error::invalid("invalid workspace data source").with_source(error))?;
-    let permit = state.cluster.attachments.data_permit(source.grant)?;
-    let plan = state.call(control::DataPlan { source }).await?;
-    let broker = Arc::clone(&state.cluster.attachments);
-    let backend = data::backend(plan, Arc::clone(&broker)).await?;
-    data::relay(&broker, upgrade, backend, permit, move || {
-        let state = state.clone();
-        async move { state.call(control::DataCheck { source }).await }
-    });
-    Ok(net::switching_protocols(data::PROTOCOL))
-}
-
 pub(crate) fn routes() -> Routes {
     Routes::new()
-        .route(route::WORKSPACE_DATA, Access::Internal, post(data))
         .route(
             route::WORKSPACES,
             collection(ObjectKind::Workspace),

@@ -216,9 +216,7 @@ fn memory_delta(parent: &Instance, report: &Report) -> u64 {
 }
 
 fn admit(connection: &Connection, parent: &Instance, report: &Report, bytes: u64) -> Result<()> {
-    let node = parent
-        .worker
-        .ok_or_else(|| StoreError::conflict("management requires an assigned worker"))?;
+    let node = parent.worker;
     if report.id != node
         || !report.has(Capability::Management)
         || !report.has(Capability::Execution)
@@ -278,6 +276,10 @@ fn admit(connection: &Connection, parent: &Instance, report: &Report, bytes: u64
 }
 
 impl ControllerStore {
+    pub fn management_busy(&self, instance: InstanceId) -> Result<bool> {
+        busy(&self.connection, instance)
+    }
+
     pub fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease> {
         records::find(&self.connection, LEASE_BY_ID, [id], Resource::Instance, id)
     }
@@ -296,9 +298,7 @@ impl ControllerStore {
             ));
         }
 
-        let node = parent
-            .worker
-            .ok_or_else(|| StoreError::conflict("management requires an assigned worker"))?;
+        let node = parent.worker;
         if parent.desired != DesiredState::Stopped
             || !matches!(
                 parent.observed,

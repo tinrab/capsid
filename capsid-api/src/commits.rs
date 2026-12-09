@@ -23,7 +23,6 @@ use capsid_model::{
     image::{ImportRequest, ObjectSpec, Preparation},
 };
 use capsid_protocol::{ContentDigest, Hasher, copy};
-use capsid_runtime::CopyOpening;
 use tokio::{
     fs,
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -35,7 +34,7 @@ use crate::{
     ApiState,
     access::{Routes, record},
     control::{
-        commits::{Base, LayerSource, Source},
+        commits::{Base, Source},
         images::Import,
     },
     conversion::to_usize,
@@ -110,40 +109,24 @@ async fn read_layer(
     request_id: RequestId,
     path: &Path,
 ) -> Result<(ContentDigest, u64)> {
-    match &base.layer {
-        LayerSource::Local(endpoint) => {
-            let opening = endpoint
-                .channel
-                .open_copy(base.attempt, request_id, copy::Action::Layer)
-                .await?;
-            match opening {
-                CopyOpening::Ready(mut guest) => receive(&mut guest, request_id, path).await,
-                CopyOpening::Answered(response) => Err(refused(response)),
-            }
-        }
-        LayerSource::Remote(target) => {
-            let mut channel = state
-                .cluster
-                .attachments
-                .open(
-                    target.clone(),
-                    Operation::Copy {
-                        request_id,
-                        action: copy::Action::Layer,
-                    },
-                )
-                .await?;
-            let response: copy::Response = capsid_host::with_deadline(
-                HANDSHAKE_TIMEOUT,
-                "sandbox layer handshake",
-                channel.read_frame(),
-            )
-            .await??;
-            match response {
-                copy::Response::Ready => receive(&mut channel, request_id, path).await,
-                response => Err(refused(response)),
-            }
-        }
+    let operation = Operation::Copy {
+        request_id,
+        action: copy::Action::Layer,
+    };
+    let mut channel = state
+        .cluster
+        .attachments
+        .open(base.target.clone(), operation)
+        .await?;
+    let response: copy::Response = capsid_host::with_deadline(
+        HANDSHAKE_TIMEOUT,
+        "sandbox layer handshake",
+        channel.read_frame(),
+    )
+    .await??;
+    match response {
+        copy::Response::Ready => receive(&mut channel, request_id, path).await,
+        response => Err(refused(response)),
     }
 }
 

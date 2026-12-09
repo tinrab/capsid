@@ -12,10 +12,12 @@ use std::time::Duration;
 pub use binding::{BindRequest, Binding, Check, ReplaceRequest};
 pub use call::{AsNode, Call, IdentityQuery, NodeCall, call};
 pub use client::{any_controller, attachment_connect, connect_tls, connect_worker, request_bytes};
-pub use connection::{HttpError, connect, connect_destination, control_destination, node_role};
+pub use connection::{
+    Controller, HttpError, connect, connect_destination, control_destination, node_role,
+};
 pub use messages::{
-    Claim, Enrollment, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, RelayConnectivity,
-    Renewal, TokenRequest,
+    Claim, Enrollment, Grant, HostEnrollment, InitRequest, RecoveryCertificate, RecoveryRequest,
+    RelayConnectivity, Renewal, TokenRequest,
 };
 pub use route::{Audience, Route, Traffic};
 

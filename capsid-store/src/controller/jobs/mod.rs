@@ -272,9 +272,7 @@ fn retry_instance(connection: &Connection, workload: &Workload, current: &Run) -
         ));
     }
 
-    if let Some(node) = instance.worker {
-        placement::admit_node(connection, node)?;
-    }
+    placement::admit_node(connection, instance.worker)?;
     Ok(instance)
 }
 

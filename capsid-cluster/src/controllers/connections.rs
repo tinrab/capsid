@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_cluster_protocol::{
-    CLUSTER_HOST, CONTROLLER_BODY_LIMIT, HttpError, Route, Traffic, connect_tls,
+    CLUSTER_HOST, CONTROLLER_BODY_LIMIT, Controller, HttpError, Route, Traffic, connect_tls,
 };
 use capsid_core::sync;
 use capsid_error::{Error, Result};
@@ -134,7 +134,7 @@ impl ControllerConnections {
         let stream = connect_tls(
             &self.root,
             &info,
-            info.primary()?,
+            Controller::Remote(info.primary()?),
             Traffic::Control,
             Some(issued.credentials()),
         )
@@ -156,19 +156,28 @@ impl ControllerConnections {
             return Ok(cached.issued.clone());
         }
 
-        let key = SigningRequest::generate()?;
-        let certificate =
-            capsid_identity::sign(identity, identity.node, Role::Controller, &key.csr, current)?;
-        let issued = capsid_identity::Issued {
+        let issued = issue(identity, current)?;
+        *cached = Some(issued.clone());
+        Ok(issued.issued)
+    }
+}
+
+fn issue(identity: &Identity, now: UnixMillis) -> Result<Cached> {
+    let key = SigningRequest::generate()?;
+    let certificate =
+        capsid_identity::sign(identity, identity.node, Role::Controller, &key.csr, now)?;
+    Ok(Cached {
+        expires_at: certificate.member.expires_at,
+        issued: capsid_identity::Issued {
             certificate: certificate.certificate,
             key: key.key,
-        };
-        *cached = Some(Cached {
-            expires_at: certificate.member.expires_at,
-            issued: issued.clone(),
-        });
-        Ok(issued)
-    }
+        },
+    })
+}
+
+// A client certificate for one call as the controller `identity` names.
+pub(crate) fn controller_credentials(identity: &Identity) -> Result<capsid_identity::Issued> {
+    Ok(issue(identity, UnixMillis::now())?.issued)
 }
 
 async fn exchange(

@@ -9,7 +9,7 @@ use capsid_model::{
     time::UnixMillis,
     workload::{
         DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
-        Placement, Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
+        Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
     },
 };
 use rusqlite::Connection;
@@ -159,9 +159,7 @@ pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Re
             continue;
         };
         let instance = instances::find(tx, instance)?;
-        let Some(node) = instance.worker else {
-            continue;
-        };
+        let node = instance.worker;
         let Some(cause) = failure::unavailable(tx, node)? else {
             if replica.failure.take().is_some() {
                 replica.blocked = None;
@@ -187,8 +185,8 @@ pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Re
         } else if !lost && instance.desired != DesiredState::Running || manual_stop(tx, &instance)?
         {
             Some("worker unavailable: manually stopped or retained execution is not replaced")
-        } else if !matches!(definition.spec.placement, Placement::Cluster(_)) {
-            Some("worker unavailable: explicit placement requires operator action")
+        } else if definition.spec.launch.placement.node.is_some() {
+            Some("worker unavailable: the workload is pinned to it")
         } else if replica.revision != workload.revision
             || replica.generation != workload.template_generation
         {

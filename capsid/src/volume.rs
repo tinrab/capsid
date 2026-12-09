@@ -7,7 +7,7 @@ use capsid_model::{
     api::route,
     relocation::MoveRequest,
     volume::{
-        CreateRequest, Filesystem, Inspection, Ownership, Spec, State, Volume,
+        CreateRequest, Filesystem, Inspection, Spec, State, Volume,
         backup::{self, Backup, Policy, PolicyRequest, RestoreRequest},
         parse_size,
     },
@@ -266,14 +266,7 @@ async fn move_volume(
     let moved = wait_for(client, &new, Goal::Ready).await?;
     wait_for(client, &old.volume, Goal::Removed).await?;
     output.show(&moved, |out| {
-        writeln!(
-            out,
-            "{}\t{}",
-            moved.spec.name,
-            moved
-                .worker
-                .map_or_else(|| "-".to_owned(), |node| node.to_string())
-        )
+        writeln!(out, "{}\t{}", moved.spec.name, moved.worker)
     })?;
     Ok(())
 }
@@ -413,12 +406,6 @@ async fn wait_for(client: &Client, volume: &Volume, goal: Goal) -> Result<Volume
         TIMEOUT,
         async || {
             let inspection: Inspection = client.get(&path).await?;
-            if matches!(inspection.ownership, Ownership::Uncertain { .. }) {
-                return Err(Error::conflict(
-                    "volume ownership is uncertain after an unobserved spawn; the disk remains fenced until a host reboot proves that the child terminated; inspect the volume before retrying",
-                ));
-            }
-
             match settled(&inspection.volume, goal) {
                 Some(Ok(())) => Ok(Some(inspection.volume)),
                 Some(Err(error)) => Err(error),

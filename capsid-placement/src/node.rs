@@ -28,7 +28,7 @@ pub enum Capability {
 
     Management,
 
-    RemoteVolumes,
+    Volumes,
 
     WorkspaceStorage,
 
@@ -85,6 +85,11 @@ pub struct Report {
 impl Report {
     pub fn has(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
+    }
+
+    // Whether the worker can hold volumes for instances of `runtime`.
+    pub fn stores(&self, runtime: Runtime) -> bool {
+        self.has(Capability::Volumes) && self.runtimes.contains(&runtime)
     }
 
     pub fn validate(&self, peer_networking: bool) -> Result<()> {
@@ -175,6 +180,12 @@ impl NodeAddress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Ingress {
+    // Only the worker's own host reaches it, over a socket in its state
+    // directory.
+    Local {
+        version: u32,
+    },
+
     Direct {
         version: u32,
 
@@ -191,23 +202,27 @@ pub enum Ingress {
 }
 
 impl Ingress {
-    pub fn destination(self) -> NodeAddress {
+    // Where other hosts reach it.
+    pub fn destination(self) -> Option<NodeAddress> {
         match self {
-            Self::Direct { endpoint, .. } => NodeAddress::Tcp { endpoint },
-            Self::Libp2p { peer, .. } => NodeAddress::Libp2p { peer },
+            Self::Local { .. } => None,
+            Self::Direct { endpoint, .. } => Some(NodeAddress::Tcp { endpoint }),
+            Self::Libp2p { peer, .. } => Some(NodeAddress::Libp2p { peer }),
         }
     }
 
     pub fn version(self) -> u32 {
         match self {
-            Self::Direct { version, .. } | Self::Libp2p { version, .. } => version,
+            Self::Local { version }
+            | Self::Direct { version, .. }
+            | Self::Libp2p { version, .. } => version,
         }
     }
 
     pub fn endpoint(self) -> Option<SocketAddr> {
         match self {
             Self::Direct { endpoint, .. } => Some(endpoint),
-            Self::Libp2p { .. } => None,
+            Self::Local { .. } | Self::Libp2p { .. } => None,
         }
     }
 
@@ -220,7 +235,7 @@ impl Ingress {
 
     pub fn available(self) -> bool {
         match self {
-            Self::Direct { .. } => true,
+            Self::Local { .. } | Self::Direct { .. } => true,
             Self::Libp2p { connected, .. } => connected,
         }
     }
@@ -286,7 +301,7 @@ mod tests {
             version: 3,
             endpoint,
         };
-        assert_eq!(direct.destination(), NodeAddress::Tcp { endpoint });
+        assert_eq!(direct.destination(), Some(NodeAddress::Tcp { endpoint }));
         assert_eq!(direct.endpoint(), Some(endpoint));
         assert_eq!(direct.version(), 3);
         assert!(direct.available());
@@ -297,9 +312,13 @@ mod tests {
             peer,
             connected: false,
         };
-        assert_eq!(relayed.destination(), NodeAddress::Libp2p { peer });
+        assert_eq!(relayed.destination(), Some(NodeAddress::Libp2p { peer }));
         assert_eq!(relayed.endpoint(), None);
         assert!(!relayed.available());
+
+        let local = Ingress::Local { version: 5 };
+        assert_eq!(local.destination(), None);
+        assert!(local.available());
         Ok(())
     }
 }

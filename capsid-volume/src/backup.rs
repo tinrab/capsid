@@ -4,7 +4,7 @@ use capsid_attempt::SupervisorConfig;
 use capsid_core::{IgnoreNotFound, files};
 use capsid_disk::{Disk, DiskLease, Holder};
 use capsid_error::{Error, Result};
-use capsid_host::{Entries, MANIFEST, StateRoot};
+use capsid_host::{Entries, StateRoot};
 use capsid_model::{
     BackupId,
     volume::{
@@ -19,11 +19,10 @@ use tokio::task;
 
 use crate::{
     conversion::to_u8,
-    provision,
-    transfer::{DATA, Manifest, accept, read_from, send},
+    transfer::{DATA, accept, read_from, send},
 };
 
-// Where a backup's data is copied before it is uploaded or published.
+// Where a backup's data is copied before it is uploaded.
 fn capture_folder(root: &StateRoot, backup: BackupId) -> PathBuf {
     staging_path(&root.volume_backup(backup), StagingPurpose::Capture)
 }
@@ -144,19 +143,6 @@ where
     Ok(())
 }
 
-// Publishes a backup captured on the controller's own host.
-pub fn publish_capture(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()> {
-    let folder = capture_folder(root, backup);
-    capsid_host::atomic_json(
-        &folder.join(MANIFEST),
-        &Manifest::inspect(volume, &folder.join(DATA))?,
-    )?;
-    let target = root.volume_backup(backup);
-    fs::remove_dir_all(&target).ignore_not_found()?;
-    capsid_host::rename_durable(&folder, &target)?;
-    Ok(())
-}
-
 // Applies one upload step of a backup on the controller and answers whether
 // the backup is now published there.
 pub fn receive(root: &StateRoot, backup: &Backup, step: Step) -> Result<bool> {
@@ -185,20 +171,6 @@ pub fn sweep(root: &StateRoot, records: &[Backup]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-// Fills a volume of the controller's own host from a backup it holds.
-pub fn restore_local(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()> {
-    let folder = root.volume(volume.id);
-    let data = folder.data();
-    if !data.try_exists()? {
-        let staged = folder.restore_staging();
-        fs::remove_file(&staged).ignore_not_found()?;
-        capsid_host::clone_private(&root.volume_backup(backup).data(), &staged, None)?
-            .sync_all()?;
-        capsid_host::rename_durable(&staged, &data)?;
-    }
-    provision::publish_import(root, volume)
 }
 
 // Copies a backup that another controller holds.

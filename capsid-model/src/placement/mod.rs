@@ -78,6 +78,8 @@ pub enum Rejection {
 
     Labels,
 
+    Node,
+
     Unavailable,
 }
 
@@ -100,6 +102,7 @@ impl fmt::Display for Rejection {
             Self::Gpus => formatter.write_str("has fewer GPUs than the instance needs"),
             Self::Taint => formatter.write_str("has a taint the instance does not tolerate"),
             Self::Labels => formatter.write_str("lacks the required labels"),
+            Self::Node => formatter.write_str("is not the node the instance names"),
             Self::Unavailable => formatter.write_str("draining or unavailable"),
         }
     }
@@ -131,8 +134,7 @@ impl Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(first) = self.workers.first() else {
-            return formatter
-                .write_str("placement blocked: no online enrolled worker is available");
+            return formatter.write_str("placement blocked: no worker is online");
         };
         match first.rejection {
             Rejection::Capacity { resource } => write!(
@@ -184,6 +186,8 @@ impl fmt::Display for Refusal {
             Rejection::Labels => {
                 formatter.write_str("placement blocked: no online worker carries the required labels")
             }
+            Rejection::Node => formatter
+                .write_str("placement blocked: the named node is not an online worker"),
             Rejection::Unavailable => formatter
                 .write_str("placement blocked: every matching worker is draining or unavailable"),
         }

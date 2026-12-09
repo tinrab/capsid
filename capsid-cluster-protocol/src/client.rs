@@ -27,8 +27,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use crate::{
-    ATTACHMENT_PROTOCOL, CLUSTER_HOST, Claim, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route,
-    Traffic, connect,
+    ATTACHMENT_PROTOCOL, CLUSTER_HOST, Claim, Controller, HttpError, LEADER_HEADER,
+    REQUEST_TIMEOUT, Route, Traffic, connect,
 };
 
 type Exchange = (
@@ -45,20 +45,21 @@ const MAX_ATTEMPTS: usize = 8;
 pub async fn connect_tls(
     root: &StateRoot,
     info: &Info,
-    target: Endpoint,
+    target: Controller,
     traffic: Traffic,
     credentials: Option<Credentials<'_>>,
 ) -> Result<TlsStream<Attachment>> {
     let config = Arc::new(capsid_identity::client(info, credentials)?);
     let stream = connect(root, info, target, traffic).await?;
-    let name = ServerName::IpAddress(target.address().ip().into());
-    Ok(TlsConnector::from(config).connect(name, stream).await?)
+    Ok(TlsConnector::from(config)
+        .connect(target.server_name()?, stream)
+        .await?)
 }
 
 async fn handshake(
     root: &StateRoot,
     info: &Info,
-    target: Endpoint,
+    target: Controller,
     route: Route,
     credentials: Option<Credentials<'_>>,
 ) -> Result<Exchange> {
@@ -74,20 +75,24 @@ pub async fn attachment_connect(
     credentials: Credentials<'_>,
     claim: &Claim,
 ) -> Result<TokioIo<Upgraded>> {
-    any_controller(info, |target| {
+    any_controller(root, info, |target| {
         attachment_once(root, info, target, credentials, claim)
     })
     .await
 }
 
 // Tries each known controller in order and returns the first success.
-pub async fn any_controller<T, F>(info: &Info, mut attempt: impl FnMut(Endpoint) -> F) -> Result<T>
+pub async fn any_controller<T, F>(
+    root: &StateRoot,
+    info: &Info,
+    mut attempt: impl FnMut(Controller) -> F,
+) -> Result<T>
 where
     F: Future<Output = Result<T>>,
 {
     let mut last = None;
-    for target in &info.controllers {
-        match attempt(*target).await {
+    for target in Controller::known(root, info)? {
+        match attempt(target).await {
             Ok(value) => return Ok(value),
             Err(error) => last = Some(error),
         }
@@ -98,7 +103,7 @@ where
 async fn attachment_once(
     root: &StateRoot,
     info: &Info,
-    target: Endpoint,
+    target: Controller,
     credentials: Credentials<'_>,
     claim: &Claim,
 ) -> Result<TokioIo<Upgraded>> {
@@ -156,27 +161,28 @@ pub async fn request_bytes(
         return Err(Error::invalid("cluster request exceeds its size limit"));
     }
 
-    // Tried from the end: the first controller first. libp2p control reaches
-    // the single controller by its peer identity.
-    let mut pending: Vec<Endpoint> = if info.control_transport == ControlTransport::Tcp {
-        info.controllers.iter().rev().copied().collect()
-    } else {
-        vec![info.primary()?]
-    };
+    // Tried from the end: the node's own controller first. libp2p control
+    // reaches the single controller by its peer identity.
+    let mut pending = Controller::known(root, info)?;
+    if info.control_transport == ControlTransport::Libp2p {
+        pending.truncate(1);
+    }
+
+    pending.reverse();
     let mut tried = Vec::new();
     let mut last = None;
-    while let Some(endpoint) = pending.pop() {
-        if tried.contains(&endpoint) {
+    while let Some(target) = pending.pop() {
+        if tried.contains(&target) {
             continue;
         }
 
-        tried.push(endpoint);
-        match request_once(root, info, endpoint, credentials, route, &body).await {
+        tried.push(target);
+        match request_once(root, info, target, credentials, route, &body).await {
             Err(error) if not_executed(&error) && tried.len() < MAX_ATTEMPTS => {
                 if let Some(leader) = leader_hint(&error)
                     && info.control_transport == ControlTransport::Tcp
                 {
-                    pending.push(leader);
+                    pending.push(Controller::Remote(leader));
                 }
 
                 last = Some(error);
@@ -189,9 +195,13 @@ pub async fn request_bytes(
 
 fn not_executed(error: &Error) -> bool {
     error.leader().is_some()
-        || error
-            .io()
-            .is_some_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
+        || error.io().is_some_and(|error| {
+            // A stopped daemon leaves its socket behind or removes it.
+            matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+            )
+        })
 }
 
 fn leader_hint(error: &Error) -> Option<Endpoint> {
@@ -202,7 +212,7 @@ fn leader_hint(error: &Error) -> Option<Endpoint> {
 async fn request_once(
     root: &StateRoot,
     info: &Info,
-    target: Endpoint,
+    target: Controller,
     credentials: Option<Credentials<'_>>,
     route: Route,
     body: &[u8],

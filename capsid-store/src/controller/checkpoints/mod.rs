@@ -295,23 +295,17 @@ pub(crate) fn admit_fork(
 
     let source = instances::find(connection, record.instance)?;
     if source.worker != fork.worker && record.export.is_none() {
-        request_export(&mut record, &source)?;
+        request_export(&mut record)?;
     }
 
     record.restores.push(fork.attempt);
     update_checkpoint(connection, &record)
 }
 
-fn request_export(record: &mut Checkpoint, source: &Instance) -> Result<()> {
+fn request_export(record: &mut Checkpoint) -> Result<()> {
     if record.in_place {
         return Err(StoreError::conflict(
             "an idle checkpoint never leaves its worker",
-        ));
-    }
-
-    if source.worker.is_none() {
-        return Err(StoreError::conflict(
-            "a checkpoint captured on the controller host is restored only there",
         ));
     }
 
@@ -785,8 +779,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut record: Checkpoint = named::find_named(&tx, self.scope, &target)?;
         if record.export.is_none() {
-            let source = instances::find(&tx, record.instance)?;
-            request_export(&mut record, &source)?;
+            request_export(&mut record)?;
             update_checkpoint(&tx, &record)?;
         }
 

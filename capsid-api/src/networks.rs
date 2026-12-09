@@ -3,18 +3,17 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
-use capsid_attempt::private_network::Route;
 use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest,
     access::ObjectKind,
     api::route,
-    private_network::{ConnectRequest, CreateRequest, Inspection, Network},
+    private_network::{CreateRequest, Inspection, Network},
 };
 
 use crate::{
     ApiState,
-    access::{Access, Routes, collection, record},
+    access::{Routes, collection, record},
     control::networks as control,
 };
 
@@ -52,13 +51,8 @@ async fn remove(
         .await
 }
 
-async fn connect(state: ApiState, Json(request): Json<ConnectRequest>) -> Result<Json<Route>> {
-    state.reply(control::Connect { request }).await
-}
-
 pub(crate) fn routes() -> Routes {
     Routes::new()
-        .route(route::PRIVATE_CONNECT, Access::Internal, post(connect))
         .route(
             route::NETWORKS,
             collection(ObjectKind::Network),

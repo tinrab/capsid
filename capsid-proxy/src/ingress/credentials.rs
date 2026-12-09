@@ -149,6 +149,12 @@ pub fn export(
         ));
     }
 
+    if config.ingress.destination().is_none() {
+        return Err(Error::unsupported(
+            "a worker that runs the service serves ingress only to its own host",
+        ));
+    }
+
     config
         .ports
         .retain(|port, _| ports.iter().any(|p| p.guest_port == *port));

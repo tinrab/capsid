@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Demand, EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, Validate,
     VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
-    cluster::Labels,
     error::{Error, Result},
     event,
     ledger::Binding,
@@ -187,6 +186,9 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "is_default")]
     pub isolation: Isolation,
 
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub placement: Rules,
+
     // Which instances this one may displace when a worker has no room, and
     // whether any instance of a higher priority may displace this one.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -243,6 +245,7 @@ impl Launch {
             resources: Resources::default(),
             runtime: Runtime::default(),
             isolation: Isolation::default(),
+            placement: Rules::default(),
             priority: Priority::default(),
             preemptible: false,
         }
@@ -331,6 +334,7 @@ impl Validate for Launch {
             self.private_network.as_ref(),
         )?;
         self.resources.validate()?;
+        self.placement.validate()?;
         validate_process_input(&self.argv, &self.environment)?;
         if self
             .entrypoint
@@ -369,10 +373,6 @@ pub struct RunSpec {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub auto_remove: bool,
-
-    // Worker taints the instance tolerates, beside those its project grants.
-    #[serde(default, skip_serializing_if = "Labels::is_empty")]
-    pub tolerate: Labels,
 
     #[serde(flatten)]
     pub launch: Launch,
@@ -417,10 +417,7 @@ impl RunSpec {
             resources: launch.resources.clone(),
             runtime: launch.runtime,
             isolation: launch.isolation,
-            placement: Rules {
-                tolerate: self.tolerate.clone(),
-                ..Rules::default()
-            },
+            placement: launch.placement.clone(),
             priority: launch.priority,
             preemptible: launch.preemptible,
         })

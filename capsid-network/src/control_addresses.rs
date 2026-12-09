@@ -17,8 +17,11 @@ pub(crate) fn control_addresses(root: &StateRoot) -> Result<BTreeSet<Ipv4Addr>> 
         }
     };
     for path in [root.cluster().identity(), root.cluster().bootstrap()] {
-        if let Some(identity) = private_read::<Identity>(&path).ignore_not_found()? {
-            add(SocketAddr::from(identity.endpoint).ip());
+        if let Some(endpoint) = private_read::<Identity>(&path)
+            .ignore_not_found()?
+            .and_then(|identity| identity.endpoint)
+        {
+            add(SocketAddr::from(endpoint).ip());
         }
     }
 

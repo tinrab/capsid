@@ -26,9 +26,8 @@ use capsid_protocol::{
     VERSION, reason,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
-use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use tokio::{runtime::Handle, task};
+use tokio::runtime::Handle;
 
 use crate::{controller::tasks::Tasks, storage};
 
@@ -37,14 +36,6 @@ const CAPACITY: usize = 2;
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(9);
-
-// Where a workspace call goes: the VM on this host, or an attachment to the
-// worker that runs it.
-#[derive(Clone)]
-enum Route {
-    Local(Channel),
-    Remote(Target),
-}
 
 // Which end of a workspace the call addresses: the storage instance that holds
 // it, or a client instance that mounts it.
@@ -58,7 +49,7 @@ enum Side {
 struct Work {
     workspace: Workspace,
     attempt: AttemptId,
-    route: Route,
+    target: Target,
 }
 
 pub struct Controller {
@@ -135,14 +126,14 @@ impl Controller {
 
     fn start(&mut self, context: &mut Context<'_>, workspace: &Workspace) -> Result<()> {
         let instance = context.store.find_instance(workspace.storage)?;
-        let route = match select_route(
+        let target = match select_target(
             context.root,
             context.store,
             &instance,
             Side::Storage,
             context.wall,
         ) {
-            Ok(route) => route,
+            Ok(target) => target,
             Err(error) => {
                 context.store.block_workspace(
                     workspace.id,
@@ -157,7 +148,7 @@ impl Controller {
         let work = Work {
             workspace: workspace.clone(),
             attempt: instance.attempt,
-            route,
+            target,
         };
         let selected = work.clone();
         let broker = Arc::clone(&self.broker);
@@ -185,13 +176,13 @@ async fn run(work: &Work, broker: Arc<Broker>, root: &StateRoot) -> Result<Stora
     Ok(result)
 }
 
-fn select_route(
+fn select_target(
     root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     side: Side,
     now: UnixMillis,
-) -> Result<Route> {
+) -> Result<Target> {
     let (access, capability) = match side {
         Side::Storage => {
             check_instance(instance)?;
@@ -199,10 +190,7 @@ fn select_route(
         }
         Side::Client => (Access::WorkspaceClient, Capability::WorkspaceData),
     };
-    let Some(node) = instance.worker else {
-        let (channel, _) = storage::execution_endpoint(root, instance)?;
-        return Ok(Route::Local(channel));
-    };
+    let node = instance.worker;
     let target = Target {
         node,
         instance: instance.id,
@@ -210,7 +198,7 @@ fn select_route(
     };
     attachment::check(store, &target, access, now)?;
     require_online_worker(root, store, node, &[Capability::Attachments, capability])?;
-    Ok(Route::Remote(target))
+    Ok(target)
 }
 
 async fn perform(work: &Work, broker: Arc<Broker>) -> Result<StorageResult> {
@@ -231,13 +219,13 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> Result<StorageResult> {
             ));
         }
     };
-    exchange(&work.route, work.attempt, action, broker)
+    exchange(&work.target, work.attempt, action, broker)
         .await
         .map(|response| response.result)
 }
 
 async fn exchange(
-    route: &Route,
+    target: &Target,
     attempt: AttemptId,
     action: StorageAction,
     broker: Arc<Broker>,
@@ -247,26 +235,11 @@ async fn exchange(
         storage_attempt: attempt,
         action,
     };
-    let response: StorageResponse = match route {
-        Route::Local(socket) => {
-            let socket = socket.clone();
-            let selected = request.clone();
-            // DeadlineStream bounds the blocking exchange even if this future is
-            // cancelled. Durable intent and immutable identities make late effects safe.
-            task::spawn_blocking(move || storage::exchange(&socket, &selected)).await??
-        }
-        Route::Remote(target) => {
-            let mut channel = broker
-                .open(
-                    target.clone(),
-                    Operation::WorkspaceStorage {
-                        request: request.clone(),
-                    },
-                )
-                .await?;
-            channel.read_frame().await?
-        }
+    let operation = Operation::WorkspaceStorage {
+        request: request.clone(),
     };
+    let mut channel = broker.open(target.clone(), operation).await?;
+    let response: StorageResponse = channel.read_frame().await?;
     storage::validate_response(&request, &response)?;
     Ok(response)
 }

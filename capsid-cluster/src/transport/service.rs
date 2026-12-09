@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -17,10 +17,9 @@ use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
     net::{self, ErrorLog},
-    present,
     secret::Keyring,
 };
-use capsid_identity::{ControlTransport, Identity, Info, private_read};
+use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_membership::p2p;
 use capsid_model::{
     AgentTag, NodeId,
@@ -37,7 +36,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ConfigurePeer,
-    bootstrap::initialize,
+    bootstrap::{initialize, open},
     transport::{Operations, listener::Listener},
 };
 
@@ -54,7 +53,7 @@ static PEER_ERRORS: ErrorLog = ErrorLog::new("peer attachment");
 pub struct Service {
     root: StateRoot,
     authority: Authority,
-    identity: OnceLock<Arc<Identity>>,
+    identity: RwLock<Option<Arc<Identity>>>,
     pub attachments: Arc<Broker>,
     pub keyring: Keyring,
     listener: Mutex<Option<Listener>>,
@@ -69,7 +68,7 @@ impl Service {
         Self {
             root,
             authority,
-            identity: OnceLock::new(),
+            identity: RwLock::default(),
             attachments: Arc::default(),
             keyring: Keyring::default(),
             listener: Mutex::new(None),
@@ -85,14 +84,12 @@ impl Service {
         &self.authority
     }
 
-    // The committed identity never changes, so it is read once and kept.
     fn identity(&self) -> Result<Arc<Identity>> {
-        if let Some(identity) = self.identity.get() {
-            return Ok(Arc::clone(identity));
-        }
-
-        let identity = Arc::new(Identity::load(&self.root)?);
-        Ok(Arc::clone(self.identity.get_or_init(|| identity)))
+        self.identity
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| Error::busy("the controller is starting"))
     }
 
     async fn registry<T: Send + 'static>(
@@ -210,55 +207,60 @@ impl Service {
         self.operations.drain().await;
     }
 
-    pub async fn initialize(
-        &self,
-        node: NodeId,
-        endpoint: Endpoint,
-        control_transport: ControlTransport,
-    ) -> Result<Info> {
-        let mut guard = self.listener.lock().await;
+    // Serves the cluster of this state directory, which the first start
+    // creates, to the worker on this host and to the hosts it is open to.
+    pub async fn start(&self, node: NodeId) -> Result<()> {
+        let mut listener = self.listener.lock().await;
         let (root, authority) = (self.root.clone(), self.authority.clone());
         let identity = self
             .operations
-            .run(move || initialize(&root, &authority, node, endpoint, control_transport))
+            .run(move || initialize(&root, &authority, node))
             .await?;
-        let identity = Arc::clone(self.identity.get_or_init(|| Arc::new(identity)));
+        self.listen(&mut listener, identity).await
+    }
+
+    // Opens the cluster to other hosts at `endpoint`.
+    pub async fn open(
+        &self,
+        endpoint: Endpoint,
+        control_transport: ControlTransport,
+    ) -> Result<Info> {
+        let mut listener = self.listener.lock().await;
+        let current = self.identity()?;
+        let (root, authority) = (self.root.clone(), self.authority.clone());
+        let identity = self
+            .operations
+            .run(move || open(&root, &authority, endpoint, control_transport))
+            .await?;
         let info = identity.info.clone();
-        if guard.is_none() {
-            *guard = Some(
-                Listener::start(
-                    self.root.clone(),
-                    self.authority.clone(),
-                    identity,
-                    self.operations.clone(),
-                    Arc::clone(&self.execution),
-                    Arc::clone(&self.attachments),
-                    self.keyring.clone(),
-                )
-                .await?,
-            );
+        if current.endpoint.is_none() {
+            self.listen(&mut listener, identity).await?;
         }
         Ok(info)
     }
 
-    pub async fn resume(&self, node: NodeId) -> Result<()> {
-        for path in [
-            self.root.cluster().identity(),
-            self.root.cluster().bootstrap(),
-        ] {
-            if present(&path)? {
-                let identity: Identity = private_read(&path)?;
-                self.initialize(node, identity.endpoint, identity.info.control_transport)
-                    .await?;
-                return Ok(());
-            }
+    async fn listen(&self, listener: &mut Option<Listener>, identity: Identity) -> Result<()> {
+        let identity = Arc::new(identity);
+        if let Some(previous) = listener.take() {
+            previous.shutdown().await;
         }
 
-        if Registry::initialized(&self.root)? {
-            return Err(Error::conflict(
-                "cluster signing identity is missing; restore it before restarting this controller",
-            ));
-        }
+        *self
+            .identity
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&identity));
+        *listener = Some(
+            Listener::start(
+                self.root.clone(),
+                self.authority.clone(),
+                identity,
+                self.operations.clone(),
+                Arc::clone(&self.execution),
+                Arc::clone(&self.attachments),
+                self.keyring.clone(),
+            )
+            .await?,
+        );
         Ok(())
     }
 
@@ -401,9 +403,8 @@ mod tests {
             state.clone(),
             Authority::isolated(&state.controller_db())?,
         ));
-        service
-            .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
-            .await?;
+        service.start(NodeId::new()).await?;
+        service.open(endpoint, ControlTransport::Tcp).await?;
         let path = registry_path(&state.controller_db());
         let connection = rusqlite::Connection::open(&path)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;

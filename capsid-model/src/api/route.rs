@@ -34,14 +34,11 @@ pub const IMAGE_ARCHIVES: &str = "/v1/image-archives";
 routes! {
     paths {
         HEALTH = "/v1/health";
-        NODE = "/v1/node";
-        GUEST = "/v1/guest";
         INSTANCES = "/v1/instances";
         RUNS = "/v1/runs";
         VOLUMES = "/v1/volumes";
         BACKUPS = "/v1/backups";
         NETWORKS = "/v1/networks";
-        PRIVATE_CONNECT = "/v1/private/connect";
         IMAGE_CATALOG = "/v1/image-catalog";
         IMAGE = "/v1/image-catalog/{*name}";
         IMAGE_SHARES = "/v1/image-shares";
@@ -64,7 +61,6 @@ routes! {
         WORKLOAD_PLANS = "/v1/workload-plans";
         JOB_GROUPS = "/v1/job-groups";
         WORKSPACES = "/v1/workspaces";
-        WORKSPACE_DATA = "/v1/workspace-data";
         SECRETS = "/v1/secrets";
         ISSUERS = "/v1/issuers";
         HOOKS = "/v1/hooks";

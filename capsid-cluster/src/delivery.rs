@@ -116,12 +116,13 @@ pub(crate) struct Delivery {
 }
 
 impl Delivery {
-    pub(crate) fn start(root: StateRoot) -> Result<Self> {
+    pub(crate) fn start(root: StateRoot, beside_controller: bool) -> Result<Self> {
         ArtifactCache::create(&root, None)?;
         let error = Arc::new(Mutex::new(Repeated::default()));
         let work = Transfers {
             root,
-            bundles_swept: Every::new(bundle::SWEEP_INTERVAL),
+            beside_controller,
+            swept: Every::new(bundle::SWEEP_INTERVAL),
             images: Lane::default(),
             prefer: ImageRequest::Application,
             restores: Lane::default(),
@@ -150,7 +151,10 @@ impl Delivery {
 
 struct Transfers {
     root: StateRoot,
-    bundles_swept: Every,
+    // The controller on this host keeps bundles that no instance here uses,
+    // and sweeps them itself.
+    beside_controller: bool,
+    swept: Every,
     // Images and code bundles.
     images: Lane,
     prefer: ImageRequest,
@@ -218,9 +222,8 @@ impl Transfers {
         let exports = WorkerJournal::open(&self.root.worker_db())?.list_checkpoint_exports()?;
         if let Some(record) = exports.into_iter().next() {
             let root = self.root.clone();
-            self.exports.start(None, async move {
-                export(&root, session, record.id).await
-            });
+            self.exports
+                .start(None, async move { export(&root, session, record.id).await });
         }
         Ok(())
     }
@@ -229,13 +232,15 @@ impl Transfers {
         let journal = WorkerJournal::open(&self.root.worker_db())?;
         let root = self.root.clone();
         if let Some(volume) = journal.list_volume_exports()?.into_iter().next() {
-            self.volumes.start(None, async move {
-                export_volume(&root, session, &volume).await
-            });
+            self.volumes.start(
+                None,
+                async move { export_volume(&root, session, &volume).await },
+            );
         } else if let Some(volume) = journal.list_volume_imports()?.into_iter().next() {
-            self.volumes.start(None, async move {
-                import_volume(&root, session, &volume).await
-            });
+            self.volumes.start(
+                None,
+                async move { import_volume(&root, session, &volume).await },
+            );
         } else if let Some(volume) = journal.list_volume_backups()?.into_iter().next() {
             self.volumes.start(None, async move {
                 back_up_volume(&root, session, &volume).await
@@ -245,18 +250,21 @@ impl Transfers {
     }
 
     fn sweep(&mut self) -> Result<()> {
-        if !self.bundles_swept.due() {
+        if !self.swept.due() {
             return Ok(());
         }
 
         let journal = WorkerJournal::open(&self.root.worker_db())?;
-        let referenced = journal
-            .list_execution_instances()?
-            .into_iter()
-            .flat_map(|instance| instance.spec.bundles)
-            .map(|mount| mount.bundle)
-            .collect();
-        bundle::sweep(&self.root, &referenced)?;
+        if !self.beside_controller {
+            let referenced = journal
+                .list_execution_instances()?
+                .into_iter()
+                .flat_map(|instance| instance.spec.bundles)
+                .map(|mount| mount.bundle)
+                .collect();
+            bundle::sweep(&self.root, &referenced)?;
+        }
+
         let restores = journal
             .list_restore_sources()?
             .into_iter()

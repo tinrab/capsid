@@ -21,6 +21,7 @@ pub const PROVISIONER_MEMORY_MIB: u64 = 256;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
+    // The worker that holds it; by default, the one with the most free disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
 
@@ -39,8 +40,6 @@ pub struct CreateRequest {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Inspection {
     pub volume: Volume,
-
-    pub ownership: Ownership,
 
     pub instances: Vec<InstanceId>,
 
@@ -62,8 +61,6 @@ pub struct Inspection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Ownership {
-    RemoteUnknown { worker: NodeId },
-
     Available,
 
     Reserved { attempt: AttemptId },
@@ -266,8 +263,7 @@ pub struct Volume {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<Principal>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<NodeId>,
+    pub worker: NodeId,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,

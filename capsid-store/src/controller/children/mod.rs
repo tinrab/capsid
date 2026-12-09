@@ -7,7 +7,7 @@ use capsid_model::{
     ledger::Access,
     placement::Rules,
     time::UnixMillis,
-    workload::{Lifecycle, Placement, Spec, Template, Workload},
+    workload::{Lifecycle, Spec, Template, Workload},
 };
 use rusqlite::{Connection, params};
 
@@ -59,20 +59,16 @@ impl ChildDefinition {
         NAME.validate(&name)?;
         check_definition(parent, &spec)?;
         // Children follow their parent: onto its runtime and isolation, no
-        // higher than its priority, and onto enrolled workers that carry its
-        // labels when it runs on one.
+        // higher than its priority, and onto workers that carry its labels.
         spec.template.launch.runtime = parent.spec.runtime;
         spec.template.launch.isolation = parent.spec.isolation;
         spec.template.launch.priority = spec.template.launch.priority.min(parent.spec.priority);
         spec.template.launch.preemptible |= parent.spec.preemptible;
-        if parent.worker.is_some() {
-            spec.template.placement = Placement::Cluster(Rules {
-                labels: parent.spec.placement.labels.clone(),
-                tolerate: parent.spec.placement.tolerate.clone(),
-                ..Rules::default()
-            });
-        }
-
+        spec.template.launch.placement = Rules {
+            labels: parent.spec.placement.labels.clone(),
+            tolerate: parent.spec.placement.tolerate.clone(),
+            ..Rules::default()
+        };
         spec.template.name = workload_name(parent.id, &name);
         Ok(Self {
             name,
@@ -160,7 +156,7 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
         || !spec.template.launch.secrets.is_empty()
         || spec.template.http.is_some()
         || spec.autoscale.is_some()
-        || spec.template.placement != Placement::Local
+        || spec.template.launch.placement != Rules::default()
     {
         return Err(StoreError::denied(
             "children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement",

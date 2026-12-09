@@ -45,15 +45,13 @@ pub struct Info {
 
 impl Info {
     pub fn primary(&self) -> Result<Endpoint> {
-        self.controllers
-            .first()
-            .copied()
-            .ok_or_else(|| Error::invalid("no controller is known"))
+        self.controllers.first().copied().ok_or_else(|| {
+            Error::invalid("the cluster has no address; open it with capsid cluster init")
+        })
     }
 
     pub fn validate(&self) -> Result<()> {
         if self.version != versions::STATE_RECORD
-            || self.controllers.is_empty()
             || self.control_transport == ControlTransport::Libp2p && self.libp2p.is_none()
         {
             return Err(Error::invalid(
@@ -91,7 +89,9 @@ pub struct Identity {
 
     pub node: NodeId,
 
-    pub endpoint: Endpoint,
+    // Where other hosts reach this controller; `None` until the cluster is
+    // opened to them.
+    pub endpoint: Option<Endpoint>,
 }
 
 impl Identity {

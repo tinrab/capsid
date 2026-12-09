@@ -55,8 +55,6 @@ pub enum Waiting {
 
     Termination,
 
-    Management,
-
     Capacity { reason: String },
 }
 

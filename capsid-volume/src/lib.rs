@@ -8,7 +8,7 @@ use std::path::Path;
 
 use capsid_error::{Error, Result};
 
-pub use controller::{Catalog, Controller, reservation, reservations, reserves_resources};
+pub use controller::{Controller, reservation, reservations, reserves_resources};
 pub use provision::run_provisioner;
 use rustix::fs;
 

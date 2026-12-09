@@ -1,11 +1,9 @@
-use std::{fs, sync::Arc};
+use std::sync::Arc;
 
 use capsid_attachment::{
-    Broker, Operation, Target, request_local,
+    Broker, Operation, Target,
     selection::{Purpose, Selection, select},
 };
-use capsid_attempt::logs::local;
-use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -32,7 +30,7 @@ pub enum Attachment {
     },
 
     Exec {
-        selection: Box<Selection>,
+        target: Target,
         request_id: String,
         action: Box<GuestAction>,
     },
@@ -125,12 +123,11 @@ fn child_logs(
     let purpose = Purpose::Logs { offset, stream };
     match select(root, store, instance.id, attempt, purpose, boot)? {
         Selection::Complete { result } => logs(result, attempt.unwrap_or(instance.attempt)),
-        Selection::Remote { target } => Ok(GuestReply::Attach(Box::new(Attachment::Logs {
+        Selection::Worker { target } => Ok(GuestReply::Attach(Box::new(Attachment::Logs {
             target,
             offset,
             stream,
         }))),
-        Selection::Local { attempt, .. } => logs(local(root, attempt, offset, stream)?, attempt),
     }
 }
 
@@ -143,14 +140,7 @@ fn child_result(
     boot: &BootTime,
 ) -> Result<GuestReply> {
     match select(root, store, instance.id, attempt, Purpose::Result, boot)? {
-        Selection::Local { attempt, .. } => {
-            let chunk = match fs::read(root.attempt(attempt).result()).ignore_not_found()? {
-                Some(result) => GuestResult::result_chunk(&result, offset),
-                None => GuestResult::NoResult,
-            };
-            Ok(GuestReply::Result(chunk))
-        }
-        Selection::Remote { target } => Ok(GuestReply::Attach(Box::new(Attachment::Result {
+        Selection::Worker { target } => Ok(GuestReply::Attach(Box::new(Attachment::Result {
             target,
             offset,
         }))),
@@ -176,17 +166,9 @@ fn child_exec(
         Purpose::Command,
         boot,
     )?;
-    if !matches!(
-        selection,
-        Selection::Remote { .. }
-            | Selection::Local {
-                channel: Some(_),
-                running: true,
-                ..
-            }
-    ) {
+    let Selection::Worker { target } = selection else {
         return Err(Error::conflict("child replica is not running"));
-    }
+    };
 
     let request_id = request.to_string();
     let action = match argv {
@@ -199,7 +181,7 @@ fn child_exec(
         },
     };
     Ok(GuestReply::Attach(Box::new(Attachment::Exec {
-        selection: Box::new(selection),
+        target,
         request_id,
         action: Box::new(action),
     })))
@@ -219,28 +201,17 @@ pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Gues
             logs(reply, attempt)
         }
         Attachment::Exec {
-            selection,
+            target,
             request_id,
             action,
-        } => match *selection {
-            Selection::Remote { target } => {
-                let attempt = target.attempt;
-                let operation = Operation::Control {
-                    request_id,
-                    action: *action,
-                };
-                exec(broker.request(target, operation).await?, attempt)
-            }
-            Selection::Local {
-                channel: Some(channel),
-                attempt,
-                ..
-            } => exec(
-                request_local(channel, attempt, request_id, *action).await?,
-                attempt,
-            ),
-            _ => Err(Error::internal("child command has no running VM")),
-        },
+        } => {
+            let attempt = target.attempt;
+            let operation = Operation::Control {
+                request_id,
+                action: *action,
+            };
+            exec(broker.request(target, operation).await?, attempt)
+        }
         Attachment::Result { target, offset } => Ok(GuestReply::Result(
             broker.request(target, Operation::Result { offset }).await?,
         )),

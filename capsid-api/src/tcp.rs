@@ -12,10 +12,7 @@ use hyper::upgrade;
 use hyper_util::rt::TokioIo;
 use tokio::time;
 
-use crate::{
-    ApiState, attachments,
-    control::instances::{TcpAttach, TcpTarget},
-};
+use crate::{ApiState, attachments, control::instances::TcpAttach};
 
 pub(crate) async fn attach(
     state: ApiState,
@@ -29,36 +26,22 @@ pub(crate) async fn attach(
     }
 
     let permit = state.session(&state.sessions, "streaming attachment")?;
-    let endpoint = match state.call(TcpAttach { target, port }).await? {
-        TcpTarget::Local { endpoint } => endpoint,
-        TcpTarget::Remote { target } => {
-            let proxy = attachments::accepts_proxy(request.headers());
-            if !proxy {
-                return Err(Error::invalid(
-                    "remote TCP requires a client supporting delegated attachments",
-                ));
-            }
+    let target = state.call(TcpAttach { target, port }).await?;
+    let operation = Operation::Tcp { port };
+    let proxy = attachments::accepts_proxy(request.headers());
+    if let Some(plan) = state.relay_plan(target.node, proxy).await? {
+        return state
+            .delegate(plan, target, operation, Held::slot(permit))
+            .await;
+    }
 
-            let plan = state.relay_plan(target.node, proxy).await?.ok_or_else(|| {
-                Error::internal("remote TCP requires an enrolled attachment relay")
-            })?;
-            return state
-                .delegate(plan, target, Operation::Tcp { port }, Held::slot(permit))
-                .await;
-        }
-    };
-    let mut guest = endpoint
-        .channel
-        .connect_forwarding(endpoint.attempt, port)
-        .await?;
+    let mut guest = state.cluster.attachments.open(target, operation).await?;
     let upgrade = upgrade::on(&mut request);
     tokio::spawn(async move {
         let _permit = permit;
         if let Ok(Ok(upgraded)) = time::timeout(attachments::UPGRADE_TIMEOUT, upgrade).await {
-            // The guest's transport is framed, including FIN and completion
-            // receipts. Keep HTTP attachment bytes on the raw side of the codec.
             let mut stream = TokioIo::new(upgraded);
-            let _ = net::relay_framed(&mut stream, &mut guest).await;
+            let _ = net::relay(&mut stream, &mut guest).await;
         }
     });
     Ok(net::switching_protocols(TCP_PROTOCOL))

@@ -78,7 +78,7 @@ impl<'a> NewInstance<'a> {
             request,
             spec,
             run: None,
-            placement: Placement::Local,
+            placement: Placement::Scheduled(&[]),
             fork: None,
             replaces: None,
             project: None,
@@ -124,8 +124,7 @@ impl<'a> NewInstance<'a> {
 
 #[derive(Clone, Copy)]
 pub enum Placement<'a> {
-    Local,
-
+    #[cfg(any(test, feature = "testing"))]
     Worker(NodeId),
 
     Targeted {
@@ -139,15 +138,18 @@ pub enum Placement<'a> {
 impl Placement<'_> {
     pub fn target(self) -> Option<NodeId> {
         match self {
-            Self::Worker(worker) | Self::Targeted { worker, .. } => Some(worker),
-            Self::Local | Self::Scheduled(_) => None,
+            #[cfg(any(test, feature = "testing"))]
+            Self::Worker(worker) => Some(worker),
+            Self::Targeted { worker, .. } => Some(worker),
+            Self::Scheduled(_) => None,
         }
     }
 
     fn candidates(&self) -> Option<&[Candidate]> {
         match *self {
             Self::Targeted { candidates, .. } | Self::Scheduled(candidates) => Some(candidates),
-            Self::Local | Self::Worker(_) => None,
+            #[cfg(any(test, feature = "testing"))]
+            Self::Worker(_) => None,
         }
     }
 }
@@ -174,17 +176,7 @@ const ACTIVE_ON_WORKER: &str = "
     SELECT COUNT(*) FROM instances
     WHERE worker = ?1 AND state <> 'removed'";
 
-const LOCAL_INSTANCES: &str = "
-    SELECT EXISTS(
-        SELECT 1 FROM instances
-        WHERE worker IS NULL AND state <> 'removed'
-    )";
-
 impl ControllerStore {
-    pub fn has_local_instances(&self) -> Result<bool> {
-        records::exists(&self.connection, LOCAL_INSTANCES, [])
-    }
-
     pub fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>> {
         match get_intent(&self.connection, request)? {
             Some(intent) if self.sees(intent.project)? => Ok(Some(intent)),
@@ -212,16 +204,6 @@ impl ControllerStore {
         run: RunSpec,
         source: RunSource,
     ) -> Result<RunIntent> {
-        self.begin_run_on(request, run, source, None)
-    }
-
-    pub fn begin_run_on(
-        &mut self,
-        request: RequestId,
-        run: RunSpec,
-        source: RunSource,
-        worker: Option<NodeId>,
-    ) -> Result<RunIntent> {
         let own = self.project();
         let tx = self.connection.write()?;
         // A pool member runs in its pool's project; the controller loop that
@@ -229,13 +211,7 @@ impl ControllerStore {
         let pool_launch = pools::launch_source(&tx, request)?;
         let project = pool_launch.as_ref().map_or(own, |launch| launch.project);
         if let Some(old) = get_intent(&tx, request)? {
-            if old.project != project {
-                return Err(StoreError::conflict(
-                    "request ID was already used with different creation input",
-                ));
-            }
-
-            if old.run != run || old.worker != worker {
+            if old.project != project || old.run != run {
                 return Err(StoreError::conflict(
                     "request ID was already used with different creation input",
                 ));
@@ -256,7 +232,7 @@ impl ControllerStore {
             quota::admit(&tx, self.home, project, &quota::replicas(&run.launch, 1))?;
         }
 
-        if let Some(node) = worker {
+        if let Some(node) = run.launch.placement.node {
             placement::admit_node(&tx, node)?;
         }
 
@@ -284,7 +260,6 @@ impl ControllerStore {
         ledgers::check(&tx, project, &run.launch.ledgers)?;
         let intent = RunIntent {
             workspaces: workspaces::declarations::resolve(&tx, project, &run.launch.workspaces)?,
-            worker,
             mounts: resolve_mounts(&tx, project, &run.launch.mounts)?,
             request_id: request,
             project,
@@ -376,8 +351,6 @@ impl ControllerStore {
             replaces,
             project,
         } = new;
-        let status = self.connection.status();
-        let several = status.voters.len() + status.learners.len() > 1;
         let scope = self.scope;
         let tx = self.connection.write()?;
         let project = launch_project(&tx, request, replaces, project, scope)?;
@@ -403,7 +376,7 @@ impl ControllerStore {
             take_name(&tx, source, id, &spec)?;
         }
 
-        let worker = match place(&tx, project, request, &spec, placement, several)? {
+        let worker = match place(&tx, project, request, &spec, placement)? {
             Placed::Worker(worker) => worker,
             Placed::Refused {
                 refusal,
@@ -421,7 +394,7 @@ impl ControllerStore {
             }
         };
         placement::release(&tx, request)?;
-        let intent = admit_creation(&tx, project, request, &spec, placement.target(), worker)?;
+        let intent = admit_creation(&tx, project, request, &spec, worker)?;
         let mut instance = Instance {
             created_by: self.actor.clone(),
             project,
@@ -456,8 +429,9 @@ impl ControllerStore {
 
 // A repeated creation returns the first one, unless it now names another worker.
 fn replayed(creation: Creation, placement: Placement<'_>) -> Result<Creation> {
-    let target = placement.target();
-    if (placement.candidates().is_none() || target.is_some()) && creation.instance.worker != target
+    if placement
+        .target()
+        .is_some_and(|target| creation.instance.worker != target)
     {
         return Err(StoreError::conflict(
             "request ID was already used for another worker",
@@ -565,24 +539,20 @@ fn place(
     request: RequestId,
     spec: &InstanceSpec,
     placement: Placement<'_>,
-    several: bool,
-) -> Result<Placed<Option<NodeId>>> {
-    let target = placement.target();
-    if target.is_some() {
-        validate_placed_mounts(tx, project, &spec.mounts, target)?;
-    }
-
-    let worker = match placement.candidates() {
-        Some(candidates) => match placement::select(
+) -> Result<Placed<NodeId>> {
+    let target = placement.target().or(spec.placement.node);
+    let worker = match (placement.candidates(), target) {
+        (None, Some(target)) => target,
+        (candidates, _) => match placement::select(
             tx,
             project,
             request,
             spec,
-            policy::placement(tx, project, candidates, target)?
+            policy::placement(tx, project, candidates.unwrap_or_default(), target)?
                 .into_iter()
                 .filter(|candidate| target.is_none_or(|node| candidate.node == node)),
         )? {
-            Placed::Worker(worker) => Some(worker),
+            Placed::Worker(worker) => worker,
             Placed::Refused {
                 refusal,
                 preemption,
@@ -594,28 +564,13 @@ fn place(
                 });
             }
         },
-        None => target,
     };
-    if worker.is_none() {
-        policy::admits_local(tx, project)?;
-    }
-
-    // Local execution belongs to one controller's host, which a new
-    // leader cannot reach; it would launch the instance a second time.
-    if worker.is_none() && several {
-        return Err(StoreError::conflict(
-            "local execution needs a single controller; place the workload on an enrolled worker",
-        ));
-    }
-
-    if let Some(node) = worker {
-        placement::admit_node(tx, node)?;
-        records::ensure_capacity(tx, ACTIVE_ON_WORKER, [node], ACTIVE_CAPACITY, || {
-            StoreError::quota_exceeded(
-                "worker accepted-instance capacity reached; remove stopped instances before adding work",
-            )
-        })?;
-    }
+    placement::admit_node(tx, worker)?;
+    records::ensure_capacity(tx, ACTIVE_ON_WORKER, [worker], ACTIVE_CAPACITY, || {
+        StoreError::quota_exceeded(
+            "worker accepted-instance capacity reached; remove stopped instances before adding work",
+        )
+    })?;
     Ok(Placed::Worker(worker))
 }
 
@@ -624,8 +579,7 @@ fn admit_creation(
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
-    target: Option<NodeId>,
-    worker: Option<NodeId>,
+    worker: NodeId,
 ) -> Result<Option<RunIntent>> {
     if !workloads::launch_allowed(tx, request)? {
         return Err(StoreError::conflict(
@@ -634,20 +588,17 @@ fn admit_creation(
     }
 
     private_network::validate_attachment(tx, project, spec.private_network.as_ref())?;
-    if target.is_none() {
-        validate_placed_mounts(tx, project, &spec.mounts, worker)?;
-    }
-
+    validate_placed_mounts(tx, project, &spec.mounts, worker)?;
     workspaces::declarations::validate(tx, project, &spec.workspaces, &spec.mounts)?;
     let intent = get_intent(tx, request)?;
     if intent.as_ref().is_some_and(|intent| {
         intent.run.launch.egress != spec.egress
             || intent.mounts != spec.mounts
             || intent.workspaces != spec.workspaces
-            || intent.worker != worker
+            || intent.run.launch.placement != spec.placement
     }) {
         return Err(StoreError::conflict(
-            "instance storage differs from its pinned run request",
+            "the instance differs from its pinned run request",
         ));
     }
 

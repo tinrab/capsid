@@ -18,6 +18,7 @@ use capsid_model::{
 };
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
+pub(crate) use connections::controller_credentials;
 pub use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 
@@ -92,13 +93,6 @@ pub fn join(
         ));
     }
 
-    // Another leader could not reach instances on this controller's host.
-    if ControllerStore::open(authority)?.has_local_instances()? {
-        return Err(Error::invalid(
-            "remove local instances before adding a controller; run them on enrolled workers",
-        ));
-    }
-
     let mut registry = Registry::open(authority, Arc::clone(identity))?;
     let member = registry.join_controller(
         &request.token,
@@ -112,7 +106,7 @@ pub fn join(
         .add_learner(member, &request.address.to_string())?;
     let mut joined = Identity::clone(identity);
     joined.node = request.node;
-    joined.endpoint = Endpoint::try_from(request.address)?;
+    joined.endpoint = Some(Endpoint::try_from(request.address)?);
     Ok(JoinReply {
         member,
         epoch: registry.connection.epoch().to_string(),

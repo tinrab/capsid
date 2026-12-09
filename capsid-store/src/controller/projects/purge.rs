@@ -2,9 +2,9 @@ use std::{fmt::Display, num::NonZeroU64};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    BackupId, CheckpointId, DesiredState, DurableClassId, DurableId, Instance, InstanceId,
-    JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference, PoolId,
-    ProjectId, RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
+    BackupId, CheckpointId, DesiredState, DurableClassId, DurableId, Instance, JobGroupId,
+    LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference, PoolId, ProjectId,
+    RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::{BootTime, UnixMillis},
@@ -95,13 +95,12 @@ impl ControllerStore {
         &mut self,
         now: UnixMillis,
         boot: &BootTime,
-        busy: impl Fn(InstanceId) -> bool,
     ) -> Result<Vec<Project>> {
         let scope = self.scope;
         let mut removed = Vec::new();
         for project in self.list_removing_projects()? {
             self.set_scope(Scope::Project(project.id));
-            let advanced = self.advance_removal(&project, now, boot, &busy);
+            let advanced = self.advance_removal(&project, now, boot);
             self.set_scope(scope);
             if let Some(project) = advanced? {
                 removed.push(project);
@@ -115,7 +114,6 @@ impl ControllerStore {
         project: &Project,
         now: UnixMillis,
         boot: &BootTime,
-        busy: &impl Fn(InstanceId) -> bool,
     ) -> Result<Option<Project>> {
         let Some(removal) = &project.removal else {
             return Ok(None);
@@ -187,7 +185,7 @@ impl ControllerStore {
 
         let instances: Vec<Instance> = records::list(&self.connection, INSTANCES, [id])?;
         for instance in instances {
-            if instance.desired == DesiredState::Absent || busy(instance.id) {
+            if instance.desired == DesiredState::Absent {
                 continue;
             }
 

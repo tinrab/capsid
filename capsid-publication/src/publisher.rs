@@ -6,7 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_attempt::SupervisorConfig;
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -17,13 +16,12 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::reason;
-use capsid_runtime::{Channel, Purpose};
 use capsid_store::OfflineDatabase;
 
 use crate::{
     http::{HttpPorts, Policy},
     record::{ConnectionMetrics, Snapshot},
-    routing::{Backends, Endpoint, RemoteConnector, Routing, Upstream},
+    routing::{Backends, Endpoint, Routing, Upstream, WorkerConnector},
     state::{Config, load_route},
     tcp::TcpPorts,
 };
@@ -34,12 +32,12 @@ const PUBLISHER_TICK: Duration = Duration::from_millis(25);
 
 const PUBLISHER_REFRESH: Duration = Duration::from_secs(1);
 
-// Serves one workload's published ports until `stop.json` appears. `remotes`
-// opens the routes to attempts on other workers.
+// Serves one workload's published ports until `stop.json` appears. `workers`
+// opens the routes to the attempts.
 pub fn serve_publisher(
     root: &StateRoot,
     id: WorkloadId,
-    remotes: &dyn RemoteConnector,
+    workers: &dyn WorkerConnector,
 ) -> Result<()> {
     let root = StateRoot::new(fs::canonicalize(root)?);
     let dir = root.publisher(id);
@@ -74,7 +72,7 @@ pub fn serve_publisher(
         root,
         dir,
         config,
-        remotes,
+        workers,
         snapshot,
         routing: Routing::default(),
         ports: None,
@@ -83,7 +81,6 @@ pub fn serve_publisher(
         last_resolution: Instant::now(),
         route: None,
         applied: false,
-        remote_routes: false,
     };
     while !publisher.dir.stop().try_exists()? {
         publisher.tick()?;
@@ -137,7 +134,7 @@ struct Publisher<'a> {
     root: StateRoot,
     dir: PublisherDir,
     config: Config,
-    remotes: &'a dyn RemoteConnector,
+    workers: &'a dyn WorkerConnector,
     snapshot: Snapshot,
     routing: Routing,
     ports: Option<Ports>,
@@ -146,7 +143,6 @@ struct Publisher<'a> {
     last_resolution: Instant,
     route: Option<Route>,
     applied: bool,
-    remote_routes: bool,
 }
 
 impl Publisher<'_> {
@@ -189,7 +185,7 @@ impl Publisher<'_> {
     fn follow(&mut self, desired: Route) {
         if self.route.as_ref() == Some(&desired)
             && self.applied
-            && !(self.remote_routes && self.last_resolution.elapsed() >= PUBLISHER_REFRESH)
+            && self.last_resolution.elapsed() < PUBLISHER_REFRESH
         {
             return;
         }
@@ -199,7 +195,6 @@ impl Publisher<'_> {
         self.route = Some(desired.clone());
         match self.resolve(&desired) {
             Ok(target) => {
-                self.remote_routes = target.has_remote();
                 self.routing.replace(target);
                 self.snapshot.generation = desired.generation;
                 self.snapshot.targets = desired.targets;
@@ -231,40 +226,23 @@ impl Publisher<'_> {
     fn endpoint(&self, target: &PublicationTarget) -> Result<Endpoint> {
         let id = self.config.workload;
         let instance = owned_launch(&self.root, id, target)?;
-        if let Some(node) = instance.worker {
-            if instance.publisher != Some(id)
-                || !PublishedPort::same_bindings(&self.config.ports, &instance.spec.published_ports)
-            {
-                return Err(Error::internal(
-                    "remote service route differs from its declared bindings",
-                ));
-            }
-            return Ok(Endpoint {
-                upstream: Upstream::Remote(self.remotes.open(&self.root, id, target, node)?),
-                attempt: target.attempt,
-                revision: Some(target.revision),
-                ports: instance.spec.published_ports,
-            });
-        }
-
-        // Verify the immutable launch and current attempt even while the controller is down.
-        let backend: SupervisorConfig =
-            capsid_host::read_json(&self.root.attempt(target.attempt).supervisor())?;
-        if backend.publisher != Some(id)
-            || backend.instance != target.instance
-            || backend.attempt != target.attempt
-            || !matches!(backend.purpose, Purpose::Application)
-            || !PublishedPort::same_bindings(&self.config.ports, &backend.spec.published_ports)
+        if instance.publisher != Some(id)
+            || !PublishedPort::same_bindings(&self.config.ports, &instance.spec.published_ports)
         {
             return Err(Error::internal(
-                "service route does not identify an owned application and its declared bindings",
+                "service route differs from its declared bindings",
             ));
         }
         Ok(Endpoint {
-            upstream: Upstream::Local(Channel::of(&self.root, &backend.launch())),
+            upstream: Upstream::Worker(self.workers.open(
+                &self.root,
+                id,
+                target,
+                instance.worker,
+            )?),
             attempt: target.attempt,
             revision: Some(target.revision),
-            ports: backend.spec.published_ports,
+            ports: instance.spec.published_ports,
         })
     }
 

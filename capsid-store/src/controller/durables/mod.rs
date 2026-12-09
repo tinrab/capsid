@@ -1,7 +1,7 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, ObservedState, OperationKind,
-    ProjectId, RequestId, Runtime, Valid,
+    DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, NodeId, ObservedState,
+    OperationKind, ProjectId, RequestId, Runtime, Valid,
     checkpoint::{self, Checkpoint},
     durable::{
         self, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
@@ -12,6 +12,7 @@ use capsid_model::{
     time::UnixMillis,
     volume,
 };
+use capsid_placement::Candidate;
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{
         ControllerStore, events,
+        placement::{self, NewVolumes},
         projects::{self, policy, quota},
     },
     named::{self, Named},
@@ -323,9 +325,9 @@ impl ControllerStore {
             return Err(StoreError::invalid("a durable class cannot be renamed"));
         }
 
-        if spec.volume != class.spec.volume || spec.node != class.spec.node {
+        if spec.volume != class.spec.volume {
             return Err(StoreError::invalid(
-                "a durable class keeps its volume and node; make a new class to change them",
+                "a durable class keeps its volume; make a new class to change it",
             ));
         }
 
@@ -395,13 +397,13 @@ impl ControllerStore {
 
     // Keeps the sandbox for `key` up for the class's idle time from now,
     // creating it on first use, and takes the first step toward running it.
-    // `local` is as for `advance_durables`.
+    // `candidates` is as for `advance_durables`.
     pub fn activate_durable(
         &mut self,
         class: &str,
         key: &str,
         now: UnixMillis,
-        local: impl Fn(&Instance) -> bool,
+        candidates: &[Candidate],
     ) -> Result<Inspection> {
         let tx = self.connection.write()?;
         let record: DurableClass = named::find_named(&tx, self.scope, Target::parse(class))?;
@@ -486,7 +488,7 @@ impl ControllerStore {
         durable.active_until = durable.active_until.max(now.after(record.spec.idle_ms));
         save(&tx, &durable)?;
         tx.commit()?;
-        self.advance_durable(durable.id, now, &local)?;
+        self.advance_durable(durable.id, now, candidates)?;
         self.inspection(find(&self.connection, durable.id)?)
     }
 
@@ -539,19 +541,15 @@ impl ControllerStore {
 
     // Takes the next step for every sandbox that has one: starting, stopping
     // an idle one, replacing an outdated one, and removing. Each runs in its
-    // project, as a request of that project would. `local` tells whether an
-    // instance on this host may start again, which only its worker knows.
-    pub fn advance_durables(
-        &mut self,
-        now: UnixMillis,
-        local: impl Fn(&Instance) -> bool,
-    ) -> Result<()> {
+    // project, as a request of that project would. A new sandbox's volume is
+    // placed on one of `candidates`.
+    pub fn advance_durables(&mut self, now: UnixMillis, candidates: &[Candidate]) -> Result<()> {
         let scope = self.scope;
         let pending: Vec<DurableId> = records::values(&self.connection, PENDING, [now])?;
         for id in pending {
             let durable = find(&self.connection, id)?;
             self.set_scope(Scope::Project(durable.project));
-            let advanced = self.advance_durable(id, now, &local);
+            let advanced = self.advance_durable(id, now, candidates);
             self.set_scope(scope);
             advanced?;
         }
@@ -562,12 +560,12 @@ impl ControllerStore {
         &mut self,
         id: DurableId,
         now: UnixMillis,
-        local: &dyn Fn(&Instance) -> bool,
+        candidates: &[Candidate],
     ) -> Result<()> {
         let before = find(&self.connection, id)?;
         let class: DurableClass = named::find_id(&self.connection, &before.class)?;
         let mut durable = before.clone();
-        let blocked = match self.advance(&mut durable, &class, now, local) {
+        let blocked = match self.advance(&mut durable, &class, now, candidates) {
             Ok(waiting) => waiting,
             Err(error) => Some(error.to_string()),
         };
@@ -593,7 +591,7 @@ impl ControllerStore {
         durable: &mut Durable,
         class: &DurableClass,
         now: UnixMillis,
-        local: &dyn Fn(&Instance) -> bool,
+        candidates: &[Candidate],
     ) -> Result<Option<String>> {
         // A move or a drain replaces the instance under the same name; the
         // sandbox follows once it is done.
@@ -624,7 +622,7 @@ impl ControllerStore {
         // does not stop it under the request that waits for it.
         let ready_until = now.after(class.spec.idle_ms);
         match durable.state {
-            State::Creating => self.create(durable, class, instance.as_ref()),
+            State::Creating => self.create(durable, class, instance.as_ref(), candidates),
             // No request still waits for a sandbox that is not ready this
             // long after its idle time.
             State::Starting
@@ -635,7 +633,7 @@ impl ControllerStore {
                 self.stop(durable, current)?;
                 Ok(None)
             }
-            State::Starting => self.start(durable, instance.as_ref(), ready_until, local),
+            State::Starting => self.start(durable, instance.as_ref(), ready_until),
             State::Running => {
                 match &instance {
                     None => durable.state = State::Stopped,
@@ -682,7 +680,7 @@ impl ControllerStore {
                 }
                 Ok(None)
             }
-            State::Stopped => self.wake(durable, class, instance.as_ref(), ready_until, local),
+            State::Stopped => self.wake(durable, class, instance.as_ref(), ready_until, candidates),
             State::Removing => self.dismantle(durable, instance.as_ref()),
             State::Removed => Ok(None),
         }
@@ -693,22 +691,24 @@ impl ControllerStore {
         durable: &mut Durable,
         class: &DurableClass,
         instance: Option<&Instance>,
+        candidates: &[Candidate],
     ) -> Result<Option<String>> {
         if instance.is_some() {
             durable.state = State::Starting;
             return Ok(None);
         }
 
-        let node = if let Some(spec) = &class.spec.volume {
+        if let Some(spec) = &class.spec.volume {
             let volume = if let Some(volume) = durable.volume {
                 self.find_volume(volume)?
             } else {
+                let worker = self.place_durable(durable, class, spec.size_mib, candidates)?;
                 let created = self.create_volume_with(
                     step(durable, "volume"),
                     Valid::create(
                         spec.volume(durable.instance_name.clone(), class.sandbox.runtime),
                     )?,
-                    class.spec.node,
+                    worker,
                     None,
                     spec.backups.clone().map(Valid::create).transpose()?,
                 )?;
@@ -718,12 +718,7 @@ impl ControllerStore {
             if volume.state != volume::State::Ready {
                 return Ok(Some(format!("its volume is {}", volume.state)));
             }
-
-            // A drain may have moved the volume off the class's node.
-            volume.worker
-        } else {
-            class.spec.node
-        };
+        }
 
         let run = class
             .spec
@@ -735,11 +730,34 @@ impl ControllerStore {
             manifest: class.manifest.clone(),
             spec: Box::new(spec),
         };
-        self.begin_run_on(run_request(durable), run, source, node)?;
+        self.begin_run(run_request(durable), run, source)?;
         durable.revision = class.revision;
         durable.replace = false;
         durable.state = State::Starting;
         Ok(None)
+    }
+
+    // The worker for a new sandbox's volume, where the sandbox then runs. A
+    // volume that an earlier try made keeps its worker.
+    fn place_durable(
+        &self,
+        durable: &Durable,
+        class: &DurableClass,
+        size_mib: u64,
+        candidates: &[Candidate],
+    ) -> Result<NodeId> {
+        let tx = self.connection.snapshot()?;
+        let allowed = policy::placement(&tx, durable.project, candidates, None)?;
+        placement::select_with_volumes(
+            &tx,
+            durable.project,
+            NewVolumes {
+                size_mib,
+                siblings: None,
+            },
+            &class.sandbox,
+            allowed,
+        )
     }
 
     fn start(
@@ -747,7 +765,6 @@ impl ControllerStore {
         durable: &mut Durable,
         instance: Option<&Instance>,
         ready_until: UnixMillis,
-        local: &dyn Fn(&Instance) -> bool,
     ) -> Result<Option<String>> {
         let Some(current) = instance else {
             return Ok(
@@ -777,7 +794,7 @@ impl ControllerStore {
             );
         };
         if current.desired != DesiredState::Running {
-            if !self.restartable(current, local)? {
+            if !self.restart_ready(current)? {
                 return Ok(Some("waiting for its last attempt to end".to_owned()));
             }
 
@@ -853,14 +870,6 @@ impl ControllerStore {
         Ok(())
     }
 
-    fn restartable(&self, instance: &Instance, local: &dyn Fn(&Instance) -> bool) -> Result<bool> {
-        if instance.worker.is_some() {
-            self.remote_restart_ready(instance)
-        } else {
-            Ok(local(instance))
-        }
-    }
-
     fn discard_checkpoint(&mut self, durable: &Durable, record: &Checkpoint) -> Result<()> {
         if matches!(record.state, checkpoint::State::Ready) {
             let request = step(durable, &format!("checkpoint/{}/remove", record.id));
@@ -884,11 +893,11 @@ impl ControllerStore {
         class: &DurableClass,
         instance: Option<&Instance>,
         ready_until: UnixMillis,
-        local: &dyn Fn(&Instance) -> bool,
+        candidates: &[Candidate],
     ) -> Result<Option<String>> {
         let Some(current) = instance else {
             durable.state = State::Creating;
-            return self.create(durable, class, None);
+            return self.create(durable, class, None, candidates);
         };
         if let Some(id) = durable.checkpoint {
             let record = self.find_checkpoint(id)?;
@@ -902,7 +911,7 @@ impl ControllerStore {
                 return Ok(Some("discarding its idle checkpoint".to_owned()));
             }
 
-            if !self.restartable(current, local)? {
+            if !self.restart_ready(current)? {
                 return Ok(Some("waiting for its last attempt to end".to_owned()));
             }
 
@@ -931,7 +940,7 @@ impl ControllerStore {
 
         durable.cycle += 1;
         durable.state = State::Starting;
-        self.start(durable, Some(current), ready_until, local)
+        self.start(durable, Some(current), ready_until)
     }
 
     // Removes the instance, then the volume, then the sandbox.

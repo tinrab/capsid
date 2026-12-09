@@ -1,15 +1,12 @@
-use capsid_attempt::local_channel;
 use capsid_cluster_registry::placement::require_online_worker;
-use capsid_core::IgnoreNotFound;
 use capsid_database::target::Target as InstanceTarget;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, Instance, InstanceId, ObservedState, logs::LogStream, time::BootTime,
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, logs::LogStream, time::BootTime,
 };
 use capsid_placement::node::Capability;
-use capsid_protocol::GuestResult;
-use capsid_runtime::Channel;
+use capsid_protocol::{ExecState, GuestResult};
 use capsid_store::{ControllerStore, PoolAccess};
 use serde::{Deserialize, Serialize};
 
@@ -18,17 +15,8 @@ use crate::{Access, Target, check_execution};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Selection {
-    Local {
-        channel: Option<Channel>,
-        attempt: AttemptId,
-        running: bool,
-    },
-    Remote {
-        target: Target,
-    },
-    Complete {
-        result: GuestResult,
-    },
+    Worker { target: Target },
+    Complete { result: GuestResult },
 }
 
 pub fn check_expected(instance: &Instance, expected: Option<AttemptId>) -> Result<()> {
@@ -45,6 +33,9 @@ pub enum Purpose {
     Logs { offset: u64, stream: LogStream },
 
     Command,
+
+    // Where a command stands; one whose attempt no longer runs is unknown.
+    Status,
 
     Result,
 }
@@ -64,10 +55,11 @@ pub fn select(
             select_logs(root, store, &instance, attempt, offset, stream)
         }
         Purpose::Command => select_command(root, store, &instance, attempt),
+        Purpose::Status => select_status(root, store, &instance, attempt),
         Purpose::Result => {
             let attempt = attempt.unwrap_or(instance.attempt);
             store.find_attempt(instance.id, attempt)?;
-            remote_or_local(root, store, &instance, attempt)
+            on_worker(root, store, &instance, attempt)
         }
     }
 }
@@ -81,9 +73,7 @@ fn select_logs(
     stream: LogStream,
 ) -> Result<Selection> {
     let attempt = attempt.unwrap_or(instance.attempt);
-    if instance.worker.is_some()
-        && let Some(log) = store.get_remote_completion_log(instance.id, attempt, stream)?
-    {
+    if let Some(log) = store.get_remote_completion_log(instance.id, attempt, stream)? {
         return Ok(Selection::Complete {
             result: log.chunk(offset),
         });
@@ -101,31 +91,24 @@ fn select_logs(
         });
     }
 
-    remote_or_local(root, store, instance, attempt)
+    on_worker(root, store, instance, attempt)
 }
 
-// A remote attempt is read through its worker; a local one from this host's files.
-fn remote_or_local(
+// An attempt's files are read through its worker.
+fn on_worker(
     root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: AttemptId,
 ) -> Result<Selection> {
-    if let Some(node) = instance.worker {
-        require_online_worker(root, store, node, &[Capability::Attachments])?;
-        return Ok(Selection::Remote {
-            target: Target {
-                node,
-                instance: instance.id,
-                attempt,
-            },
-        });
-    }
-
-    Ok(Selection::Local {
-        channel: None,
-        attempt,
-        running: false,
+    let node = instance.worker;
+    require_online_worker(root, store, node, &[Capability::Attachments])?;
+    Ok(Selection::Worker {
+        target: Target {
+            node,
+            instance: instance.id,
+            attempt,
+        },
     })
 }
 
@@ -136,33 +119,31 @@ fn select_command(
     expected: Option<AttemptId>,
 ) -> Result<Selection> {
     check_expected(instance, expected)?;
-    if let Some(node) = instance.worker {
-        if expected.is_none() {
-            return Err(Error::conflict(
-                "remote exec requires expected_attempt, so a retry never runs in a new VM",
-            ));
-        }
-
-        let target = Target {
-            node,
-            instance: instance.id,
-            attempt: instance.attempt,
-        };
-        check_execution(store, &target, Access::Application)?;
-        require_online_worker(root, store, node, &[Capability::Attachments])?;
-        return Ok(Selection::Remote { target });
-    }
-
-    if store.checkpoint_busy(instance.id)? {
-        return Err(Error::conflict(
-            "instance is owned by an active checkpoint capture",
-        ));
-    }
-
-    let channel = local_channel(root, instance).ignore_not_found()?;
-    Ok(Selection::Local {
-        channel,
+    let target = Target {
+        node: instance.worker,
+        instance: instance.id,
         attempt: instance.attempt,
-        running: matches!(instance.observed, ObservedState::Running { .. }),
-    })
+    };
+    check_execution(store, &target, Access::Application)?;
+    require_online_worker(root, store, target.node, &[Capability::Attachments])?;
+    Ok(Selection::Worker { target })
+}
+
+fn select_status(
+    root: &StateRoot,
+    store: &ControllerStore,
+    instance: &Instance,
+    expected: Option<AttemptId>,
+) -> Result<Selection> {
+    check_expected(instance, expected)?;
+    if instance.desired != DesiredState::Running
+        || !matches!(instance.observed, ObservedState::Running { .. })
+    {
+        return Ok(Selection::Complete {
+            result: GuestResult::Exec {
+                state: ExecState::Unknown,
+            },
+        });
+    }
+    select_command(root, store, instance, expected)
 }

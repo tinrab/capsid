@@ -14,10 +14,7 @@ impl InstanceFeed {
     pub fn update(&self, instances: &[Instance], node: NodeId) {
         let selected = instances
             .iter()
-            .filter(|instance| {
-                instance.desired == DesiredState::Running
-                    && instance.worker.is_none_or(|owner| owner == node)
-            })
+            .filter(|instance| instance.desired == DesiredState::Running && instance.worker == node)
             .cloned()
             .collect();
         self.0.send_replace(selected);

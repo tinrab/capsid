@@ -62,6 +62,7 @@ impl RouteTable {
                     .filter(|r| r.serves_private_networks())?;
                 Some((node.id, report.ingress?))
             })
+            .filter(|(id, ingress)| *id == node || ingress.destination().is_some())
             .collect();
         let mut routes = store.private_routes(node)?;
         let mut ingress = BTreeMap::new();
@@ -160,7 +161,7 @@ async fn outgoing(root: &StateRoot, mut stream: UnixStream) -> Result<()> {
     let member = load_membership(root, Role::Worker)?;
     let instance =
         WorkerJournal::open(&root.worker_db())?.find_execution_instance(source.instance)?;
-    if instance.worker != Some(member.certificate.member.node) {
+    if instance.worker != member.certificate.member.node {
         return Err(Error::denied("private source belongs to another worker"));
     }
 

@@ -1,20 +1,21 @@
 use std::{fs, num::NonZeroU64, process, time::Duration};
 
-use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::gateway as guest;
 use capsid_host::{ServiceTask, StateRoot};
-use capsid_identity::{Connectivity, Membership, PeerDigest, private_read};
+use capsid_identity::{
+    Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
+};
 use capsid_membership::{
     self as membership, Renewer,
     p2p::{Network, PeerTraffic},
     renew_locked,
 };
 use capsid_model::{
-    AgentTag, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
-    cluster::{Labels, Role, WorkerSession},
+    AgentTag, ClusterId, NodeId, ProcessIdentity,
+    cluster::{Endpoint, Labels, Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
 };
@@ -23,12 +24,14 @@ use capsid_placement::node::{Capability, Ingress, Report};
 use capsid_protocol::reason;
 use capsid_recovery as recovery;
 use capsid_runtime::Drivers;
-use capsid_worker::{Host, PrivateGateway, Worker, WorkerConfig};
+use capsid_worker::{Host, HostBudget, Worker, WorkerConfig};
 use capsid_worker_journal::WorkerJournal;
 use capsid_workspace_host::gateway as workspace;
+pub use host::HostWorker;
 use peer_ingress::PeerIngress;
 use serde::{Deserialize, Serialize};
 use tokio::time;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     attachments::worker::Attachments,
@@ -133,7 +136,7 @@ impl ClientState {
         Ok(ack)
     }
 
-    async fn disconnect(&self) {
+    async fn disconnect(&mut self) {
         self.heartbeats.disconnect(self.renewer.membership()).await;
     }
 }
@@ -257,7 +260,7 @@ impl Heartbeats {
         Ok(connected.session)
     }
 
-    async fn disconnect(&self, membership: &Membership) {
+    async fn disconnect(&mut self, membership: &Membership) {
         let Some(session) = self.session else { return };
         let Some(sequence) = self
             .pending
@@ -296,35 +299,94 @@ fn label(state: &State) -> &'static str {
     }
 }
 
-fn kvm_unavailable(error: kvm_ioctls::Error) -> Error {
-    Error::unsupported("KVM is unavailable").with_source(error)
+fn check_kvm() -> Result<()> {
+    let unavailable = |error| Error::unsupported("KVM is unavailable").with_source(error);
+    let kvm = kvm_ioctls::Kvm::new().map_err(unavailable)?;
+    kvm.create_vm().map_err(unavailable)?;
+    Ok(())
+}
+
+// Drops Firecracker on a host without KVM, which may have other runtimes.
+fn offered(drivers: &mut Drivers) -> Result<()> {
+    if drivers.firecracker.is_some()
+        && let Err(error) = check_kvm()
+    {
+        drivers.firecracker = None;
+        if drivers.runtimes().is_empty() {
+            return Err(error);
+        }
+
+        diagnostic::warning!("this worker does not offer firecracker: {}", error.report());
+    }
+    Ok(())
+}
+
+// What the operator tells placement about a worker.
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
+    pub labels: Labels,
+
+    pub taints: Labels,
+}
+
+// How other hosts reach the worker's ingress.
+#[derive(Debug, Clone, Copy)]
+enum Reach {
+    Configured(Connectivity),
+
+    // Through the controller beside it, once the cluster is open over TCP.
+    Controller,
+}
+
+impl Reach {
+    fn ingress(self) -> bool {
+        match self {
+            Self::Configured(connectivity) => connectivity.ingress(),
+            Self::Controller => true,
+        }
+    }
+
+    fn report(self, root: &StateRoot, peer: Option<&PeerIngress>) -> Result<Option<Ingress>> {
+        let version = versions::CLUSTER_PROTOCOL;
+        let direct = |endpoint: Endpoint| Ingress::Direct {
+            version,
+            endpoint: endpoint.into(),
+        };
+        match self {
+            Self::Configured(Connectivity::ControlOnly) => Ok(None),
+            Self::Configured(Connectivity::Direct(endpoint)) => Ok(Some(direct(endpoint))),
+            Self::Configured(Connectivity::Libp2p) => {
+                let peer = peer.ok_or_else(|| Error::internal("worker peer task missing"))?;
+                Ok(Some(peer.ingress()?))
+            }
+            Self::Controller => {
+                let identity = Identity::load(root)?;
+                Ok(Some(match identity.endpoint {
+                    Some(endpoint) if identity.info.control_transport == ControlTransport::Tcp => {
+                        direct(endpoint)
+                    }
+                    _ => Ingress::Local { version },
+                }))
+            }
+        }
+    }
 }
 
 fn diagnostic(error: &Error) -> String {
     reason::of(&error)
 }
 
-pub async fn serve(
-    host: Host,
-    labels: Labels,
-    taints: Labels,
-    connectivity: Connectivity,
-) -> Result<()> {
-    let Host {
-        root,
-        mode,
-        drivers,
-        network: network_options,
-    } = host;
-    network_options.validate()?;
-    let _lock = membership::lock_node(&root)?;
-    let root = StateRoot::new(fs::canonicalize(root)?);
+pub async fn serve(mut host: Host, settings: Settings, connectivity: Connectivity) -> Result<()> {
+    host.network.validate()?;
+    let _lock = membership::lock_node(&host.root)?;
+    host.root = StateRoot::new(fs::canonicalize(&host.root)?);
+    let root = host.root.clone();
     recovery::check(&root)?;
     capsid_host::atomic_json(&root.worker_connectivity(), &connectivity)?;
     protection::publish(
         &root,
-        network_options.protected_addresses.iter().copied(),
-        Some(network_options.dns_upstream),
+        host.network.protected_addresses.iter().copied(),
+        Some(host.network.dns_upstream),
     )?;
     let traffic = if matches!(connectivity, Connectivity::Libp2p) {
         PeerTraffic::Data
@@ -342,38 +404,48 @@ pub async fn serve(
         renew_locked(&root, Role::Worker).await?;
     }
 
-    let mut agent = Agent::start(&root, connectivity, labels, taints)?;
-    let services =
-        match Services::start(&root, mode, drivers, network_options, network, connectivity).await {
-            Ok(services) => services,
-            Err(error) => {
-                agent.record.state = State::Unavailable {
-                    reason: diagnostic(&error),
-                };
-                agent.save()?;
-                return Err(error);
-            }
-        };
-    let result = agent.run(&services).await;
+    let reach = Reach::Configured(connectivity);
+    let mut agent = Agent::start(&root, reach, settings)?;
+    let started = match offered(&mut host.drivers) {
+        Ok(()) => Services::start(host, reach, network, None).await,
+        Err(error) => Err(error),
+    };
+    let services = match started {
+        Ok(services) => services,
+        Err(error) => {
+            agent.record.state = State::Unavailable {
+                reason: diagnostic(&error),
+            };
+            agent.save()?;
+            return Err(error);
+        }
+    };
+    let result = run_until_shutdown(&mut agent, &services).await;
     services.shutdown().await.and(result)
+}
+
+async fn run_until_shutdown(agent: &mut Agent, services: &Services) -> Result<()> {
+    let mut shutdown = capsid_host::Shutdown::listen()?;
+    let stop = CancellationToken::new();
+    let running = agent.run(services, &stop);
+    tokio::pin!(running);
+    tokio::select! {
+        result = &mut running => return result,
+        () = shutdown.requested() => stop.cancel(),
+    }
+    running.await
 }
 
 struct Agent {
     root: StateRoot,
-    connectivity: Connectivity,
-    labels: Labels,
-    taints: Labels,
+    reach: Reach,
+    settings: Settings,
     client: ClientState,
     record: Record,
 }
 
 impl Agent {
-    fn start(
-        root: &StateRoot,
-        connectivity: Connectivity,
-        labels: Labels,
-        taints: Labels,
-    ) -> Result<Self> {
+    fn start(root: &StateRoot, reach: Reach, settings: Settings) -> Result<Self> {
         let client = ClientState::open(root)?;
         let membership = client.renewer.membership();
         let record = Record {
@@ -390,9 +462,8 @@ impl Agent {
         };
         let agent = Self {
             root: root.to_owned(),
-            connectivity,
-            labels,
-            taints,
+            reach,
+            settings,
             client,
             record,
         };
@@ -407,13 +478,12 @@ impl Agent {
         )?)
     }
 
-    async fn run(&mut self, services: &Services) -> Result<()> {
-        let mut shutdown = capsid_host::Shutdown::listen()?;
+    async fn run(&mut self, services: &Services, stop: &CancellationToken) -> Result<()> {
         let mut previous = label(&self.record.state);
         loop {
             let report = self.report(services)?;
             let result = tokio::select! {
-                () = shutdown.requested() => break,
+                () = stop.cancelled() => break,
                 result = self.client.tick(report) => result,
             };
             services.update(result.as_ref().ok());
@@ -433,7 +503,7 @@ impl Agent {
             self.record.execution_error = services.execution_error();
             self.save()?;
             tokio::select! {
-                () = shutdown.requested() => break,
+                () = stop.cancelled() => break,
                 () = time::sleep(HEARTBEAT_INTERVAL) => {}
             }
         }
@@ -446,27 +516,17 @@ impl Agent {
     fn report(&self, services: &Services) -> Result<Report> {
         services.check()?;
         let mut report = services.worker.inspect()?;
-        if self.connectivity.ingress() {
+        report.ingress = self.reach.report(&self.root, services.peer.as_ref())?;
+        if report
+            .ingress
+            .is_some_and(|ingress| ingress.destination().is_some())
+        {
             report.capabilities.insert(Capability::DirectAttachments);
         }
 
-        report.ingress = match self.connectivity {
-            Connectivity::ControlOnly => None,
-            Connectivity::Direct(endpoint) => Some(Ingress::Direct {
-                version: versions::CLUSTER_PROTOCOL,
-                endpoint: endpoint.into(),
-            }),
-            Connectivity::Libp2p => Some(
-                services
-                    .peer
-                    .as_ref()
-                    .ok_or_else(|| Error::internal("worker peer task missing"))?
-                    .ingress()?,
-            ),
-        };
         if let Some(scheduling) = &mut report.scheduling {
-            scheduling.labels.clone_from(&self.labels);
-            scheduling.taints.clone_from(&self.taints);
+            scheduling.labels.clone_from(&self.settings.labels);
+            scheduling.taints.clone_from(&self.settings.taints);
         }
 
         report.execution_error = report
@@ -519,66 +579,46 @@ struct Services {
 
 impl Services {
     async fn start(
-        root: &StateRoot,
-        mode: RuntimeMode,
-        drivers: Drivers,
-        network_options: NetworkOptions,
+        host: Host,
+        reach: Reach,
         network: Option<Network>,
-        connectivity: Connectivity,
+        budget: Option<HostBudget>,
     ) -> Result<Self> {
-        let egress = capsid_egress_authority::Authority::start(root.to_owned())?;
-        let workspace_gateway = workspace::Service::start(
-            root.to_owned(),
-            mode,
-            workspace::Endpoint::Worker(workspaces::connector(root.to_owned())),
-        );
-        let guest_gateway = guest::Service::start(root.to_owned(), mode, guest::Endpoint::Worker);
-        let kvm = kvm_ioctls::Kvm::new().map_err(kvm_unavailable)?;
-        drop(kvm.create_vm().map_err(kvm_unavailable)?);
+        let (root, mode) = (host.root.clone(), host.mode);
+        let egress = capsid_egress_authority::Authority::start(root.clone())?;
+        let workspace_gateway =
+            workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
+        let guest_gateway = guest::Service::start(root.clone(), mode);
         let worker = Worker::open(WorkerConfig {
             workspace_gateway: Some(workspace_gateway.handle()),
             guest_gateway: Some(guest_gateway.handle()),
-            private_gateway: connectivity.ingress().then(|| PrivateGateway {
-                kind: GatewayKind::WorkerRelay,
-                socket: root.private_socket(),
-            }),
-            ..WorkerConfig::new(Host {
-                root: root.to_owned(),
-                mode,
-                drivers,
-                network: network_options,
-            })
+            private_socket: reach.ingress().then(|| root.private_socket()),
+            egress: Some(egress.source()),
+            budget,
+            ..WorkerConfig::new(host)
         })?;
 
-        let worker = Enrolled::start(worker, Some(egress.source()))?;
-        let delivery = Delivery::start(root.to_owned())?;
-        let attachments = Attachments::start(root.to_owned(), worker.management());
-        let private = if connectivity.ingress() {
-            Some(private_services::Gateway::start(root.to_owned())?)
+        let worker = Enrolled::start(worker)?;
+        let delivery = Delivery::start(root.clone(), matches!(reach, Reach::Controller))?;
+        let attachments = Attachments::start(root.clone(), worker.management());
+        let private = if reach.ingress() {
+            Some(private_services::Gateway::start(root.clone())?)
         } else {
             None
         };
-        let ingress = match connectivity {
-            Connectivity::Direct(endpoint) => Some(
-                ingress_server::listen(
-                    root.to_owned(),
-                    endpoint,
-                    Some(attachments.direct(worker.management())),
-                    private.is_some(),
-                )
-                .await?,
+        let direct = || attachments.direct(worker.management());
+        let ingress = match reach {
+            Reach::Controller => Some(ingress_server::listen_local(root.clone(), direct())?),
+            Reach::Configured(Connectivity::Direct(endpoint)) => Some(
+                ingress_server::listen(root.clone(), endpoint, Some(direct()), private.is_some())
+                    .await?,
             ),
-            _ => None,
+            Reach::Configured(_) => None,
         };
         let peer = network
             .map(|network| {
-                PeerIngress::start(
-                    root.to_owned(),
-                    network,
-                    matches!(connectivity, Connectivity::Libp2p)
-                        .then(|| attachments.direct(worker.management())),
-                    private.is_some(),
-                )
+                let data = matches!(reach, Reach::Configured(Connectivity::Libp2p));
+                PeerIngress::start(root.clone(), network, data.then(direct), private.is_some())
             })
             .transpose()?;
         Ok(Self {
@@ -651,6 +691,7 @@ impl Services {
     }
 }
 
+mod host;
 mod peer_ingress;
 
 #[cfg(test)]

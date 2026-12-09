@@ -4,16 +4,13 @@ use std::{
 };
 
 use capsid_artifact::image;
-use capsid_attempt::{
-    SupervisorConfig,
-    private_network::{self, GatewayKind},
-};
+use capsid_attempt::{SupervisorConfig, private_network};
 use capsid_bundle as bundle;
 use capsid_core::files;
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::secret::LaunchEnvironment;
+use capsid_host::{StateRoot, secret::LaunchEnvironment};
 use capsid_model::{
     AttemptId, EgressPolicy, Instance, InstanceSpec, Isolation, Runtime, RuntimeMode, Validate,
     private_network::Network,
@@ -24,20 +21,44 @@ use capsid_runtime::{Channel, Purpose};
 use capsid_task::{Invocation, Placement, Task, spawn_helper};
 use capsid_volume as volume;
 
-use crate::{IntentStore, Worker, admission::reserved_memory_mib};
+use crate::{Worker, admission::reserved_memory_mib};
 
 const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
+// Checks a spec against the prepared image it names and the limits of a
+// launch, which any host that holds the image can do.
+pub fn validate_image(root: &StateRoot, spec: &InstanceSpec) -> Result<()> {
+    spec.validate()?;
+    spec.process.validate()?;
+    image::check_prepared(root, &spec.image, spec.runtime)?;
+    bundle::check(root, &spec.bundles)?;
+    let request = capsid_protocol::GuestRequest {
+        version: capsid_protocol::VERSION,
+        attempt_id: AttemptId::new(),
+        request_id: "main-launch".to_owned(),
+        action: capsid_protocol::GuestAction::Launch {
+            workspaces: Vec::new(),
+            argv: spec.argv.clone(),
+            env: spec.environment.clone(),
+            settings: Box::new(spec.process.clone()),
+            identity: spec.identity.clone(),
+            secrets: spec.secrets.clone(),
+        },
+    };
+    let mut frame = Vec::new();
+    capsid_protocol::write_frame(&mut frame, &request)?;
+    if spec.argv.is_empty() || spec.argv[0].is_empty() {
+        return Err(Error::internal(
+            "invalid application arguments or environment",
+        ));
+    }
+    Ok(())
+}
+
 impl Worker {
     pub fn validate_egress(&self, policy: EgressPolicy, runtime: Runtime) -> Result<()> {
-        if policy.policy().is_some()
-            && !self.egress_authority
-            && (self.private_api.is_none()
-                || self.private_gateway_kind != GatewayKind::ControllerApi)
-        {
-            return Err(Error::unsupported(
-                "restricted egress requires an authenticated network authority adapter",
-            ));
+        if policy.policy().is_some() {
+            self.egress()?;
         }
 
         // The host runtime shares the host's network and makes none.
@@ -48,7 +69,7 @@ impl Worker {
     }
 
     pub fn validate(&self, spec: &InstanceSpec) -> Result<()> {
-        self.validate_image(spec)?;
+        validate_image(&self.root, spec)?;
         if spec.isolation == Isolation::Gvisor && !self.drivers.gvisor() {
             return Err(Error::unsupported(
                 "this worker has no working gvisor runtime",
@@ -104,39 +125,7 @@ impl Worker {
         self.validate_egress(spec.egress, spec.runtime)
     }
 
-    pub fn validate_image(&self, spec: &InstanceSpec) -> Result<()> {
-        spec.validate()?;
-        spec.process.validate()?;
-        image::check_prepared(&self.root, &spec.image, spec.runtime)?;
-        bundle::check(&self.root, &spec.bundles)?;
-        let request = capsid_protocol::GuestRequest {
-            version: capsid_protocol::VERSION,
-            attempt_id: AttemptId::new(),
-            request_id: "main-launch".to_owned(),
-            action: capsid_protocol::GuestAction::Launch {
-                workspaces: Vec::new(),
-                argv: spec.argv.clone(),
-                env: spec.environment.clone(),
-                settings: Box::new(spec.process.clone()),
-                identity: spec.identity.clone(),
-                secrets: spec.secrets.clone(),
-            },
-        };
-        let mut frame = Vec::new();
-        capsid_protocol::write_frame(&mut frame, &request)?;
-        if spec.argv.is_empty() || spec.argv[0].is_empty() {
-            return Err(Error::internal(
-                "invalid application arguments or environment",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn prepare_and_launch(
-        &mut self,
-        instance: &Instance,
-        store: &mut impl IntentStore,
-    ) -> Result<()> {
+    pub(crate) fn prepare_and_launch(&mut self, instance: &Instance) -> Result<()> {
         let mut validation = LaunchEnvironment::new(&instance.spec.environment);
         let address = PROXY_ADDRESS;
         match gateway::proxied(instance.spec.egress) {
@@ -158,19 +147,18 @@ impl Worker {
         let private_context = self.private_context(instance)?;
         let config = SupervisorConfig {
             restricted_context: if instance.spec.egress.policy().is_some() {
+                let egress = self.egress()?;
+                let command = self.journal.accepted_execution_command(instance)?;
                 Some(gateway::Context {
-                    api_socket: store
-                        .restricted_authority()
-                        .or_else(|| self.private_api.clone())
-                        .ok_or_else(|| {
-                            Error::internal("restricted gateway authority endpoint is unavailable")
-                        })?,
-                    handle: store.launch_egress_grant(instance, self.journal.node_id()?)?,
+                    api_socket: egress.socket(),
+                    handle: egress.launch(instance, command)?,
                 })
             } else {
                 None
             },
-            restore: store.checkpoint_restore_source(instance.id, instance.attempt)?,
+            restore: self
+                .journal
+                .checkpoint_restore_source(instance.id, instance.attempt)?,
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,
             publisher: instance.publisher,
@@ -194,23 +182,21 @@ impl Worker {
         let Some(attachment) = &instance.spec.private_network else {
             return Ok(None);
         };
-        let network = if self.private_gateway_kind == GatewayKind::WorkerRelay {
-            let networks: Vec<Network> = capsid_host::read_json(&self.root.private_networks())?;
-            networks.into_iter().find(|n| n.id == attachment.network)
-        } else {
-            self.private_catalog.get(&attachment.network).cloned()
-        }
-        .ok_or_else(|| Error::internal("private network catalogue is unavailable"))?;
+        let networks: Vec<Network> = capsid_host::read_json(&self.root.private_networks())?;
+        let network = networks
+            .into_iter()
+            .find(|network| network.id == attachment.network)
+            .ok_or_else(|| Error::internal("private network catalogue is unavailable"))?;
         network.validate_attachment(attachment)?;
         Ok(Some(private_network::Context {
             instance: instance.id,
             attempt: instance.attempt,
             attachment: attachment.clone(),
             network,
-            gateway_kind: self.private_gateway_kind,
-            api_socket: self.private_api.clone().ok_or_else(|| {
-                Error::internal("private gateway control endpoint is unavailable")
-            })?,
+            socket: self
+                .private_socket
+                .clone()
+                .ok_or_else(|| Error::internal("this worker has no private network gateway"))?,
         }))
     }
 

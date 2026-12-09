@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CheckpointId, DURABLE_KEY, DurableClassId, DurableId, EgressPolicy, Instance, InstanceId,
-    InstanceSpec, Launch, Name, NodeId, ProjectId, PullPolicy, RequestId, Resources, RunSpec,
-    SELECTOR, Validate, VolumeId, VolumeMountRequest,
+    InstanceSpec, Launch, Name, ProjectId, PullPolicy, RequestId, Resources, RunSpec, SELECTOR,
+    Validate, VolumeId, VolumeMountRequest,
     access::Principal,
     error::{Error, Result},
+    placement::Rules,
     time::UnixMillis,
     volume::Claim,
 };
@@ -69,10 +70,10 @@ pub struct ClassSpec {
     #[serde(default = "default_ready_timeout_ms")]
     pub ready_timeout_ms: u64,
 
-    // The worker that holds every sandbox of the class and its volume;
-    // without it, the controller's own host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<NodeId>,
+    // Where its sandboxes may start. Each key gets a worker of its own, and
+    // keeps it while its volume is there.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub placement: Rules,
 
     #[serde(default)]
     pub resources: Resources,
@@ -141,7 +142,6 @@ impl ClassSpec {
         RunSpec {
             name,
             auto_remove: false,
-            tolerate: Default::default(),
             launch: Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),
@@ -151,6 +151,7 @@ impl ClassSpec {
                 resources: self.resources.clone(),
                 exposed_ports: vec![self.port],
                 mounts,
+                placement: self.placement.clone(),
                 ..Launch::new(self.image.clone())
             },
         }

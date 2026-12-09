@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
-use capsid_attachment::{Broker, Operation, request_local};
+use capsid_attachment::{Broker, Operation, Target};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -16,7 +16,7 @@ use capsid_protocol::{
 use capsid_store::ControllerStore;
 use tokio::runtime::Handle;
 
-use crate::controller::{RETRY_DELAY, Route, Side, select_route, tasks::Tasks};
+use crate::controller::{RETRY_DELAY, Side, select_target, tasks::Tasks};
 
 const MAX_PENDING: usize = 4;
 
@@ -32,7 +32,7 @@ enum Action {
 struct Work {
     attachment: Attachment,
     binding: workspace::Mount,
-    route: Route,
+    target: Target,
     action: Action,
 }
 
@@ -85,14 +85,14 @@ impl Controller {
             let Some(action) = action(context, &value)? else {
                 continue;
             };
-            let route = match select_route(
+            let target = match select_target(
                 context.root,
                 context.store,
                 &instance,
                 Side::Client,
                 context.wall,
             ) {
-                Ok(route) => route,
+                Ok(target) => target,
                 Err(error) => {
                     context.store.block_workspace_attachment(
                         value.id,
@@ -103,7 +103,7 @@ impl Controller {
                     continue;
                 }
             };
-            self.start(context, value, &instance, route, action);
+            self.start(context, value, &instance, target, action);
             self.tasks.advance(position);
         }
         Ok(())
@@ -143,7 +143,7 @@ impl Controller {
         context: &Context<'_>,
         value: Attachment,
         instance: &Instance,
-        route: Route,
+        target: Target,
         action: Action,
     ) {
         let binding = workspace::Mount {
@@ -157,7 +157,7 @@ impl Controller {
         let work = Work {
             attachment: value,
             binding,
-            route,
+            target,
             action,
         };
         let id = work.attachment.id;
@@ -223,21 +223,9 @@ async fn run(work: &Work, broker: Arc<Broker>, root: &StateRoot) -> Result<Obser
 
 async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> Result<GuestResult> {
     let request_id = format!("workspace-{}", work.attachment.execution.id);
-    match &work.route {
-        Route::Local(socket) => {
-            let attempt = work.attachment.execution.attempt;
-            request_local(socket.clone(), attempt, request_id, action).await
-        }
-        Route::Remote(target) => {
-            let mut channel = broker
-                .open(
-                    target.clone(),
-                    Operation::WorkspaceClient { request_id, action },
-                )
-                .await?;
-            channel.result().await
-        }
-    }
+    let operation = Operation::WorkspaceClient { request_id, action };
+    let mut channel = broker.open(work.target.clone(), operation).await?;
+    channel.result().await
 }
 
 enum Observation {

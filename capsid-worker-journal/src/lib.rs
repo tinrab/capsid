@@ -1,5 +1,4 @@
 mod agent;
-mod binding;
 mod execution;
 mod management;
 mod node;
@@ -9,13 +8,13 @@ mod volumes;
 
 use std::{num::NonZeroU64, path::Path};
 
-use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema, sql::Transactions};
+use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
+use capsid_host::StateRoot;
 use capsid_model::{AttemptId, InstanceId, worker::WorkerRecord};
 use rusqlite::{Connection, params};
 
 pub use agent::StartedAgent;
-pub use binding::check_controller_binding;
-pub use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
+pub use node::{check_enrollment_state, check_worker_cluster};
 pub use volumes::compatible;
 
 const SCHEMA: &str = include_str!("journal.sql");
@@ -36,21 +35,23 @@ const PUT_ATTEMPT: &str = "
 
 const RETIRE_ATTEMPT: &str = "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)";
 
-const AUTHORITY: &str = "SELECT epoch FROM controller_authority WHERE id = 1";
-
-const BIND_AUTHORITY: &str =
-    "UPDATE controller_authority SET epoch = ?1 WHERE id = 1 AND epoch IS NULL";
-
-pub(crate) fn validate(connection: &Connection) -> Result<Option<AuthorityEpoch>> {
-    let epoch = authority(connection)?;
+fn validate(connection: &Connection) -> Result<()> {
     node::find_identity(connection)?;
     node::get_cluster(connection)?;
     node::find_role(connection)?;
     agent::find_state(connection)?;
     execution::get_receipt(connection)?;
     management::check_worker_tables(connection)?;
-    volumes::check(connection)?;
-    Ok(epoch)
+    volumes::check(connection)
+}
+
+// Refuses a damaged journal before anything opens it for writing, which would
+// create the tables it lost again.
+pub fn check_journal(root: &StateRoot) -> Result<()> {
+    match schema::open_read_only(&root.worker_db())? {
+        Some(connection) => validate(&connection),
+        None => Ok(()),
+    }
 }
 
 pub struct WorkerJournal {
@@ -67,30 +68,6 @@ impl WorkerJournal {
         let connection = schema::open_with(path, SCHEMA, node::create_identity)?;
         validate(&connection)?;
         Ok(Self { connection })
-    }
-
-    pub fn bind_authority(&mut self, epoch: &AuthorityEpoch) -> Result<()> {
-        let tx = self.connection.write()?;
-        if node::get_cluster(&tx)?.is_some() {
-            return Err(StoreError::conflict(
-                "cluster-worker ownership cannot become standalone controller ownership",
-            ));
-        }
-
-        match authority(&tx)? {
-            Some(existing) if existing != *epoch => {
-                return Err(StoreError::authority(
-                    "bound controller authority differs from worker journal",
-                ));
-            }
-            Some(_) => {}
-            None => {
-                records::execute(&tx, BIND_AUTHORITY, [epoch])?;
-            }
-        }
-
-        tx.commit()?;
-        Ok(())
     }
 
     pub fn put(&mut self, record: &WorkerRecord) -> Result<()> {
@@ -149,15 +126,6 @@ pub(crate) fn retire_attempt(
 pub(crate) fn next(current: u64, counter: &str) -> Result<NonZeroU64> {
     let next = records::next_sequence(current, counter)?;
     NonZeroU64::new(next).ok_or_else(|| StoreError::quota_exceeded(format!("{counter} exhausted")))
-}
-
-pub(crate) fn authority(connection: &Connection) -> Result<Option<AuthorityEpoch>> {
-    let missing = || StoreError::authority("worker authority binding is missing");
-    records::value::<Option<String>>(connection, AUTHORITY, [])
-        .map_err(|_| missing())?
-        .ok_or_else(missing)?
-        .map(|value| value.parse())
-        .transpose()
 }
 
 #[cfg(test)]

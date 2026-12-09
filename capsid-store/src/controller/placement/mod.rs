@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use capsid_core::units::MINUTE_MS;
 use capsid_database::{Result, StoreError, records};
@@ -11,7 +11,7 @@ use capsid_model::{
     restart::{Origin, Phase},
     time::UnixMillis,
     volume,
-    workload::{Lifecycle, State, Template},
+    workload::{Lifecycle, State},
 };
 use capsid_placement::{
     self as placement, Candidate, Demand, Inputs, Node, Preemption, Request, Resident, Standing,
@@ -26,7 +26,7 @@ use crate::controller::{
     job_groups, management,
     projects::{policy, within},
     volumes::{self},
-    workloads::{self, budget, claims, scaling},
+    workloads::{self, budget, scaling},
 };
 
 // How long a worker stays held for an instance that preempted others there;
@@ -310,21 +310,29 @@ pub(crate) fn release(connection: &Connection, request: RequestId) -> Result<()>
     Ok(())
 }
 
-// The worker for the first start of a stateful replica, before its claims
-// have volumes: its volumes count against the worker's disk, and the
-// replicas count where their workload's volumes are.
-pub(crate) fn select_replica<'a>(
+// The volumes to make where a new instance will run.
+pub(crate) struct NewVolumes {
+    pub size_mib: u64,
+
+    // For a stateful replica: its workload, with the replicas on each worker
+    // counted by the volumes they own there.
+    pub siblings: Option<(WorkloadId, BTreeMap<NodeId, usize>)>,
+}
+
+// The worker for an instance whose own volumes do not exist yet; they count
+// against its disk.
+pub(crate) fn select_with_volumes<'a>(
     connection: &Connection,
     project: ProjectId,
-    workload: WorkloadId,
-    template: &Template,
+    volumes: NewVolumes,
     spec: &InstanceSpec,
     candidates: impl IntoIterator<Item = &'a Candidate>,
 ) -> Result<NodeId> {
+    let (workload, siblings) = volumes.siblings.unzip();
     let subject = Subject {
         project,
         request: None,
-        workload: Some(workload),
+        workload,
         restarting: None,
         rules: &spec.placement,
     };
@@ -333,19 +341,9 @@ pub(crate) fn select_replica<'a>(
         tolerate,
         avoid,
     } = subject.prepare(connection, &spec.mounts, candidates)?;
-    let mut siblings = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    for volume in claims::owned(connection, project, &template.name)? {
-        if let (Some(worker), Some(owner)) = (volume.worker, &volume.owner)
-            && seen.insert(owner.ordinal)
-        {
-            *siblings.entry(worker).or_insert(0) += 1;
-        }
-    }
-
-    inputs.siblings = Some(siblings);
+    inputs.siblings = siblings;
     let mut demand = Demand::from(spec);
-    demand.volumes_mib = template.volumes.values().map(|claim| claim.size_mib).sum();
+    demand.volumes_mib = volumes.size_mib;
     let request = subject.request(&demand, &tolerate, &avoid);
     placement::score(&inputs, &request).map_err(StoreError::unplaced)
 }
@@ -359,10 +357,7 @@ pub(crate) fn admit_restart(
     instance: &Instance,
     candidates: &[Candidate],
 ) -> Result<NodeId> {
-    let lost = match instance.worker {
-        Some(node) => failure::lost(connection, node)?,
-        None => false,
-    };
+    let lost = failure::lost(connection, instance.worker)?;
     if lost && !instance.spec.mounts.is_empty() {
         return Err(StoreError::conflict(
             "the instance's worker was lost with its volumes; move it to restore them from backups",
@@ -371,7 +366,7 @@ pub(crate) fn admit_restart(
 
     let candidates = candidates
         .iter()
-        .filter(|candidate| lost || Some(candidate.node) == instance.worker);
+        .filter(|candidate| lost || candidate.node == instance.worker);
     let subject = Subject {
         project: instance.project,
         request: None,
@@ -507,10 +502,8 @@ fn gather<'a>(
     let mut residents = Vec::new();
     let mut spare = BTreeMap::new();
     for instance in instances {
-        let Some(worker) = instance.worker.filter(|worker| on_candidate(*worker)) else {
-            continue;
-        };
-        if instance.observed == ObservedState::Removed {
+        let worker = instance.worker;
+        if !on_candidate(worker) || instance.observed == ObservedState::Removed {
             continue;
         }
 
@@ -631,12 +624,10 @@ fn storage_node(connection: &Connection, mounts: &[VolumeMount]) -> Result<Optio
             ));
         }
 
-        let owner = volume.worker.ok_or_else(|| {
-            StoreError::conflict("controller-local volumes cannot be placed on enrolled workers")
-        })?;
+        let owner = volume.worker;
         if storage_node.is_some_and(|node| node != owner) {
             return Err(StoreError::conflict(
-                "all mounted local volumes must belong to the same worker",
+                "all mounted volumes must be on the same worker",
             ));
         }
 

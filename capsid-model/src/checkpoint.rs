@@ -3,8 +3,8 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, ProjectId,
-    RequestId, RuntimeMode, access::Principal, cluster::Labels,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, Operation, ProjectId, RequestId,
+    RuntimeMode, access::Principal, placement::Rules,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,13 +196,10 @@ pub struct ForkRequest {
 
     pub name: Name,
 
-    // A fork goes to this worker, or to any compatible worker with these
-    // labels; without either it starts beside its source.
+    // Where the fork may start; without rules of its own it starts beside its
+    // source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<NodeId>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub labels: Option<Labels>,
+    pub placement: Option<Rules>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

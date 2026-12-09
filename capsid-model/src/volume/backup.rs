@@ -66,9 +66,8 @@ pub struct Backup {
 
     pub volume_name: String,
 
-    // The worker that held the volume when the backup was requested; none
-    // for a volume of the controller's own host.
-    pub worker: Option<NodeId>,
+    // The worker that held the volume when the backup was requested.
+    pub worker: NodeId,
 
     pub spec: Spec,
 

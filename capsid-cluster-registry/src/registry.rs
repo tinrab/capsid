@@ -1,16 +1,11 @@
-use std::{iter, net::SocketAddr, num::NonZeroU64, sync::Arc};
+use std::{net::SocketAddr, num::NonZeroU64, sync::Arc};
 
 use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, present};
 use capsid_identity::{Identity, PeerDigest};
-use capsid_model::{
-    ClusterId, NodeId,
-    access::ApiEndpoint,
-    cluster::{Endpoint, Role},
-    time::UnixMillis,
-};
+use capsid_model::{ClusterId, NodeId, access::ApiEndpoint, cluster::Endpoint, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use rusqlite::{Connection, Params, params};
@@ -20,7 +15,8 @@ const API_ENDPOINTS: &str =
 
 const CONTROLLER_BY_MEMBER: &str = "SELECT node FROM controllers WHERE member = ?1";
 
-const CONTROLLER_ADDRESSES: &str = "SELECT address FROM controllers ORDER BY member";
+const CONTROLLER_ADDRESSES: &str =
+    "SELECT address FROM controllers WHERE address IS NOT NULL ORDER BY member";
 
 const CONTROLLER_EPOCH: &str = "SELECT generation FROM controller_epoch WHERE id = 1";
 
@@ -44,11 +40,17 @@ const ANY_IDENTITY: &str = "SELECT EXISTS(SELECT 1 FROM identity)";
 
 const IDENTITY: &str = "SELECT cluster, ca FROM identity WHERE id = 1";
 
-const REVOKE_NODE: &str = "UPDATE nodes SET revoked = 1 WHERE id = ?1";
+// A controller leaves through its own removal, which keeps the consensus
+// group's membership.
+const REVOKE_MEMBER: &str = "UPDATE nodes SET revoked = 1 WHERE id = ?1 AND role <> 'controller'";
 
-const NODE_ROLE: &str = "SELECT role FROM nodes WHERE id = ?1";
+const REVOKE_CONTROLLER: &str =
+    "UPDATE nodes SET revoked = 1 WHERE id = ?1 AND role = 'controller'";
 
-const FORGET_NODE: &str = "UPDATE nodes SET revoked = 1, forgotten = 1 WHERE id = ?1";
+const FORGET_WORKER: &str =
+    "UPDATE nodes SET revoked = 1, forgotten = 1 WHERE id = ?1 AND role = 'worker'";
+
+const SET_CONTROLLER_ADDRESS: &str = "UPDATE controllers SET address = ?2 WHERE node = ?1";
 
 const DELETE_PROXY_ROUTE_BY_NODE: &str = "DELETE FROM proxy_routes WHERE node = ?1";
 
@@ -142,12 +144,23 @@ impl Registry {
                 params![
                     FIRST_MEMBER,
                     identity.node,
-                    SocketAddr::from(identity.endpoint).to_string()
+                    identity.endpoint.map(|endpoint| endpoint.to_string())
                 ],
             )?;
             tx.commit()?;
         }
         Self::open(authority, identity.clone()).map(|_| ())
+    }
+
+    // Records where other hosts reach this controller.
+    pub fn set_endpoint(&mut self, endpoint: Endpoint) -> Result<()> {
+        let tx = self.connection.write()?;
+        records::execute(
+            &tx,
+            SET_CONTROLLER_ADDRESS,
+            params![self.identity.node, endpoint.to_string()],
+        )?;
+        Ok(tx.commit()?)
     }
 
     // Records where a controller serves the network API, so that clients
@@ -223,39 +236,31 @@ impl Registry {
 
     pub fn controller_endpoints(&self) -> Result<Vec<Endpoint>> {
         let own = self.identity.endpoint;
-        Ok(iter::once(own)
+        Ok(own
+            .into_iter()
             .chain(
                 controllers(&self.connection)?
                     .into_iter()
-                    .filter(|endpoint| *endpoint != own),
+                    .filter(|endpoint| Some(*endpoint) != own),
             )
             .collect())
     }
 
     pub fn revoke(&mut self, node: NodeId) -> Result<()> {
         let tx = self.connection.write()?;
-        if records::execute(&tx, REVOKE_NODE, [node])? == 0 {
-            return Err(Error::not_found("cluster node is unknown"));
+        if records::execute(&tx, REVOKE_MEMBER, [node])? == 0 {
+            return Err(Error::not_found("no worker or proxy has this node ID"));
         }
         Ok(tx.commit()?)
     }
 
-    // Revokes a worker the operator declared lost; controllers leave through
-    // their own removal, which keeps the consensus group's membership.
+    // Revokes a worker the operator declared lost.
     pub fn forget(&mut self, node: NodeId) -> Result<()> {
         let tx = self.connection.write()?;
-        let role: Option<Role> = records::value(&tx, NODE_ROLE, [node])?;
-        match role {
-            None => return Err(Error::not_found("cluster node is unknown")),
-            Some(Role::Worker) => {}
-            Some(_) => {
-                return Err(Error::conflict(
-                    "only a worker can be forgotten; remove a controller with its member ID",
-                ));
-            }
+        if records::execute(&tx, FORGET_WORKER, [node])? == 0 {
+            return Err(Error::not_found("no worker has this node ID"));
         }
 
-        records::execute(&tx, FORGET_NODE, [node])?;
         // A forgotten worker never returns, so its proxy route would only
         // hold a place under the cluster's cap.
         records::execute(&tx, DELETE_PROXY_ROUTE_BY_NODE, [node])?;
@@ -267,7 +272,7 @@ impl Registry {
         let node: Option<NodeId> = records::value(&tx, CONTROLLER_BY_MEMBER, [member])?;
         if let Some(node) = node {
             records::execute(&tx, DELETE_CONTROLLER, [member])?;
-            records::execute(&tx, REVOKE_NODE, [node])?;
+            records::execute(&tx, REVOKE_CONTROLLER, [node])?;
         }
         Ok(tx.commit()?)
     }

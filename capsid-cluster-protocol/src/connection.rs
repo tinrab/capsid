@@ -2,13 +2,14 @@ use std::{error::Error as StdError, path::Path, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_identity::{ControlTransport, Info};
+use capsid_host::{StateRoot, present};
+use capsid_identity::{ControlTransport, Info, LOCAL_CONTROLLER};
 use capsid_model::cluster::{Endpoint, Role};
 use capsid_p2p::{LocalReply, LocalRequest, PeerId, Tunnel};
 use capsid_placement::node::NodeAddress;
 use hyper::http;
-use tokio::net::TcpStream;
+use rustls::pki_types::ServerName;
+use tokio::net::{TcpStream, UnixStream};
 
 use crate::{BULK_PROTOCOL, CONTROL_PROTOCOL, Traffic};
 
@@ -32,12 +33,53 @@ impl From<HttpError> for Error {
     }
 }
 
+// A controller a node can reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Controller {
+    // The one that serves the node's own state directory.
+    Local,
+
+    Remote(Endpoint),
+}
+
+impl Controller {
+    // The controllers a node knows, its own host's first.
+    pub fn known(root: &StateRoot, info: &Info) -> Result<Vec<Self>> {
+        let mut known = Vec::new();
+        if present(&root.cluster().socket())? {
+            known.push(Self::Local);
+        }
+
+        known.extend(info.controllers.iter().copied().map(Self::Remote));
+        Ok(known)
+    }
+
+    pub(crate) fn server_name(self) -> Result<ServerName<'static>> {
+        Ok(match self {
+            Self::Local => {
+                ServerName::try_from(LOCAL_CONTROLLER).map_err(capsid_identity::Error::from)?
+            }
+            Self::Remote(endpoint) => ServerName::IpAddress(endpoint.address().ip().into()),
+        })
+    }
+}
+
 pub async fn connect(
     root: &StateRoot,
     info: &Info,
-    target: Endpoint,
+    target: Controller,
     traffic: Traffic,
 ) -> Result<Attachment> {
+    let target = match target {
+        Controller::Remote(endpoint) => endpoint,
+        Controller::Local => {
+            let socket = UnixStream::connect(root.cluster().socket());
+            let stream =
+                capsid_host::with_deadline(CONNECT_TIMEOUT, "local controller connect", socket)
+                    .await??;
+            return Ok(Box::new(stream));
+        }
+    };
     let protocol = match traffic {
         Traffic::Control => CONTROL_PROTOCOL,
         Traffic::Bulk => BULK_PROTOCOL,

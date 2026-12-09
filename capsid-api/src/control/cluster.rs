@@ -15,7 +15,6 @@ use capsid_model::{
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
     versions,
 };
-use capsid_placement::node::Report;
 
 pub(crate) struct Controllers;
 
@@ -87,16 +86,6 @@ impl Request for MemberNode {
 
         let connection = ReplicatedConnection::open_registry(&context.store.authority())?;
         registry::controller_node(&connection, self.member)
-    }
-}
-
-pub(crate) struct NodeReport;
-
-impl Request for NodeReport {
-    type Reply = Report;
-
-    fn run(self, context: Context<'_>) -> Result<Report> {
-        context.worker.inspect_node()
     }
 }
 

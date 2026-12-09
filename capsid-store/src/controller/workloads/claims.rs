@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     InstanceSpec, NodeId, ProjectId, RequestId, Valid, VolumeMount, WorkloadId,
@@ -8,7 +10,12 @@ use capsid_placement::Candidate;
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, placement, projects::policy, workloads::find},
+    controller::{
+        ControllerStore,
+        placement::{self, NewVolumes},
+        projects::policy,
+        workloads::find,
+    },
     scope::Scope,
 };
 
@@ -169,7 +176,7 @@ impl ControllerStore {
         workload: WorkloadId,
         template: &Template,
         ordinal: u16,
-        worker: Option<NodeId>,
+        worker: NodeId,
     ) -> Result<()> {
         let workload = find(&self.connection, workload)?;
         let scope = self.scope;
@@ -184,7 +191,7 @@ impl ControllerStore {
         workload: &Workload,
         template: &Template,
         ordinal: u16,
-        worker: Option<NodeId>,
+        worker: NodeId,
     ) -> Result<()> {
         for (owner, claim) in template.claims(ordinal)? {
             if claimed(&self.connection, workload.project, &owner)?.is_some() {
@@ -221,11 +228,23 @@ impl ControllerStore {
         let tx = self.connection.snapshot()?;
         let workload = find(&tx, workload)?;
         let candidates = policy::placement(&tx, workload.project, candidates, None)?;
-        placement::select_replica(
+        let mut siblings = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for volume in owned(&tx, workload.project, &template.name)? {
+            if let Some(owner) = &volume.owner
+                && seen.insert(owner.ordinal)
+            {
+                *siblings.entry(volume.worker).or_insert(0) += 1;
+            }
+        }
+
+        placement::select_with_volumes(
             &tx,
             workload.project,
-            workload.id,
-            template,
+            NewVolumes {
+                size_mib: template.volumes.values().map(|claim| claim.size_mib).sum(),
+                siblings: Some((workload.id, siblings)),
+            },
             spec,
             candidates,
         )

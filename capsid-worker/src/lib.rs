@@ -1,6 +1,6 @@
 mod admission;
+mod budget;
 mod feed;
-mod intent;
 mod launch;
 pub mod management;
 mod reconcile;
@@ -9,7 +9,7 @@ mod retention;
 pub mod testing;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     env::consts::{ARCH, OS},
     fs,
     path::{Path, PathBuf},
@@ -19,15 +19,14 @@ use std::{
     time::Instant,
 };
 
-use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
+use capsid_attempt::network::NetworkOptions;
 use capsid_checkpoint as checkpoint;
 use capsid_core::{ErrorReport, diagnostic, files, procfs};
+use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_membership::p2p;
 use capsid_model::{
-    AttemptId, InstanceId, NetworkId, Runtime, RuntimeMode, checkpoint::Compatibility,
-    private_network::Network, time::BootId,
+    AttemptId, InstanceId, Runtime, RuntimeMode, checkpoint::Compatibility, time::BootId,
 };
 use capsid_network::{self as network, Budget, protection};
 use capsid_placement::{
@@ -35,15 +34,15 @@ use capsid_placement::{
     reservation::SUPERVISOR_MEMORY_MIB,
 };
 use capsid_runtime::{DockerDriver, Drivers};
-use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 use rustix::{fs::statvfs, process};
 
 use crate::admission::Admission;
 pub use crate::{
-    admission::{UploadAllocation, reserved_memory_mib},
+    admission::reserved_memory_mib,
+    budget::{HostBudget, Share, UploadAllocation},
     feed::InstanceFeed,
-    intent::IntentStore,
+    launch::validate_image,
     retention::admit_metadata,
 };
 
@@ -79,12 +78,6 @@ fn probe_docker(probes: &Path, docker: &mut DockerDriver) {
     }
 }
 
-pub struct PrivateGateway {
-    pub kind: GatewayKind,
-
-    pub socket: PathBuf,
-}
-
 // Where a node keeps its state and how it runs instances.
 pub struct Host {
     pub root: StateRoot,
@@ -114,9 +107,14 @@ pub struct WorkerConfig {
 
     pub guest_gateway: Option<InstanceFeed>,
 
-    pub private_gateway: Option<PrivateGateway>,
+    // The gateway that guests' private connections go to.
+    pub private_socket: Option<PathBuf>,
 
-    pub private_networks: Vec<Network>,
+    // The network authority, which restricted egress needs.
+    pub egress: Option<Source>,
+
+    // The budget to share with the controller on this host.
+    pub budget: Option<HostBudget>,
 }
 
 impl WorkerConfig {
@@ -125,8 +123,9 @@ impl WorkerConfig {
             host,
             workspace_gateway: None,
             guest_gateway: None,
-            private_gateway: None,
-            private_networks: Vec::new(),
+            private_socket: None,
+            egress: None,
+            budget: None,
         }
     }
 }
@@ -134,11 +133,9 @@ impl WorkerConfig {
 pub struct Worker {
     workspace_gateway: Option<InstanceFeed>,
     guest_gateway: Option<InstanceFeed>,
-    private_gateway_kind: GatewayKind,
-    private_api: Option<PathBuf>,
-    private_catalog: BTreeMap<NetworkId, Network>,
-    // An enrolled worker reaches its controller's network authority through its runtime.
-    egress_authority: bool,
+    private_socket: Option<PathBuf>,
+    egress: Option<Source>,
+    budget: HostBudget,
     pub root: StateRoot,
     pub mode: RuntimeMode,
     pub drivers: Drivers,
@@ -156,8 +153,10 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn update_private_networks(&mut self, networks: Vec<Network>) {
-        self.private_catalog = networks.into_iter().map(|n| (n.id, n)).collect();
+    fn egress(&self) -> Result<&Source> {
+        self.egress
+            .as_ref()
+            .ok_or_else(|| Error::unsupported("this worker has no network authority"))
     }
 
     fn capabilities(&self) -> BTreeSet<Capability> {
@@ -172,11 +171,11 @@ impl Worker {
             capabilities.insert(Capability::WorkspaceData);
         }
 
-        if self.private_api.is_some() && network::preflight_private().is_ok() {
+        if self.private_socket.is_some() && network::preflight_private().is_ok() {
             capabilities.insert(Capability::PrivateNetworks);
         }
 
-        if self.egress_authority && network::preflight().is_ok() {
+        if self.egress.is_some() && network::preflight().is_ok() {
             capabilities.insert(Capability::RestrictedEgress);
         }
 
@@ -204,7 +203,7 @@ impl Worker {
         let filesystem = statvfs(&*self.root)?;
         Ok(Report {
             restore: self.restore_compatibility(),
-            peer_network: self.admission.peer_network,
+            peer_network: self.budget.peer_network(),
             capabilities: self.capabilities(),
             ingress: None,
             scheduling: Some(Scheduling {
@@ -233,10 +232,6 @@ impl Worker {
         })
     }
 
-    pub fn bind_controller(&mut self, store: &ControllerStore) -> Result<()> {
-        Ok(self.journal.bind_authority(&store.authority_epoch()?)?)
-    }
-
     pub fn open(config: WorkerConfig) -> Result<Self> {
         let WorkerConfig {
             host:
@@ -248,8 +243,9 @@ impl Worker {
                 },
             workspace_gateway,
             guest_gateway,
-            private_gateway,
-            private_networks,
+            private_socket,
+            egress,
+            budget,
         } = config;
         network.validate()?;
         if mode == RuntimeMode::Jailed && !process::geteuid().is_root() {
@@ -276,21 +272,21 @@ impl Worker {
         }
 
         let journal = WorkerJournal::open(&root.worker_db())?;
-        let peer_network = p2p::peer_memory_reservation(&root)?;
+        let budget = match budget {
+            Some(budget) => budget,
+            None => HostBudget::open(&root)?,
+        };
         protection::publish(
             &root,
             network.protected_addresses.iter().copied(),
             Some(network.dns_upstream),
         )?;
-        let mut worker = Self {
-            private_gateway_kind: private_gateway
-                .as_ref()
-                .map_or_else(GatewayKind::default, |gateway| gateway.kind),
-            private_api: private_gateway.map(|gateway| gateway.socket),
+        let worker = Self {
+            private_socket,
+            egress,
+            budget,
             workspace_gateway,
             guest_gateway,
-            private_catalog: Default::default(),
-            egress_authority: false,
             root,
             mode,
             drivers,
@@ -304,13 +300,8 @@ impl Worker {
             network,
             compatibility: OnceLock::new(),
         };
-        worker.update_private_networks(private_networks);
-        worker.reserve_peer_network(peer_network)?;
+        worker.publish_reservations()?;
         Ok(worker)
-    }
-
-    pub fn enable_egress_authority(&mut self) {
-        self.egress_authority = true;
     }
 }
 

@@ -403,7 +403,7 @@ impl<'a> ServiceProxy<'a> {
             .iter()
             .map(|config| {
                 Ok(Endpoint {
-                    upstream: Upstream::Remote(Arc::new(Remote::create(
+                    upstream: Upstream::Worker(Arc::new(Remote::create(
                         self.root,
                         snapshot.workload,
                         &config.target,

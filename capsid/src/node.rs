@@ -1,10 +1,11 @@
 use std::{io::Write, net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use capsid_cluster::{self as cluster, agent};
-use capsid_error::Result;
+use capsid_cluster_protocol::sessions::Node;
+use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::peers;
-use capsid_model::{api::route, cluster::Role};
+use capsid_model::{NodeId, api::route, cluster::Role};
 use capsid_p2p::PeerId;
 use capsid_placement::node::Report;
 use clap::Subcommand;
@@ -19,7 +20,11 @@ use crate::{
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    Inspect,
+    #[command(about = "Show what a worker reports: its capacity, runtimes, and capabilities")]
+    Inspect {
+        #[arg(help = "The worker; the only one by default")]
+        node: Option<NodeId>,
+    },
 
     #[command(flatten)]
     Host(HostCommand),
@@ -107,7 +112,7 @@ struct Joined {
 impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
-            Self::Inspect => Scope::Daemon,
+            Self::Inspect { .. } => Scope::Daemon,
             Self::Host(_) => Scope::Host,
         }
     }
@@ -119,16 +124,33 @@ pub(crate) async fn run(
     output: Output,
 ) -> Result<ExitCode> {
     match command {
-        Command::Inspect => {
+        Command::Inspect { node } => {
             session::run(target, async |client| {
-                let node: Report = client.get(route::NODE).await?;
-                output.describe(&node)?;
+                let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
+                output.describe(&report(nodes, node)?)?;
                 Ok(ExitCode::SUCCESS)
             })
             .await
         }
         Command::Host(command) => host(command, output).await,
     }
+}
+
+fn report(nodes: Vec<Node>, wanted: Option<NodeId>) -> Result<Report> {
+    let mut workers = nodes
+        .into_iter()
+        .filter(|node| node.role == Role::Worker && wanted.is_none_or(|wanted| node.id == wanted));
+    let worker = workers
+        .next()
+        .ok_or_else(|| Error::not_found("no such worker"))?;
+    if workers.next().is_some() {
+        return Err(Error::invalid(
+            "the cluster has several workers; name one that capsid cluster nodes lists",
+        ));
+    }
+    worker
+        .report
+        .ok_or_else(|| Error::busy("the worker has not reported yet"))
 }
 
 async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {

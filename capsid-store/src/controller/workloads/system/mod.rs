@@ -4,7 +4,7 @@ use capsid_database::Result;
 use capsid_model::{
     NodeId, RequestId, WorkloadId,
     time::UnixMillis,
-    workload::{Lifecycle, MAX_OWNED_REPLICAS, MAX_SYSTEM_REPLICAS, Placement, Template, Workload},
+    workload::{Lifecycle, MAX_OWNED_REPLICAS, MAX_SYSTEM_REPLICAS, Template, Workload},
 };
 use capsid_placement::{Candidate, Demand, covers};
 use rusqlite::Connection;
@@ -98,9 +98,7 @@ fn covered(
     template: &Template,
     candidates: &[Candidate],
 ) -> Result<BTreeSet<NodeId>> {
-    let Placement::Cluster(rules) = &template.placement else {
-        return Ok(BTreeSet::new());
-    };
+    let rules = &template.launch.placement;
     let demand = Demand::from(&template.launch);
     let tolerate = policy::tolerations(tx, workload.project)?.under(&rules.tolerate);
     let mut covered = BTreeSet::new();

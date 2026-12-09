@@ -1,6 +1,5 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_guest_gateway::{self as guest, GuestCall, GuestReply};
 use capsid_model::{
     RequestId, Valid,
     ledger::{self, AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
@@ -118,25 +117,5 @@ impl Request for Snapshot {
         Ok(context
             .store
             .snapshot_ledger(ledger, Writer::Operator, &self.request, context.wall)?)
-    }
-}
-
-pub(crate) struct Guest {
-    pub call: GuestCall,
-}
-
-impl Request for Guest {
-    type Reply = GuestReply;
-
-    fn run(self, context: Context<'_>) -> Result<GuestReply> {
-        guest::execute(
-            context.root,
-            context.store,
-            context.keyring,
-            None,
-            &self.call,
-            context.wall,
-            &context.boot,
-        )
     }
 }

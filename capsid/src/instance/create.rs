@@ -12,13 +12,11 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
-    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector,
-    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, ObservedState,
+    PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector, VolumeMount,
+    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
-    bundle,
-    cluster::Labels,
-    event,
+    bundle, event,
     ledger::Binding,
     placement::{Priority, Rules},
     private_network::{Attachment, Caller, HttpRule, ServicePort},
@@ -35,7 +33,7 @@ use capsid_protocol::{
 use clap::Args;
 
 use crate::{
-    cli::{RequestArgs, parse},
+    cli::{PlacementArgs, RequestArgs, parse},
     egress,
     instance::{
         logs::{self, Follow},
@@ -56,7 +54,7 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long,
-        conflicts_with_all = ["prepared", "worker", "detach"],
+        conflicts_with_all = ["prepared", "node", "detach"],
         help = "Run the image on this machine in the host runtime, through a daemon of its own that stops when the run ends. Nothing isolates the process: it shares this machine's network and runs as this user"
     )]
     pub(crate) local: bool,
@@ -85,9 +83,6 @@ pub(crate) struct RunArgs {
 
     #[arg(long, required_unless_present = "image", conflicts_with = "image")]
     prepared: Option<PathBuf>,
-
-    #[arg(long = "node", requires = "detach")]
-    worker: Option<NodeId>,
 
     #[arg(required_unless_present = "prepared", conflicts_with = "prepared")]
     pub(crate) image: Option<String>,
@@ -280,12 +275,8 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     preemptible: bool,
 
-    #[arg(
-        long = "tolerate",
-        value_parser = parse::label,
-        help = "A worker taint, as KEY=VALUE, that the instance tolerates"
-    )]
-    tolerate: Vec<(String, String)>,
+    #[command(flatten)]
+    placement: PlacementArgs,
 
     #[arg(last = true)]
     argv: Vec<String>,
@@ -334,24 +325,19 @@ struct Settings {
     isolation: Isolation,
     priority: Priority,
     preemptible: bool,
-    tolerate: Labels,
+    placement: Rules,
 }
 
 pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let request_id = args.request.announce("run", output);
     let detach = args.detach;
-    let worker = args.worker;
     let origin = origin(&args)?;
     let settings = settings(client, args, request_id).await?;
     let auto_remove = settings.auto_remove;
     let creation = match origin {
         Origin::Prepared(path) => {
             let spec = prepared(client, &path, settings).await?;
-            let request = CreateRequest {
-                request_id,
-                spec,
-                worker,
-            };
+            let request = CreateRequest { request_id, spec };
             client.post(route::INSTANCES, &request).await?
         }
         Origin::Image {
@@ -362,7 +348,6 @@ pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Resul
             let request = RunRequest {
                 request_id,
                 run: run_spec(settings, image, pull_policy, entrypoint),
-                worker,
             };
             let response: RunResponse = client.post(route::RUNS, &request).await?;
             wait_run(client, request_id, response).await?
@@ -520,7 +505,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         isolation: args.isolation,
         priority: args.priority,
         preemptible: args.preemptible,
-        tolerate: Labels::from_pairs(args.tolerate)?,
+        placement: args.placement.rules()?,
     })
 }
 
@@ -537,8 +522,8 @@ fn run_spec(
     RunSpec {
         name: settings.name,
         auto_remove: settings.auto_remove,
-        tolerate: settings.tolerate,
         launch: Launch {
+            placement: settings.placement,
             image,
             pull_policy,
             entrypoint,
@@ -651,10 +636,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         runtime: settings.runtime,
         isolation: settings.isolation,
         identity: settings.identity,
-        placement: Rules {
-            tolerate: settings.tolerate,
-            ..Rules::default()
-        },
+        placement: settings.placement,
         priority: settings.priority,
         preemptible: settings.preemptible,
     })
@@ -707,11 +689,8 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
             };
             match intent.state {
                 run::State::Pending { stage, blocked } => {
-                    let status = match (stage, intent.worker, blocked) {
-                        (RunStage::Capacity, _, Some(blocked)) => blocked.reason,
-                        (RunStage::Capacity, Some(worker), None) => {
-                            format!("waiting for capacity on worker {worker}")
-                        }
+                    let status = match (stage, blocked) {
+                        (RunStage::Capacity, Some(blocked)) => blocked.reason,
                         _ => stage_name(stage).to_owned(),
                     };
                     if previous.as_ref() != Some(&status) {
@@ -736,7 +715,7 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
 
 fn stage_name(stage: RunStage) -> &'static str {
     match stage {
-        RunStage::Capacity => "waiting for local capacity",
+        RunStage::Capacity => "waiting for a worker with room",
         RunStage::Quota => "waiting for room in the project's quota",
         stage => stage.as_str(),
     }

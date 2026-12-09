@@ -992,18 +992,21 @@ name = "capsid-controller"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-artifact",
+ "capsid-attempt",
  "capsid-authority",
  "capsid-cluster-registry",
  "capsid-core",
  "capsid-error",
  "capsid-host",
+ "capsid-membership",
  "capsid-model",
+ "capsid-network",
+ "capsid-p2p",
  "capsid-placement",
  "capsid-preparation",
  "capsid-protocol",
  "capsid-runtime",
  "capsid-store",
- "capsid-volume",
  "capsid-worker",
  "tokio",
 ]
@@ -1034,6 +1037,7 @@ dependencies = [
  "capsid-bundle",
  "capsid-client",
  "capsid-cluster",
+ "capsid-cluster-registry",
  "capsid-controller",
  "capsid-core",
  "capsid-database",
@@ -1597,7 +1601,6 @@ dependencies = [
 name = "capsid-publication"
 version = "0.1.0-alpha.2"
 dependencies = [
- "capsid-attempt",
  "capsid-client",
  "capsid-core",
  "capsid-error",
@@ -1854,6 +1857,7 @@ dependencies = [
  "capsid-database",
  "capsid-disk",
  "capsid-egress",
+ "capsid-egress-authority",
  "capsid-error",
  "capsid-fault",
  "capsid-file",
@@ -1863,7 +1867,6 @@ dependencies = [
  "capsid-network",
  "capsid-p2p",
  "capsid-placement",
- "capsid-preparation",
  "capsid-protocol",
  "capsid-recovery",
  "capsid-runtime",

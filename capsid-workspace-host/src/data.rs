@@ -31,11 +31,10 @@ use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::UnixStream as AsyncUnixStream,
     task, time,
 };
 
-use crate::{controller::grants::spec, storage};
+use crate::controller::grants::spec;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -51,16 +50,9 @@ const MAX_MESSAGE_BYTES: usize = 4096;
 pub const PROTOCOL: &str = "capsid-workspace-v1";
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum DataRoute {
-    Local { channel: Channel },
-    Remote { target: Target },
-}
-
-#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
-    pub destination: DataRoute,
+    pub target: Target,
     pub authority: GrantSpec,
 }
 
@@ -68,30 +60,23 @@ pub fn select(
     root: &StateRoot,
     store: &ControllerStore,
     source: Source,
-    node: Option<NodeId>,
+    node: NodeId,
 ) -> Result<Plan> {
     let (attachment, storage) = authorize(store, source, node, Phase::Opening)?;
-    let destination = if let Some(node) = storage.worker {
-        require_online_worker(
-            root,
-            store,
-            node,
-            &[Capability::Attachments, Capability::WorkspaceData],
-        )?;
-        let target = Target {
-            node,
-            instance: storage.id,
-            attempt: storage.attempt,
-        };
-        check_destination(store, &target, source.attachment, source.grant)?;
-        DataRoute::Remote { target }
-    } else {
-        DataRoute::Local {
-            channel: storage::endpoint(root, &storage)?,
-        }
+    let target = Target {
+        node: storage.worker,
+        instance: storage.id,
+        attempt: storage.attempt,
     };
+    require_online_worker(
+        root,
+        store,
+        target.node,
+        &[Capability::Attachments, Capability::WorkspaceData],
+    )?;
+    check_destination(store, &target, source.attachment, source.grant)?;
     Ok(Plan {
-        destination,
+        target,
         authority: spec(&attachment, storage.attempt),
     })
 }
@@ -120,24 +105,12 @@ pub fn admit(channel: &Channel, authority: &GrantSpec) -> Result<UnixStream> {
 }
 
 pub async fn backend(plan: Plan, broker: Arc<Broker>) -> Result<Attachment> {
-    match plan.destination {
-        DataRoute::Local { channel } => {
-            let socket = task::spawn_blocking(move || admit(&channel, &plan.authority)).await??;
-            Ok(Box::new(AsyncUnixStream::from_std(socket)?))
-        }
-        DataRoute::Remote { target } => Ok(Box::new(
-            broker
-                .open(
-                    target,
-                    Operation::WorkspaceData {
-                        attachment: plan.authority.attachment,
-                        id: plan.authority.id,
-                        grant: plan.authority,
-                    },
-                )
-                .await?,
-        )),
-    }
+    let operation = Operation::WorkspaceData {
+        attachment: plan.authority.attachment,
+        id: plan.authority.id,
+        grant: plan.authority,
+    };
+    Ok(Box::new(broker.open(plan.target, operation).await?))
 }
 
 // Relays an upgraded client connection to its storage backend until either side

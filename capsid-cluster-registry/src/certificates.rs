@@ -8,17 +8,21 @@ use rusqlite::{Connection, ToSql, params, types::ToSqlOutput};
 
 use crate::{Registry, ensure_capacity};
 
-const INSERT_CERTIFICATE: &str = "INSERT INTO certificates VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+const INSERT_CERTIFICATE: &str = "INSERT INTO certificates VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 const LIVE_CERTIFICATE_BY_HASH: &str =
-    "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node WHERE
+    "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role WHERE
         c.hash = ?1 AND c.expires > ?2 AND n.revoked = 0 AND n.role = ?3";
 
 const FORGOTTEN_BY_HASH: &str =
-    "SELECT n.forgotten FROM certificates c JOIN nodes n ON n.id = c.node WHERE c.hash = ?1";
+    "SELECT n.forgotten FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role
+        WHERE c.hash = ?1";
 
 const CERTIFICATE_BY_RECEIPT: &str =
     "SELECT node, csr_hash, record FROM certificates WHERE receipt = ?1";
+
+pub(crate) const DELETE_MEMBER_CERTIFICATES: &str =
+    "DELETE FROM certificates WHERE node = ?1 AND role = ?2";
 
 const DELETE_EXPIRED_CERTIFICATES: &str = "DELETE FROM certificates WHERE expires <= ?1";
 
@@ -30,6 +34,7 @@ pub(crate) enum Receipt {
     Join(ContentDigest),
     Renew(RequestId),
     Recover(RequestId),
+    Host(ContentDigest),
 }
 
 impl ToSql for Receipt {
@@ -38,6 +43,7 @@ impl ToSql for Receipt {
             Self::Join(token) => format!("join:{token}"),
             Self::Renew(request) => format!("renew:{request}"),
             Self::Recover(request) => format!("recover:{request}"),
+            Self::Host(csr) => format!("host:{csr}"),
         }))
     }
 }
@@ -56,6 +62,7 @@ pub(crate) fn insert_certificate(
         params![
             certificate.member.certificate_sha256,
             node,
+            certificate.member.role,
             receipt,
             csr_hash,
             certificate.member.expires_at,

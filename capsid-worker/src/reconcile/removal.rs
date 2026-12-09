@@ -11,7 +11,7 @@ use capsid_model::{
 };
 use capsid_runtime::host;
 
-use crate::{IntentStore, Worker};
+use crate::Worker;
 
 impl Worker {
     pub(crate) fn remove(
@@ -20,7 +20,6 @@ impl Worker {
         directory: &AttemptDir,
         snapshot: Option<&Snapshot>,
         journal: Option<WorkerRecord>,
-        store: &mut impl IntentStore,
     ) -> Result<()> {
         if self.live(snapshot)? {
             return self.stop(instance, directory);
@@ -36,12 +35,12 @@ impl Worker {
         });
         if record.cleanup == CleanupState::Pending {
             self.confirm_stopped(instance, snapshot)?;
-            self.finish_egress(instance, store)?;
+            self.finish_egress(instance)?;
         }
 
         let _disk = DiskLease::begin_removal(&self.root, Disk::Instance(instance.id))?;
         fault::point(&self.root, "worker_deleting", instance.attempt)?;
-        for attempt in store.attempts(instance.id)? {
+        for attempt in self.journal.list_execution_attempts(instance.id)? {
             self.remove_attempt(instance, attempt.id)?;
         }
 
@@ -72,7 +71,8 @@ impl Worker {
         record.observed = ObservedState::Removed;
         record.cleanup = CleanupState::ResourcesRemoved;
         self.journal.put(&record)?;
-        store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
+        self.journal
+            .observe_execution(instance.id, instance.attempt, ObservedState::Removed)?;
         Ok(())
     }
 

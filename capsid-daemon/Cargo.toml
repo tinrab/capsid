@@ -24,6 +24,7 @@ capsid-authority.workspace = true
 capsid-bundle.workspace = true
 capsid-client.workspace = true
 capsid-cluster.workspace = true
+capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true
 capsid-disk.workspace = true
 capsid-egress.workspace = true

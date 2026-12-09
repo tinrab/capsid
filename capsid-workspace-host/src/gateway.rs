@@ -1,11 +1,11 @@
-use std::{path::PathBuf, pin::Pin, sync::Arc, time::Duration};
+use std::{pin::Pin, sync::Arc, time::Duration};
 
 use capsid_attachment::{MAX_DATA_STREAMS, workspace::Source};
 use capsid_client::Attachment;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net, with_deadline};
-use capsid_model::{RuntimeMode, api::route, cluster::WorkerSession};
+use capsid_model::{RuntimeMode, cluster::WorkerSession};
 use capsid_protocol::{
     VERSION,
     ports::WORKSPACE_CLIENT,
@@ -20,7 +20,6 @@ use tokio::{
 
 use crate::{
     conversion::to_usize,
-    data,
     listener::{Attempt, AttemptGateway, Peer, listen},
     storage,
 };
@@ -36,12 +35,6 @@ pub type Connection = Pin<Box<dyn Future<Output = Result<Attachment>> + Send>>;
 // Opens a workspace data stream through the cluster for a worker's session.
 pub type Connector = Arc<dyn Fn(WorkerSession, Source) -> Connection + Send + Sync>;
 
-#[derive(Clone)]
-pub enum Endpoint {
-    Local(PathBuf),
-    Worker(Connector),
-}
-
 pub struct Service {
     handle: InstanceFeed,
     session: watch::Sender<Option<WorkerSession>>,
@@ -49,11 +42,11 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(root: StateRoot, mode: RuntimeMode, endpoint: Endpoint) -> Self {
+    pub fn start(root: StateRoot, mode: RuntimeMode, connect: Connector) -> Self {
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
             root: root.clone(),
-            endpoint,
+            connect,
             session: current,
         };
         let (handle, task) = listen(root, mode, Arc::new(gateway), MAX_DATA_STREAMS);
@@ -81,7 +74,7 @@ impl Service {
 
 struct Gateway {
     root: StateRoot,
-    endpoint: Endpoint,
+    connect: Connector,
     session: watch::Receiver<Option<WorkerSession>>,
 }
 
@@ -130,21 +123,9 @@ async fn forward(gateway: &Gateway, attempt: &Attempt, mut guest: UnixStream) ->
             return Err(Error::denied("workspace source VM changed"));
         }
 
-        let stream = match &gateway.endpoint {
-            Endpoint::Local(path) => {
-                data::http_open(
-                    UnixStream::connect(path).await?,
-                    route::WORKSPACE_DATA,
-                    &source,
-                )
-                .await?
-            }
-            Endpoint::Worker(connect) => {
-                let session = (*gateway.session.borrow())
-                    .ok_or_else(|| Error::internal("workspace source worker is disconnected"))?;
-                connect(session, source).await?
-            }
-        };
+        let session = (*gateway.session.borrow())
+            .ok_or_else(|| Error::internal("workspace source worker is disconnected"))?;
+        let stream = (gateway.connect)(session, source).await?;
         let mut response = Vec::new();
         capsid_protocol::write_frame(
             &mut response,

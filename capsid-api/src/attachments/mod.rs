@@ -1,3 +1,4 @@
+mod bundles;
 mod copy;
 mod session;
 
@@ -10,7 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_attachment::{
-    self as attachment, Operation, Target,
+    Operation, Target,
     direct::{self, Held},
     selection::{Purpose, Selection},
 };
@@ -26,7 +27,9 @@ use tokio::time;
 
 use crate::{ApiState, PeerSocket, control::instances::Select, proxy_session};
 
-pub(crate) use crate::attachments::{copy::open_copy, session::attach_session};
+pub(crate) use crate::attachments::{
+    bundles::deliver_bundles, copy::open_copy, session::attach_session,
+};
 
 pub(crate) const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -46,8 +49,8 @@ impl ApiState {
     }
 
     // Sends a guest command and answers with its result: through a relay
-    // the client follows, when it accepts one and the instance is on a
-    // worker, or through this controller.
+    // the client follows, when there is one and it accepts it, or through
+    // this controller.
     pub(crate) async fn guest_control(
         &self,
         selection: Selection,
@@ -55,7 +58,7 @@ impl ApiState {
         action: GuestAction,
         proxy: bool,
     ) -> Result<Response> {
-        if let Selection::Remote { target } = &selection
+        if let Selection::Worker { target } = &selection
             && let Some(plan) = self.relay_plan(target.node, proxy).await?
         {
             let operation = Operation::Control { request_id, action };
@@ -76,25 +79,20 @@ impl ApiState {
         action: GuestAction,
     ) -> Result<GuestResult> {
         match selection {
-            Selection::Remote { target } => {
+            Selection::Worker { target } => {
                 self.cluster
                     .attachments
                     .request(target, Operation::Control { request_id, action })
                     .await
             }
-            Selection::Local {
-                channel: Some(channel),
-                attempt,
-                running: true,
-            } => attachment::request_local(channel, attempt, request_id, action).await,
-            Selection::Local { .. } | Selection::Complete { .. } => {
+            Selection::Complete { .. } => {
                 Err(Error::conflict("guest commands require a running instance"))
             }
         }
     }
 
-    // A client that can follow a delegation reaches a remote worker through
-    // its relay instead of through this controller.
+    // A client that can follow a delegation reaches a worker through its
+    // relay instead of through this controller.
     pub(crate) async fn relay_plan(&self, node: NodeId, proxy: bool) -> Result<Option<Plan>> {
         if !proxy {
             return Ok(None);

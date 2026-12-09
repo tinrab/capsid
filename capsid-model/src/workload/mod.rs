@@ -29,7 +29,7 @@ use crate::{
     error::{Error, Result},
     failure::Retirement,
     job::{Settings, schedule},
-    placement::{Blocked, Rules},
+    placement::Blocked,
     publication::Http,
     time::BootTime,
     volume::{Claim, Owner},
@@ -119,9 +119,6 @@ pub struct Template {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<Http>,
 
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub placement: Placement,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Settings>,
 
@@ -157,11 +154,10 @@ pub enum Ordering {
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
         if self.failover == FailoverPolicy::ReplaceUnreachable
-            && (self.template.kind != Kind::Service
-                || !matches!(self.template.placement, Placement::Cluster { .. }))
+            && self.template.kind != Kind::Service
         {
             return Err(Error::invalid(
-                "replace_unreachable failover requires a cluster service",
+                "replace_unreachable failover requires a service",
             ));
         }
 
@@ -219,14 +215,13 @@ impl Template {
         }
 
         if self.kind != Kind::Service
-            || !self.placement.is_local()
             || matches!(policy.source, autoscale::Source::Connections { .. })
                 && self.launch.published_ports.is_empty()
             || self.launch.has_exclusive_storage()
             || self.stateful()
         {
             return Err(Error::invalid(
-                "autoscaling requires a local service without exclusive storage or volume claims; connection policies also require managed TCP publications",
+                "autoscaling requires a service without exclusive storage or volume claims; connection policies also require managed TCP publications",
             ));
         }
         Ok(())
@@ -256,12 +251,9 @@ impl Template {
     }
 
     fn validate_system(&self) -> Result<()> {
-        let Placement::Cluster(rules) = &self.placement else {
-            return Err(Error::invalid(
-                "a system workload needs placement mode = 'cluster'",
-            ));
-        };
-        if !rules.prefer.is_empty()
+        let rules = &self.launch.placement;
+        if rules.node.is_some()
+            || !rules.prefer.is_empty()
             || rules.spread.is_some()
             || rules.max_per_worker.is_some()
             || !rules.avoid.is_empty()
@@ -369,7 +361,6 @@ impl Template {
         RunSpec {
             name,
             auto_remove: false,
-            tolerate: Default::default(),
             launch: self.launch.clone(),
         }
     }
@@ -381,7 +372,6 @@ impl Validate for Template {
         if let Some(http) = &self.http {
             http.validate()?;
             if self.kind != Kind::Service
-                || !self.placement.is_local()
                 || launch.published_ports.is_empty()
                 || launch
                     .published_ports
@@ -389,7 +379,7 @@ impl Validate for Template {
                     .any(|port| !port.bind_address.is_loopback())
             {
                 return Err(Error::invalid(
-                    "HTTP publications require a local service with loopback bindings",
+                    "HTTP publications require a service with loopback bindings",
                 ));
             }
         }
@@ -427,30 +417,17 @@ impl Validate for Template {
 
         self.update.validate()?;
         self.validate_claims()?;
-        if let Placement::Cluster(rules) = &self.placement {
-            rules.validate()?;
-            if rules.avoid.iter().any(|name| name.as_str() == self.name) {
-                return Err(Error::invalid("a workload cannot avoid itself"));
-            }
+        if launch
+            .placement
+            .avoid
+            .iter()
+            .any(|name| name.as_str() == self.name)
+        {
+            return Err(Error::invalid("a workload cannot avoid itself"));
         }
 
         self.run_for_name(Name::create(self.name.clone())?)
             .validate()
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum Placement {
-    #[default]
-    Local,
-
-    Cluster(Rules),
-}
-
-impl Placement {
-    fn is_local(&self) -> bool {
-        matches!(self, Self::Local)
     }
 }
 

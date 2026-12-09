@@ -6,7 +6,7 @@ use capsid_model::{
     placement::Priority,
     profile::{self, Ceiling, Terms},
     project::RuntimeChoice,
-    workload::{Placement, Template},
+    workload::Template,
 };
 use capsid_placement::{Candidate, labels_match};
 use rusqlite::Connection;
@@ -47,21 +47,14 @@ impl<'a> From<&'a Launch> for Shape<'a> {
             ports: &launch.published_ports,
             egress: &launch.egress,
             priority: launch.priority,
-            tolerate: None,
+            tolerate: Some(&launch.placement.tolerate),
         }
     }
 }
 
 impl<'a> From<&'a Template> for Shape<'a> {
     fn from(template: &'a Template) -> Self {
-        let tolerate = match &template.placement {
-            Placement::Cluster(rules) => Some(&rules.tolerate),
-            Placement::Local => None,
-        };
-        Self {
-            tolerate,
-            ..Shape::from(&template.launch)
-        }
+        Shape::from(&template.launch)
     }
 }
 
@@ -233,20 +226,6 @@ pub(crate) fn placement<'c>(
 // The taints every instance of the project tolerates.
 pub(crate) fn tolerations(connection: &Connection, project: ProjectId) -> Result<Labels> {
     Ok(terms(connection, project)?.policy().tolerations.granted())
-}
-
-// The controller's own host carries no labels, so a project with placement
-// labels never runs there.
-pub(crate) fn admits_local(connection: &Connection, project: ProjectId) -> Result<()> {
-    let terms = terms(connection, project)?;
-    if terms.policy().placement.is_empty() {
-        return Ok(());
-    }
-    Err(refuse(
-        &terms,
-        "runs only on workers with its placement labels",
-        "--clear-placement",
-    ))
 }
 
 #[cfg(test)]

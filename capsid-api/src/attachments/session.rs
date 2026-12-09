@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use axum::response::Response;
 use capsid_attachment::{Operation, selection::Selection};
-use capsid_client::Stream;
 use capsid_error::{Error, Result};
 use capsid_model::{RequestId, api::EXEC_PROTOCOL};
 
@@ -12,7 +11,7 @@ use crate::{
     sessions::Permit,
 };
 
-const REMOTE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) async fn attach_session(
     state: &ApiState,
@@ -23,8 +22,8 @@ pub(crate) async fn attach_session(
     permit: Permit,
 ) -> Result<Response> {
     let exec_id = exec.to_string();
-    let guest: Box<dyn Stream> = match selection {
-        Selection::Remote { target } => {
+    let guest = match selection {
+        Selection::Worker { target } => {
             let operation = Operation::Attach { exec_id, offset };
             if let Some(plan) = state.relay_plan(target.node, client.proxy).await? {
                 return state
@@ -34,20 +33,15 @@ pub(crate) async fn attach_session(
 
             let mut channel = state.cluster.attachments.open(target, operation).await?;
             let event = capsid_host::with_deadline(
-                REMOTE_HANDSHAKE_TIMEOUT,
-                "remote exec attachment",
+                HANDSHAKE_TIMEOUT,
+                "exec attachment",
                 channel.read_frame(),
             )
             .await??;
             capsid_runtime::attached(event)?;
-            Box::new(channel)
+            channel
         }
-        Selection::Local {
-            channel: Some(channel),
-            attempt,
-            running: true,
-        } => Box::new(channel.attach_session(attempt, exec_id, offset).await?),
-        Selection::Local { .. } | Selection::Complete { .. } => {
+        Selection::Complete { .. } => {
             return Err(Error::conflict("attachment requires a running instance"));
         }
     };

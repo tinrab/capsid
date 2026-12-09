@@ -5,7 +5,7 @@ use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{RequestId, Selector};
+use capsid_model::{NodeId, RequestId, Selector, cluster::Labels, placement::Rules};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
@@ -327,6 +327,53 @@ impl Cli {
 pub(crate) struct RequestArgs {
     #[arg(long)]
     request_id: Option<RequestId>,
+}
+
+// Which workers an instance may start on.
+#[derive(Args)]
+pub(crate) struct PlacementArgs {
+    #[arg(long, help = "The worker it runs on, from capsid cluster nodes")]
+    pub(crate) node: Option<NodeId>,
+
+    #[arg(
+        long = "label",
+        value_parser = parse::label,
+        help = "Only a worker with this label, as KEY=VALUE; repeat for several"
+    )]
+    pub(crate) labels: Vec<(String, String)>,
+
+    #[arg(
+        long = "tolerate",
+        value_parser = parse::label,
+        help = "A worker taint, as KEY=VALUE, that the instance tolerates"
+    )]
+    pub(crate) tolerate: Vec<(String, String)>,
+}
+
+impl PlacementArgs {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.node.is_none() && self.labels.is_empty() && self.tolerate.is_empty()
+    }
+
+    pub(crate) fn rules(self) -> Result<Rules> {
+        self.over(Rules::default())
+    }
+
+    // Each flag replaces what a definition says about the same rule.
+    pub(crate) fn over(self, mut rules: Rules) -> Result<Rules> {
+        if self.node.is_some() {
+            rules.node = self.node;
+        }
+
+        if !self.labels.is_empty() {
+            rules.labels = Labels::from_pairs(self.labels)?;
+        }
+
+        if !self.tolerate.is_empty() {
+            rules.tolerate = Labels::from_pairs(self.tolerate)?;
+        }
+        Ok(rules)
+    }
 }
 
 impl RequestArgs {

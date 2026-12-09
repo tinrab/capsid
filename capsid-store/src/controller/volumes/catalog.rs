@@ -33,17 +33,13 @@ const LIST_VOLUMES: &str = concat!(
             ORDER BY name"
 );
 
-const UNPLACED_VOLUMES: &str =
-    "SELECT record FROM volumes WHERE worker IS NULL AND state != 'removed' ORDER BY rowid";
-
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Receipt {
     Create {
         spec: Spec,
         volume: VolumeId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        worker: Option<NodeId>,
+        worker: NodeId,
     },
     Remove {
         volume: VolumeId,
@@ -67,10 +63,12 @@ pub(crate) enum Receipt {
     },
 }
 
-const PROVISIONING: &str = "SELECT COUNT(*) FROM volumes WHERE state = 'creating' AND worker IS ?1";
+const PROVISIONING: &str = "SELECT COUNT(*) FROM volumes WHERE state = 'creating' AND worker = ?1";
 
 pub(crate) const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE worker = ?1";
 
+// The volume that an earlier `request` created. A request that names no
+// worker matches whichever one it was placed on.
 pub(crate) fn created(
     connection: &Connection,
     scope: Scope,
@@ -88,7 +86,7 @@ pub(crate) fn created(
                 spec: old,
                 volume,
                 worker: original,
-            } if old == *spec && original == worker => Some(volume),
+            } if old == *spec && worker.is_none_or(|worker| worker == original) => Some(volume),
             _ => None,
         },
     )?
@@ -102,7 +100,7 @@ pub(crate) fn insert_new(
     project: ProjectId,
     request: RequestId,
     spec: Spec,
-    worker: Option<NodeId>,
+    worker: NodeId,
     source: Option<Source>,
     created_by: Option<Principal>,
 ) -> Result<Volume> {
@@ -113,14 +111,12 @@ pub(crate) fn insert_new(
     records::ensure_capacity(tx, PROVISIONING, [worker], MAX_PROVISIONING_JOBS, || {
         StoreError::busy("volume provisioning capacity is busy")
     })?;
-    if let Some(node) = worker {
-        placement::admit_node(tx, node)?;
-        records::ensure_capacity(tx, RETAINED_ON_WORKER, [node], CAPACITY, || {
-            StoreError::quota_exceeded(
-                "worker volume catalogue is full, including retained removal records",
-            )
-        })?;
-    }
+    placement::admit_node(tx, worker)?;
+    records::ensure_capacity(tx, RETAINED_ON_WORKER, [worker], CAPACITY, || {
+        StoreError::quota_exceeded(
+            "worker volume catalogue is full, including retained removal records",
+        )
+    })?;
 
     let volume = Volume {
         created_by,
@@ -171,12 +167,6 @@ impl ControllerStore {
         records::list(&self.connection, LIST_VOLUMES, [self.scope.glob()])
     }
 
-    // Allocations on the controller's own host, including unnamed old ones
-    // that a move or restore deletes.
-    pub fn list_local_volumes(&self) -> Result<Vec<Volume>> {
-        records::list(&self.connection, UNPLACED_VOLUMES, [])
-    }
-
     pub fn replay_create_volume(
         &self,
         request: RequestId,
@@ -186,15 +176,11 @@ impl ControllerStore {
         created(&self.connection, self.scope, request, spec, worker)
     }
 
-    pub fn create_volume(&mut self, request: RequestId, spec: Valid<Spec>) -> Result<Volume> {
-        self.create_volume_on(request, spec, None)
-    }
-
-    pub fn create_volume_on(
+    pub fn create_volume(
         &mut self,
         request: RequestId,
         spec: Valid<Spec>,
-        worker: Option<NodeId>,
+        worker: NodeId,
     ) -> Result<Volume> {
         self.create_volume_with(request, spec, worker, None, None)
     }

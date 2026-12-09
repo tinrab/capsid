@@ -14,10 +14,7 @@ pub mod private_services;
 mod transport;
 pub mod workspaces;
 
-pub use crate::{
-    bootstrap::check_standalone, controllers::join_controller, dispatch::ConfigurePeer,
-    transport::Service,
-};
+pub use crate::{controllers::join_controller, dispatch::ConfigurePeer, transport::Service};
 
 #[cfg(test)]
 mod testing;

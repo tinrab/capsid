@@ -1,6 +1,6 @@
 use capsid_artifact::ArtifactCache;
 use capsid_cluster_registry::placement::placement_candidates;
-use capsid_controller::{Context, Destination};
+use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
@@ -9,7 +9,7 @@ use capsid_model::{
     image::PreparedRecord,
     run::RunStage,
     volume::Volume,
-    workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Replica, Revision, Workload},
+    workload::{Acquisition, AcquisitionState, Lifecycle, Replica, Revision, Workload},
 };
 use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::{ContentDigest, reason};
@@ -191,23 +191,14 @@ pub fn launch(
     spec.name.clone_from(&run.name);
     spec.environment.extend(identity);
     spec.mounts = mounts;
-    let destination = match &revision.spec.placement {
-        Placement::Local => {
-            fault::service_capacity(context.root, request)?;
-            Destination::Local
-        }
-        // A system replica belongs to its worker.
-        Placement::Cluster(rules) => {
-            spec.placement = rules.clone();
-            replica
-                .node
-                .map_or(Destination::Scheduled, Destination::Worker)
-        }
-    };
+    fault::service_capacity(context.root, request)?;
     let instance = NewInstance::new(request, spec).run(NamedCreation { run, manifest });
-    Ok(Launched::Created(Box::new(
-        context.create_instance(instance, destination)?,
-    )))
+    // A system replica belongs to its worker.
+    let creation = match replica.node {
+        Some(node) => context.create_instance_on(instance, node)?,
+        None => context.create_instance(instance)?,
+    };
+    Ok(Launched::Created(Box::new(creation)))
 }
 
 // The revision's image manifest and resolved spec, once its image is ready.
@@ -234,21 +225,16 @@ fn create_volumes(
     replica: &Replica,
     existing: &[Volume],
 ) -> Result<Launched> {
-    let worker = match (existing.first(), &revision.spec.placement) {
-        (Some(volume), _) => volume.worker,
-        (None, Placement::Local) => None,
-        (None, Placement::Cluster(rules)) => {
-            let Some((_, mut spec)) = resolved(context, revision)? else {
-                return Ok(Launched::Waiting(None));
-            };
-            spec.placement = rules.clone();
-            let candidates = placement_candidates(context.root, context.store)?;
-            Some(
-                context
-                    .store
-                    .place_replica(workload.id, &revision.spec, &spec, &candidates)?,
-            )
-        }
+    let worker = if let Some(volume) = existing.first() {
+        volume.worker
+    } else {
+        let Some((_, spec)) = resolved(context, revision)? else {
+            return Ok(Launched::Waiting(None));
+        };
+        let candidates = placement_candidates(context.root, context.store)?;
+        context
+            .store
+            .place_replica(workload.id, &revision.spec, &spec, &candidates)?
     };
     context
         .store

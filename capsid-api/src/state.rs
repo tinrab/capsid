@@ -26,12 +26,6 @@ use tokio::{net::UnixListener, sync::Semaphore};
 
 use crate::{activity, delegations, metrics, rates, sessions, tokens::Caller, transfers};
 
-pub(crate) struct GuestEndpoint {
-    pub(crate) channel: capsid_runtime::Channel,
-
-    pub(crate) attempt: AttemptId,
-}
-
 #[derive(Clone)]
 pub(crate) struct PeerSocket(pub(crate) Option<Arc<OwnedFd>>);
 
@@ -56,7 +50,6 @@ pub(crate) struct ApiState {
     pub(crate) uploads: Arc<Semaphore>,
     pub(crate) sessions: Arc<Semaphore>,
     pub(crate) copies: Arc<Semaphore>,
-    pub(crate) egress_calls: Arc<Semaphore>,
     pub(crate) management_attachments: Arc<Mutex<HashSet<AttemptId>>>,
     pub(crate) mode: RuntimeMode,
     pub(crate) cache: ArtifactCache,

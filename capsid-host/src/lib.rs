@@ -22,8 +22,9 @@ pub use error::{Error, Result};
 pub use files::{
     Entries, FileKind, NOBODY, STAGING_GRACE, Versioned, atomic_json, chown_nobody, clone_file,
     clone_private, fchown_nobody, file_kind, find_executable, named_entries, older_than, present,
-    read_json, read_json_optional, read_json_within, read_record, read_record_optional, read_toml, remove_synced,
-    rename_durable, require_regular_file, sorted_entries, sync_directory, sync_parent,
+    read_json, read_json_optional, read_json_within, read_record, read_record_optional, read_toml,
+    remove_synced, rename_durable, require_regular_file, sorted_entries, sync_directory,
+    sync_parent,
 };
 pub use layout::{
     AttemptDir, CacheDir, CheckpointDir, ClusterDir, FETCHED, IMAGE_MANIFEST, ImageDir,

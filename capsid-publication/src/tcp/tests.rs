@@ -29,7 +29,7 @@ use crate::testing;
 
 fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
     Endpoint {
-        upstream: Upstream::Local(Channel::Vsock {
+        upstream: Upstream::Guest(Channel::Vsock {
             socket: "/unused-vsock.sock".into(),
         }),
         attempt,
@@ -194,7 +194,7 @@ impl Guest {
         });
         Ok(Self {
             endpoint: Endpoint {
-                upstream: Upstream::Local(Channel::Vsock { socket }),
+                upstream: Upstream::Guest(Channel::Vsock { socket }),
                 attempt,
                 revision: None,
                 ports: vec![binding],
@@ -321,7 +321,7 @@ fn test_a_failed_selected_backend_never_replays_the_connection_on_another_target
     let mut publication = publications()?;
     let binding = publication.bindings[0].clone();
     let mut unavailable = endpoint(AttemptId::new(), vec![binding.clone()]);
-    unavailable.upstream = Upstream::Local(Channel::Vsock {
+    unavailable.upstream = Upstream::Guest(Channel::Vsock {
         socket: root.path().join("missing.sock"),
     });
     let healthy = Guest::create(root.path(), b"healthy:", binding, false)?;

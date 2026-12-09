@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_attachment::{self as attachment, Operation, Target};
-use capsid_core::{ErrorReport, diagnostic, sync};
+use capsid_core::{diagnostic, sync};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
@@ -14,7 +14,6 @@ use capsid_model::{
     api::{CopyRequest, FILES_PROTOCOL},
 };
 use capsid_protocol::{copy, reason};
-use capsid_runtime::CopyOpening;
 use hyper::upgrade::Upgraded;
 use hyper_util::rt;
 use tokio::{
@@ -23,17 +22,17 @@ use tokio::{
 };
 
 use crate::{
-    ApiState, GuestEndpoint,
+    ApiState,
     attachments::{Client, Held, UPGRADE_TIMEOUT},
     client_disconnected,
-    control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted},
-    files, proxy_session,
+    control::instances::{CloseManagement, CopyEndpoint, CopyTarget, ManagementAccepted},
+    proxy_session,
     sessions::Permit,
 };
 
 const STOPPED_WAIT: Duration = Duration::from_secs(5);
 const STOPPED_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const REMOTE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const FAILURE_REPORT_TIMEOUT: Duration = Duration::from_secs(2);
 const MANAGEMENT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(35);
 const MANAGEMENT_ACCEPT_INTERVAL: Duration = Duration::from_millis(100);
@@ -58,19 +57,11 @@ pub(crate) async fn open_copy(
             CopyTarget::Complete { receipt } => {
                 return Ok(Json(copy::Response::Complete { receipt }).into_response());
             }
-            CopyTarget::ManagedRemote { target } => {
-                return managed_remote(state, target, request, client, permit).await;
+            CopyTarget::Managed { target } => {
+                return managed(state, target, request, client, permit).await;
             }
-            CopyTarget::Remote { target } => {
-                return remote(&state, target, request, client, permit).await;
-            }
-            CopyTarget::Running { endpoint } => {
-                return local(endpoint, request, client, permit).await;
-            }
-            CopyTarget::Managed { attempt, staging } => {
-                return Ok(managed_local(
-                    state, attempt, staging, request, client, permit,
-                ));
+            CopyTarget::Running { target } => {
+                return running(&state, target, request, client, permit).await;
             }
             CopyTarget::Waiting { instance } => {
                 if time::Instant::now() >= deadline {
@@ -97,24 +88,7 @@ fn answered(response: copy::Response) -> Response {
     (status, Json(response)).into_response()
 }
 
-async fn local(
-    endpoint: GuestEndpoint,
-    request: CopyRequest,
-    client: Client,
-    permit: Permit,
-) -> Result<Response> {
-    let deadline = request.action.deadline();
-    let opening = endpoint
-        .channel
-        .open_copy(endpoint.attempt, request.request_id, request.action)
-        .await?;
-    Ok(match opening {
-        CopyOpening::Ready(guest) => client.relay(guest, permit, Some(deadline), FILES_PROTOCOL),
-        CopyOpening::Answered(response) => answered(response),
-    })
-}
-
-async fn remote(
+async fn running(
     state: &ApiState,
     target: Target,
     request: CopyRequest,
@@ -134,8 +108,8 @@ async fn remote(
 
     let mut channel = state.cluster.attachments.open(target, operation).await?;
     let response: copy::Response = capsid_host::with_deadline(
-        REMOTE_HANDSHAKE_TIMEOUT,
-        "remote copy handshake (retry the original request identity to inspect its outcome)",
+        HANDSHAKE_TIMEOUT,
+        "copy handshake (retry the original request identity to inspect its outcome)",
         channel.read_frame(),
     )
     .await??;
@@ -143,7 +117,7 @@ async fn remote(
         copy::Response::Ready => Ok(client.relay(channel, permit, Some(deadline), FILES_PROTOCOL)),
         copy::Response::Complete { ref receipt } => {
             if receipt.request_id != request.request_id {
-                return Err(Error::internal("remote copy receipt identity mismatch"));
+                return Err(Error::internal("copy receipt identity mismatch"));
             }
 
             acknowledge(&mut channel, receipt).await?;
@@ -167,39 +141,15 @@ async fn acknowledge(channel: &mut attachment::Channel, receipt: &copy::Receipt)
     channel.shutdown().await?;
     let mut trailing = [0; 1];
     let count = capsid_host::with_deadline(
-        REMOTE_HANDSHAKE_TIMEOUT,
-        "remote copy receipt acknowledgement",
+        HANDSHAKE_TIMEOUT,
+        "copy receipt acknowledgement",
         channel.read(&mut trailing),
     )
     .await??;
     if count != 0 {
-        return Err(Error::internal(
-            "unexpected bytes after remote copy receipt",
-        ));
+        return Err(Error::internal("unexpected bytes after copy receipt"));
     }
     Ok(())
-}
-
-fn managed_local(
-    state: ApiState,
-    attempt: AttemptId,
-    staging: PathBuf,
-    request: CopyRequest,
-    client: Client,
-    permit: Permit,
-) -> Response {
-    tokio::spawn(async move {
-        let _permit = permit;
-        match time::timeout(UPGRADE_TIMEOUT, client.upgrade).await {
-            Ok(Ok(upgraded)) => {
-                if let Err(error) = files::relay(state, attempt, staging, request, upgraded).await {
-                    diagnostic::error!("managed copy: {}", error.report());
-                }
-            }
-            _ => files::abandon(&state, attempt).await,
-        }
-    });
-    net::switching_protocols(FILES_PROTOCOL)
 }
 
 struct ManagementScope {
@@ -212,10 +162,10 @@ impl Drop for ManagementScope {
         if self
             .state
             .controller
-            .send(CloseRemoteManagement { attempt: self.id })
+            .send(CloseManagement { attempt: self.id })
             .is_err()
         {
-            diagnostic::warning!("remote management close remains pending until grant expiry");
+            diagnostic::warning!("management close remains pending until grant expiry");
         }
 
         sync::lock(&self.state.management_attachments).remove(&self.id);
@@ -234,7 +184,7 @@ fn management_scope(state: ApiState, id: AttemptId) -> Result<ManagementScope> {
     })
 }
 
-async fn managed_remote(
+async fn managed(
     state: ApiState,
     target: Target,
     request: CopyRequest,

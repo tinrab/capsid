@@ -68,9 +68,6 @@ pub struct ErrorBody<'a> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<NodeId>,
-
     pub request_id: RequestId,
 
     pub spec: InstanceSpec,
@@ -79,9 +76,6 @@ pub struct CreateRequest {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<NodeId>,
-
     pub request_id: RequestId,
 
     pub run: RunSpec,

@@ -5,6 +5,7 @@ use std::{
 };
 
 use capsid_client::DEFAULT_SOCKET;
+use capsid_cluster::agent::Settings;
 use capsid_daemon::{
     BuilderConcurrency, daemon,
     host::{self, DEFAULT_DNS_UPSTREAM, RuntimeOptions, WorkerConfig},
@@ -70,6 +71,28 @@ impl From<RuntimeArgs> for RuntimeOptions {
 }
 
 #[derive(Args)]
+struct LabelArgs {
+    #[arg(long = "label", value_parser = parse::label)]
+    labels: Vec<(String, String)>,
+
+    #[arg(
+        long = "taint",
+        value_parser = parse::label,
+        help = "Only instances that tolerate every taint run on this worker, as KEY=VALUE"
+    )]
+    taints: Vec<(String, String)>,
+}
+
+impl LabelArgs {
+    fn settings(self) -> Result<Settings> {
+        Ok(Settings {
+            labels: Labels::from_pairs(self.labels)?,
+            taints: Labels::from_pairs(self.taints)?,
+        })
+    }
+}
+
+#[derive(Args)]
 pub(crate) struct DaemonArgs {
     #[arg(long, default_value = "/var/lib/capsid")]
     state_dir: StateRoot,
@@ -95,6 +118,16 @@ pub(crate) struct DaemonArgs {
     )]
     api_listen: Option<SocketAddr>,
 
+    #[arg(
+        long,
+        conflicts_with_all = ["labels", "taints"],
+        help = "Run only a controller; instances go to the cluster's workers"
+    )]
+    no_worker: bool,
+
+    #[command(flatten)]
+    labels: LabelArgs,
+
     #[command(flatten)]
     runtime: RuntimeArgs,
 }
@@ -104,15 +137,8 @@ pub(crate) struct WorkerArgs {
     #[arg(long)]
     state_dir: StateRoot,
 
-    #[arg(long = "label", value_parser = parse::label)]
-    labels: Vec<(String, String)>,
-
-    #[arg(
-        long = "taint",
-        value_parser = parse::label,
-        help = "Only instances that tolerate every taint run on this worker, as KEY=VALUE"
-    )]
-    taints: Vec<(String, String)>,
+    #[command(flatten)]
+    labels: LabelArgs,
 
     #[arg(long, conflicts_with = "libp2p_ingress")]
     ingress_endpoint: Option<Endpoint>,
@@ -128,6 +154,7 @@ pub(crate) struct WorkerArgs {
 }
 
 pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitCode> {
+    let settings = args.labels.settings()?;
     daemon::serve(daemon::Config {
         state_dir: args.state_dir,
         runtime: args.runtime.into(),
@@ -138,6 +165,7 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         registry_http_loopback: args.registry_http_loopback,
         registry_ca: args.registry_ca,
         api_listen: args.api_listen,
+        worker: (!args.no_worker).then_some(settings),
     })
     .await?;
     Ok(ExitCode::SUCCESS)
@@ -153,8 +181,7 @@ pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
     host::serve_worker(WorkerConfig {
         state_dir: args.state_dir,
         runtime: args.runtime.into(),
-        labels: Labels::from_pairs(args.labels)?,
-        taints: Labels::from_pairs(args.taints)?,
+        settings: args.labels.settings()?,
         connectivity,
     })
     .await?;

@@ -1,6 +1,5 @@
-use std::{collections::HashMap, fs};
+use std::collections::HashMap;
 
-use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -30,34 +29,18 @@ fn controller_attempts(root: &StateRoot) -> Result<HashMap<AttemptId, InstanceId
     Ok(attempts)
 }
 
-pub fn check_worker_history(root: &StateRoot) -> Result<()> {
-    if fs::symlink_metadata(root.worker_db())
-        .ignore_not_found()?
-        .is_none()
-    {
-        return Ok(());
-    }
-
-    let (workers, attempts) = worker_attempts(root)?;
-    if let Some(worker) = workers
-        .iter()
-        .find(|worker| unrecognized(worker, &attempts))
-    {
-        return Err(Error::internal(format!(
-            "unrecognized worker attempt {} for instance {}; inspect recovery ownership before starting the node",
-            worker.attempt, worker.instance
-        )));
-    }
-    Ok(())
-}
-
 // The worker's attempts and the controller's record of which instance owns
 // each attempt.
 pub(crate) fn worker_attempts(
     root: &StateRoot,
 ) -> Result<(Vec<WorkerRecord>, HashMap<AttemptId, InstanceId>)> {
     let attempts = controller_attempts(root)?;
-    let workers = offline_attempts(&root.worker_db())?;
+    // A controller started with `--no-worker` has no journal.
+    let workers = if root.worker_db().try_exists()? {
+        offline_attempts(&root.worker_db())?
+    } else {
+        Vec::new()
+    };
     Ok((workers, attempts))
 }
 

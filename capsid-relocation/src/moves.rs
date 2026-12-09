@@ -86,11 +86,7 @@ fn stopping(context: &mut Context<'_>, record: &mut Relocation, source: &Instanc
     // The target is chosen before the source stops, so a sandbox that has
     // nowhere to go keeps running.
     record.node = Some(cold_target(context.root, context.store, record, source)?);
-    let lost = match source.worker {
-        Some(worker) => context.store.worker_lost(worker)?,
-        None => false,
-    };
-    if lost {
+    if context.store.worker_lost(source.worker)? {
         record.state = State::MovingVolumes;
     } else if source.desired == DesiredState::Running {
         context
@@ -246,9 +242,7 @@ fn replace(
     let draining = draining(store)?;
     let candidates: Vec<_> = restore_candidates(root, store, manifest)?
         .into_iter()
-        .filter(|candidate| {
-            Some(candidate.node) != source.worker && !draining.contains(&candidate.node)
-        })
+        .filter(|candidate| candidate.node != source.worker && !draining.contains(&candidate.node))
         .collect();
     let mut spec = manifest.spec.clone();
     spec.name = source.spec.name.clone();
@@ -308,7 +302,7 @@ fn revert(
             if source.attempt == checkpoint.source_attempt
                 && source.desired == DesiredState::Stopped =>
         {
-            if !store.remote_restart_ready(&source)? {
+            if !store.restart_ready(&source)? {
                 return Ok(false);
             }
 
@@ -368,10 +362,10 @@ fn cold_target(
 
     let draining = draining(store)?;
     for candidate in placement_candidates(root, store)? {
-        if Some(candidate.node) == source.worker
+        if candidate.node == source.worker
             || record.node.is_some_and(|node| node != candidate.node)
             || draining.contains(&candidate.node)
-            || !candidate.report.has(Capability::RemoteVolumes)
+            || !candidate.report.has(Capability::Volumes)
             || !candidate.report.has(Capability::Execution)
             || !store.admits_rules(source, &candidate.report)?
         {
@@ -379,7 +373,7 @@ fn cold_target(
         }
 
         if store
-            .admit_remote_volume(candidate.node, &candidate.report, size_mib)
+            .admit_volume(candidate.node, &candidate.report, size_mib)
             .is_ok()
         {
             return Ok(candidate.node);
@@ -413,7 +407,7 @@ fn restore_lost(
         backup: backup.id.to_string(),
         node: Some(node),
     };
-    Ok(store.restore_volume(volume.from, &request, Some(node), Some(source.id))?)
+    Ok(store.restore_volume(volume.from, &request, node, Some(source.id))?)
 }
 
 // Creates the replacement that starts cold on the target with the moved

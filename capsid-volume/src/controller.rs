@@ -12,57 +12,26 @@ use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
     ObservedState, Runtime, RuntimeMode, VolumeId,
-    volume::{Source, State, Volume},
+    volume::{State, Volume},
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use capsid_protocol::reason;
 use capsid_runtime::Drivers;
-use capsid_store::ControllerStore;
 use capsid_task::{Invocation, Task};
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
-    backup, check_backend,
+    check_backend,
     provision::{self, Config, Publication},
 };
 
 const RELAUNCH_INTERVAL: Duration = Duration::from_secs(1);
 
-pub trait Catalog {
-    fn volumes(&self) -> Result<Vec<Volume>>;
-
-    fn observe(&mut self, id: VolumeId, state: State) -> Result<bool>;
-
-    fn removable(&self, _id: VolumeId) -> Result<bool> {
-        Ok(true)
-    }
-}
-
-impl Catalog for ControllerStore {
-    fn volumes(&self) -> Result<Vec<Volume>> {
-        Ok(self.list_local_volumes()?)
-    }
-
-    fn observe(&mut self, id: VolumeId, state: State) -> Result<bool> {
-        Ok(self.observe_volume(id, state)?)
-    }
-}
-
-impl Catalog for WorkerJournal {
-    fn volumes(&self) -> Result<Vec<Volume>> {
-        Ok(self.list_worker_volumes()?)
-    }
-
-    fn observe(&mut self, id: VolumeId, state: State) -> Result<bool> {
-        Ok(self.observe_worker_volume(id, state)?)
-    }
-
-    fn removable(&self, id: VolumeId) -> Result<bool> {
-        Ok(!self.list_execution_instances()?.iter().any(|instance| {
-            instance.observed != ObservedState::Removed
-                && instance.spec.mounts.iter().any(|mount| mount.volume == id)
-        }))
-    }
+fn removable(journal: &WorkerJournal, id: VolumeId) -> Result<bool> {
+    Ok(!journal.list_execution_instances()?.iter().any(|instance| {
+        instance.observed != ObservedState::Removed
+            && instance.spec.mounts.iter().any(|mount| mount.volume == id)
+    }))
 }
 
 pub fn reserves_resources(root: &StateRoot, volume: &Volume) -> Result<bool> {
@@ -81,9 +50,9 @@ pub fn reserves_resources(root: &StateRoot, volume: &Volume) -> Result<bool> {
     }
 }
 
-pub fn reservations(root: &StateRoot, store: &impl Catalog) -> Result<Reservations> {
-    store
-        .volumes()?
+pub fn reservations(root: &StateRoot, journal: &WorkerJournal) -> Result<Reservations> {
+    journal
+        .list_worker_volumes()?
         .iter()
         .try_fold(Reservations::default(), |sum, volume| {
             Ok(sum + reservation(root, volume)?)
@@ -125,25 +94,25 @@ impl Controller {
 
     pub fn poll_admitted(
         &mut self,
-        store: &mut impl Catalog,
+        journal: &mut WorkerJournal,
         mut admit: impl FnMut(&Volume, &[Volume]) -> Result<bool>,
     ) -> Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let volumes = store.volumes()?;
+        let volumes = journal.list_worker_volumes()?;
         for volume in &volumes {
             match (&volume.state, volume.spec.runtime) {
-                (_, Runtime::Docker) => self.poll_docker(store, volume)?,
-                (State::Deleting, _) => self.delete(store, volume)?,
-                (State::Creating, _) => self.create(store, volume, &volumes, &mut admit)?,
+                (_, Runtime::Docker) => self.poll_docker(journal, volume)?,
+                (State::Deleting, _) => self.delete(journal, volume)?,
+                (State::Creating, _) => self.create(journal, volume, &volumes, &mut admit)?,
                 (State::Ready | State::Failed { .. } | State::Removed | State::Lost, _) => {}
             }
         }
         Ok(())
     }
 
-    fn delete(&mut self, store: &mut impl Catalog, volume: &Volume) -> Result<()> {
-        if !store.removable(volume.id)? {
+    fn delete(&mut self, journal: &mut WorkerJournal, volume: &Volume) -> Result<()> {
+        if !removable(journal, volume.id)? {
             return Ok(());
         }
 
@@ -168,14 +137,14 @@ impl Controller {
         }
 
         capsid_host::sync_directory(self.root.volumes())?;
-        store.observe(volume.id, State::Removed)?;
+        journal.observe_worker_volume(volume.id, State::Removed)?;
         self.launches.remove(&volume.id);
         Ok(())
     }
 
     fn create(
         &mut self,
-        store: &mut impl Catalog,
+        journal: &mut WorkerJournal,
         volume: &Volume,
         volumes: &[Volume],
         admit: &mut impl FnMut(&Volume, &[Volume]) -> Result<bool>,
@@ -199,27 +168,17 @@ impl Controller {
             return Ok(());
         }
 
-        // A volume of the controller's own host is filled from the backup the
-        // controller holds; on a worker, the delivery task imports a moved
-        // volume's or a backup's data and publishes it.
-        if let Some(Source::Backup { id }) = volume.source
-            && volume.worker.is_none()
-            && backup::present(&self.root, id)
-            && self.outcome(volume)?.is_none()
-            && let Err(error) = backup::restore_local(&self.root, volume, id)
-        {
-            capsid_host::atomic_json(&path.failed(), &reason::of(&error))?;
-        }
-
+        // The delivery task imports a moved volume's or a backup's data and
+        // publishes it.
         if volume.source.is_some() {
             if let Some(state) = self.outcome(volume)? {
-                store.observe(volume.id, state)?;
+                journal.observe_worker_volume(volume.id, state)?;
             }
             return Ok(());
         }
 
         if let Some(state) = self.outcome(volume)? {
-            store.observe(volume.id, state)?;
+            journal.observe_worker_volume(volume.id, state)?;
             self.launches.remove(&volume.id);
             return Ok(());
         }
@@ -274,7 +233,7 @@ impl Controller {
         }))
     }
 
-    fn poll_docker(&self, store: &mut impl Catalog, volume: &Volume) -> Result<()> {
+    fn poll_docker(&self, journal: &mut WorkerJournal, volume: &Volume) -> Result<()> {
         let state = match &volume.state {
             State::Creating => match self.drivers.engine()?.create_volume(&self.root, volume.id) {
                 Ok(()) => State::Ready,
@@ -283,7 +242,7 @@ impl Controller {
                 },
             },
             State::Deleting => {
-                if !store.removable(volume.id)?
+                if !removable(journal, volume.id)?
                     || !self.drivers.engine()?.remove_volume(volume.id)?
                 {
                     return Ok(());
@@ -294,7 +253,7 @@ impl Controller {
                 return Ok(());
             }
         };
-        store.observe(volume.id, state)?;
+        journal.observe_worker_volume(volume.id, state)?;
         Ok(())
     }
 }
@@ -307,50 +266,20 @@ mod tests {
         process::{self, Child, Command},
     };
 
-    use capsid_authority::Authority;
     use capsid_core::{Category, files, testing::Result};
     use capsid_disk::{Disk, DiskClaims};
     use capsid_host::StateRoot;
     use capsid_model::{
-        AttemptId, NodeId, ProcessIdentity, ProjectId, RequestId, Valid, VolumeId,
+        AttemptId, NodeId, ProcessIdentity, ProjectId, RequestId, VolumeId,
         volume::{Filesystem, Spec, State, Volume},
     };
-    use capsid_store::{ControllerStore, testing::valid_name};
+    use capsid_store::testing::valid_name;
 
     use crate::{
         check_backend,
-        controller::{Catalog, reservations, reserves_resources},
+        controller::reserves_resources,
         provision::{self, WorkerStatus},
     };
-
-    #[test]
-    fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths() -> Result {
-        let root = tempfile::tempdir()?;
-        let state = StateRoot::new(root.path());
-        let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
-        let volume = store.create_volume_on(
-            RequestId::new(),
-            Valid::create(Spec {
-                runtime: Default::default(),
-                filesystem: Filesystem::Ext4,
-                name: valid_name("remote"),
-                size_mib: 32,
-                uid: 0,
-                gid: 0,
-            })?,
-            Some(NodeId::new()),
-        )?;
-        // A conflicting local path must be ignored, rather than inspected or removed.
-        let path = state.volume(volume.id);
-        fs::create_dir_all(&path)?;
-        fs::create_dir(path.staging())?;
-        let reserved = reservations(&state, &store)?;
-        assert_eq!(reserved.memory_mib, 0);
-        assert_eq!(reserved.disk_bytes, 0);
-        assert_eq!(store.volumes()?, [] as [Volume; 0]);
-        assert!(path.staging().is_dir());
-        Ok(())
-    }
 
     struct ChildGuard(Child);
 
@@ -374,7 +303,7 @@ mod tests {
             owner: None,
             backup: None,
             backups: None,
-            worker: None,
+            worker: NodeId::new(),
             id: VolumeId::new(),
             attempt: AttemptId::new(),
             request_id: RequestId::new(),

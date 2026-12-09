@@ -320,7 +320,7 @@ impl Request for WorkspaceDataCheck {
             ));
         }
 
-        workspace::authorize(context.store, self.source, Some(self.node), Phase::Serving)?;
+        workspace::authorize(context.store, self.source, self.node, Phase::Serving)?;
         Ok(())
     }
 }
@@ -345,8 +345,7 @@ impl Request for ConfigurePeer {
 
     fn run(self, mut context: Context<'_>) -> Result<()> {
         context.refresh_admission()?;
-        let all = context.store.all_instances()?;
-        context.worker.configure_peer_profile(&self.0, &all)
+        context.admission.configure_peer_profile(&self.0)
     }
 }
 
@@ -365,7 +364,7 @@ fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Re
             root,
             store,
             keyring,
-            Some(request.session.node),
+            request.session.node,
             &request.call,
             now.wall,
             &boot,
@@ -497,7 +496,7 @@ fn volume_snapshot(
     report: &Report,
     facts: &remote::Report,
 ) -> Result<Option<Snapshot>> {
-    if !report.has(Capability::RemoteVolumes) {
+    if !report.has(Capability::Volumes) {
         return Err(Error::denied("worker has no volume capability"));
     }
 

@@ -1,4 +1,4 @@
-use capsid_attempt::local_channel;
+use capsid_attachment as attachment;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -6,8 +6,6 @@ use capsid_model::{
     admission::{Admitted, Hook, HookSpec, Operation, Outcome, Target, validate_hook_name},
 };
 use capsid_store::PathHook;
-
-use crate::GuestEndpoint;
 
 pub(crate) struct Put {
     pub name: String,
@@ -52,7 +50,7 @@ impl Request for Remove {
 pub(crate) struct Planned {
     pub entry: PathHook,
 
-    pub host: Option<GuestEndpoint>,
+    pub host: Option<attachment::Target>,
 }
 
 pub(crate) struct Prepared {
@@ -88,23 +86,18 @@ impl Request for Prepare {
             for entry in entries {
                 let host = match &entry.hook.spec.target {
                     Target::Url { .. } => None,
-                    // A script host of the hook's project on this host; one on
-                    // another worker is not reached.
                     Target::Script { .. } => instances
                         .iter()
                         .find(|instance| {
                             instance.project == entry.hook.project
                                 && instance.spec.script_host
-                                && instance.worker.is_none()
                                 && instance.serves_traffic()
                         })
-                        .map(|instance| -> Result<GuestEndpoint> {
-                            Ok(GuestEndpoint {
-                                channel: local_channel(context.root, instance)?,
-                                attempt: instance.attempt,
-                            })
-                        })
-                        .transpose()?,
+                        .map(|instance| attachment::Target {
+                            node: instance.worker,
+                            instance: instance.id,
+                            attempt: instance.attempt,
+                        }),
                 };
                 hooks.push(Planned { entry, host });
             }

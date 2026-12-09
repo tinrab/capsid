@@ -1,16 +1,13 @@
-use capsid_attempt::SupervisorConfig;
-use capsid_checkpoint::{quota, verify_manifest};
-use capsid_cluster_registry::placement::{require_worker, restore_candidates};
+use capsid_cluster_registry::placement::restore_candidates;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, IdempotentRequest, ObservedState, OperationKind, RequestId,
+    DesiredState, IdempotentRequest, ObservedState, OperationKind, RequestId, Validate,
     api::Creation,
     checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
 };
-use capsid_placement::node::Capability;
-use capsid_store::{NewInstance, Placement, PoolAccess};
-use capsid_worker::IntentStore;
+use capsid_store::{NewInstance, PoolAccess};
+use capsid_worker as worker;
 
 pub(crate) struct Create {
     pub request: checkpoint::CreateRequest,
@@ -31,7 +28,7 @@ impl Request for Create {
 
         let instance = store.find_instance(&self.request.instance)?;
         store.pool_access(instance.id, PoolAccess::Lifecycle)?;
-        if context.management.busy(instance.id) || store.management_busy(instance.id)? {
+        if store.management_busy(instance.id)? {
             return Err(Error::conflict(
                 "instance is owned by a file-management operation",
             ));
@@ -82,7 +79,7 @@ impl Request for Restore {
         Some(self.request.request_id)
     }
 
-    fn run(self, mut context: Context<'_>) -> Result<RestoreReply> {
+    fn run(self, context: Context<'_>) -> Result<RestoreReply> {
         let (target, request) = (self.target, self.request.request_id);
         let checkpoint = context.store.checkpoint_restore_target(&target, request)?;
         let instance = context.store.find_instance(checkpoint.instance)?;
@@ -98,8 +95,7 @@ impl Request for Restore {
             });
         }
 
-        if context.management.busy(instance.id)
-            || context.store.management_busy(instance.id)?
+        if context.store.management_busy(instance.id)?
             || context.store.checkpoint_busy(instance.id)?
         {
             return Err(Error::conflict(
@@ -107,34 +103,13 @@ impl Request for Restore {
             ));
         }
 
-        if instance.desired != DesiredState::Stopped || !context.restart_ready(&instance)? {
+        if instance.desired != DesiredState::Stopped || !context.store.restart_ready(&instance)? {
             return Err(Error::conflict(
                 "restore requires a stopped instance with confirmed VMM termination",
             ));
         }
 
-        let manifest = checkpoint
-            .manifest
-            .as_ref()
-            .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
-        // A worker verifies its own checkpoint files when the restore starts.
-        if instance.worker.is_none() {
-            let directory = context.root.attempt(checkpoint.source_attempt);
-            let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
-            let firecracker = &config.runtime.firecracker()?.firecracker;
-            verify_manifest(manifest, context.root, firecracker)?;
-            quota::reserve(context.root, manifest.stored_bytes())?;
-            context
-                .worker
-                .admit_restart(&instance, &context.store.all_instances()?)?;
-        }
-
         let checkpoint = context.store.restore_checkpoint(&target, request)?;
-        if instance.worker.is_none() {
-            let current = context.store.find_instance(instance.id)?;
-            context.reserve_committed(&current);
-        }
-
         let operation = context
             .store
             .get_operation_for_request(request, instance.id, OperationKind::Start)?
@@ -161,7 +136,7 @@ impl Request for Fork {
         Some(self.request.request_id)
     }
 
-    fn run(self, mut context: Context<'_>) -> Result<Creation> {
+    fn run(self, context: Context<'_>) -> Result<Creation> {
         let record = context.store.find_checkpoint(&self.target)?;
         let manifest = record
             .manifest
@@ -169,6 +144,12 @@ impl Request for Fork {
             .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
         let mut spec = manifest.spec.clone();
         spec.name = self.request.name;
+        let placed = self.request.placement.is_some();
+        if let Some(rules) = self.request.placement {
+            rules.validate()?;
+            spec.placement = rules;
+        }
+
         if let Some(creation) = context
             .store
             .replay_create_instance(self.request.request_id, &spec)?
@@ -186,60 +167,21 @@ impl Request for Fork {
             ));
         }
 
-        let source = context.store.find_instance(record.instance)?;
-        let Some(source_worker) = source.worker else {
-            if self.request.node.is_some() || self.request.labels.is_some() {
-                return Err(Error::conflict(
-                    "a checkpoint captured on the controller host is restored only there",
-                ));
-            }
+        worker::validate_image(context.root, &spec)?;
+        let candidates = restore_candidates(context.root, context.store, manifest)?;
+        if candidates.is_empty() {
+            return Err(Error::busy("no online worker can restore this checkpoint"));
+        }
 
-            context.worker.validate(&spec)?;
-            let new = NewInstance::new(self.request.request_id, spec).fork(record.id);
-            let creation = context.store.create_instance(new)?;
-            context.reserve_committed(&creation.instance);
-            return Ok(creation);
+        let new = NewInstance::new(self.request.request_id, spec).fork(record.id);
+        let new = if placed {
+            new.scheduled(&candidates)
+        } else {
+            // The source's worker holds the checkpoint's files.
+            let source = context.store.find_instance(record.instance)?;
+            new.targeted(source.worker, &candidates)
         };
-
-        context.worker.validate_image(&spec)?;
-        let mut new = NewInstance::new(self.request.request_id, spec).fork(record.id);
-        let creation = match (self.request.node, &self.request.labels) {
-            // Without a placement the fork starts beside its source, which
-            // holds the checkpoint's files.
-            (None, None) => {
-                require_worker(
-                    context.root,
-                    context.store,
-                    source_worker,
-                    &[Capability::Execution],
-                )?;
-                context.store.create_instance(NewInstance {
-                    placement: Placement::Worker(source_worker),
-                    ..new
-                })?
-            }
-            (Some(node), _) => {
-                let candidates = restore_candidates(context.root, context.store, manifest)?;
-                if !candidates.iter().any(|candidate| candidate.node == node) {
-                    return Err(Error::conflict(format!(
-                        "worker {node} is not an online worker that can restore this checkpoint"
-                    )));
-                }
-                context
-                    .store
-                    .create_instance(new.targeted(node, &candidates))?
-            }
-            (None, Some(labels)) => {
-                let candidates = restore_candidates(context.root, context.store, manifest)?;
-                if candidates.is_empty() {
-                    return Err(Error::busy("no online worker can restore this checkpoint"));
-                }
-
-                new.spec.placement.labels = labels.clone();
-                context.store.create_instance(new.scheduled(&candidates))?
-            }
-        };
-        Ok(creation)
+        Ok(context.store.create_instance(new)?)
     }
 }
 
@@ -278,7 +220,7 @@ impl Request for Remove {
             for instance in context.store.all_instances()? {
                 if record.restores.contains(&instance.attempt)
                     && matches!(instance.observed, ObservedState::Pending { .. })
-                    && !context.instance_terminated(&instance)?
+                    && !context.store.restart_ready(&instance)?
                 {
                     return Err(Error::conflict(
                         "a restore is still starting from this checkpoint",

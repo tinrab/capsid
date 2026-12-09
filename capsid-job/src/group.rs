@@ -70,5 +70,5 @@ fn terminated(
         return Ok(false);
     }
 
-    context.instance_completed(instance)
+    Ok(context.store.completion_ready(instance)?)
 }

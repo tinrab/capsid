@@ -1,14 +1,9 @@
-use std::{io, net::Ipv4Addr, num::NonZeroU16, sync::Arc, time::Duration};
+use std::{io, net::Ipv4Addr, num::NonZeroU16, sync::Arc};
 
-use capsid_attempt::private_network::{Context, GatewayKind, Route};
-use capsid_client::Client;
+use capsid_attempt::private_network::Context;
 use capsid_error::{Error, Result};
-use capsid_host::{
-    StateRoot,
-    net::{self, Policy},
-    with_deadline,
-};
-use capsid_model::{AttemptId, api::route, private_network::ConnectRequest};
+use capsid_host::{StateRoot, net, with_deadline};
+use capsid_model::{AttemptId, private_network::ConnectRequest};
 use capsid_network::owned_lease;
 use capsid_protocol::{forwarding, network};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
@@ -16,8 +11,6 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime;
-
-const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 const SERVICE_NETWORK: [u8; 2] = [198, 19];
 
@@ -33,7 +26,6 @@ pub(crate) fn run_gateway(root: &StateRoot, attempt: AttemptId) -> Result<()> {
 
 async fn serve(context: Context) -> Result<()> {
     let listener = TcpListener::bind(network::PRIVATE_GATEWAY_ADDRESS).await?;
-    let client = Arc::new(Client::new(context.api_socket.clone()));
     let context = Arc::new(context);
     Ok(net::serve_connections(
         listener,
@@ -42,14 +34,13 @@ async fn serve(context: Context) -> Result<()> {
         "private connection denied or failed",
         move |stream| {
             let context = Arc::clone(&context);
-            let client = Arc::clone(&client);
-            async move { forward(&context, &client, stream).await }
+            async move { forward(&context, stream).await }
         },
     )
     .await?)
 }
 
-async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> Result<()> {
+async fn forward(context: &Context, mut stream: TcpStream) -> Result<()> {
     let original = getsockopt(&stream, OriginalDst).map_err(io::Error::from)?;
     let address = Ipv4Addr::from(original.sin_addr.s_addr.to_ne_bytes());
     let port = NonZeroU16::new(u16::from_be(original.sin_port))
@@ -66,44 +57,17 @@ async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> R
         address,
         port,
     };
-    match context.gateway_kind {
-        GatewayKind::WorkerRelay => {
-            let mut worker = UnixStream::connect(&context.api_socket).await?;
-            let attempt = request.attempt;
-            with_deadline(forwarding::CONNECT_TIMEOUT, "private worker relay", async {
-                net::write_frame(&mut worker, &request).await?;
-                let response: forwarding::Response = net::read_frame(&mut worker).await?;
-                Ok::<_, Error>(response.verify(attempt)?)
-            })
-            .await??;
-            Ok(net::relay_framed(&mut stream, &mut worker).await?)
-        }
-        GatewayKind::ControllerApi => {
-            let route: Route = with_deadline(
-                AUTHORIZATION_TIMEOUT,
-                "private service authorization",
-                client.post(route::PRIVATE_CONNECT, &request),
-            )
-            .await??;
-            if route.port != port {
-                return Err(Error::conflict(
-                    "private service returned a different destination port",
-                ));
-            }
-
-            let mut guest = route
-                .channel
-                .connect_forwarding(route.attempt, port)
-                .await?;
-            if route.http.is_empty() {
-                return Ok(net::relay_framed(&mut stream, &mut guest).await?);
-            }
-
-            let policy = Policy {
-                rules: route.http,
-                caller: route.caller,
-            };
-            Ok(net::serve_rules_to_guest(stream, guest, policy).await?)
-        }
-    }
+    let attempt = request.attempt;
+    let mut worker = UnixStream::connect(&context.socket).await?;
+    with_deadline(
+        forwarding::CONNECT_TIMEOUT,
+        "private service connection",
+        async {
+            net::write_frame(&mut worker, &request).await?;
+            let response: forwarding::Response = net::read_frame(&mut worker).await?;
+            Ok::<_, Error>(response.verify(attempt)?)
+        },
+    )
+    .await??;
+    Ok(net::relay_framed(&mut stream, &mut worker).await?)
 }

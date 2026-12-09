@@ -205,11 +205,7 @@ fn prepare(context: &mut Context<'_>, step: &Step<'_>, attempt: AttemptId) -> Re
         return step.stop(context.store, attempt);
     }
 
-    let loss = instance
-        .worker
-        .map(|node| context.store.worker_unavailable(node))
-        .transpose()?
-        .flatten();
+    let loss = context.store.worker_unavailable(instance.worker)?;
     if loss.is_none()
         && matches!(
             instance.observed,
@@ -261,15 +257,13 @@ fn observe_execution(
 ) -> Result<bool> {
     let (run, instance) = (step.run, step.instance);
     if let Some(result) = job::known(instance) {
-        if context.instance_completed(instance)? {
+        if context.store.completion_ready(instance)? {
             step.finish(context, result)?;
         }
         return Ok(true);
     }
 
-    if let Some(node) = instance.worker
-        && let Some(loss) = context.store.worker_unavailable(node)?
-    {
+    if let Some(loss) = context.store.worker_unavailable(instance.worker)? {
         step.lose_worker(context.store, attempt, loss, started.clone())?;
         return Ok(true);
     }
@@ -387,7 +381,7 @@ fn stop_run(
         return Ok(());
     }
 
-    if !context.instance_completed(instance)? {
+    if !context.store.completion_ready(instance)? {
         if instance.desired != DesiredState::Absent {
             context.store.stop_job(run, instance.id, stop)?;
         }
@@ -477,23 +471,14 @@ fn retry(
         return Ok(());
     }
 
-    let candidates = if instance.worker.is_some() {
-        match placement_candidates(context.root, context.store) {
-            Ok(candidates) => candidates,
-            Err(error) => return step.block(context.store, plan, error.blocked()),
-        }
-    } else {
-        Vec::new()
+    let candidates = match placement_candidates(context.root, context.store) {
+        Ok(candidates) => candidates,
+        Err(error) => return step.block(context.store, plan, error.blocked()),
     };
     match context
         .store
         .start_job(run, instance.id, plan, &context.boot, &candidates)
     {
-        Ok(true) if instance.worker.is_none() => {
-            let started = context.store.find_instance(instance.id)?;
-            context.reserve_committed(&started);
-            Ok(())
-        }
         Ok(_) => Ok(()),
         Err(error) if error.is_temporary_refusal() => {
             step.block(context.store, plan, Error::from(error).blocked())
@@ -509,10 +494,8 @@ fn retry_blocker(
     plan: &RetryPlan,
 ) -> Result<Option<String>> {
     let instance = step.instance;
-    if !context.instance_completed(instance)? || context.management.busy(instance.id) {
-        return Ok(Some(
-            "previous VM or management work still owns storage".into(),
-        ));
+    if !context.store.completion_ready(instance)? {
+        return Ok(Some("the previous VM still owns its storage".into()));
     }
 
     if !context.store.history_has_capacity(instance.id)? {
@@ -526,32 +509,18 @@ fn retry_blocker(
     }
 
     // A retry of an attempt on a lost worker goes to another worker.
-    let restart = if let Some(node) = instance.worker {
-        if context.store.worker_lost(node)? {
-            Ok(true)
-        } else {
+    let node = instance.worker;
+    if !context.store.worker_lost(node)?
+        && let Err(error) =
             require_worker(context.root, context.store, node, &[Capability::Execution])
-                .map(|_| true)
-        }
-    } else {
-        context.worker.restart_ready(instance)
-    };
-    match restart {
-        Ok(true) => {}
-        Ok(false) => return Ok(Some("retained storage is not ready".into())),
-        Err(error) => return Ok(Some(reason::of(&error))),
+    {
+        return Ok(Some(reason::of(&error)));
     }
 
     if fault::run_blocked(context.root, "job_capacity", plan.start)? {
         return Ok(Some("replacement capacity is busy (injected)".into()));
     }
 
-    if instance.worker.is_none() {
-        let instances = context.store.all_instances()?;
-        if let Err(error) = context.worker.admit_restart(instance, &instances) {
-            return Ok(Some(reason::of(&error)));
-        }
-    }
     Ok(None)
 }
 

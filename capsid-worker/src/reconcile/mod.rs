@@ -22,12 +22,12 @@ use capsid_model::{
 };
 use capsid_protocol::reason;
 
-use crate::{IntentStore, Worker};
+use crate::Worker;
 
 const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);
 
 impl Worker {
-    pub fn reconcile(&mut self, store: &mut impl IntentStore) -> Result<()> {
+    pub fn reconcile(&mut self) -> Result<()> {
         self.children.retain_mut(|child| match child.try_wait() {
             Ok(Some(_)) => false,
             Ok(None) => true,
@@ -36,7 +36,7 @@ impl Worker {
                 true
             }
         });
-        let instances = store.instances()?;
+        let instances = self.journal.list_execution_instances()?;
         let node = self.journal.node_id()?;
         if let Some(gateway) = &self.workspace_gateway {
             gateway.update(&instances, node);
@@ -56,12 +56,12 @@ impl Worker {
         }
 
         for instance in &instances {
-            if store.management_busy(instance.id)?
-                || store.checkpoint_capture_pending(instance.id)?
+            if self.journal.management_busy(instance.id)?
+                || self.journal.checkpoint_capture_pending(instance.id)?
             {
                 continue;
             }
-            if let Err(error) = self.reconcile_one(instance, &instances, store) {
+            if let Err(error) = self.reconcile_one(instance, &instances) {
                 diagnostic::error!("worker instance {}: {}", instance.id, error.report());
             }
         }
@@ -89,12 +89,7 @@ impl Worker {
         Ok(engine.collect_images(&self.root)?)
     }
 
-    pub(crate) fn reconcile_one(
-        &mut self,
-        instance: &Instance,
-        all: &[Instance],
-        store: &mut impl IntentStore,
-    ) -> Result<()> {
+    pub(crate) fn reconcile_one(&mut self, instance: &Instance, all: &[Instance]) -> Result<()> {
         let directory = self.root.attempt(instance.attempt);
         let snapshot = self.recovered_snapshot(instance, &directory)?;
         let mut journal = self.journal.get(instance.attempt)?;
@@ -102,24 +97,24 @@ impl Worker {
             .as_ref()
             .is_some_and(|record| record.cleanup == CleanupState::TerminationConfirmed)
         {
-            self.finish_egress(instance, store)?;
+            self.finish_egress(instance)?;
         }
 
         if let Some(record) = &mut journal
             && record.host_boot_id != self.boot
-            && self.fence_previous_boot(instance, record, store)?
+            && self.fence_previous_boot(instance, record)?
         {
             return Ok(());
         }
 
         if instance.desired == DesiredState::Absent {
-            return self.remove(instance, &directory, snapshot.as_ref(), journal, store);
+            return self.remove(instance, &directory, snapshot.as_ref(), journal);
         }
 
         if let Some(snapshot) = &snapshot
             && snapshot.host_boot_id == self.boot
         {
-            self.adopt(instance, &directory, snapshot, journal.as_ref(), store)?;
+            self.adopt(instance, &directory, snapshot, journal.as_ref())?;
         }
 
         // An unknown application result does not prevent collecting execution
@@ -130,25 +125,22 @@ impl Worker {
             && self.terminal(instance, snapshot.as_ref())?
         {
             self.confirm_stopped(instance, snapshot.as_ref())?;
-            self.finish_egress(instance, store)?;
+            self.finish_egress(instance)?;
             journal = self.journal.get(instance.attempt)?;
         }
 
         let terminated = journal
             .as_ref()
             .is_some_and(|record| record.cleanup != CleanupState::Pending);
-        if (instance.spec.auto_remove || instance.worker.is_some())
-            && terminated
-            && self.complete(instance, &directory, store)?
-        {
+        if terminated && self.complete(instance, &directory)? {
             return Ok(());
         }
 
         if instance.desired == DesiredState::Stopped {
-            return self.settle_stopped(instance, &directory, snapshot.as_ref(), terminated, store);
+            return self.settle_stopped(instance, &directory, snapshot.as_ref(), terminated);
         }
 
-        self.start(instance, all, &directory, snapshot.as_ref(), store)
+        self.start(instance, all, &directory, snapshot.as_ref())
     }
 
     fn recovered_snapshot(
@@ -199,7 +191,6 @@ impl Worker {
         &mut self,
         instance: &Instance,
         record: &mut WorkerRecord,
-        store: &mut impl IntentStore,
     ) -> Result<bool> {
         // Processes from a previous host boot cannot still execute. Keep
         // this proof even if their supervisor metadata was never published.
@@ -207,7 +198,7 @@ impl Worker {
         self.journal.put(record)?;
         let observation = ObservedState::Stopped { outcome: None };
         if instance.desired == DesiredState::Running {
-            store.observe(
+            self.journal.observe_execution(
                 instance.id,
                 instance.attempt,
                 ObservedState::Unknown {
@@ -218,7 +209,8 @@ impl Worker {
             return Ok(true);
         }
 
-        store.observe(instance.id, instance.attempt, observation)?;
+        self.journal
+            .observe_execution(instance.id, instance.attempt, observation)?;
         Ok(false)
     }
 
@@ -228,7 +220,6 @@ impl Worker {
         directory: &AttemptDir,
         snapshot: &Snapshot,
         journal: Option<&WorkerRecord>,
-        store: &mut impl IntentStore,
     ) -> Result<()> {
         // A supervisor writes its final status before it exits. When it exited
         // after `snapshot` was read, such as a launch that failed at once, the
@@ -282,7 +273,8 @@ impl Worker {
             observed: observed.clone(),
             cleanup: journal.map_or(CleanupState::Pending, |record| record.cleanup),
         })?;
-        store.observe(instance.id, instance.attempt, observed)?;
+        self.journal
+            .observe_execution(instance.id, instance.attempt, observed)?;
         Ok(())
     }
 
@@ -302,14 +294,9 @@ impl Worker {
         Ok(terminal && !self.live(snapshot)?)
     }
 
-    // Returns whether the controller accepted the completed execution.
-    fn complete(
-        &self,
-        instance: &Instance,
-        directory: &AttemptDir,
-        store: &mut impl IntentStore,
-    ) -> Result<bool> {
-        let current = store.instance(instance.id)?;
+    // Returns whether the finished attempt and its logs are recorded.
+    fn complete(&mut self, instance: &Instance, directory: &AttemptDir) -> Result<bool> {
+        let current = self.journal.find_execution_instance(instance.id)?;
         if matches!(
             current.observed,
             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -322,10 +309,12 @@ impl Worker {
             };
             let application = read(LogStream::Application)?;
             let serial = read(LogStream::Serial)?;
-            fault::point(&self.root, "worker_auto_remove", instance.attempt)?;
-            if store.complete(instance.id, instance.attempt, &application, &serial)? {
-                fault::point(&self.root, "worker_auto_remove_committed", instance.attempt)?;
-            }
+            self.journal.complete_execution(
+                instance.id,
+                instance.attempt,
+                &application,
+                &serial,
+            )?;
             return Ok(true);
         }
         Ok(false)
@@ -337,7 +326,6 @@ impl Worker {
         directory: &AttemptDir,
         snapshot: Option<&Snapshot>,
         terminated: bool,
-        store: &mut impl IntentStore,
     ) -> Result<()> {
         if !terminated && directory.supervisor().exists() {
             self.stop(instance, directory)?;
@@ -354,14 +342,14 @@ impl Worker {
 
         if !terminated {
             self.confirm_stopped(instance, snapshot)?;
-            self.finish_egress(instance, store)?;
+            self.finish_egress(instance)?;
         }
 
         if !matches!(
             instance.observed,
             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
         ) {
-            store.observe(
+            self.journal.observe_execution(
                 instance.id,
                 instance.attempt,
                 ObservedState::Stopped { outcome: None },
@@ -376,39 +364,33 @@ impl Worker {
         all: &[Instance],
         directory: &AttemptDir,
         snapshot: Option<&Snapshot>,
-        store: &mut impl IntentStore,
     ) -> Result<()> {
         if !matches!(instance.observed, ObservedState::Pending { .. }) {
             return Ok(());
         }
 
-        if instance.worker.is_some() {
-            let manifest = self.root.image(&instance.spec.image).manifest();
-            if fs::symlink_metadata(&manifest)
-                .ignore_not_found()?
-                .is_none()
-            {
-                return Ok(());
-            }
-
-            // The worker's execution poll fetches bundles from the controller.
-            if instance
+        // The delivery task fetches the image and the bundles.
+        let manifest = self.root.image(&instance.spec.image).manifest();
+        if fs::symlink_metadata(&manifest)
+            .ignore_not_found()?
+            .is_none()
+            || instance
                 .spec
                 .bundles
                 .iter()
                 .any(|mount| !self.root.bundle(&mount.bundle).is_file())
-            {
-                return Ok(());
-            }
+        {
+            return Ok(());
+        }
 
-            // And a checkpoint that another worker captured, once the
-            // controllers hold its export.
-            if store
-                .checkpoint_restore_source(instance.id, instance.attempt)?
-                .is_some_and(|source| !checkpoints::present(&self.root, source.checkpoint))
-            {
-                return Ok(());
-            }
+        // And a checkpoint that another worker captured, once the controllers
+        // hold its export.
+        if self
+            .journal
+            .checkpoint_restore_source(instance.id, instance.attempt)?
+            .is_some_and(|source| !checkpoints::present(&self.root, source.checkpoint))
+        {
+            return Ok(());
         }
 
         if directory.launch_intent().exists() {
@@ -422,22 +404,18 @@ impl Worker {
             .and_then(|()| self.validate(&instance.spec))
             .and_then(|()| self.admit(instance, all))
         {
-            return Self::admission_failed(instance, &error, store);
+            return self.admission_failed(instance, &error);
         }
 
         self.reserve_attempt(instance)?;
         fault::point(&self.root, "worker_reserved", instance.attempt)?;
-        if let Err(error) = self.prepare_and_launch(instance, store) {
-            return Self::launch_failed(instance, directory, &error, store);
+        if let Err(error) = self.prepare_and_launch(instance) {
+            return self.launch_failed(instance, directory, &error);
         }
         Ok(())
     }
 
-    fn admission_failed(
-        instance: &Instance,
-        error: &Error,
-        store: &mut impl IntentStore,
-    ) -> Result<()> {
+    fn admission_failed(&mut self, instance: &Instance, error: &Error) -> Result<()> {
         if error.is_busy() {
             let pending = ObservedState::Pending {
                 stage: match instance.observed {
@@ -447,12 +425,13 @@ impl Worker {
                 reason: Some(error.pending().unwrap_or(PendingReason::ResourceCapacity)),
             };
             if instance.observed != pending {
-                store.observe(instance.id, instance.attempt, pending)?;
+                self.journal
+                    .observe_execution(instance.id, instance.attempt, pending)?;
             }
             return Ok(());
         }
 
-        store.observe(
+        self.journal.observe_execution(
             instance.id,
             instance.attempt,
             ObservedState::Failed {
@@ -465,10 +444,10 @@ impl Worker {
     }
 
     fn launch_failed(
+        &mut self,
         instance: &Instance,
         directory: &AttemptDir,
         error: &Error,
-        store: &mut impl IntentStore,
     ) -> Result<()> {
         if error.is_busy() && !directory.launch_intent().exists() {
             let pending = ObservedState::Pending {
@@ -480,7 +459,8 @@ impl Worker {
                 ),
             };
             if instance.observed != pending {
-                store.observe(instance.id, instance.attempt, pending)?;
+                self.journal
+                    .observe_execution(instance.id, instance.attempt, pending)?;
             }
             return Ok(());
         }
@@ -497,7 +477,8 @@ impl Worker {
                 reason: reason::of(&error),
             }
         };
-        store.observe(instance.id, instance.attempt, observed)?;
+        self.journal
+            .observe_execution(instance.id, instance.attempt, observed)?;
         Ok(())
     }
 
@@ -552,7 +533,7 @@ impl Worker {
         Ok(true)
     }
 
-    pub fn finish_egress(&self, instance: &Instance, store: &mut impl IntentStore) -> Result<()> {
+    pub fn finish_egress(&self, instance: &Instance) -> Result<()> {
         if instance.spec.egress.policy().is_some() {
             let scope = Scope {
                 cluster: None,
@@ -560,8 +541,11 @@ impl Worker {
                 instance: instance.id,
                 attempt: instance.attempt,
             };
-            let proof = self.journal.get(instance.attempt)?;
-            store.finish_egress(scope, proof)?;
+            let proof = self
+                .journal
+                .get(instance.attempt)?
+                .ok_or_else(|| Error::internal("network cleanup ownership proof missing"))?;
+            self.egress()?.finish(scope, proof)?;
         }
         Ok(())
     }

@@ -453,7 +453,6 @@ impl WorkerJournal {
         let tx = self.connection.write()?;
         let mut value = find_intent(&tx, id)?;
         if value.instance.attempt != attempt
-            || !(value.instance.spec.auto_remove || value.instance.worker.is_some())
             || !matches!(
                 value.instance.observed,
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -517,10 +516,7 @@ fn checked_receipt(command: &execution::Command) -> Result<Receipt> {
 fn check_command(connection: &Connection, delivery: &Delivery) -> Result<CommandOwnership> {
     let command = &delivery.command;
     let incoming = &command.instance;
-    if incoming
-        .worker
-        .is_some_and(|node| node != delivery.session.node)
-    {
+    if incoming.worker != delivery.session.node {
         return Err(StoreError::conflict(
             "execution command targets another worker",
         ));

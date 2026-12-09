@@ -440,7 +440,7 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
         Some(node),
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
-    assert!(!store.remote_restart_ready(&running)?);
+    assert!(!store.restart_ready(&running)?);
 
     let request = RequestId::new();
     let lost = store.forget_worker(node, request, UnixMillis::from_ms(1))?;
@@ -456,8 +456,8 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
         &failed.observed,
         ObservedState::Failed { reason, .. } if reason == WORKER_LOST
     ));
-    assert!(store.remote_restart_ready(&failed)?);
-    assert!(store.remote_completion_ready(&failed)?);
+    assert!(store.restart_ready(&failed)?);
+    assert!(store.completion_ready(&failed)?);
     // Removal finishes without the worker's cleanup proof.
     store.request_operation(running.id, RequestId::new(), OperationKind::Remove)?;
     store.settle_lost_workers()?;

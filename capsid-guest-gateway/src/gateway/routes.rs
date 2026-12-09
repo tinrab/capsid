@@ -168,7 +168,7 @@ struct Identity {
     workload: Option<String>,
     replica: Option<String>,
     ordinal: Option<u16>,
-    node: Option<NodeId>,
+    node: NodeId,
     resources: Resources,
     egress: EgressPolicy,
     ledgers: Vec<LedgerBinding>,

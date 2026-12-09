@@ -4,7 +4,7 @@ use capsid_model::{ClusterId, NodeId, cluster::Role};
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
-use crate::{WorkerJournal, authority};
+use crate::WorkerJournal;
 
 const IDENTITY: &str = "SELECT node FROM node_identity WHERE id = 1";
 
@@ -49,13 +49,6 @@ pub(crate) fn get_cluster(connection: &Connection) -> Result<Option<(ClusterId, 
     }
 }
 
-pub fn cluster_worker(root: &StateRoot) -> Result<bool> {
-    let Some(connection) = schema::open_read_only(&root.worker_db())? else {
-        return Ok(false);
-    };
-    Ok(get_cluster(&connection)?.is_some())
-}
-
 impl WorkerJournal {
     pub fn join_cluster(
         &mut self,
@@ -64,12 +57,6 @@ impl WorkerJournal {
         role: Role,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        if authority(&tx)?.is_some() {
-            return Err(StoreError::conflict(
-                "standalone controller ownership cannot be merged into a worker",
-            ));
-        }
-
         match get_cluster(&tx)? {
             Some((existing, expected))
                 if existing != cluster || expected != *ca || find_role(&tx)? != role =>

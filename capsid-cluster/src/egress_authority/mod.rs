@@ -235,7 +235,7 @@ impl Owner<'_> {
                 return Err(denied());
             }
 
-            if instance.worker != Some(self.node) {
+            if instance.worker != self.node {
                 return Err(denied());
             }
         }

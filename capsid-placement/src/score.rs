@@ -262,7 +262,7 @@ fn evaluate(
     }
 
     if let Some(storage) = inputs.storage_node
-        && (storage != node.candidate.node || !report.has(Capability::RemoteVolumes))
+        && (storage != node.candidate.node || !report.has(Capability::Volumes))
     {
         return Err(Rejection::Storage);
     }
@@ -332,6 +332,14 @@ fn rules(
     excluded: &[InstanceId],
     siblings: usize,
 ) -> Result<(), Rejection> {
+    if request
+        .rules
+        .node
+        .is_some_and(|named| named != node.candidate.node)
+    {
+        return Err(Rejection::Node);
+    }
+
     if !capabilities.labels.contains(&request.rules.labels) {
         return Err(Rejection::Labels);
     }

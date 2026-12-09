@@ -7,7 +7,7 @@ use capsid_core::diagnostic;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::Connectivity;
-use capsid_model::{Isolation, RuntimeMode, cluster::Labels};
+use capsid_model::{Isolation, RuntimeMode};
 use capsid_preparation as preparation;
 use capsid_runtime::{Drivers, Host as HostRuntime, docker::Docker};
 use capsid_worker::Host;
@@ -100,9 +100,7 @@ pub struct WorkerConfig {
 
     pub runtime: RuntimeOptions,
 
-    pub labels: Labels,
-
-    pub taints: Labels,
+    pub settings: agent::Settings,
 
     // How controllers reach the worker; `None` keeps the choice saved at
     // enrollment.
@@ -115,6 +113,6 @@ pub async fn serve_worker(config: WorkerConfig) -> Result<()> {
         None => Connectivity::load(&config.state_dir)?,
     };
     let runtime = config.runtime.resolve(config.state_dir)?;
-    agent::serve(runtime.host, config.labels, config.taints, connectivity).await?;
+    agent::serve(runtime.host, config.settings, connectivity).await?;
     Ok(())
 }

@@ -356,7 +356,7 @@ impl ControllerStore {
             instance: instance.id,
             instance_name: instance.spec.name.as_str().to_owned(),
             attempt: instance.attempt,
-            node: instance.worker,
+            node: Some(instance.worker),
         })
     }
 

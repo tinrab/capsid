@@ -6,6 +6,7 @@ use crate::error::{Error, Result};
 pub struct ServiceTask<E> {
     name: &'static str,
     stop: CancellationToken,
+    finished: CancellationToken,
     task: JoinHandle<Result<(), E>>,
 }
 
@@ -15,8 +16,24 @@ impl<E: From<JoinError> + Send + 'static> ServiceTask<E> {
         F: Future<Output = Result<(), E>> + Send + 'static,
     {
         let stop = CancellationToken::new();
-        let task = tokio::spawn(run(stop.clone()));
-        Self { name, stop, task }
+        let finished = CancellationToken::new();
+        let done = finished.clone().drop_guard();
+        let running = run(stop.clone());
+        let task = tokio::spawn(async move {
+            let _done = done;
+            running.await
+        });
+        Self {
+            name,
+            stop,
+            finished,
+            task,
+        }
+    }
+
+    // Cancelled once the task has ended, for whatever reason.
+    pub fn finished(&self) -> CancellationToken {
+        self.finished.clone()
     }
 
     pub fn check(&self) -> Result<()> {

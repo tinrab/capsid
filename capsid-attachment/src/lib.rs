@@ -12,8 +12,8 @@ pub(crate) use authorization::check_execution;
 pub use authorization::{check, ready};
 pub use broker::{Broker, Claimed};
 pub(crate) use broker::{ClaimState, Delegated, Entry, at_capacity};
+pub use channel::Channel;
 pub(crate) use channel::Registration;
-pub use channel::{Channel, request_local};
 pub use ticket::{Access, AttachmentPoll, Failure, MAX_TICKET_BYTES, Operation, Target, Ticket};
 
 pub const MAX_STREAMS: usize = 32;

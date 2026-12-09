@@ -62,8 +62,7 @@ named_enum! {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Detail {
     Worker {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        worker: Option<NodeId>,
+        worker: NodeId,
     },
 
     Attempt {
@@ -188,10 +187,7 @@ pub enum Detail {
 impl fmt::Display for Detail {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Worker {
-                worker: Some(worker),
-            } => write!(formatter, "worker={worker}"),
-            Self::Worker { worker: None } => formatter.write_str("worker=-"),
+            Self::Worker { worker } => write!(formatter, "worker={worker}"),
             Self::Attempt { attempt } => write!(formatter, "attempt={attempt}"),
             Self::Instance { instance } => write!(formatter, "instance={instance}"),
             Self::Revision { revision } => write!(formatter, "revision={revision}"),

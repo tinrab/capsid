@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use capsid_core::{named_enum, one, units::DAY_MS};
+use capsid_core::{is_default, named_enum, one, units::DAY_MS};
 use capsid_protocol::{ContentDigest, Probe};
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +9,7 @@ use crate::{
     ProjectId, PullPolicy, RequestId, Resources, RunSpec, Validate,
     access::Principal,
     error::{Error, Result},
+    placement::Rules,
     run::RunIntent,
     time::{BootTime, UnixMillis},
 };
@@ -84,6 +85,9 @@ pub struct Spec {
 
     #[serde(default)]
     pub readiness: Option<Probe>,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub placement: Rules,
 }
 
 impl Validate for Spec {
@@ -109,7 +113,6 @@ impl Spec {
         RunSpec {
             name: self.name.clone(),
             auto_remove: false,
-            tolerate: Default::default(),
             launch: Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),
@@ -117,6 +120,7 @@ impl Spec {
                 readiness: self.readiness.clone(),
                 egress: self.egress,
                 resources: self.resources.clone(),
+                placement: self.placement.clone(),
                 ..Launch::new(self.image.clone())
             },
         }
