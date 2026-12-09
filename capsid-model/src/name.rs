@@ -127,6 +127,35 @@ impl Name {
     }
 }
 
+string_newtype! {
+    // A record named by its name or ID.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Selector(String);
+    error = Error;
+}
+
+impl Selector {
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        SELECTOR.validate(&value)?;
+        Ok(Self(value))
+    }
+}
+
+string_newtype! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct SecretName(String);
+    error = Error;
+}
+
+impl SecretName {
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        SECRET_NAME.validate(&value)?;
+        Ok(Self(value))
+    }
+}
+
 impl Borrow<str> for Name {
     fn borrow(&self) -> &str {
         &self.0
@@ -182,6 +211,14 @@ mod tests {
         assert!(SELECTOR.validate(&Uuid::new_v4().to_string()).is_ok());
         assert!(SECRET_NAME.validate("db.password").is_ok());
         assert!(IMAGE_ALIAS.validate("app:latest").is_ok());
+    }
+
+    #[test]
+    fn test_selectors_and_secret_names_validate_when_parsed() {
+        assert!(Uuid::new_v4().to_string().parse::<Selector>().is_ok());
+        assert!("web.1".parse::<Selector>().is_err());
+        assert!("db.password".parse::<SecretName>().is_ok());
+        assert!(".hidden".parse::<SecretName>().is_err());
     }
 
     #[test]

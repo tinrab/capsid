@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, RequestId,
+    AttemptId, RequestId, Selector,
     api::{ClaimRelease, route},
     pool::{
         Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
@@ -13,7 +13,7 @@ use capsid_model::{
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs, parse},
+    cli::{RequestArgs, TargetArgs, parse},
     definition::read_definition,
     output::Output,
 };

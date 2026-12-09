@@ -13,8 +13,8 @@ use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
-    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, VolumeMount,
-    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector,
+    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
     bundle,
     cluster::Labels,
@@ -35,7 +35,7 @@ use capsid_protocol::{
 use clap::Args;
 
 use crate::{
-    cli::{RequestArgs, Selector, parse},
+    cli::{RequestArgs, parse},
     egress,
     instance::{
         logs::{self, Follow},

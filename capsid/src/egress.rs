@@ -7,8 +7,8 @@ use capsid_egress::{
 };
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId, Validate,
-    api::route,
+    EgressGrantId, EgressPolicy, EgressSelector, IdempotentRequest, NAME, PolicyReference,
+    RequestId, Validate, api::route,
 };
 use capsid_protocol::read_bounded;
 use clap::Subcommand;
@@ -70,7 +70,7 @@ pub(crate) enum Command {
 
     #[command(about = "Show an egress entry, by name or as ID:REVISION for one revision")]
     Inspect {
-        entry: String,
+        entry: EgressSelector,
     },
 
     Rm {
@@ -88,7 +88,8 @@ pub(crate) async fn selection(client: &Client, selector: &str) -> Result<EgressP
         Some(selector) => (true, selector),
         None => (false, selector),
     };
-    let entry: Entry = client.get(&route::egress_policy(selector)?).await?;
+    let selector: EgressSelector = selector.parse()?;
+    let entry: Entry = client.get(&route::egress_policy(&selector)).await?;
     if !matches!(entry.definition, Definition::Policy(_)) {
         return Err(Error::invalid(
             "egress requires a policy, not a broker route",
@@ -121,7 +122,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => put(client, name, file, expect, request, output).await?,
         Command::Ls { after } => list(client, after, output).await?,
         Command::Inspect { entry } => {
-            let entry: Entry = client.get(&route::egress_policy(&entry)?).await?;
+            let entry: Entry = client.get(&route::egress_policy(&entry)).await?;
             output.describe(&entry)?;
         }
         Command::Rm { reference, request } => remove(client, reference, request, output).await?,

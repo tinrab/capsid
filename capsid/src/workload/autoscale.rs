@@ -8,6 +8,7 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
+    Selector,
     api::route,
     autoscale::{
         Action, Mutation,
@@ -20,7 +21,7 @@ use clap::{Args, Subcommand};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs},
+    cli::{RequestArgs, TargetArgs},
     output::Output,
 };
 

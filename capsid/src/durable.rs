@@ -11,6 +11,7 @@ use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
 use capsid_model::{
+    Selector,
     api::route,
     durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, parse_target},
 };
@@ -22,7 +23,7 @@ use tokio::{
 };
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs},
+    cli::{RequestArgs, TargetArgs},
     definition::read_definition,
     http,
     output::Output,

@@ -8,7 +8,7 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_host::secret::Value;
 use capsid_model::{
-    SECRET_NAME, SecretBindings, SecretReference,
+    SecretBindings, SecretName, SecretReference,
     api::{Health, SecretInspection, SecretMetadata, route},
 };
 use capsid_protocol::secrets::CredentialBinding;
@@ -22,7 +22,7 @@ use crate::{
 #[derive(Subcommand)]
 pub(crate) enum Command {
     Put {
-        name: String,
+        name: SecretName,
 
         #[arg(long)]
         expect: Option<SecretReference>,
@@ -34,11 +34,11 @@ pub(crate) enum Command {
     Ls,
 
     Inspect {
-        name: String,
+        name: SecretName,
     },
 
     Rm {
-        name: String,
+        name: SecretName,
     },
 }
 
@@ -49,7 +49,6 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             expect,
             request,
         } => {
-            SECRET_NAME.validate(&name)?;
             let health: Health = client.get(route::HEALTH).await?;
             if health.keyring_sealed {
                 return Err(Error::busy(
@@ -84,15 +83,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.table(&metadata, table)?;
         }
         Command::Inspect { name } => {
-            let inspection: SecretInspection = client
-                .get(&route::secret(route::secret_name(&name)?))
-                .await?;
+            let inspection: SecretInspection = client.get(&route::secret(&name)).await?;
             output.describe(&inspection)?;
         }
         Command::Rm { name } => {
-            let metadata: SecretMetadata = client
-                .post_empty(&route::secret_remove(route::secret_name(&name)?))
-                .await?;
+            let metadata: SecretMetadata = client.post_empty(&route::secret_remove(&name)).await?;
             output.describe(&metadata)?;
         }
     }

@@ -11,7 +11,7 @@ use capsid_core::{Category, io_category, len_u64, sync::lock};
 use capsid_host::{net, with_deadline};
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
-    InstanceId, NodeId, RequestId, SecretReference, TransferId,
+    InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId,
     api::{self, SecretMetadata, route},
 };
 use capsid_protocol::{ContentDigest, Hasher, copy};
@@ -553,12 +553,12 @@ impl Client {
 
     pub async fn put_secret(
         &self,
-        name: &str,
+        name: &SecretName,
         request: RequestId,
         expected: Option<SecretReference>,
         value: &[u8],
     ) -> Result<SecretMetadata> {
-        let path = route::secret(route::secret_name(name)?);
+        let path = route::secret(name);
         let mut headers = HeaderMap::new();
         headers.insert(
             CONTENT_TYPE,

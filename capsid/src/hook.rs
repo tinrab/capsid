@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Validate,
+    Name, Validate,
     admission::{DEFAULT_TIMEOUT_MS, Failure, Hook, HookSpec, Mode, Operation, PutHook, Target},
     api::route,
     time::UnixMillis,
@@ -23,7 +23,7 @@ pub(crate) enum Command {
         about = "Creates or changes an admission hook: a script or an HTTPS endpoint that sees each deploy, create, or run in this project and the projects below it, and may refuse it or, with --mode mutate, change its spec"
     )]
     Set {
-        name: String,
+        name: Name,
 
         #[arg(
             long,
@@ -61,7 +61,7 @@ pub(crate) enum Command {
     Ls,
 
     Rm {
-        name: String,
+        name: Name,
     },
 }
 
@@ -91,9 +91,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 failure,
             };
             spec.validate()?;
-            let hook: Hook = client
-                .post(&route::hook(route::name(&name)?), &PutHook { spec })
-                .await?;
+            let hook: Hook = client.post(&route::hook(&name), &PutHook { spec }).await?;
             output.describe(&hook)?;
         }
         Command::Ls => {
@@ -137,9 +135,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.table(&hooks, table)?;
         }
         Command::Rm { name } => {
-            let hook: Hook = client
-                .post_empty(&route::hook_remove(route::name(&name)?))
-                .await?;
+            let hook: Hook = client.post_empty(&route::hook_remove(&name)).await?;
             output.describe(&hook)?;
         }
     }

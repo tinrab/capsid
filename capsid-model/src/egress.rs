@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
+    Name,
     error::{Error, Result},
     revision,
 };
@@ -34,6 +35,25 @@ impl FromStr for PolicyReference {
 impl PolicyReference {
     pub fn is_valid(&self) -> bool {
         revision::is_valid(self.id, self.revision)
+    }
+}
+
+// An egress entry named by its name, or by `ID:REVISION` for one revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EgressSelector {
+    Name(Name),
+
+    Revision(PolicyReference),
+}
+
+impl FromStr for EgressSelector {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if value.contains(':') {
+            return Ok(Self::Revision(value.parse()?));
+        }
+        Ok(Self::Name(value.parse()?))
     }
 }
 

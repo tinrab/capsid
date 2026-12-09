@@ -1,16 +1,33 @@
 use std::{collections::BTreeSet, str::FromStr};
 
-use capsid_core::{len_u64, units::MINUTE_MS};
+use capsid_core::{len_u64, string_newtype, units::MINUTE_MS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AttemptId, InstanceId, LeaseToken, LedgerId, Name, ProjectId, RequestId, Validate,
+    AttemptId, InstanceId, LeaseToken, LedgerId, NAME, Name, ProjectId, RequestId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
 
 pub const MAX_BINDINGS: usize = 16;
+
+string_newtype! {
+    // A ledger named by its ID or its name.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Target(String);
+    error = Error;
+}
+
+impl Target {
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        if value.parse::<LedgerId>().is_err() {
+            NAME.validate(&value)?;
+        }
+        Ok(Self(value))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

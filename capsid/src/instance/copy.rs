@@ -2,13 +2,10 @@ use std::{ffi::OsString, os::unix::ffi::OsStrExt, path::PathBuf, process::ExitCo
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_model::{AttemptId, Instance, api::route};
+use capsid_model::{AttemptId, Instance, Selector, api::route};
 use clap::Args;
 
-use crate::{
-    cli::{RequestArgs, Selector},
-    output::Output,
-};
+use crate::{cli::RequestArgs, output::Output};
 
 const MAX_GUEST_PATH_BYTES: usize = 4096;
 

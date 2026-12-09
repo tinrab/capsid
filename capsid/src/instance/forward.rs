@@ -9,12 +9,10 @@ use capsid_client::Client;
 use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
-use capsid_model::{Instance, InstanceId, api::route};
+use capsid_model::{Instance, InstanceId, Selector, api::route};
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::net::{TcpListener, TcpStream};
-
-use crate::cli::Selector;
 
 const MAX_CONNECTIONS: usize = 16;
 

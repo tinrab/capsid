@@ -8,7 +8,7 @@ use capsid_client::Client;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, Name, NodeId, OperationState, RequestId,
+    IdempotentRequest, Name, NodeId, OperationState, RequestId, Selector,
     api::{Creation, route},
     checkpoint::{Checkpoint, CreateRequest, Export, ForkRequest, RestoreReply, State},
     cluster::Labels,
@@ -16,7 +16,7 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs, parse},
+    cli::{RequestArgs, TargetArgs, parse},
     instance,
     output::{Output, Table},
     wait,
