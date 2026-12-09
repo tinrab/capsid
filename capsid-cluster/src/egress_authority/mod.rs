@@ -194,11 +194,7 @@ impl Owner<'_> {
         )?))
     }
 
-    fn credential(
-        &mut self,
-        request: grants::CredentialRequest,
-        keyring: &Keyring,
-    ) -> Result<Reply> {
+    fn credential(&self, request: grants::CredentialRequest, keyring: &Keyring) -> Result<Reply> {
         self.owns(&request.handle.scope)?;
         if request.version != versions::CLUSTER_PROTOCOL {
             return Err(denied());

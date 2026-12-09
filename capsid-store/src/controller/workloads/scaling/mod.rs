@@ -309,7 +309,7 @@ fn free_ordinal(workload: &Workload) -> Result<u16> {
                 })
                 .all(|replica| replica.ordinal != *ordinal)
         })
-        .ok_or(StoreError::busy("replica ordinal capacity is full"))
+        .ok_or_else(|| StoreError::busy("replica ordinal capacity is full"))
 }
 
 // Adds a pending replica with `ordinal`, or with the lowest free one.

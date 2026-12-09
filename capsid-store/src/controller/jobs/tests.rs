@@ -115,13 +115,13 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         match axis {
             "disk" => {
                 candidates[0].report.capacity.storage_available_bytes =
-                    (512 + 2 * u64::from(instance.spec.resources.writable_mib) - 1) * 1024 * 1024
+                    (512 + 2 * u64::from(instance.spec.resources.writable_mib) - 1) * 1024 * 1024;
             }
             "peer" => {
                 candidates[0].report.peer_network = Some(capsid_p2p::MemoryReservation {
                     version: capsid_p2p::MEMORY_RESERVATION_VERSION,
                     memory_mib: 64,
-                })
+                });
             }
             "authority" => {
                 candidates[0]

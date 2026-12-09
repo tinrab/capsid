@@ -26,7 +26,7 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
     let value = f
         .store
         .attach_workspace("shared", f.input(Access::ReadOnly)?)?;
-    assert!(f.client.startup_workspaces.is_empty());
+    assert_eq!(f.client.startup_workspaces, []);
     f.store
         .request_operation(f.client.id, RequestId::new(), OperationKind::Stop)?;
     f.store.observe_instance(
@@ -458,7 +458,7 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
     )?;
     f.store
         .observe_workspace_termination(f.storage.id, f.storage.attempt)?;
-    assert!(startup_mounts(&f.store.connection, f.client.id)?.is_empty());
+    assert_eq!(startup_mounts(&f.store.connection, f.client.id)?, []);
     let error = f
         .store
         .create_checkpoint(&checkpoint::CreateRequest {
@@ -469,7 +469,7 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
         .err()
         .ok_or("unreleased mount must prevent checkpoint acceptance")?;
     assert!(error.to_string().contains("cleanup"));
-    assert!(f.store.list_checkpoints()?.is_empty());
+    assert_eq!(f.store.list_checkpoints()?, []);
     assert_eq!(
         f.store.find_instance("parent")?.desired,
         DesiredState::Running

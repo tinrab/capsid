@@ -201,7 +201,8 @@ impl Service {
     pub async fn shutdown(&self) {
         self.peer_stop.cancel();
         self.peer_streams.lock().await.shutdown().await;
-        if let Some(listener) = self.listener.lock().await.take() {
+        let listener = self.listener.lock().await.take();
+        if let Some(listener) = listener {
             listener.shutdown().await;
         }
 

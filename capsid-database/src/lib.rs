@@ -145,7 +145,14 @@ impl StoreError {
     pub fn category(&self) -> Category {
         match self {
             Self::Failure(failure) => failure.category(),
-            Self::Unplaced(_) | Self::NotLeader => Category::Busy,
+            Self::Unplaced(_)
+            | Self::NotLeader
+            | Self::Raft(
+                capsid_raft::Error::NotLeader { .. }
+                | capsid_raft::Error::NoLeader
+                | capsid_raft::Error::NoQuorum
+                | capsid_raft::Error::Io(_),
+            ) => Category::Busy,
             Self::Io(error) => io_category(error),
             Self::Sqlite(error)
                 if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
@@ -156,12 +163,6 @@ impl StoreError {
             // store binds beyond its own counters comes from the caller. A
             // stored value that does not fit fails on read and stays internal.
             Self::Sqlite(rusqlite::Error::ToSqlConversionFailure(_)) => Category::InvalidInput,
-            Self::Raft(
-                capsid_raft::Error::NotLeader { .. }
-                | capsid_raft::Error::NoLeader
-                | capsid_raft::Error::NoQuorum
-                | capsid_raft::Error::Io(_),
-            ) => Category::Busy,
             Self::Model(error) => error.category(),
             Self::Protocol(error) => error.category(),
             Self::Host(error) => error.category(),

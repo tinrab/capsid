@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    io,
+    future, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
@@ -39,13 +39,16 @@ pub(crate) struct Replica {
 struct Isolated;
 
 impl Transport for Isolated {
-    async fn call(
+    fn call(
         &self,
         _target: MemberId,
         _node: &BasicNode,
         _request: Request,
-    ) -> io::Result<Response> {
-        Err(StoreError::authority("controller has no peer transport").into_io())
+    ) -> impl Future<Output = io::Result<Response>> + Send {
+        future::ready(Err(StoreError::authority(
+            "controller has no peer transport",
+        )
+        .into_io()))
     }
 }
 

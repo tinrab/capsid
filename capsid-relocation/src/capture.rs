@@ -143,9 +143,8 @@ fn capture(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
     let old_boot = snapshot.host_boot_id != capsid_host::boot_id()?;
     let terminated = old_boot
         || match &snapshot.runtime {
-            ProcessState::Exited { .. } => true,
+            ProcessState::Exited { .. } | ProcessState::NotStarted => true,
             ProcessState::Running { process } => !capsid_host::process_is_live(process)?,
-            ProcessState::NotStarted => true,
             ProcessState::Starting => false,
         };
     if terminated {

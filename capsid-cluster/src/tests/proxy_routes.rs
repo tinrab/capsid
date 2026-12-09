@@ -114,7 +114,7 @@ impl Fixture {
         Ok(publication)
     }
 
-    fn close(&mut self, poll: &RoutePoll) -> Result<()> {
+    fn close(&self, poll: &RoutePoll) -> Result<()> {
         let mut registry = self.cluster.registry()?;
         close(
             &mut registry,

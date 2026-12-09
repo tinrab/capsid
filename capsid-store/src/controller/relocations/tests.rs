@@ -170,7 +170,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
     let mut store = testing::store()?;
     let node = NodeId::new();
     let source = running_on(&mut store, node, "session")?;
-    assert!(store.drain_moves()?.is_empty());
+    assert_eq!(store.drain_moves()?, []);
     let drain = RequestId::new();
     store.drain_node(
         node,
@@ -194,7 +194,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
         },
         Some(drain),
     )?;
-    assert!(store.drain_moves()?.is_empty());
+    assert_eq!(store.drain_moves()?, []);
     let checkpoint = captured(&mut store, &record)?;
     replacement(&mut store, &record, &checkpoint, NodeId::new())?;
     let inspection = store.node_drain(node, UnixMillis::now())?;
@@ -207,7 +207,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
         reason: "no worker".into(),
     };
     assert!(store.advance_relocation(&record, &failed)?);
-    assert!(store.drain_moves()?.is_empty());
+    assert_eq!(store.drain_moves()?, []);
     Ok(())
 }
 
@@ -336,7 +336,7 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move()
             ..NewInstance::new(RequestId::new(), spec)
         })?
         .instance;
-    assert!(store.recovery_moves()?.is_empty());
+    assert_eq!(store.recovery_moves()?, []);
 
     store.forget_worker(node, RequestId::new(), UnixMillis::from_ms(1))?;
     let found = store.recovery_moves()?;
@@ -354,7 +354,7 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move()
     assert_eq!(record.state, State::Stopping);
     assert_eq!(record.checkpoint, None);
     assert_eq!(record.volumes.len(), 1);
-    assert!(store.recovery_moves()?.is_empty());
+    assert_eq!(store.recovery_moves()?, []);
     Ok(())
 }
 

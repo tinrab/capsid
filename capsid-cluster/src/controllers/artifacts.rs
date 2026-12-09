@@ -171,7 +171,7 @@ async fn replicate(
                 error.category(),
                 format!("image {image} is unavailable from every peer ({reports})"),
             )
-            .with_source(error));
+            .with_source(*error));
         }
     }
 
@@ -246,7 +246,7 @@ async fn replicate(
 struct Unavailable {
     reports: String,
 
-    error: Error,
+    error: Box<Error>,
 }
 
 // Tries each peer in turn until one succeeds.
@@ -268,7 +268,7 @@ where
     }
     Err(Unavailable {
         reports: reports.join("; "),
-        error: last.unwrap_or_else(|| Error::not_found("no controller peer is known")),
+        error: Box::new(last.unwrap_or_else(|| Error::not_found("no controller peer is known"))),
     })
 }
 

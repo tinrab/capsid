@@ -179,7 +179,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     let Child {
         workload: child, ..
     } = spawn(&mut store, &parent, RequestId::new(), child("a")?)?;
-    assert!(store.list_orphaned_children()?.is_empty());
+    assert_eq!(store.list_orphaned_children()?, []);
     store.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(store.list_orphaned_children()?, [child.id]);
     store.remove_workload(
@@ -189,7 +189,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
         UnixMillis::now(),
         &testing::boot(),
     )?;
-    assert!(store.list_orphaned_children()?.is_empty());
+    assert_eq!(store.list_orphaned_children()?, []);
     Ok(())
 }
 

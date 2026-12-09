@@ -120,7 +120,7 @@ fn test_a_reader_sees_only_its_projects_and_kinds_and_moves_past_the_rest() -> R
 
     // Volumes changed nothing, but the cursor still passes every event.
     let volumes = store.list_events(&every(&[Kind::Volume]))?;
-    assert!(volumes.events.is_empty());
+    assert_eq!(volumes.events, []);
     assert_eq!(volumes.next, all.next);
     let later = store.list_events(&EventFilter {
         after: Some(all.next),
@@ -132,7 +132,7 @@ fn test_a_reader_sees_only_its_projects_and_kinds_and_moves_past_the_rest() -> R
         name: Some("nothing".into()),
         ..every(Kind::ALL)
     })?;
-    assert!(named.events.is_empty());
+    assert_eq!(named.events, []);
 
     let first = store.list_events(&EventFilter {
         limit: 1,
@@ -158,6 +158,6 @@ fn test_old_events_are_dropped_and_a_reader_behind_them_is_told() -> Result {
     })?;
     assert!(page.truncated);
     assert!(page.events.iter().all(|event| event.sequence > 5));
-    assert!(!page.events.is_empty());
+    assert_ne!(page.events, []);
     Ok(())
 }

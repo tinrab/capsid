@@ -433,7 +433,7 @@ impl Coordinator {
         Ok(())
     }
 
-    fn observe(&mut self, intent: &Intent, journal: &mut WorkerJournal) -> Result<()> {
+    fn observe(&self, intent: &Intent, journal: &mut WorkerJournal) -> Result<()> {
         let fact = Self::fact(journal, intent)?;
         if self.jobs.ids().contains(&intent.id) {
             let next = match self.jobs.state(intent.id)? {

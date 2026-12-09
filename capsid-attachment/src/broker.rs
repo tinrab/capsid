@@ -184,7 +184,7 @@ impl Broker {
         };
         let stream = if let Ok(result) = time::timeout(PENDING_TTL, &mut receive).await { result } else {
             // Expiry makes a late claim fail, so an unclaimed ticket never starts.
-            if !self.claimed(id)? {
+            if !self.claimed(id) {
                 return Err(Error::busy("remote attachment capacity is unavailable; the operation was not started"));
             }
             capsid_host::with_deadline(
@@ -257,9 +257,9 @@ impl Broker {
         Ok(tickets)
     }
 
-    fn claimed(&self, id: TicketId) -> Result<bool> {
+    fn claimed(&self, id: TicketId) -> bool {
         let entries = sync::lock(&self.entries);
-        Ok(entries.get(&id).is_some_and(|entry| entry.claimed))
+        entries.get(&id).is_some_and(|entry| entry.claimed)
     }
 
     pub fn claim(&self, request: Claim) -> Result<Claimed> {

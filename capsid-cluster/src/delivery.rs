@@ -209,7 +209,7 @@ impl Downloads {
         }
     }
 
-    fn report(&mut self, control_error: Option<String>) {
+    fn report(&self, control_error: Option<String>) {
         let error = control_error
             .or_else(|| self.download_error.clone())
             .map(|error| reason::truncate(&error));

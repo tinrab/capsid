@@ -563,7 +563,7 @@ impl ControllerStore {
 
         let next = entries
             .last()
-            .map_or(from.min(current.next), |entry| entry.index + 1);
+            .map_or_else(|| from.min(current.next), |entry| entry.index + 1);
         Ok(Page {
             snapshot: covered,
             entries,

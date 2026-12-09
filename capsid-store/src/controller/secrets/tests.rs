@@ -458,7 +458,7 @@ fn test_metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> R
         &StateRoot::new(root.path()).controller_db(),
     )?)?;
     let key = keyring(&mut store)?;
-    assert!(store.list_secrets()?.is_empty());
+    assert_eq!(store.list_secrets()?, []);
     let last = store.put_secret(
         RequestId::new(),
         &key,

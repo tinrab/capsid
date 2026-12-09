@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeSet, HashMap},
+    future,
     sync::Arc,
 };
 
@@ -430,11 +431,14 @@ impl FromRequestParts<Self> for ApiState {
 
     // Open routes have no caller; a handler that needs one gets an error
     // from `ApiState::caller`.
-    async fn from_request_parts(parts: &mut Parts, state: &Self) -> Result<Self> {
-        Ok(Self {
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &Self,
+    ) -> impl Future<Output = Result<Self>> + Send {
+        future::ready(Ok(Self {
             caller: parts.extensions.get::<Arc<Caller>>().cloned(),
             ..state.clone()
-        })
+        }))
     }
 }
 

@@ -904,9 +904,7 @@ fn begin_attempt(
     let unknown_recovery = matches!(origin, Origin::Policy { .. })
         && instance.spec.restart == Policy::UnlessStopped
         && matches!(instance.observed, ObservedState::Unknown { .. });
-    if (!stopped && !unknown_recovery)
-        || (instance.desired != DesiredState::Stopped && !unknown_recovery)
-    {
+    if !unknown_recovery && (!stopped || instance.desired != DesiredState::Stopped) {
         return Err(StoreError::conflict(
             "start requires a stopped or failed instance; stop and confirm termination first",
         ));

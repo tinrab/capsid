@@ -116,7 +116,11 @@ impl Evented for Instance {
 
     fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
         let mut details = Vec::new();
-        if moved(before.map(|before| before.worker), after.worker) {
+        if moved(
+            before.is_some(),
+            before.and_then(|before| before.worker),
+            after.worker,
+        ) {
             details.push(Detail::Worker {
                 worker: after.worker,
             });
@@ -253,7 +257,11 @@ impl Evented for Volume {
 
     fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
         let mut details = Vec::new();
-        if moved(before.map(|before| before.worker), after.worker) {
+        if moved(
+            before.is_some(),
+            before.and_then(|before| before.worker),
+            after.worker,
+        ) {
             details.push(Detail::Worker {
                 worker: after.worker,
             });
@@ -518,10 +526,11 @@ fn append(
 
 // Whether a record's worker is news: a new record placed on one, or an
 // existing record whose worker changed.
-fn moved(before: Option<Option<NodeId>>, after: Option<NodeId>) -> bool {
-    match before {
-        Some(before) => before != after,
-        None => after.is_some(),
+fn moved(existed: bool, before: Option<NodeId>, after: Option<NodeId>) -> bool {
+    if existed {
+        before != after
+    } else {
+        after.is_some()
     }
 }
 

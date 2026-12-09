@@ -68,7 +68,7 @@ impl ControllerStore {
                 mode: DetachMode::Graceful,
                 ..
             } if input.mode == DetachMode::Revoke => {}
-            _ => {
+            Intent::Detached { .. } => {
                 return Err(StoreError::conflict(
                     "attachment cleanup was already accepted; reuse its receipt",
                 ));

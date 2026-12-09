@@ -284,10 +284,10 @@ fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application(
         },
     })?;
     f.send_observation()?;
-    assert!(f.source.list_management_images()?.is_empty());
+    assert_eq!(f.source.list_management_images()?, []);
     let dropped = f.deliver()?;
-    assert!(dropped.management.is_empty());
-    assert!(f.worker.list_management_intents()?.is_empty());
+    assert_eq!(dropped.management, []);
+    assert_eq!(f.worker.list_management_intents()?, []);
     let mut resurrect = f.delivery.clone();
     resurrect.command.sequence = dropped.sequence.checked_add(1).ok_or("sequence")?;
     resurrect.command.management = vec![lease.intent.clone()];
@@ -354,7 +354,7 @@ fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding
             _ => report.capacity.storage_available_bytes = 512 * 1024 * 1024,
         }
         assert!(f.source.begin_management(&request, &report).is_err());
-        assert!(f.source.list_management_images()?.is_empty());
+        assert_eq!(f.source.list_management_images()?, []);
         assert_eq!(
             f.source
                 .connection

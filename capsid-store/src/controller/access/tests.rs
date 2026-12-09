@@ -175,7 +175,7 @@ fn test_a_role_on_one_record_reaches_only_that_record_until_it_is_gone() -> Resu
     // The next write prunes the relationship on the removed record.
     let outsider = token(&mut store, "outsider", None)?;
     grant(&mut store, Object::cluster(), None, VIEWER, &outsider)?;
-    assert!(store.relationships_of(&viewer, NOW)?.is_empty());
+    assert_eq!(store.relationships_of(&viewer, NOW)?, []);
     Ok(())
 }
 
@@ -222,20 +222,16 @@ fn test_relationships_expire_and_leave_with_their_token_and_project() -> Result 
     store.grant(RequestId::new(), &expiring)?;
     grant(&mut store, Object::project(a), Some(a), VIEWER, &lasting)?;
     assert_eq!(store.relationships_of(&brief, NOW)?.len(), 1);
-    assert!(
-        store
-            .relationships_of(&brief, UnixMillis::from_ms(20))?
-            .is_empty()
-    );
+    assert_eq!(store.relationships_of(&brief, UnixMillis::from_ms(20))?, []);
 
     let Subject::Token { id } = lasting;
     store.revoke_token(id, Scope::Project(a), NOW)?;
-    assert!(store.relationships_of(&lasting, NOW)?.is_empty());
+    assert_eq!(store.relationships_of(&lasting, NOW)?, []);
 
     let other = token(&mut store, "other", Some(a))?;
     grant(&mut store, Object::project(a), Some(a), VIEWER, &other)?;
     store.remove_project("team-a")?;
-    assert!(store.relationships(Scope::All, NOW)?.is_empty());
+    assert_eq!(store.relationships(Scope::All, NOW)?, []);
     Ok(())
 }
 

@@ -50,7 +50,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
         ),
         Err(ref error) if error.category() == Category::Conflict
     ));
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     let remote = store.create_volume_on(
         RequestId::new(),
         Valid::create(volume::Spec {
@@ -70,7 +70,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
         ),
         Err(ref error) if error.category() == Category::Conflict
     ));
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     definition.template.placement = Placement::Cluster(Default::default());
     store.deploy_workload(
         RequestId::new(),
@@ -557,7 +557,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
             .state,
         run::State::Cancelled
     );
-    assert!(store.list_pending_runs()?.is_empty());
+    assert_eq!(store.list_pending_runs()?, []);
     assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Stopped);
     Ok(())
 }
@@ -767,7 +767,7 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
         .get_run_intent(launch(&store, revision.id)?)?
         .ok_or("pending child disappeared")?;
     assert_eq!(intent.state, run::State::Cancelled);
-    assert!(store.list_pending_runs()?.is_empty());
+    assert_eq!(store.list_pending_runs()?, []);
     Ok(())
 }
 

@@ -534,7 +534,7 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
         )?,
         original
     );
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -567,7 +567,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
             )
             .is_err()
     );
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     store.reconcile_job_groups(&delayed, &boot)?;
     assert_eq!(store.inspect_job_group("batch")?.occupied, 1);
     store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
@@ -595,7 +595,7 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
         receipts::get::<Request>(&store.connection, Scope::All, RequestKind::JobGroup, id)?
             .is_none()
     );
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     let original = RequestId::new();
     let workload = store.deploy_workload(
         original,

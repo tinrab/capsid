@@ -105,7 +105,10 @@ impl GuestOperation {
             Self::Ledger {
                 operation: LedgerOperation::Read { wait_ms, .. },
                 ..
-            } => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
+            }
+            | Self::Service { wait_ms, .. } => {
+                Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT)
+            }
             Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT),
             Self::Credentials(request) => {
                 Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT)
@@ -113,7 +116,6 @@ impl GuestOperation {
             Self::Events(query) => {
                 Duration::from_millis(query.wait_ms.unwrap_or(0)).min(MAX_DECISION_WAIT)
             }
-            Self::Service { wait_ms, .. } => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
             _ => Duration::ZERO,
         }
     }

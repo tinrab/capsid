@@ -55,7 +55,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> R
         reopened.replay_create_instance(request, &original.instance.spec),
         Err(ref error) if error.category() == Category::Conflict
     ));
-    assert!(reopened.list_instances()?.is_empty());
+    assert_eq!(reopened.list_instances()?, []);
     Ok(())
 }
 

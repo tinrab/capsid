@@ -54,7 +54,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
             ),
             Err(StoreError::Unplaced(_))
         ));
-        assert!(store.list_instances()?.is_empty());
+        assert_eq!(store.list_instances()?, []);
         drop(store);
         store = ControllerStore::open(&Authority::isolated(&path)?)?;
         let intent = store.get_run_intent(request)?.ok_or("lost queued target")?;
@@ -114,7 +114,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
         ),
         Err(ref error) if error.is_not_found()
     ));
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -138,7 +138,7 @@ fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> R
         ),
         Err(StoreError::Unplaced(_))
     ));
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     worker.report.peer_network = None;
     let (named, spec) = input("peer-budget")?;
     let created = store.create_instance(

@@ -95,7 +95,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
         Err(ref error) if error.is_busy()
     ));
     f.store.cancel_run(id)?;
-    assert!(f.store.inspect_workspace("shared")?.runs.is_empty());
+    assert_eq!(f.store.inspect_workspace("shared")?.runs, []);
     let remove = RequestId::new();
     f.store.remove_workspace("shared", remove)?;
     assert!(
@@ -141,7 +141,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
         f.store.inspect_workspace("shared")?.workloads,
         vec![workload.id]
     );
-    assert!(f.store.inspect_workspace("shared")?.attachments.is_empty());
+    assert_eq!(f.store.inspect_workspace("shared")?.attachments, []);
     assert!(matches!(
         f.store.remove_workspace("shared", RequestId::new()),
         Err(ref error) if error.is_busy()
@@ -164,7 +164,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     }
     f.store
         .finish_workload_removal(workload.id, UnixMillis::now())?;
-    assert!(f.store.inspect_workspace("shared")?.workloads.is_empty());
+    assert_eq!(f.store.inspect_workspace("shared")?.workloads, []);
     f.store.remove_workspace("shared", RequestId::new())?;
     Ok(())
 }

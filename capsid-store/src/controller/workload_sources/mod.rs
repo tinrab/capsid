@@ -72,8 +72,8 @@ pub(crate) fn carry(connection: &Connection, previous: RevisionId, next: &Revisi
         return Ok(());
     };
     resolved.name = next.spec.run(next.id).name;
-    resolved.mounts = next.mounts.clone();
-    resolved.workspaces = next.workspaces.clone();
+    resolved.mounts.clone_from(&next.mounts);
+    resolved.workspaces.clone_from(&next.workspaces);
     let mut source = find(connection, next.id)?;
     source.state = AcquisitionState::Ready { manifest, resolved };
     update_source(connection, &source)

@@ -76,7 +76,7 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
         request: RequestId::new(),
         action_digest: protocol::action_digest(&action)?,
         created_at: now,
-        expires_at: now.after(300000),
+        expires_at: now.after(300_000),
         runtime_image: None,
         temporary_bytes: copy::MAX_BYTES,
         desired: Desired::Open,

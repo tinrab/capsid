@@ -446,7 +446,7 @@ impl ControllerStore {
         };
 
         let before = workload.schedule.clone();
-        let mut state = before.clone().unwrap_or(schedule::State {
+        let mut state = before.clone().unwrap_or_else(|| schedule::State {
             last_slot: wall,
             ..Default::default()
         });

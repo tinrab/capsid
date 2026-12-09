@@ -100,7 +100,7 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
     drop(store);
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let closed = store.inspect_egress_grant(grant.id, UnixMillis::from_ms(2200))?;
-    assert!(closed.open_operations.is_empty());
+    assert_eq!(closed.open_operations, []);
     assert_eq!(
         closed.remaining,
         Allowance {

@@ -218,7 +218,8 @@ impl ReplicatedConnection {
     pub fn write(&mut self) -> Result<Transaction<'_>> {
         let permit = MutationPermit::new(&self.permit);
         let mut session = Session::new(&self.projection)?;
-        for table in replicated_tables(&self.projection)? {
+        let tables = replicated_tables(&self.projection)?;
+        for table in tables {
             session.attach(Some(table.as_str()))?;
         }
 

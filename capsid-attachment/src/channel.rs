@@ -95,7 +95,8 @@ pub(crate) struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Some(entry) = sync::lock(&self.broker.entries).remove(&self.id) {
+        let removed = sync::lock(&self.broker.entries).remove(&self.id);
+        if let Some(entry) = removed {
             entry.cancel.cancel();
         }
     }

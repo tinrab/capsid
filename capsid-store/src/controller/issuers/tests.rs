@@ -124,7 +124,7 @@ fn test_an_attempt_waits_for_its_user_then_gets_it_with_a_url() -> Result {
         Some("credential db: connection refused")
     );
     // Not due again until the backoff passes.
-    assert!(work(&mut store, &key, wall, None)?.is_empty());
+    assert_eq!(work(&mut store, &key, wall, None)?, []);
 
     let later = UnixMillis::from_ms(wall.as_ms() + 10_000);
     assert_eq!(
@@ -158,7 +158,7 @@ fn test_a_running_attempt_renews_and_an_ended_one_is_revoked_with_retries() -> R
     // Half the lease later a running attempt's user is renewed, and a
     // pending one's is not.
     let half = UnixMillis::from_ms(wall.as_ms() + 300_000);
-    assert!(work(&mut store, &key, half, None)?.is_empty());
+    assert_eq!(work(&mut store, &key, half, None)?, []);
     run(&mut store, &instance, running())?;
     assert_eq!(work(&mut store, &key, half, None)?, [CredentialStep::Renew]);
     let renewed = store.instance_credentials(instance.id)?;
@@ -203,7 +203,7 @@ fn test_a_running_attempt_renews_and_an_ended_one_is_revoked_with_retries() -> R
     let revoked = &store.instance_credentials(instance.id)?[0];
     assert_eq!(revoked.state, CredentialState::Revoked);
     assert_eq!(revoked.error, None);
-    assert!(work(&mut store, &key, later, None)?.is_empty());
+    assert_eq!(work(&mut store, &key, later, None)?, []);
     Ok(())
 }
 
@@ -293,6 +293,6 @@ fn test_a_revoked_credential_stays_a_day_after_its_revocation() -> Result {
     assert_eq!(revoked.revoked, Some(ended));
 
     store.sweep_credentials(ended.after(24 * 60 * 60 * 1000 + 1))?;
-    assert!(store.instance_credentials(instance.id)?.is_empty());
+    assert_eq!(store.instance_credentials(instance.id)?, []);
     Ok(())
 }

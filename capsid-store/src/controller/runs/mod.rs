@@ -710,7 +710,9 @@ fn launch_project(
         ));
     }
 
-    Ok(derived.or(scope.project()).unwrap_or(ProjectId::DEFAULT))
+    Ok(derived
+        .or_else(|| scope.project())
+        .unwrap_or(ProjectId::DEFAULT))
 }
 
 #[cfg(test)]

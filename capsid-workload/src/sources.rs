@@ -57,8 +57,8 @@ fn pin(
         .spec
         .run(revision.id)
         .resolve(&image.id, &image.defaults)?;
-    resolved.mounts = revision.mounts.clone();
-    resolved.workspaces = revision.workspaces.clone();
+    resolved.mounts.clone_from(&revision.mounts);
+    resolved.workspaces.clone_from(&revision.workspaces);
     store.observe_revision_source(
         source,
         AcquisitionState::Ready {

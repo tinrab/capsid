@@ -271,7 +271,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
     let evicted = store
         .get_completion_log(id, LogStream::Application)?
         .ok_or("missing completion")?;
-    assert!(evicted.bytes.is_empty());
+    assert_eq!(evicted.bytes, [] as [u8; 0]);
     assert_eq!(evicted.end, u64::try_from(LOG_CAPACITY + 4)?);
     assert!(matches!(
         evicted.chunk(0),

@@ -19,7 +19,7 @@ fn test_pushed_bundles_are_recorded_once_and_removed_by_id() -> Result {
     assert_eq!(store.list_bundles()?, vec![bundle.clone()]);
 
     assert!(!store.remove_bundle(&bundle.id)?);
-    assert!(store.list_bundles()?.is_empty());
+    assert_eq!(store.list_bundles()?, []);
     assert!(matches!(
         store.remove_bundle(&bundle.id),
         Err(ref error) if error.is_not_found()
@@ -56,7 +56,7 @@ fn test_a_bundle_is_referenced_per_project_and_its_content_outlives_one_removal(
         Err(ref error) if error.is_not_found()
     ));
     store.set_scope(Scope::Project(team.id));
-    assert!(store.list_bundles()?.is_empty());
+    assert_eq!(store.list_bundles()?, []);
     store.record_bundle(&bundle)?;
     assert!(store.remove_bundle(&bundle.id)?);
     store.set_scope(Scope::All);

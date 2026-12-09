@@ -705,8 +705,8 @@ fn restore_from(
         Some(Source::Backup { id: backup.id }),
         old.created_by.clone(),
     )?;
-    new.backups = old.backups.clone();
-    new.owner = old.owner.clone();
+    new.backups.clone_from(&old.backups);
+    new.owner.clone_from(&old.owner);
     update_volume(tx, &new)?;
     old.moving = Some(Moving {
         to: new.id,

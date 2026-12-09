@@ -62,8 +62,7 @@ impl ControllerStore {
 
         // A moving service's replica mounts the volume, and the service's
         // revisions name it.
-        let mut service = None;
-        if let Some(id) = mounted_by {
+        let service = if let Some(id) = mounted_by {
             let instance = instances::find(&self.connection, id)?;
             if instance.desired == DesiredState::Running
                 || !matches!(
@@ -74,8 +73,10 @@ impl ControllerStore {
                 return Ok(false);
             }
 
-            service = workloads::owner(&self.connection, id)?.map(|workload| workload.id);
-        }
+            workloads::owner(&self.connection, id)?.map(|workload| workload.id)
+        } else {
+            None
+        };
 
         let references = self.volume_references(volume.id)?;
         for id in &references.instances {

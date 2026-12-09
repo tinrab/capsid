@@ -468,7 +468,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
         };
         accepted = command.receipt()?;
         if command.instance.id == source.id {
-            assert!(command.checkpoints.is_empty());
+            assert_eq!(command.checkpoints, []);
         }
         if command.instance.id == fork.id {
             restore = command.restore;
@@ -592,6 +592,6 @@ fn test_after_a_restore_a_worker_channel_adopts_its_receipt_and_names_strays() -
     // Once the worker reports it stopped, it is no longer a stray.
     unknown.instance.observed = ObservedState::Stopped { outcome: None };
     store.worker_observation(node, &unknown)?;
-    assert!(store.worker_strays(node)?.is_empty());
+    assert_eq!(store.worker_strays(node)?, []);
     Ok(())
 }

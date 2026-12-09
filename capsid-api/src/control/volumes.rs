@@ -325,12 +325,13 @@ impl Request for Restore {
 
         let old = context.store.find_volume(&self.target)?;
         let node = match (self.request.node, old.worker) {
-            (Some(node), _) => Some(admit_on(&context, node, old.spec.size_mib)?),
             (None, Some(_)) if old.state == State::Lost => Some(
                 relocation::volume_target(context.root, context.store, &old)?
                     .ok_or_else(|| Error::busy("no online worker has room for the volume"))?,
             ),
-            (None, Some(node)) => Some(admit_on(&context, node, old.spec.size_mib)?),
+            (Some(node), _) | (None, Some(node)) => {
+                Some(admit_on(&context, node, old.spec.size_mib)?)
+            }
             (None, None) => {
                 volume::check_backend(context.root)?;
                 context

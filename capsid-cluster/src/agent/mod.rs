@@ -133,7 +133,7 @@ impl ClientState {
         Ok(ack)
     }
 
-    async fn disconnect(&mut self) {
+    async fn disconnect(&self) {
         self.heartbeats.disconnect(self.renewer.membership()).await;
     }
 }
@@ -257,7 +257,7 @@ impl Heartbeats {
         Ok(connected.session)
     }
 
-    async fn disconnect(&mut self, membership: &Membership) {
+    async fn disconnect(&self, membership: &Membership) {
         let Some(session) = self.session else { return };
         let Some(sequence) = self
             .pending

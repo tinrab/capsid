@@ -132,7 +132,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     assert_eq!(reopened.list_pending_runs()?, vec![original]);
     let created =
         reopened.create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))?;
-    assert!(reopened.list_pending_runs()?.is_empty());
+    assert_eq!(reopened.list_pending_runs()?, []);
     assert_eq!(
         reopened
             .get_run_intent(request)?
@@ -187,7 +187,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
     );
     store.begin_run(RequestId::new(), run, source())?;
     assert_eq!(store.list_pending_runs()?.len(), 1);
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 

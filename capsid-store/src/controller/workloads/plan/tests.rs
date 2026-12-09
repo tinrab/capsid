@@ -72,7 +72,7 @@ fn test_a_plan_for_a_new_service_spreads_its_replicas_and_writes_nothing() -> Re
         .filter_map(|replica| replica.worker)
         .collect::<BTreeSet<NodeId>>();
     assert_eq!(used.len(), 2, "replicas of one service spread over workers");
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     Ok(())
 }
 
@@ -137,7 +137,7 @@ fn test_a_plan_names_the_replicas_a_higher_priority_launch_would_preempt() -> Re
         Some(&workers),
         UnixMillis::now(),
     )?;
-    assert!(equal.replicas[0].preempts.is_empty());
+    assert_eq!(equal.replicas[0].preempts, []);
     assert_eq!(equal.replicas[0].worker, None);
     Ok(())
 }
@@ -154,11 +154,11 @@ fn test_a_plan_tells_an_update_from_a_scale_and_from_no_change() -> Result {
     let unchanged = plan(&mut store, json!({}))?;
     assert_eq!(unchanged.action, Action::Unchanged);
     assert_eq!(unchanged.generation, Some(deployed.generation));
-    assert!(unchanged.changes.is_empty());
+    assert_eq!(unchanged.changes, [] as [String; 0]);
 
     let scaled = plan(&mut store, json!({"replicas": 2}))?;
     assert_eq!(scaled.action, Action::Scale);
-    assert!(scaled.changes.is_empty());
+    assert_eq!(scaled.changes, [] as [String; 0]);
     assert_eq!(
         scaled
             .replicas

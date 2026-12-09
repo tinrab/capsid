@@ -395,9 +395,7 @@ impl ControllerStore {
                 .execution
                 .generation
                 .checked_add(1)
-                .ok_or(StoreError::busy(
-                    "workspace grant generations are exhausted",
-                ))?,
+                .ok_or_else(|| StoreError::busy("workspace grant generations are exhausted"))?,
             attempt,
             grant: Grant::Reserved,
             mount: MountState::Pending,

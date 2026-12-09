@@ -412,7 +412,7 @@ fn proxy_relay(registry: &mut Registry, body: &[u8], member: &Member) -> Result<
 }
 
 fn peer_authority(
-    registry: &mut Registry,
+    registry: &Registry,
     body: &[u8],
     member: &Member,
     role: Role,

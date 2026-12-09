@@ -187,7 +187,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     assert!(store.private_destination(&request).is_err());
 
     let routes = store.private_routes(source_node)?;
-    assert!(routes.serves.is_empty());
+    assert_eq!(routes.serves, []);
     let call = routes.call(&request).ok_or("missing the caller's route")?;
     assert_eq!(call.service, network.services[0].id);
     // Routes list backends by instance ID.
@@ -199,7 +199,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     assert_eq!(call.backends, admitted);
 
     let routes = store.private_routes(destination_node)?;
-    assert!(routes.calls.is_empty());
+    assert_eq!(routes.calls, []);
     let caller = endpoint(&source, source_node);
     for (backend, admitted) in backends.iter().zip([true, true, false]) {
         let serve = routes
@@ -230,7 +230,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     );
 
     store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(store.private_routes(source_node)?.calls.is_empty());
+    assert_eq!(store.private_routes(source_node)?.calls, []);
     assert!(
         store
             .private_routes(destination_node)?
@@ -483,7 +483,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
             )
             .is_err()
     );
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     workload
         .template
         .launch
@@ -605,7 +605,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             .create_instance(NewInstance::new(RequestId::new(), instance.clone()))
             .is_err()
     );
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     if let Some(attachment) = &mut instance.private_network {
         attachment.provide = vec!["db:5432".parse()?];
     }

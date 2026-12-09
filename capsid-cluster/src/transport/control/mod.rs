@@ -113,7 +113,7 @@ where
                 let drained =
                     capsid_host::with_deadline(DRAIN_TIMEOUT, "management response drain", transfer)
                         .await?;
-                result.map(|_| ()).and(drained.map_err(Error::from))
+                result.map(|_| ()).and_then(|()| drained.map_err(Error::from))
             }
         },
         result = &mut transfer => Ok(result?),
