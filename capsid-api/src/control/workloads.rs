@@ -2,7 +2,6 @@ use std::path::Path;
 
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Request};
-use capsid_database::{Resource, StoreError};
 use capsid_error::Result;
 use capsid_model::{
     InstanceId, JobRunId, Name, RequestId, Valid,
@@ -108,10 +107,7 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
     if !template.launch.published_ports.is_empty() {
         match context.store.find_workload(&template.name) {
             Ok(_) => {}
-            Err(StoreError::NotFound {
-                resource: Resource::Workload,
-                ..
-            }) => {
+            Err(error) if error.is_not_found() => {
                 context
                     .worker
                     .reserve_publications(context.store.publication_memory_mib()?);

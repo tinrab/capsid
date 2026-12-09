@@ -3,7 +3,6 @@ use std::path::Path;
 use capsid_cluster_registry::placement::{placement_candidates, require_worker};
 use capsid_controller::Context;
 use capsid_core::Category;
-use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
@@ -199,7 +198,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
     match ready {
         Ok(true) => {}
         Ok(false) => return Ok(()),
-        Err(error) if error.category() == Category::Busy => return Ok(()),
+        Err(error) if error.is_busy() => return Ok(()),
         Err(error) => {
             let mut control = instance.restart.clone();
             control.phase = Phase::Blocked {
@@ -219,12 +218,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
     let started = match placed {
         Ok(started) => started,
         // Placement on the instance's worker can be full, or the worker draining.
-        Err(
-            error @ (StoreError::Busy(_)
-            | StoreError::Unplaced(_)
-            | StoreError::QuotaExceeded(_)
-            | StoreError::Conflict(_)),
-        ) => {
+        Err(error) if error.is_temporary_refusal() || error.category() == Category::Conflict => {
             let reason = reason::of(&error);
             return wait(context.store, instance, plan, Waiting::Capacity { reason });
         }

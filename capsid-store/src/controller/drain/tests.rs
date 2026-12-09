@@ -1,7 +1,7 @@
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_host::{StateLayout, boot_time};
 use capsid_model::{
     DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
@@ -55,11 +55,11 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     changed.timeout_ms = 11_000;
     assert!(matches!(
         store.drain_node(node, changed, UnixMillis::from_ms(600)),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         store.resume_node(node, first.request_id, UnixMillis::from_ms(600)),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     drop(store);
     fs::remove_file(&path)?;
@@ -132,7 +132,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     );
     assert!(matches!(
         store.create_instance(NewInstance::new(RequestId::new(), small_spec("new")).on(node)),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(matches!(
         store.create_volume_on(
@@ -143,7 +143,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
             })?,
             Some(node)
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let run: RunSpec = serde_json::from_value(
         serde_json::json!({"name":"pending","image":"hello","resources":small_spec("pending").resources}),
@@ -158,11 +158,11 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
             },
             Some(node)
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(matches!(
         store.request_operation(first.instance.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let status = store.node_drain(node, UnixMillis::from_ms(200))?;
     assert_eq!(status.phase, Phase::Blocked);
@@ -293,7 +293,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
             UnixMillis::now(),
             &boot_time()?
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert_eq!(store.list_job_runs(workload.id.to_string())?.len(), 1);
     Ok(())

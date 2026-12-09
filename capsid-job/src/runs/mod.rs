@@ -64,10 +64,7 @@ fn try_create(
     };
     match context.create_instance(NewInstance::new(request, spec).run(input), destination) {
         Ok(creation) => Ok(Attempt::Created(Box::new(creation))),
-        Err(error)
-            if error.category() == Category::Busy
-                && context.store.get_creation(request)?.is_none() =>
-        {
+        Err(error) if error.is_busy() && context.store.get_creation(request)?.is_none() => {
             Ok(Attempt::Waiting(error.blocked()))
         }
         Err(error) => Err(error),
@@ -194,7 +191,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             }
             Ok(None) => {}
             Err(error) if error.is_infrastructure() => return Err(error),
-            Err(error) if error.category() == Category::Busy => {}
+            Err(error) if error.is_busy() => {}
             // A launch accepted before the project filled waits for room.
             Err(error) if error.category() == Category::QuotaExceeded => {
                 let waiting = State::Pending {

@@ -104,7 +104,7 @@ pub fn write_snapshot(
     let length = u64::try_from(identity.len())
         .ok()
         .filter(|length| *length <= MAX_IDENTITY_BYTES)
-        .ok_or_else(|| invalid("identity is too large"))?
+        .ok_or_else(|| invalid_snapshot("identity is too large"))?
         .to_be_bytes();
     let mut payload = inner_length
         .as_slice()
@@ -143,8 +143,8 @@ fn authenticated(header: &SnapshotHeader) -> SnapshotHeader {
 
 fn read_frame(input: &mut impl Read, max: usize) -> Result<Vec<u8>> {
     frame::read_prefixed(input, max).map_err(|error| match error.kind() {
-        io::ErrorKind::UnexpectedEof => invalid("truncated"),
-        io::ErrorKind::InvalidData => invalid("a frame is empty or too large"),
+        io::ErrorKind::UnexpectedEof => invalid_snapshot("truncated"),
+        io::ErrorKind::InvalidData => invalid_snapshot("a frame is empty or too large"),
         _ => error.into(),
     })
 }
@@ -157,7 +157,7 @@ fn read_chunk(input: &mut impl Read) -> Result<Vec<u8>> {
     Ok(chunk)
 }
 
-fn invalid(message: &'static str) -> StoreError {
+fn invalid_snapshot(message: &'static str) -> StoreError {
     StoreError::invalid(format!("invalid snapshot file: {message}"))
 }
 
@@ -165,15 +165,15 @@ pub fn read_header(input: &mut impl Read) -> Result<SnapshotHeader> {
     let mut magic = [0; 8];
     input
         .read_exact(&mut magic)
-        .map_err(|_| invalid("too short"))?;
+        .map_err(|_| invalid_snapshot("too short"))?;
     if &magic != MAGIC {
-        return Err(invalid("not a Capsid snapshot"));
+        return Err(invalid_snapshot("not a Capsid snapshot"));
     }
 
     let encoded = read_frame(input, MAX_HEADER_BYTES)?;
     let header: SnapshotHeader = serde_json::from_slice(&encoded)?;
     if header.format != SNAPSHOT_FORMAT {
-        return Err(invalid("unknown format version"));
+        return Err(invalid_snapshot("unknown format version"));
     }
     Ok(header)
 }
@@ -194,7 +194,7 @@ impl<R: Read> Payload<'_, R> {
         let mut last = [0; 1];
         self.input
             .read_exact(&mut last)
-            .map_err(|_| invalid("truncated"))?;
+            .map_err(|_| invalid_snapshot("truncated"))?;
         let sealed = read_frame(&mut self.input, MAX_CHUNK_BYTES)?;
         let last = last[0] == 1;
         let context =
@@ -202,7 +202,7 @@ impl<R: Read> Payload<'_, R> {
         let opened = self
             .key
             .open(context, &sealed)
-            .map_err(|_| invalid("a chunk does not open; the file is damaged"))?;
+            .map_err(|_| invalid_snapshot("a chunk does not open; the file is damaged"))?;
         self.buffer = opened.expose().to_vec();
         self.position = 0;
         self.index += 1;
@@ -266,17 +266,17 @@ pub fn restore_snapshot(
     let inner = read_frame(&mut payload, MAX_HEADER_BYTES)?;
     let inner: SnapshotHeader = serde_json::from_slice(&inner)?;
     if inner != authenticated(&header) {
-        return Err(invalid("the header was changed"));
+        return Err(invalid_snapshot("the header was changed"));
     }
 
     let mut length = [0; 8];
     payload.read_exact(&mut length)?;
     let length = u64::from_be_bytes(length);
     if length > MAX_IDENTITY_BYTES {
-        return Err(invalid("identity is too large"));
+        return Err(invalid_snapshot("identity is too large"));
     }
 
-    let length = usize::try_from(length).map_err(|_| invalid("identity is too large"))?;
+    let length = usize::try_from(length).map_err(|_| invalid_snapshot("identity is too large"))?;
     let mut written = vec![0; length];
     payload.read_exact(&mut written)?;
     identity(&written)?;
@@ -292,7 +292,7 @@ pub fn restore_snapshot(
         let registry = Connection::open(&registry)?;
         registry.execute(
             OTHER_CONTROLLERS,
-            [i64::try_from(member).map_err(|_| invalid("member is out of range"))?],
+            [i64::try_from(member).map_err(|_| invalid_snapshot("member is out of range"))?],
         )?;
         registry.execute(RESTORE_ERA, [])?;
         Connection::open(controller)?.execute(ADOPT_CHANNELS, [])?;

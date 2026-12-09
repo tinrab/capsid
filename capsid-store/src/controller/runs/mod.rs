@@ -302,7 +302,7 @@ impl ControllerStore {
     ) -> Result<RunIntent> {
         let tx = self.connection.write()?;
         let mut intent = get_intent(&tx, request)?
-            .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
+            .ok_or_else(|| StoreError::missing(Resource::Run, request.to_string()))?;
         if !matches!(intent.state, capsid_model::run::State::Pending { .. }) {
             return Ok(intent);
         }
@@ -319,7 +319,7 @@ impl ControllerStore {
     pub fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent> {
         let intent = self
             .get_run_intent(request)?
-            .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
+            .ok_or_else(|| StoreError::missing(Resource::Run, request.to_string()))?;
         match intent.state {
             capsid_model::run::State::Pending { .. } => {
                 self.advance_run(request, capsid_model::run::State::Cancelled)

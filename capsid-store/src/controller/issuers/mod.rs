@@ -401,7 +401,7 @@ impl ControllerStore {
             )?;
             let password = open_password(&self.connection, &root, authority, &credential)?;
             let password = str::from_utf8(password.expose())
-                .map_err(|_| StoreError::corrupt("credential password"))?;
+                .map_err(|_| StoreError::corrupt("stored credential password is corrupt"))?;
             values.insert(
                 name.clone(),
                 CredentialValue {

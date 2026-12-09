@@ -59,7 +59,7 @@ pub fn run<T: AsyncRead + AsyncWrite + Unpin>(
     let closed = control.finish(transfer.as_ref().ok().map(|(receipt, _)| receipt));
     let transfer = match (transfer, closed) {
         (Ok(result), Ok(())) => Ok(result),
-        (Err(error), Err(cleanup)) => Err(Error::new(
+        (Err(error), Err(cleanup)) => Err(Error::failure(
             error.category(),
             format!(
                 "{}; helper cleanup remains pending: {cleanup}",

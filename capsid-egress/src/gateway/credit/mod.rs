@@ -110,7 +110,9 @@ impl<S, A: Authority> Metered<S, A> {
         }
 
         if reservation.bytes == self.reserved {
-            return Poll::Ready(Err(Error::quota("gateway byte allowance exhausted")));
+            return Poll::Ready(Err(Error::quota_exceeded(
+                "gateway byte allowance exhausted",
+            )));
         }
 
         self.reserved = reservation.bytes;

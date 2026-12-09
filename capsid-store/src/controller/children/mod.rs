@@ -286,7 +286,7 @@ impl ControllerStore {
 
     pub fn find_child(&self, parent: InstanceId, name: &str) -> Result<Workload> {
         let id = records::value::<WorkloadId>(&self.connection, CHILD, params![parent, name])?
-            .ok_or_else(|| StoreError::not_found(Resource::Workload, name))?;
+            .ok_or_else(|| StoreError::missing(Resource::Workload, name))?;
         find(&self.connection, Scope::All, id)
     }
 

@@ -1,7 +1,6 @@
 use capsid_artifact::ArtifactCache;
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Destination};
-use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
@@ -36,7 +35,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
         match advance(context, &revision, &source) {
             Ok(()) => {}
             Err(error) if error.is_infrastructure() => return Err(error),
-            Err(error) if error.category() == Category::Busy => {}
+            Err(error) if error.is_busy() => {}
             Err(error) => context.store.observe_revision_source(
                 &source,
                 AcquisitionState::Failed {
@@ -265,7 +264,7 @@ mod tests {
     use std::fs;
 
     use capsid_controller::testing;
-    use capsid_core::{Category, procfs, testing::Result};
+    use capsid_core::{procfs, testing::Result};
     use capsid_host::StateLayout;
     use capsid_model::{
         RequestId, Valid,
@@ -326,7 +325,7 @@ mod tests {
         for _ in 0..2 {
             let revision = core.store.find_workload_revision(job.revision)?;
             match launch(&mut core.context()?, &job, &revision, replica, run_request) {
-                Err(error) if error.category() == Category::Busy => {}
+                Err(error) if error.is_busy() => {}
                 Err(error) => return Err(error.into()),
                 Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
             }

@@ -79,7 +79,7 @@ fn test_hooks_run_from_the_project_up_mutating_first() -> capsid_core::testing::
         .remove_hook("policy")
         .err()
         .ok_or("expected an error")?;
-    assert!(matches!(error, StoreError::NotFound { .. }), "{error}");
+    assert!(error.is_not_found(), "{error}");
     store.remove_hook("labels")?;
     assert_eq!(store.admission_hooks(Operation::Deploy)?.len(), 3);
     Ok(())

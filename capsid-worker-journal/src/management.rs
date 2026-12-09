@@ -48,13 +48,13 @@ const ATTEMPT_COLLISION: &str = "
 
 pub(crate) fn check_worker_tables(connection: &Connection) -> Result<()> {
     if !records::exists(connection, WORKER_TABLES, [])? {
-        return Err(StoreError::conflict(
+        return Err(StoreError::corrupt(
             "worker management projection is missing",
         ));
     }
 
     if records::exists(connection, INVALID_LAUNCH_OWNERSHIP, [])? {
-        return Err(StoreError::conflict(
+        return Err(StoreError::corrupt(
             "worker management launch ownership is missing or invalid",
         ));
     }
@@ -80,7 +80,7 @@ fn get_local(connection: &Connection, id: AttemptId) -> Result<Option<Local>> {
 
 fn find_local(connection: &Connection, id: AttemptId) -> Result<Local> {
     get_local(connection, id)?
-        .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))
+        .ok_or_else(|| StoreError::missing(Resource::ManagementIntent, id.to_string()))
 }
 
 fn save_local(connection: &Connection, value: &Local) -> Result<()> {

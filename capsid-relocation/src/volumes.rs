@@ -46,7 +46,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
             .and_then(|()| volume_backup::publish_capture(context.root, &volume, backup.id));
         match captured {
             Ok(()) => context.store.finish_backup(backup.id, context.wall)?,
-            Err(error) if error.category() == Category::Busy => {}
+            Err(error) if error.is_busy() => {}
             Err(error) => context.store.fail_backup(backup.id, &reason::of(&error))?,
         }
     }

@@ -158,9 +158,8 @@ fn find(connection: &Connection, id: DurableId) -> Result<Durable> {
 }
 
 fn find_by_key(connection: &Connection, class: &DurableClass, key: &str) -> Result<Durable> {
-    records::get(connection, BY_KEY, params![class.id, key])?.ok_or_else(|| {
-        StoreError::not_found(Resource::Durable, format!("{}/{key}", class.spec.name))
-    })
+    records::get(connection, BY_KEY, params![class.id, key])?
+        .ok_or_else(|| StoreError::missing(Resource::Durable, format!("{}/{key}", class.spec.name)))
 }
 
 // Whether the sandbox's instance runs an older revision of its class, or a
@@ -959,7 +958,7 @@ impl ControllerStore {
                     self.remove_volume(volume, step(durable, "volume/remove"))?;
                     return Ok(Some("removing its volume".to_owned()));
                 }
-                Err(StoreError::NotFound { .. }) => {}
+                Err(error) if error.is_not_found() => {}
                 Err(error) => return Err(error),
             }
         }

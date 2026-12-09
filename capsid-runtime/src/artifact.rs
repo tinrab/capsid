@@ -4,7 +4,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use capsid_core::Category;
+use capsid_core::{Category, io_category};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +29,7 @@ pub enum ArtifactError {
 impl ArtifactError {
     pub fn category(&self) -> Category {
         match self {
-            Self::Io { source, .. } => Category::from_io_kind(source.kind()),
+            Self::Io { source, .. } => io_category(source),
             _ => Category::InvalidInput,
         }
     }

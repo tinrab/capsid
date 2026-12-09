@@ -135,7 +135,7 @@ fn term_key(
     term: u64,
 ) -> Result<SealingKey> {
     let envelope = records::value::<Vec<u8>>(connection, TERM, [records::signed(term)?])?
-        .ok_or_else(|| StoreError::corrupt("keyring term"))?;
+        .ok_or_else(|| StoreError::corrupt("stored keyring term is corrupt"))?;
     root.open_key(Context::term(authority, term)?, &envelope)
         .map_err(|_| StoreError::denied("the key does not open this cluster's keyring"))
 }
@@ -165,7 +165,7 @@ pub(crate) fn project_key(
             Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })
         .optional()?
-        .ok_or_else(|| StoreError::corrupt("project key"))?;
+        .ok_or_else(|| StoreError::corrupt("stored project key is corrupt"))?;
     let term = records::unsigned(term)?;
     Ok(term_key(connection, root, authority, term)?.open_key(
         Context::project_key(authority, project.as_uuid(), generation, term)?,
@@ -492,8 +492,8 @@ impl ControllerStore {
             })?
             .collect::<rusqlite::Result<_>>()?;
         for (project, secret, revision, generation, envelope) in values {
-            let id =
-                Uuid::parse_str(&secret).map_err(|_| StoreError::corrupt("secret identity"))?;
+            let id = Uuid::parse_str(&secret)
+                .map_err(|_| StoreError::corrupt("stored secret identity is corrupt"))?;
             let (revision, generation) =
                 (records::unsigned(revision)?, records::unsigned(generation)?);
             let value = project_key(&tx, root, authority, project, generation)?.open(

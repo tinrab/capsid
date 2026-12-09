@@ -68,7 +68,8 @@ pub(crate) fn history_count(connection: &rusqlite::Connection, id: InstanceId) -
         "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1",
         [id],
     )?;
-    usize::try_from(count).map_err(|_| StoreError::corrupt("historical attempt count"))
+    usize::try_from(count)
+        .map_err(|_| StoreError::corrupt("stored historical attempt count is corrupt"))
 }
 
 pub(crate) fn remote_candidates(

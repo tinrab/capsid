@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     Instance, InstanceSpec, ObservedState, RequestId, Runtime,
@@ -138,11 +138,11 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
     );
     assert!(matches!(
         store.request_operation(first.id, plan.stop_request, OperationKind::Stop),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         store.get_operation_for_request(plan.stop_request, first.id, OperationKind::Stop),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         store.find_instance("retry")?.restart.phase,

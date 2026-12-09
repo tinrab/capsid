@@ -178,7 +178,7 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
 
             match &operation.state {
                 pull::State::Ready => Ok(Some(operation)),
-                pull::State::Failed { reason, category } => Err(Error::new(
+                pull::State::Failed { reason, category } => Err(Error::failure(
                     Category::from(*category),
                     category.diagnostic("image acquisition", reason),
                 )),
@@ -427,7 +427,7 @@ async fn wait_preparation(
                     ))
                 }
                 PreparationState::Ready { .. } => Ok(Some(preparation)),
-                PreparationState::Failed { reason, category } => Err(Error::new(
+                PreparationState::Failed { reason, category } => Err(Error::failure(
                     Category::from(*category),
                     category.diagnostic("image preparation", reason),
                 )),

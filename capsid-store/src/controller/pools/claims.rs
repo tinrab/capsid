@@ -74,7 +74,7 @@ fn find_claim(connection: &Connection, scope: Scope, target: Target<RequestId>) 
         Target::Id(id) => records::get(connection, SCOPED_CLAIM, params![id, scope.glob()])?,
         Target::Name(_) => None,
     };
-    claim.ok_or_else(|| StoreError::not_found(Resource::Pool, target.to_string()))
+    claim.ok_or_else(|| StoreError::missing(Resource::Pool, target.to_string()))
 }
 
 fn update_claim(connection: &Connection, claim: &Claim) -> Result<()> {

@@ -1,5 +1,4 @@
 use capsid_core::testing::Result;
-use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
@@ -82,7 +81,7 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
     let overflow = RequestId::new();
     assert!(matches!(
         store.begin_run(overflow, input("overflow"), source()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(store.get_run_intent(overflow)?.is_none());
     store.cancel_run(first)?;

@@ -314,7 +314,7 @@ impl CacheLock {
     ) -> Result<Writer> {
         self.reap()?;
         if self.leases()?.len() >= MAX_LEASES {
-            return Err(Error::new(
+            return Err(Error::failure(
                 Category::StorageFull,
                 "cache transfer receipt limit reached",
             ));
@@ -358,7 +358,7 @@ impl CacheLock {
                     .saturating_add(added.objects)
                     > MAX_OBJECTS)
         {
-            return Err(Error::new(
+            return Err(Error::failure(
                 Category::StorageFull,
                 format!(
                     "cache quota exhausted: {} bytes stored, {} reserved, {} requested, limit {}",

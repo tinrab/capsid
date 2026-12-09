@@ -1,4 +1,4 @@
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_model::{access::Principal, project::CreateRequest};
 
 use super::*;
@@ -61,7 +61,7 @@ fn test_a_replayed_token_request_never_returns_a_second_secret() -> Result {
     store.create_token(request, &token(None, "admin", 1000), "aa", None)?;
     assert!(matches!(
         store.create_token(request, &token(None, "admin", 1000), "bb", None),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.list_tokens(Scope::All)?.len(), 1);
     Ok(())

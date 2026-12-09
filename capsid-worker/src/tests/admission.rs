@@ -1,5 +1,4 @@
 use capsid_core::files;
-use capsid_error::find;
 
 use super::*;
 
@@ -271,10 +270,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
         .admit(&candidate, &all)
         .err()
         .ok_or("local CPU overcommit admitted")?;
-    assert_eq!(
-        find::<PendingReason>(&error).copied(),
-        Some(PendingReason::CpuCapacity)
-    );
+    assert_eq!(error.pending(), Some(PendingReason::CpuCapacity));
     for owner in &mut all[1..] {
         owner.observed = ObservedState::Stopped { outcome: None };
     }
@@ -307,7 +303,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .err()
         .ok_or("unknown reservations admitted")?;
     assert_eq!(
-        find::<PendingReason>(&error).copied(),
+        error.pending(),
         Some(PendingReason::ReservationsUnavailable)
     );
     assert_eq!(
@@ -326,10 +322,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .admit_capacity(0, full, 0)
         .err()
         .ok_or("memory overcommit admitted")?;
-    assert_eq!(
-        find::<PendingReason>(&error).copied(),
-        Some(PendingReason::MemoryCapacity)
-    );
+    assert_eq!(error.pending(), Some(PendingReason::MemoryCapacity));
     assert_eq!(
         worker
             .admit_capacity(0, full, 0)
@@ -348,10 +341,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .admit_capacity(0, Reservations::default(), u64::MAX)
         .err()
         .ok_or("disk overcommit admitted")?;
-    assert_eq!(
-        find::<PendingReason>(&error).copied(),
-        Some(PendingReason::DiskCapacity)
-    );
+    assert_eq!(error.pending(), Some(PendingReason::DiskCapacity));
     let mut store = open_store(&worker.root.controller_db())?;
     spec.name = valid_name("capacity");
     let mut instance = store
@@ -379,10 +369,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .admit(&instance, &all)
         .err()
         .ok_or("CPU overcommit admitted")?;
-    assert_eq!(
-        find::<PendingReason>(&error).copied(),
-        Some(PendingReason::CpuCapacity)
-    );
+    assert_eq!(error.pending(), Some(PendingReason::CpuCapacity));
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
@@ -47,7 +47,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
             Valid::create(definition.clone())?,
             UnixMillis::now()
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(store.list_workloads()?.is_empty());
     let remote = store.create_volume_on(
@@ -67,7 +67,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
             Valid::create(definition.clone())?,
             UnixMillis::now()
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(store.list_workloads()?.is_empty());
     definition.template.placement = Placement::Cluster(Default::default());
@@ -304,7 +304,7 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
     changed.template.launch.argv = vec!["new".into()];
     assert!(matches!(
         store.deploy_workload(RequestId::new(), Valid::create(changed)?, UnixMillis::now()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.list_workload_revisions("web")?.len(), 1);
     store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;
@@ -492,7 +492,7 @@ fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_
     assert!(store.list_workload_images()?.contains(&old.spec.image));
     assert!(matches!(
         store.request_operation(old.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }
@@ -647,11 +647,11 @@ fn test_changed_input_and_action_conflicts_preserve_the_original_definition() ->
     changed.template.launch.image = "other".into();
     assert!(matches!(
         store.deploy_workload(id, Valid::create(changed.clone())?, UnixMillis::now()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         store.remove_workload("web", id, false, UnixMillis::now(), &testing::boot()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_workload("web")?, first);
     let updated =
@@ -708,7 +708,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     let request = RequestId::new();
     assert!(matches!(
         store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now()),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let deleting = store.remove_workload(
         "service-0",
@@ -719,7 +719,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     )?;
     assert!(matches!(
         store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now()),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     store.observe_replica(
         deleting.id,
@@ -903,7 +903,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     assert_eq!(mounts[0].target, "/data");
     assert!(matches!(
         store.remove_volume(volume.id, RequestId::new()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
 
     store.remove_workload(
@@ -967,7 +967,7 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
             Valid::create(stateful(2)?)?,
             UnixMillis::now()
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
 
     let workload = store.deploy_workload(
@@ -977,7 +977,7 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
     )?;
     assert!(matches!(
         store.scale_workload("db", RequestId::new(), 2, UnixMillis::now()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
 
     // A volume made between the deploy and the replica's start blocks it.
@@ -1042,7 +1042,8 @@ fn test_an_update_cannot_resize_a_volume_claim() -> Result {
     claim.size_mib = 128;
     assert!(matches!(
         store.deploy_workload(RequestId::new(), Valid::create(resized)?, UnixMillis::now()),
-        Err(StoreError::Conflict(message)) if message.contains("size cannot change")
+        Err(ref error) if error.category() == Category::Conflict
+            && error.to_string().contains("size cannot change")
     ));
     Ok(())
 }

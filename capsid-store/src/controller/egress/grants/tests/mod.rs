@@ -3,7 +3,7 @@ mod inspection;
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_egress::{
     access::{BrokerRoute, Destination, Operation},
     grants::{Issue, OperationState, Outcome},
@@ -93,11 +93,11 @@ fn test_exhausted_allowance_is_distinct_from_pending_cleanup_and_does_not_add_ch
             target()?,
             UnixMillis::from_ms(1000)
         ),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     assert!(matches!(
         store.reserve_egress_bytes(first, &handle, 21, UnixMillis::from_ms(1000)),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     assert_eq!(
         store.find_egress_grant(handle.grant)?.usage,

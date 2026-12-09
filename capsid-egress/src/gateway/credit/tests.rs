@@ -6,14 +6,13 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, io_category, testing::Result};
 use capsid_model::EgressGrantId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
 use crate::{
     access::{Destination, Operation},
-    error::io_category,
     grants::{Response, Target},
 };
 

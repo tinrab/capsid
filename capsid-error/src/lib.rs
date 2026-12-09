@@ -1,8 +1,6 @@
-mod chain;
 mod error;
 mod image;
 
-pub use chain::{find, io_category, leader, retained_category};
 pub use error::Error;
 pub use image::ImageError;
 

@@ -98,7 +98,7 @@ pub fn ensure_capacity(
 ) -> Result<()> {
     let count: u32 = connection.query_row(sql, params, |r| r.get(0))?;
     if count >= maximum {
-        return Err(Error::quota(full));
+        return Err(Error::quota_exceeded(full));
     }
     Ok(())
 }

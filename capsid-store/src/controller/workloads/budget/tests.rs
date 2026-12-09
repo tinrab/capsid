@@ -108,7 +108,7 @@ fn test_allowance_counts_only_ready_replicas_against_the_budget() -> Result {
     assert_eq!(allowance.spare(), 0);
     assert!(matches!(
         admit(&store.connection, &workload, &instances[0]),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     // Taking down a replica that is already down costs nothing.
     let stopped = store.find_instance(stopped.id)?;

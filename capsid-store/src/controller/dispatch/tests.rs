@@ -1,7 +1,7 @@
 use std::fs;
 
 use capsid_authority::{Authority, CONTROLLER_SCHEMA};
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_database::schema;
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -369,7 +369,7 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     let request = RequestId::new();
     assert!(matches!(
         store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     assert!(store.get_creation(request)?.is_none());
     let (original, specification, instance) = first.ok_or("missing first instance")?;
@@ -389,7 +389,7 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     assert!(matches!(
         store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
     store.create_instance(NewInstance::new(request, small_spec("remote")).on(node))?;

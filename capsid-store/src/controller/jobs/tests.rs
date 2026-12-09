@@ -1,4 +1,4 @@
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_model::{Instance, OperationKind, Valid, time::UnixMillis, workload::Spec};
 use capsid_placement::node::Capability;
 
@@ -405,7 +405,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     let rejected = RequestId::new();
     assert!(matches!(
         store.retry_job("batch", &retry(rejected), UnixMillis::now(), &boot),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     assert_eq!(store.find_workload("batch")?, selected);
     assert_eq!(

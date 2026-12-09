@@ -283,7 +283,7 @@ pub struct Failure {
 
 impl Failure {
     pub fn error(self) -> Error {
-        Error::new(self.category, self.message)
+        Error::failure(self.category, self.message)
     }
 }
 

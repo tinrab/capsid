@@ -625,7 +625,7 @@ async fn fetch_bundle(
         let last = bytes.len() < CHUNK_BYTES;
         stream.extend_from_slice(&bytes);
         if stream.len() as u64 > bundle::MAX_STREAM_BYTES {
-            return Err(Error::quota("bundle stream exceeds its bound"));
+            return Err(Error::quota_exceeded("bundle stream exceeds its bound"));
         }
 
         if last {

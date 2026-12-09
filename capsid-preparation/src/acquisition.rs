@@ -137,7 +137,7 @@ pub fn prepared(preparation: Preparation) -> Result<Progress<Box<PreparedRecord>
 }
 
 fn failed(category: FailureCategory, stage: &str, reason: &str) -> Error {
-    Error::new(Category::from(category), category.diagnostic(stage, reason))
+    Error::failure(Category::from(category), category.diagnostic(stage, reason))
 }
 
 // Keeps the preparations and images that pending runs and acquiring workload

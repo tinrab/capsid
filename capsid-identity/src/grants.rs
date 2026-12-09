@@ -38,7 +38,7 @@ pub trait ScopedGrant: Sized {
         let (cluster, fields) = certificate.fields(Self::SCOPE)?;
         let grant = Self::from_fields(cluster, &fields)?;
         if grant.uri() != certificate.uri {
-            return Err(Error::Noncanonical(Self::SCOPE));
+            return Err(Error::denied(format!("noncanonical {} grant", Self::SCOPE)));
         }
         Ok((grant, certificate.expires_at))
     }

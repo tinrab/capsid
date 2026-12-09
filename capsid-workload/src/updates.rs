@@ -138,7 +138,7 @@ pub fn poll(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -
     }
 
     match &rollout.phase {
-        UpdatePhase::Preparing { .. } if error.category() == Category::Busy => {
+        UpdatePhase::Preparing { .. } if error.is_busy() => {
             let blocked = Some(reason::of(&error));
             update.enter(context, UpdatePhase::Preparing { blocked }, None)
         }

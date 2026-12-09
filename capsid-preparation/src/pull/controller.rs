@@ -119,7 +119,7 @@ impl Puller {
         work.worker
             .join_named("registry acquisition worker")
             .map_err(|error| ImageFailure::new(FailureCategory::Interrupted, error))?
-            .map_err(|error| error.failure(FailureCategory::Unclassified))
+            .map_err(|error| error.image_failure(FailureCategory::Unclassified))
     }
 
     pub fn find(&self, id: RequestId) -> Result<PullOperation> {
@@ -355,7 +355,7 @@ impl Puller {
                         self.save(&job)?;
                     }
                     Err(error) => {
-                        let failure = error.failure(FailureCategory::Unclassified);
+                        let failure = error.image_failure(FailureCategory::Unclassified);
                         self.fail(job, failure)?;
                     }
                 }
@@ -434,7 +434,7 @@ impl Puller {
                     acquire_until_cancelled(&root, &client, &job, credentials, &sender, cancelled)
                         .and_then(|()| fault::point(&root, "pull_worker_finishing", id));
                 if let Err(error) = &result {
-                    let failure = error.failure(FailureCategory::Unclassified);
+                    let failure = error.image_failure(FailureCategory::Unclassified);
                     let _ = sender.send(Event::Failed(failure));
                 }
                 result

@@ -8,7 +8,7 @@ use std::{
 };
 
 use capsid_authority::{Authority, Commits};
-use capsid_core::{Category, testing::Result};
+use capsid_core::testing::Result;
 use capsid_host::{StateLayout, secret::Keyring};
 use capsid_model::{OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::secrets::{SecretValue, SecretValues, SecretsRequest};
@@ -63,7 +63,7 @@ fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
         &call,
         now,
     );
-    assert!(matches!(refused, Err(error) if error.category() == Category::Busy));
+    assert!(matches!(refused, Err(error) if error.is_busy()));
 
     let GuestReply::Secrets(delivered) =
         execute(root.path(), &mut store, &unsealed, None, &call, now)?

@@ -1,7 +1,6 @@
 use std::{collections::BTreeMap, io::Write, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
     ProjectId,
@@ -314,7 +313,7 @@ async fn purged(client: &Client, project: &Project, json: bool) -> Result<()> {
     loop {
         let inspection: Inspection = match client.get(&path).await {
             Ok(inspection) => inspection,
-            Err(error) if error.category() == Category::NotFound => return Ok(()),
+            Err(error) if error.is_not_found() => return Ok(()),
             Err(error) => return Err(error.into()),
         };
         let blocked = inspection

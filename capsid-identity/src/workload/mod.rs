@@ -57,7 +57,7 @@ pub struct NewKey {
 pub fn generate_token_key() -> Result<NewKey> {
     let document =
         EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-            .map_err(|_| Error::Signing("token key generation failed"))?;
+            .map_err(|_| Error::internal("token key generation failed"))?;
     let private = Zeroizing::new(document.as_ref().to_vec());
     let public = token_key(&private)?.public_key().as_ref().to_vec();
     Ok(NewKey { private, public })
@@ -65,12 +65,12 @@ pub fn generate_token_key() -> Result<NewKey> {
 
 fn token_key(private: &[u8]) -> Result<EcdsaKeyPair> {
     EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, private)
-        .map_err(|_| Error::Signing("invalid token signing key"))
+        .map_err(|_| Error::internal("invalid token signing key"))
 }
 
 pub fn jwk(kid: &str, public: &[u8]) -> Result<Jwk> {
     if public.len() != POINT_BYTES || public[0] != UNCOMPRESSED {
-        return Err(Error::Signing("invalid token public key"));
+        return Err(Error::internal("invalid token public key"));
     }
 
     Ok(Jwk {
@@ -114,14 +114,14 @@ pub fn sign_token(private: &[u8], kid: &str, claims: &Claims) -> Result<String> 
     token.push_str(&encode_json(claims)?);
     let signature = token_key(private)?
         .sign(&SystemRandom::new(), token.as_bytes())
-        .map_err(|_| Error::Signing("token signing failed"))?;
+        .map_err(|_| Error::internal("token signing failed"))?;
     token.push('.');
     token.push_str(&URL_SAFE_NO_PAD.encode(signature.as_ref()));
     Ok(token)
 }
 
 fn encode_json(value: &impl Serialize) -> Result<String> {
-    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).map_err(Error::Encoding)?))
+    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(value)?))
 }
 
 fn decode_json<T: DeserializeOwned>(part: &str) -> Result<T> {

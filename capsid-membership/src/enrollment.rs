@@ -199,7 +199,9 @@ fn install_enrolled_profile(
     let profile = match supplied {
         Some(profile) => profile.clone(),
         None => private_read(&root.peer_config()).map_err(|error| {
-            Error::from(error).context("libp2p enrollment requires --peer-config")
+            let error = Error::from(error);
+            Error::failure(error.category(), "libp2p enrollment requires --peer-config")
+                .with_source(error)
         })?,
     };
     let prepared = p2p::prepare_profile(

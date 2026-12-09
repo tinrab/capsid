@@ -186,9 +186,10 @@ fn stored_metadata(
         project,
         name,
         reference: SecretReference {
-            id: Uuid::parse_str(&id).map_err(|_| StoreError::corrupt("secret identity"))?,
+            id: Uuid::parse_str(&id)
+                .map_err(|_| StoreError::corrupt("stored secret identity is corrupt"))?,
             revision: NonZeroU64::new(records::unsigned(revision)?)
-                .ok_or_else(|| StoreError::corrupt("secret revision"))?,
+                .ok_or_else(|| StoreError::corrupt("stored secret revision is corrupt"))?,
         },
     })
 }
@@ -462,7 +463,7 @@ impl ControllerStore {
         let reference = SecretReference {
             id,
             revision: NonZeroU64::new(revision)
-                .ok_or_else(|| StoreError::corrupt("secret revision"))?,
+                .ok_or_else(|| StoreError::corrupt("stored secret revision is corrupt"))?,
         };
         let result = SecretMetadata {
             project,
@@ -512,7 +513,7 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let current = metadata(&tx, project, name)?
-            .ok_or_else(|| StoreError::not_found(Resource::Secret, name))?;
+            .ok_or_else(|| StoreError::missing(Resource::Secret, name))?;
         let users = users(&tx, &current)?;
         if !users.is_empty() {
             let users: Vec<String> = users
@@ -540,7 +541,7 @@ impl ControllerStore {
     pub fn inspect_secret(&self, name: &str) -> Result<SecretInspection> {
         let metadata = self
             .get_secret(name)?
-            .ok_or_else(|| StoreError::not_found(Resource::Secret, name))?;
+            .ok_or_else(|| StoreError::missing(Resource::Secret, name))?;
         Ok(SecretInspection {
             users: users(&self.connection, &metadata)?,
             metadata,

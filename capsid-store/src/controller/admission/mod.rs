@@ -37,7 +37,7 @@ const DELETE: &str = "DELETE FROM admission_hooks WHERE id = ?1";
 
 fn by_name(connection: &Connection, project: ProjectId, name: &str) -> Result<Hook> {
     records::get(connection, BY_NAME, params![project, name])?
-        .ok_or_else(|| StoreError::not_found(Resource::Hook, name.to_owned()))
+        .ok_or_else(|| StoreError::missing(Resource::Hook, name.to_owned()))
 }
 
 // A hook along a request's path, with the path of the project it belongs to.

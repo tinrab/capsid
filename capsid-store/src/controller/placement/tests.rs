@@ -4,8 +4,7 @@ use std::{
 };
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
-use capsid_database::Resource;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
@@ -92,7 +91,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
                 .run(named)
                 .targeted(alternative, &[])
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }
@@ -113,10 +112,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
                 .run(named)
                 .targeted(target.node, slice::from_ref(&target))
         ),
-        Err(StoreError::NotFound {
-            resource: Resource::Volume,
-            ..
-        })
+        Err(ref error) if error.is_not_found()
     ));
     assert!(store.list_instances()?.is_empty());
     Ok(())
@@ -500,7 +496,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     });
     assert!(matches!(
         select_worker(&connection, RequestId::new(), &spec, &workers),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let local = store.create_volume(
         RequestId::new(),
@@ -514,7 +510,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     spec.mounts[0].volume = local.id;
     assert!(matches!(
         select_worker(&connection, RequestId::new(), &spec, &workers),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }

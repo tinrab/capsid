@@ -1,11 +1,11 @@
-use std::{borrow::Cow, error::Error as StdError, io};
+use std::{error::Error as StdError, io};
 
 use axum::{
     Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use capsid_core::{Categorized, Category, ErrorReport};
+use capsid_core::{Categorized, Category, ErrorReport, Failure, find, io_category};
 use capsid_database::StoreError;
 use capsid_model::{PendingReason, api::ErrorBody, placement::Blocked};
 use capsid_protocol::{
@@ -16,25 +16,12 @@ use capsid_protocol::{
 use capsid_runtime::ArtifactError;
 use serde::{Serialize, Serializer};
 
-use crate::{
-    ImageError, Result,
-    chain::{find, io_category},
-};
+use crate::{ImageError, Result};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{message}")]
-    Rejected {
-        category: Category,
-        message: Cow<'static, str>,
-    },
-
-    #[error("{message}")]
-    Context {
-        category: Category,
-        message: Cow<'static, str>,
-        source: Box<dyn StdError + Send + Sync>,
-    },
+    #[error(transparent)]
+    Failure(Failure),
 
     #[error("{}", capsid_model::api::NOT_LEADER)]
     NotLeader { leader: Option<String> },
@@ -46,7 +33,7 @@ pub enum Error {
     Model(#[from] capsid_model::Error),
 
     #[error(transparent)]
-    Io(io::Error),
+    Io(#[from] io::Error),
 
     // A JSON body or message that does not parse; records read back from a
     // database fail as `StoreError::Json` instead.
@@ -78,7 +65,7 @@ pub enum Error {
     Peer(#[from] capsid_p2p::Error),
 
     #[error(transparent)]
-    Client(#[from] capsid_client::Error),
+    Client(capsid_client::Error),
 
     #[error(transparent)]
     Host(capsid_host::Error),
@@ -96,7 +83,7 @@ pub enum Error {
 impl From<capsid_identity::Error> for Error {
     fn from(error: capsid_identity::Error) -> Self {
         match error {
-            capsid_identity::Error::Io(error) => error.into(),
+            capsid_identity::Error::Io(error) => Self::Io(error),
             error => Self::Identity(error),
         }
     }
@@ -105,13 +92,7 @@ impl From<capsid_identity::Error> for Error {
 impl From<capsid_runtime::Error> for Error {
     fn from(error: capsid_runtime::Error) -> Self {
         match error {
-            capsid_runtime::Error::Io(error) => error.into(),
-            capsid_runtime::Error::Pending(reason) => Self::Pending(reason),
-            capsid_runtime::Error::Model(error) => Self::Model(error),
-            capsid_runtime::Error::Protocol(error) => Self::Protocol(error),
-            capsid_runtime::Error::Digest(error) => Self::Digest(error),
-            capsid_runtime::Error::Host(error) => error.into(),
-            capsid_runtime::Error::Artifact(error) => error.into(),
+            capsid_runtime::Error::Io(error) => Self::Io(error),
             error => Self::Runtime(error),
         }
     }
@@ -126,9 +107,17 @@ impl From<ArtifactError> for Error {
 impl From<capsid_egress::Error> for Error {
     fn from(error: capsid_egress::Error) -> Self {
         match error {
-            capsid_egress::Error::Io(error) => error.into(),
-            capsid_egress::Error::Client(error) => Self::Client(error),
+            capsid_egress::Error::Io(error) => Self::Io(error),
             error => Self::Egress(error),
+        }
+    }
+}
+
+impl From<capsid_client::Error> for Error {
+    fn from(error: capsid_client::Error) -> Self {
+        match error {
+            capsid_client::Error::Io(error) => Self::Io(error),
+            error => Self::Client(error),
         }
     }
 }
@@ -139,9 +128,8 @@ impl From<Error> for capsid_egress::Error {
     fn from(error: Error) -> Self {
         match error {
             Error::Io(error) => Self::Io(error),
-            Error::Client(error) => Self::Client(error),
             Error::Egress(error) => error,
-            error => Self::new(error.category(), error.to_string()).with_source(error),
+            error => Self::Failure(Failure::wrap(error)),
         }
     }
 }
@@ -149,8 +137,7 @@ impl From<Error> for capsid_egress::Error {
 impl From<capsid_host::Error> for Error {
     fn from(error: capsid_host::Error) -> Self {
         match error {
-            capsid_host::Error::Io(error) => error.into(),
-            capsid_host::Error::Model(error) => Self::Model(error),
+            capsid_host::Error::Io(error) => Self::Io(error),
             error => Self::Host(error),
         }
     }
@@ -169,103 +156,80 @@ impl From<ImageFailure> for Error {
 }
 
 impl Error {
-    pub fn new(category: Category, message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Rejected {
-            category,
-            message: message.into(),
-        }
-    }
-
-    pub fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::InvalidInput, message)
-    }
-
-    pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::Conflict, message)
-    }
-
-    pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::NotFound, message)
-    }
-
-    pub fn busy(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::Busy, message)
-    }
-
-    pub fn quota(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::QuotaExceeded, message)
-    }
-
-    pub fn denied(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::PermissionDenied, message)
-    }
+    capsid_core::failure_constructors!();
 
     // Every failed authentication gets the same reply, so it does not tell a
     // caller whether a token exists, was revoked, or has expired.
-    pub fn unauthenticated() -> Self {
-        Self::new(Category::Unauthenticated, "invalid or expired token")
-    }
-
-    pub fn unsupported(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::Unsupported, message)
-    }
-
-    pub fn timed_out(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::TimedOut, message)
-    }
-
-    pub fn internal(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::Internal, message)
+    pub fn invalid_token() -> Self {
+        Self::unauthenticated("invalid or expired token")
     }
 
     pub fn not_leader(leader: Option<String>) -> Self {
         Self::NotLeader { leader }
     }
 
-    // The replaced error is not kept as a source, so its message carries its
-    // whole chain.
-    pub fn with_source(self, source: impl Into<Box<dyn StdError + Send + Sync>>) -> Self {
-        let source = source.into();
-        match self {
-            Self::Rejected { category, message } => Self::Context {
-                category,
-                message,
-                source,
-            },
-            error => Self::Context {
-                category: error.category(),
-                message: error.report().to_string().into(),
-                source,
-            },
-        }
-    }
-
-    pub fn context(self, message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Context {
-            category: self.category(),
-            message: message.into(),
-            source: Box::new(self),
-        }
-    }
-
     pub fn into_io(self) -> io::Error {
         match self {
             Self::Io(error) => error,
-            error => io::Error::new(error.category().io_kind(), error),
+            Self::Failure(failure) => failure.into_io(),
+            error => Failure::wrap(error).into_io(),
         }
-    }
-
-    pub fn is_not_found(&self) -> bool {
-        self.category() == Category::NotFound
     }
 
     // Why the work this error holds back waits, with the workers that refused
     // it when placement did.
     pub fn blocked(&self) -> Blocked {
-        Blocked::new(
-            &reason::of(self),
-            find::<StoreError>(self).and_then(StoreError::refusal),
-        )
+        let store = match self {
+            Self::Store(error) => Some(error),
+            error => find::<StoreError>(error),
+        };
+        Blocked::new(&reason::of(self), store.and_then(StoreError::refusal))
+    }
+
+    // Why the work waits, when a worker had no room for it.
+    pub fn pending(&self) -> Option<PendingReason> {
+        match self {
+            Self::Pending(reason) | Self::Runtime(capsid_runtime::Error::Pending(reason)) => {
+                Some(*reason)
+            }
+            error => find::<PendingReason>(error).copied(),
+        }
+    }
+
+    // A follower's refusal, with the leader's address when it is known.
+    pub fn leader(&self) -> Option<Option<&str>> {
+        match self {
+            Self::NotLeader { leader } | Self::Raft(capsid_raft::Error::NotLeader { leader }) => {
+                Some(leader.as_deref())
+            }
+            Self::Store(error) => error.leader(),
+            Self::Client(capsid_client::Error::NotLeader) => Some(None),
+            Self::Failure(failure) => {
+                let source = failure.source()?;
+                match source.downcast_ref::<Self>() {
+                    Some(error) => error.leader(),
+                    None => find::<StoreError>(source).and_then(StoreError::leader),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    // The category a failure or a typed error set, as opposed to one read
+    // from the kind of a plain I/O error.
+    pub fn typed_category(&self) -> Option<Category> {
+        match self {
+            Self::Io(error) => find::<Failure>(error).map(Failure::category),
+            error => Some(error.category()),
+        }
+    }
+
+    // The I/O error at the root of this one, when there is one.
+    pub fn io(&self) -> Option<&io::Error> {
+        match self {
+            Self::Io(error) => Some(error),
+            error => find::<io::Error>(error),
+        }
     }
 
     // A store failure that the next poll retries instead of failing the work
@@ -276,7 +240,7 @@ impl Error {
 
     pub fn category(&self) -> Category {
         match self {
-            Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
+            Self::Failure(failure) => failure.category(),
             Self::NotLeader { .. } | Self::Pending(_) => Category::Busy,
             Self::Model(error) => error.category(),
             Self::Io(error) => io_category(error),
@@ -302,43 +266,33 @@ impl Error {
         StatusCode::from_u16(self.category().status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
-    pub(crate) fn inner(&self) -> Option<&(dyn StdError + 'static)> {
-        match self {
-            Self::Rejected { .. } | Self::NotLeader { .. } => None,
-            Self::Context { source, .. } => Some(source.as_ref()),
-            Self::Pending(reason) => Some(reason),
-            Self::Model(error) => Some(error),
-            Self::Io(error) => Some(error),
-            Self::Json(error) => Some(error),
-            Self::Store(error) => Some(error),
-            Self::Image(error) => Some(error.inner()),
-            Self::Registry(error) => Some(error),
-            Self::Protocol(error) => Some(error),
-            Self::Digest(error) => Some(error),
-            Self::Files(error) => Some(error),
-            Self::Raft(error) => Some(error),
-            Self::Peer(error) => Some(error),
-            Self::Client(error) => Some(error),
-            Self::Host(error) => Some(error),
-            Self::Egress(error) => Some(error),
-            Self::Runtime(error) => error.inner(),
-            Self::Identity(error) => Some(error),
-        }
-    }
-
-    pub fn failure(&self, fallback: FailureCategory) -> ImageFailure {
-        if let Some(failure) = find::<ImageFailure>(self) {
+    pub fn image_failure(&self, fallback: FailureCategory) -> ImageFailure {
+        let failure = match self {
+            Self::Image(ImageError::Failure(failure)) => Some(failure),
+            error => find::<ImageFailure>(error),
+        };
+        if let Some(failure) = failure {
             return failure.clone();
         }
 
-        if let Some(registry) = find::<capsid_registry::Error>(self) {
+        let registry = match self {
+            Self::Registry(registry) => Some(registry),
+            error => find::<capsid_registry::Error>(error),
+        };
+        if let Some(registry) = registry {
             return match registry {
                 capsid_registry::Error::Io(error) => ImageFailure::from_io(error, fallback),
                 registry => ImageFailure::new(registry.image_category(), registry.report()),
             };
         }
 
-        if let Some(image) = find::<capsid_image::Error>(self) {
+        let image = match self {
+            Self::Image(ImageError::Archive(image))
+            | Self::Runtime(capsid_runtime::Error::Image(image))
+            | Self::Client(capsid_client::Error::Image(image)) => Some(image),
+            error => find::<capsid_image::Error>(error),
+        };
+        if let Some(image) = image {
             return ImageFailure::new(image.image_category(), image.report());
         }
 
@@ -360,8 +314,8 @@ impl Error {
         }
 
         match serde_json::from_slice::<ErrorBody<'_>>(bytes) {
-            Ok(body) => Self::new(body.category, body.error.into_owned()),
-            Err(_) => Self::new(
+            Ok(body) => Self::failure(body.category, body.error.into_owned()),
+            Err(_) => Self::failure(
                 Category::from_status(status.as_u16()),
                 String::from_utf8_lossy(bytes).into_owned(),
             ),
@@ -372,19 +326,6 @@ impl Error {
 impl Categorized for Error {
     fn category(&self) -> Category {
         Self::category(self)
-    }
-}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        if !error.get_ref().is_some_and(|inner| inner.is::<Self>()) {
-            return Self::Io(error);
-        }
-
-        match error.into_inner().map(|inner| inner.downcast::<Self>()) {
-            Some(Ok(error)) => *error,
-            _ => Self::internal("wrapped error was lost"),
-        }
     }
 }
 
@@ -430,19 +371,14 @@ impl From<tokio::task::JoinError> for Error {
     }
 }
 
-impl From<rustix::io::Errno> for Error {
-    fn from(error: rustix::io::Errno) -> Self {
-        Self::Io(error.into())
-    }
-}
-
 // A delegated operation reports its failure to the client with the category
 // it had in the host.
 impl From<Error> for capsid_client::Error {
     fn from(error: Error) -> Self {
         match error {
+            Error::Io(error) => Self::Io(error),
             Error::Client(error) => error,
-            error => Self::new(error.category(), error.to_string()).with_source(error),
+            error => Self::Failure(Failure::wrap(error)),
         }
     }
 }
@@ -474,3 +410,5 @@ impl From<capsid_core::range::OutOfRange> for Error {
         Self::invalid(error.to_string())
     }
 }
+
+capsid_core::errno_conversion!(Error);

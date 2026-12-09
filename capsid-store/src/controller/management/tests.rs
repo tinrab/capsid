@@ -34,7 +34,7 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
         assert!(matches!(
             f.source
                 .request_operation(original.id, RequestId::new(), action),
-            Err(StoreError::Busy(_))
+            Err(ref error) if error.is_busy()
         ));
     }
     let command = f.deliver()?;
@@ -60,7 +60,7 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     assert!(matches!(
         f.source
             .request_operation(original.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     f.send_observation()?;
     assert!(f.worker.management_confirmed(lease.intent.id)?);
@@ -332,7 +332,7 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
             RequestId::new(),
             OperationKind::Remove
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     f.worker
         .connection
@@ -459,7 +459,7 @@ fn test_scratch_slots_survive_termination_and_released_slot_can_be_replaced_in_o
     let third = f.request();
     assert!(matches!(
         f.source.begin_management(&third, &f.report),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert_eq!(f.worker.list_management_intents()?.len(), 2);
     f.worker.observe_management(&Observation {

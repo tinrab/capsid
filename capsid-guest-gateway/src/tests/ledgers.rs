@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use capsid_core::{Categorized, Category, testing::Result};
-use capsid_database::StoreError;
 use capsid_error::Error;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, LedgerId, NodeId, OperationKind, RequestId, Runtime, Valid,
@@ -156,9 +155,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
         }
     );
 
-    let denied = |result: capsid_error::Result<LedgerReply>| {
-        matches!(result, Err(Error::Store(StoreError::Denied(_))))
-    };
+    let denied = |result: capsid_error::Result<LedgerReply>| matches!(result, Err(Error::Store(ref error)) if error.category() == Category::PermissionDenied);
     // A read binding cannot append, and an unbound ledger is invisible.
     assert!(denied(execute(
         &mut store,
@@ -331,7 +328,7 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
     stale.lease = Some(held.token);
     assert!(matches!(
         store.append_ledger(ledger, Writer::Operator, &stale, UnixMillis::from_ms(60)),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     // After expiry, unleased writes are admitted again.
     store.append_ledger(

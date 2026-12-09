@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{Category, files, units::mib};
+use capsid_core::{files, units::mib};
 use capsid_disk::{Disk, DiskLease, allocated_bytes};
 use capsid_error::Result;
 use capsid_fault as fault;
@@ -160,7 +160,7 @@ impl Controller {
 
         let _guard = match DiskLease::begin_removal(&self.root, Disk::Volume(volume.id)) {
             Ok(guard) => guard,
-            Err(error) if error.category() == Category::Busy => return Ok(()),
+            Err(error) if error.is_busy() => return Ok(()),
             Err(error) => return Err(error),
         };
         fault::point(&self.root, "volume_removing", volume.attempt)?;

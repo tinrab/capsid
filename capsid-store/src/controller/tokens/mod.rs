@@ -158,7 +158,7 @@ impl ControllerStore {
 }
 
 fn find(connection: &Connection, target: Target<TokenId>, scope: Scope) -> Result<Token> {
-    let not_found = || StoreError::not_found(Resource::Token, target.to_string());
+    let not_found = || StoreError::missing(Resource::Token, target.to_string());
     let token = match &target {
         Target::Id(id) => records::get::<Token>(connection, BY_ID, [id])?,
         Target::Name(name) => {

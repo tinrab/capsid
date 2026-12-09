@@ -204,7 +204,9 @@ impl Registry {
         }
 
         if bindings.len() > MAX_BINDINGS as usize {
-            return Err(Error::quota("peer binding inspection capacity exceeded"));
+            return Err(Error::quota_exceeded(
+                "peer binding inspection capacity exceeded",
+            ));
         }
         Ok(bindings)
     }

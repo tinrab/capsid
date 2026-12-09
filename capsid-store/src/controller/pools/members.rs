@@ -151,7 +151,7 @@ impl ControllerStore {
 
     pub fn begin_pool_member(&mut self, member: &Member) -> Result<()> {
         let MemberLaunch { run, source, .. } = launch_source(&self.connection, member.run_request)?
-            .ok_or_else(|| StoreError::not_found(Resource::Run, member.run_request.to_string()))?;
+            .ok_or_else(|| StoreError::missing(Resource::Run, member.run_request.to_string()))?;
         self.begin_run(member.run_request, run, source)?;
         Ok(())
     }

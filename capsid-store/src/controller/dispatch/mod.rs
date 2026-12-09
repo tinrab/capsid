@@ -345,17 +345,18 @@ impl ControllerStore {
         let current = match find_instance(&self.connection, id) {
             // The reaper deleted the instance a day after its removal; a
             // worker repeating that removal tells nothing new.
-            Err(StoreError::NotFound { .. })
-                if observation.instance.observed == ObservedState::Removed =>
+            Err(error)
+                if error.is_not_found()
+                    && observation.instance.observed == ObservedState::Removed =>
             {
                 return Ok(());
             }
             // An instance made after the snapshot this controller was
             // restored from: the worker stops it when the reply names it.
-            Err(StoreError::NotFound { .. }) => {
+            Err(error) if error.is_not_found() => {
                 let mut channel = channel(&self.connection, node)?.unwrap_or_default();
                 if !channel.restored {
-                    return Err(StoreError::not_found(Resource::Instance, id.to_string()));
+                    return Err(StoreError::missing(Resource::Instance, id.to_string()));
                 }
 
                 let changed = match observation.instance.observed {
@@ -625,7 +626,7 @@ fn next_command(
 
     let accepted = channel.accepted.as_ref().map_or(0, |v| v.sequence.get());
     let sequence = NonZeroU64::new(records::next_sequence(accepted, "worker command sequence")?)
-        .ok_or_else(|| StoreError::corrupt("worker command sequence"))?;
+        .ok_or_else(|| StoreError::corrupt("stored worker command sequence is corrupt"))?;
     let collection = old
         .as_ref()
         .and_then(|a| a.collection.as_ref())

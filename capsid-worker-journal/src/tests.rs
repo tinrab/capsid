@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_authority::{Authority, ReplicatedConnection, log_path};
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_database::{AuthorityEpoch, StoreError};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -138,7 +138,7 @@ fn test_an_execution_command_cannot_move_an_instance_to_another_project() -> Res
     f.delivery.command.instance.project = capsid_model::ProjectId::new();
     assert!(matches!(
         f.journal.accept_execution(&f.delivery),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(f.journal.get_execution_receipt()?, receipt);
     Ok(())

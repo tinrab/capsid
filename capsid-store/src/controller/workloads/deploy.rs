@@ -278,10 +278,7 @@ pub(crate) fn deploy(
     admit_deployment(tx, by.home, project, &spec)?;
     let mut workload = match find(tx, Scope::Project(project), &spec.template.name) {
         Ok(old) => redeclare(tx, old, &spec)?,
-        Err(StoreError::NotFound {
-            resource: Resource::Workload,
-            ..
-        }) => declare(tx, by, project, &spec, wall)?,
+        Err(error) if error.is_not_found() => declare(tx, by, project, &spec, wall)?,
         Err(error) => return Err(error),
     };
 
@@ -314,10 +311,7 @@ pub(crate) fn existing(
 ) -> Result<Option<Workload>> {
     match find(connection, Scope::Project(project), name) {
         Ok(workload) => Ok(Some(workload)),
-        Err(StoreError::NotFound {
-            resource: Resource::Workload,
-            ..
-        }) => Ok(None),
+        Err(error) if error.is_not_found() => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -363,7 +357,7 @@ fn rollback_template(
     // A revision of another workload, perhaps another project's, reads as
     // missing.
     if prior.workload != workload.id {
-        return Err(StoreError::not_found(
+        return Err(StoreError::missing(
             Resource::Revision,
             prior.id.to_string(),
         ));

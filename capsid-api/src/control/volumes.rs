@@ -1,5 +1,4 @@
 use capsid_controller::{Context, Request};
-use capsid_database::StoreError;
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -123,7 +122,7 @@ impl Request for Get {
             // The backup may be removed once the volume exists.
             Some(Source::Backup { id }) => match context.store.find_backup(id) {
                 Ok(backup) => Some(backup),
-                Err(StoreError::NotFound { .. }) => None,
+                Err(error) if error.is_not_found() => None,
                 Err(error) => return Err(error.into()),
             },
             _ => None,

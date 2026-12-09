@@ -192,7 +192,8 @@ impl Enrolled {
             .as_ref()
             .map(Clone::clone)
             .map_err(|error| {
-                Error::new(error.category(), "worker report failed").with_source(Arc::clone(error))
+                Error::failure(error.category(), "worker report failed")
+                    .with_source(Arc::clone(error))
             })
     }
 }

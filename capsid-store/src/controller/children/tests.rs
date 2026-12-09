@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_model::{
     ChildBudget, Isolation, OperationKind, Runtime, ledger::Binding, time::UnixMillis,
 };
@@ -26,7 +26,7 @@ fn spawn(
 }
 
 fn denied(result: capsid_database::Result<Child>) -> bool {
-    matches!(result, Err(StoreError::Denied(_)))
+    matches!(result, Err(ref error) if error.category() == Category::PermissionDenied)
 }
 
 #[test]
@@ -56,14 +56,14 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     );
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), child("a")?),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
 
     let mut large = child("large")?;
     large.template.launch.resources.vcpus = 2;
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), large),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let mut image = child("image")?;
     image.template.launch.image = "other:1".into();
@@ -102,7 +102,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     spawn(&mut store, &parent, RequestId::new(), child("b")?)?;
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), child("c")?),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let names: Vec<_> = store
         .list_children(parent.id)?
@@ -229,7 +229,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
             RequestId::new(),
             lead("greedy", budget_of(4, 256))?
         ),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let Child {
         workload: first, ..
@@ -247,7 +247,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     )?;
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), child("c")?),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
 
     // The lead spends only its own budget, and its children end with it.
@@ -257,7 +257,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     } = spawn(&mut store, &lead, RequestId::new(), child("w")?)?;
     assert!(matches!(
         spawn(&mut store, &lead, RequestId::new(), child("x")?),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     store.remove_workload(
         first.id.to_string(),
@@ -387,7 +387,8 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
     gpu.template.launch.resources.gpus = 1;
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), gpu),
-        Err(StoreError::Denied(message)) if message.contains("does not allow GPUs")
+        Err(ref error) if error.category() == Category::PermissionDenied
+            && error.to_string().contains("does not allow GPUs")
     ));
     Ok(())
 }

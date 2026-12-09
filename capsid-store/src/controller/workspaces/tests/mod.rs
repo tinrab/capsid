@@ -3,7 +3,7 @@ mod declarations;
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::workspace::{
     Access, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota,
@@ -80,7 +80,7 @@ fn test_guest_unmount_cannot_release_writer_admission() -> Result {
     next.target = "/workspaces/replacement".into();
     assert!(matches!(
         f.store.attach_workspace("shared", next.clone()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(f.store.observe_workspace_grant(
         value.id,
@@ -127,7 +127,7 @@ fn test_revocation_allows_replacement_while_busy_mount_still_protects_deletion()
     )?;
     assert!(matches!(
         f.store.remove_workspace("shared", RequestId::new()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let mut next = f.input(Access::ReadWrite)?;
     next.target = "/workspaces/replacement".into();
@@ -242,7 +242,7 @@ fn test_quota_rejection_rolls_back_uid_and_name_reservations() -> Result {
     let first = f.store.create_workspace(make("large", 64 * 1024 * 1024))?;
     assert!(matches!(
         f.store.create_workspace(make("another", 64 * 1024 * 1024)),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let next = f.store.create_workspace(make("another", 64 * 1024))?;
     assert_eq!(next.uid, first.uid + 1);
@@ -274,7 +274,7 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
     next.target = "/workspaces/another".into();
     assert!(matches!(
         f.store.attach_workspace("shared", next),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     f.store.detach_workspace(
         value.id,
@@ -330,7 +330,7 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
     assert!(matches!(
         f.store
             .request_operation(f.storage.id, RequestId::new(), OperationKind::Remove),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(
         f.store

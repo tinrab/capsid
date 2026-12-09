@@ -321,7 +321,7 @@ impl ControllerStore {
         let run = find(&self.connection, id)?;
         // A run of another workload, perhaps another project's, reads as missing.
         if run.workload != workload.id {
-            return Err(StoreError::not_found(Resource::JobRun, id.to_string()));
+            return Err(StoreError::missing(Resource::JobRun, id.to_string()));
         }
         Ok(run)
     }

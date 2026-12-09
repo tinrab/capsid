@@ -243,7 +243,7 @@ impl ControllerStore {
         ids.into_iter()
             .map(|id| {
                 id.parse()
-                    .map_err(|_| StoreError::corrupt("workspace identity"))
+                    .map_err(|_| StoreError::corrupt("stored workspace identity is corrupt"))
             })
             .collect()
     }

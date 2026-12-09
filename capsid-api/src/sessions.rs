@@ -91,7 +91,7 @@ impl ApiState {
                 let slot = self.open_sessions.take(&levels).map_err(|full| {
                     let limit = levels[full].1.unwrap_or_default();
                     let who = terms.levels[full].label();
-                    Error::quota(format!("{who} has {limit} sessions open, its limit"))
+                    Error::quota_exceeded(format!("{who} has {limit} sessions open, its limit"))
                 })?;
                 Some(slot)
             }

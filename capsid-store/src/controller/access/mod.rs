@@ -288,7 +288,7 @@ fn find_role(connection: &Connection, project: Option<ProjectId>, name: &str) ->
     Roles::load(connection)?
         .named(name, &path(connection, project)?)
         .cloned()
-        .ok_or_else(|| StoreError::not_found(Resource::Role, name))
+        .ok_or_else(|| StoreError::missing(Resource::Role, name))
 }
 
 fn held(connection: &Connection, subject: &Subject, now: UnixMillis) -> Result<Vec<Relationship>> {
@@ -558,7 +558,7 @@ impl ControllerStore {
             })?
             .collect::<rusqlite::Result<_>>()?;
         match found.as_slice() {
-            [] => Err(StoreError::not_found(resource, target)),
+            [] => Err(StoreError::missing(resource, target)),
             [(id, project, name)] => Ok(Resolved {
                 object: Object {
                     kind,
@@ -586,7 +586,7 @@ impl ControllerStore {
             })?
             .collect::<rusqlite::Result<_>>()?;
         match found.as_slice() {
-            [] => Err(StoreError::not_found(Resource::Token, target.name.clone())),
+            [] => Err(StoreError::missing(Resource::Token, target.name.clone())),
             [(id, name)] => Ok((Subject::Token { id: *id }, name.clone())),
             _ => Err(StoreError::conflict(format!(
                 "several tokens are named {}; use the token's ID",
@@ -684,7 +684,7 @@ impl ControllerStore {
             subject.id()
         ])?;
         if removed == 0 {
-            return Err(StoreError::not_found(
+            return Err(StoreError::missing(
                 Resource::Relationship,
                 format!("{object}#{role}@{subject}"),
             ));
@@ -776,7 +776,7 @@ impl ControllerStore {
 
         let column = owner_column(owner);
         let role: Role = records::get(&tx, ROLE, params![column, name])?
-            .ok_or_else(|| StoreError::not_found(Resource::Role, name))?;
+            .ok_or_else(|| StoreError::missing(Resource::Role, name))?;
         let scope = owner.and_then(|owner| Scope::Subtree(owner).glob());
         if records::exists(&tx, ROLE_IN_USE, params![name, scope])? {
             return Err(StoreError::conflict(format!(

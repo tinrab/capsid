@@ -278,7 +278,7 @@ impl Worker {
             .checked_mul(block)
             .ok_or_else(|| Error::internal("artifact reservation overflow"))?;
         if !shared.fits_disk(disk.f_bavail.saturating_mul(block), reserved) {
-            return Err(Error::new(
+            return Err(Error::failure(
                 Category::StorageFull,
                 "insufficient unreserved disk capacity for artifact staging and cleanup headroom",
             ));

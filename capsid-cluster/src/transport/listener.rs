@@ -18,7 +18,7 @@ use capsid_cluster_protocol::HttpError;
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
 use capsid_core::{ErrorReport, diagnostic};
-use capsid_error::{self as error, Error, Result};
+use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateLayout, secret::Keyring};
 use capsid_identity::{ControlTransport, Identity, PeerDigest};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
@@ -165,7 +165,7 @@ fn initial_epoch(authority: &Authority, identity: &Arc<Identity>) -> Result<NonZ
     }
     match take_leadership(authority, identity) {
         // A restarted controller can briefly believe it still leads.
-        Err(error) if error::leader(&error).is_some() => Ok(NonZeroU64::MIN),
+        Err(error) if error.leader().is_some() => Ok(NonZeroU64::MIN),
         result => result,
     }
 }
@@ -242,7 +242,7 @@ impl Accepting {
                 self.epoch.store(epoch.get(), Ordering::Release);
                 self.leading.store(true, Ordering::Release);
             }
-            Err(error) if error::leader(&error).is_some() => {}
+            Err(error) if error.leader().is_some() => {}
             Err(error) => diagnostic::error!("controller leadership: {}", error.report()),
         }
     }

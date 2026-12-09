@@ -436,7 +436,7 @@ fn make_room(state: &Path, memory_bytes: u64) -> Result<()> {
     }
 
     if total.saturating_add(needed) > BUDGET_BYTES {
-        return Err(Error::quota(
+        return Err(Error::quota_exceeded(
             "the snapshot budget cannot hold this guest's memory",
         ));
     }

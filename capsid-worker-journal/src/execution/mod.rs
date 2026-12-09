@@ -98,7 +98,7 @@ pub(crate) struct Intent {
 
 pub(crate) fn get_receipt(connection: &Connection) -> Result<Option<Receipt>> {
     if records::count(connection, PROJECTION_TABLES, [])? != 5 {
-        return Err(StoreError::conflict(
+        return Err(StoreError::corrupt(
             "worker execution projection is incomplete",
         ));
     }
@@ -108,11 +108,12 @@ pub(crate) fn get_receipt(connection: &Connection) -> Result<Option<Receipt>> {
     match (sequence, digest) {
         (0, None) => Ok(None),
         (sequence, Some(digest)) if sequence > 0 => Ok(Some(Receipt {
-            sequence: NonZeroU64::new(records::unsigned(sequence)?)
-                .ok_or_else(|| StoreError::corrupt("worker execution sequence"))?,
+            sequence: NonZeroU64::new(records::unsigned(sequence)?).ok_or_else(|| {
+                StoreError::corrupt("stored worker execution sequence is corrupt")
+            })?,
             digest,
         })),
-        _ => Err(StoreError::conflict("worker execution history is invalid")),
+        _ => Err(StoreError::corrupt("worker execution history is invalid")),
     }
 }
 
@@ -122,9 +123,11 @@ fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>>
 
 pub(crate) fn find_intent(connection: &Connection, id: InstanceId) -> Result<Intent> {
     let value = get_intent(connection, id)?
-        .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
+        .ok_or_else(|| StoreError::missing(Resource::Instance, id.to_string()))?;
     if value.instance.id != id {
-        return Err(StoreError::corrupt("worker intent identity"));
+        return Err(StoreError::corrupt(
+            "stored worker intent identity is corrupt",
+        ));
     }
     Ok(value)
 }
@@ -303,7 +306,7 @@ impl WorkerJournal {
         }
 
         let proof = get_attempt(&tx, record.attempt)?
-            .ok_or_else(|| StoreError::not_found(Resource::Attempt, record.attempt.to_string()))?;
+            .ok_or_else(|| StoreError::missing(Resource::Attempt, record.attempt.to_string()))?;
         if proof.instance != record.instance || proof.cleanup != CleanupState::ResourcesRemoved {
             return Err(StoreError::conflict(
                 "cleanup has no durable local removal proof",

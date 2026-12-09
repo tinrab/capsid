@@ -1,7 +1,6 @@
 use std::io;
 
 use capsid_core::{Category, testing::Result};
-use capsid_error::{self as error, retained_category};
 use capsid_model::{AgentId, AgentTag, NodeId, ObservedState, PendingReason, worker::CleanupState};
 
 use super::*;
@@ -9,7 +8,7 @@ use super::*;
 const PENDING_DEADLINE: Duration = Duration::from_secs(3);
 
 fn pending_reason(error: &Error) -> Option<PendingReason> {
-    error::find::<PendingReason>(error).copied()
+    error.pending()
 }
 
 struct Fixture {
@@ -72,7 +71,7 @@ impl Fixture {
         }
     }
 
-    fn inject(&self, work: Work, result: error::Result<Vec<u8>>) -> Result {
+    fn inject(&self, work: Work, result: capsid_error::Result<Vec<u8>>) -> Result {
         let (sender, reply) = oneshot::channel();
         sender.send(result).map_err(|_| "response channel closed")?;
         capsid_core::sync::lock(&self.source.shared).pending.insert(
@@ -97,7 +96,7 @@ fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic
         Category::QuotaExceeded,
     ] {
         let fixture = Fixture::new();
-        let sent = Error::new(code, "sensitive upstream diagnostic");
+        let sent = Error::failure(code, "sensitive upstream diagnostic");
         let error = Error::response(sent.status(), &serde_json::to_vec(&sent)?);
         fixture.inject(fixture.launch(), Err(error))?;
         let rejected = fixture
@@ -105,7 +104,7 @@ fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic
             .poll(fixture.launch())
             .err()
             .ok_or("rejection was lost")?;
-        assert_eq!(retained_category(&rejected), Some(code));
+        assert_eq!(rejected.typed_category(), Some(code));
         assert!(!rejected.to_string().contains("sensitive"));
         let state = capsid_core::sync::lock(&fixture.source.shared);
         assert!(state.retry.is_empty() && state.pending.is_empty() && state.cleaned.is_empty());
@@ -122,7 +121,7 @@ fn test_temporary_launch_errors_recover_the_same_request_after_backoff() -> Resu
         Category::Internal,
     ] {
         let mut fixture = Fixture::new();
-        fixture.inject(fixture.launch(), Err(Error::new(code, "temporary")))?;
+        fixture.inject(fixture.launch(), Err(Error::failure(code, "temporary")))?;
         let key = fixture.launch().key();
         let pending = fixture
             .source
@@ -156,7 +155,7 @@ fn test_cleanup_rejection_retains_work_until_positive_acknowledgement() -> Resul
     let key = fixture.cleanup().key();
     fixture.inject(
         fixture.cleanup(),
-        Err(Error::new(Category::PermissionDenied, "stale session")),
+        Err(Error::failure(Category::PermissionDenied, "stale session")),
     )?;
     assert!(fixture.source.poll(fixture.cleanup()).is_err());
     {

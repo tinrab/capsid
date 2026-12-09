@@ -531,7 +531,7 @@ pub(crate) async fn wait_operation_for(
                 OperationState::Failed { reason, category } if launching => {
                     Err(launch_failure(client, &operation, reason, *category).await)
                 }
-                OperationState::Failed { reason, category } => Err(Error::new(
+                OperationState::Failed { reason, category } => Err(Error::failure(
                     category.unwrap_or(Category::Internal),
                     reason.clone(),
                 )),
@@ -563,7 +563,7 @@ async fn launch_failure(
             return startup_error(stage, &reason, observed.or(category));
         }
     }
-    Error::new(
+    Error::failure(
         category.unwrap_or(Category::Internal),
         format!("instance launch failed: {reason}"),
     )
@@ -591,7 +591,7 @@ fn startup_failure(stage: StartupStage, reason: &str) -> String {
 }
 
 fn startup_error(stage: StartupStage, reason: &str, category: Option<Category>) -> Error {
-    Error::new(
+    Error::failure(
         category.unwrap_or(Category::Internal),
         startup_failure(stage, reason),
     )

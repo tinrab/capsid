@@ -323,7 +323,7 @@ impl ControllerStore {
             .into_iter()
             .map(|image| image.parse())
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| StoreError::corrupt("instance image identity"))?;
+            .map_err(|_| StoreError::corrupt("stored instance image identity is corrupt"))?;
         for source in self.list_revision_sources()? {
             if let AcquisitionState::Ready { resolved, .. } = source.state {
                 images.push(resolved.image);

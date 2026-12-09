@@ -11,7 +11,7 @@ use capsid_egress::{
     gateway,
     grants::{Handle, Scope},
 };
-use capsid_error::{Error, Result, retained_category};
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_membership::load_membership;
 use capsid_model::{
@@ -225,10 +225,10 @@ impl Source {
                     // Only an explicit controller rejection can end preparation.
                     // Cleanup keeps retrying until the original owner acknowledges it.
                     if key.command.is_some()
-                        && let Some(code) = retained_category(&error)
+                        && let Some(code) = error.typed_category()
                         && code.is_terminal_startup_rejection()
                     {
-                        return Err(Error::new(
+                        return Err(Error::failure(
                             code,
                             format!("restricted network authority rejected launch ({code:?})"),
                         ));

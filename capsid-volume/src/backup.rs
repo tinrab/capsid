@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_core::{Category, IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, files};
 use capsid_disk::{Disk, DiskLease, Holder};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
@@ -53,7 +53,7 @@ pub fn capture_blocking(root: &Path, volume: &Volume, backup: BackupId) -> Resul
             drop(lease);
             DiskLease::observe(root, disk)?
         }
-        Err(error) if error.category() == Category::Busy => DiskLease::observe(root, disk)?,
+        Err(error) if error.is_busy() => DiskLease::observe(root, disk)?,
         Err(error) => return Err(error),
     };
     let Holder::Attempt(attempt) = holder else {

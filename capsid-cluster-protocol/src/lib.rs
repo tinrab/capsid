@@ -7,7 +7,6 @@ pub mod sessions;
 use std::{error::Error as StdError, net::SocketAddr, path::Path, time::Duration};
 
 use capsid_client::Attachment;
-use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, ControlTransport, Info};
@@ -84,7 +83,7 @@ pub enum HttpError {
 
 impl From<HttpError> for Error {
     fn from(error: HttpError) -> Self {
-        Self::new(Category::Internal, "cluster transport").with_source(error)
+        Self::internal("cluster transport").with_source(error)
     }
 }
 

@@ -20,7 +20,7 @@ const HELD: &str = "SELECT EXISTS(SELECT 1 FROM bundles WHERE project = ?1 AND i
 pub(crate) fn check(connection: &Connection, project: ProjectId, mounts: &[Mount]) -> Result<()> {
     for mount in mounts {
         if !records::exists(connection, HELD, params![project, mount.bundle])? {
-            return Err(StoreError::not_found(
+            return Err(StoreError::missing(
                 Resource::Bundle,
                 mount.bundle.to_string(),
             ));
@@ -65,7 +65,7 @@ impl ControllerStore {
             params![project, id],
         )?;
         if removed == 0 {
-            return Err(StoreError::not_found(Resource::Bundle, id.to_string()));
+            return Err(StoreError::missing(Resource::Bundle, id.to_string()));
         }
 
         let held = records::exists(

@@ -155,7 +155,7 @@ pub(crate) fn get(connection: &Connection, id: ProjectId) -> Result<Option<Proje
 }
 
 pub(crate) fn find(connection: &Connection, id: ProjectId) -> Result<Project> {
-    get(connection, id)?.ok_or_else(|| StoreError::not_found(Resource::Project, id.to_string()))
+    get(connection, id)?.ok_or_else(|| StoreError::missing(Resource::Project, id.to_string()))
 }
 
 // The `default` project, which every cluster has from its first leader.
@@ -194,7 +194,7 @@ fn insert(connection: &Connection, project: &Project) -> Result<()> {
 // The IDs from the top down to the project, each followed by `/`.
 fn ancestry(connection: &Connection, project: ProjectId) -> Result<String> {
     records::value(connection, ANCESTRY, [project])?
-        .ok_or_else(|| StoreError::not_found(Resource::Project, project.to_string()))
+        .ok_or_else(|| StoreError::missing(Resource::Project, project.to_string()))
 }
 
 // The IDs of the project's ancestors from the top down, then its own.
@@ -204,7 +204,7 @@ pub(crate) fn path_ids(connection: &Connection, project: ProjectId) -> Result<Ve
         .filter(|id| !id.is_empty())
         .map(|id| {
             id.parse()
-                .map_err(|_| StoreError::invalid("invalid project ancestry"))
+                .map_err(|_| StoreError::corrupt("stored project ancestry does not parse"))
         })
         .collect()
 }
@@ -328,7 +328,7 @@ impl ControllerStore {
         };
         found
             .filter(|project| shown(&project.path, home.as_deref()).is_some())
-            .ok_or_else(|| StoreError::not_found(Resource::Project, target.to_string()))
+            .ok_or_else(|| StoreError::missing(Resource::Project, target.to_string()))
     }
 
     pub fn find_project(&self, target: impl Into<Target<ProjectId>>) -> Result<Project> {

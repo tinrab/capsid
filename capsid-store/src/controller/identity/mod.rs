@@ -107,7 +107,8 @@ fn published(connection: &Connection, kind: KeyKind) -> Result<Vec<(Uuid, Vec<u8
 
 // A workload CA certificate, which is published as PEM text.
 fn pem(public: &[u8]) -> Result<&str> {
-    std::str::from_utf8(public).map_err(|_| StoreError::corrupt("workload CA certificate"))
+    std::str::from_utf8(public)
+        .map_err(|_| StoreError::corrupt("stored workload CA certificate is corrupt"))
 }
 
 // The workload CA certificates that verify workload certificates.
@@ -142,7 +143,7 @@ fn signer(
         .ok_or_else(|| StoreError::busy("workload identity keys are not created yet"))?;
     let private = root
         .open(Context::identity_key(authority, id)?, &envelope)
-        .map_err(|_| StoreError::corrupt("identity key"))?;
+        .map_err(|_| StoreError::corrupt("stored identity key is corrupt"))?;
     Ok(Signer {
         id,
         public,

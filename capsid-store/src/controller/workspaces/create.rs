@@ -147,10 +147,10 @@ fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Resul
     )?;
     // Leave room for the journal, per-workspace server roots, ext4 metadata,
     // and root-reserved blocks. Reserving quotas never overcommits data.
-    let reserved =
-        u64::try_from(reserved).map_err(|_| StoreError::corrupt("workspace reservations"))?;
-    let inodes =
-        u64::try_from(inodes).map_err(|_| StoreError::corrupt("workspace reservations"))?;
+    let reserved = u64::try_from(reserved)
+        .map_err(|_| StoreError::corrupt("stored workspace reservations are corrupt"))?;
+    let inodes = u64::try_from(inodes)
+        .map_err(|_| StoreError::corrupt("stored workspace reservations are corrupt"))?;
     let capacity = mib(volume.spec.size_mib) * 7 / 10;
     let inode_capacity = mib(volume.spec.size_mib) / 16384 * 7 / 10;
     if reserved.saturating_add(quota.bytes + workspace::METADATA_BYTES) > capacity

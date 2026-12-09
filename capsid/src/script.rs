@@ -304,8 +304,10 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
     for name in names {
         let kind = ModuleKind::of(&name)
             .ok_or_else(|| Error::invalid(format!("module {name} has no known extension")))?;
-        let source = fs::read_to_string(directory.join(&name))
-            .map_err(|error| Error::from(error).context(format!("read module {name}")))?;
+        let source = fs::read_to_string(directory.join(&name)).map_err(|error| {
+            let error = Error::from(error);
+            Error::failure(error.category(), format!("read module {name}")).with_source(error)
+        })?;
         total = total.saturating_add(source.len());
         if total > MAX_SOURCE_BYTES {
             return Err(Error::invalid(format!(

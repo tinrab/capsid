@@ -1,4 +1,4 @@
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_model::{
     Valid,
     access::{ADMIN, CLUSTER_ADMIN, MEMBER, OPERATOR, Principal, Token, VIEWER},
@@ -259,13 +259,13 @@ fn test_custom_roles_replace_and_leave_only_when_ungranted() -> Result {
                 ..reader.clone()
             }
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let subject = token(&mut store, "ci", None)?;
     grant(&mut store, Object::cluster(), None, "reader", &subject)?;
     assert!(matches!(
         store.remove_role(None, "reader"),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     store.revoke(&Object::cluster(), "reader", &subject, NOW)?;
     store.remove_role(None, "reader")?;
@@ -329,7 +329,7 @@ fn test_a_role_on_a_project_reaches_the_projects_below_it() -> Result {
     assert!(grant(&mut store, Object::project(y), Some(y), "reader", &viewer).is_err());
     assert!(matches!(
         store.remove_role(Some(x), "reader"),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }

@@ -66,7 +66,10 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>, json: bool) -> Resul
         for action in ["reset-failed", "start"] {
             systemctl(user, &[action, "--", &unit])
                 .await
-                .map_err(|error| error.context(format!("inspect {journal}")))?;
+                .map_err(|error| {
+                    Error::failure(error.category(), format!("inspect {journal}"))
+                        .with_source(error)
+                })?;
         }
     }
 
@@ -139,10 +142,12 @@ async fn readiness(user: bool, unit: &str, socket: &Path) -> Result<bool> {
             Ok(health) => health,
             Err(capsid_client::Error::Io(error)) if not_listening(&error) => return Ok(false),
             Err(error) => {
-                return Err(Error::from(error).context(format!(
-                    "health probe of the Capsid service at {}",
-                    socket.display()
-                )));
+                let error = Error::from(error);
+                return Err(Error::failure(
+                    error.category(),
+                    format!("health probe of the Capsid service at {}", socket.display()),
+                )
+                .with_source(error));
             }
         };
         if health.api_version != api::VERSION {
@@ -203,9 +208,12 @@ async fn systemctl(user: bool, arguments: &[&str]) -> Result<Output> {
         .await
         .map_err(|_| Error::timed_out("systemctl timed out; check the selected systemd manager"))?
         .map_err(|error| {
-            Error::from(error).context(
+            let error = Error::from(error);
+            Error::failure(
+                error.category(),
                 "cannot run systemctl; install systemd and start the selected service manager",
             )
+            .with_source(error)
         })?;
     if !output.status.success() {
         return Err(Error::internal(format!(

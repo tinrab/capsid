@@ -36,7 +36,7 @@ impl ControllerStore {
         let workload = find(&tx, self.scope, target)?;
         let template = revision(&tx, workload.revision)?.spec;
         let spec = template.actions.get(action).cloned().ok_or_else(|| {
-            StoreError::not_found(Resource::Action, format!("{}/{action}", workload.name))
+            StoreError::missing(Resource::Action, format!("{}/{action}", workload.name))
         })?;
         let mut ready = Vec::new();
         for replica in &workload.replicas {
@@ -86,7 +86,7 @@ impl ControllerStore {
         let workload = find(&self.connection, self.scope, target)?;
         match owner(&self.connection, instance)? {
             Some(owner) if owner.id == workload.id => Ok(()),
-            _ => Err(StoreError::not_found(
+            _ => Err(StoreError::missing(
                 Resource::Instance,
                 instance.to_string(),
             )),

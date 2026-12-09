@@ -9,7 +9,6 @@ use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_cluster_registry::Worker;
-use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -368,7 +367,7 @@ fn management_grant(
     now: UnixMillis,
 ) -> Result<ManagementLease> {
     let lease = store.find_management_lease(id).map_err(|error| {
-        if matches!(error, StoreError::NotFound { .. }) {
+        if error.is_not_found() {
             Error::denied("management artifact has no accepted grant")
         } else {
             error.into()

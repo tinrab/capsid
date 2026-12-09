@@ -1,10 +1,11 @@
 mod lifecycle;
 
+use capsid_core::io_category;
 use capsid_model::EgressGrantId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
-use crate::{error::io_category, gateway::authority_error};
+use crate::gateway::authority_error;
 
 #[test]
 fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops() {
@@ -13,11 +14,11 @@ fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transpor
         (Category::Busy, "authority_unavailable"),
     ] {
         // Worker -> local helper, including plain-text adapter errors.
-        let remote = Error::new(category, "authority rejected the operation").into_io();
+        let remote = Error::failure(category, "authority rejected the operation").into_io();
         assert_eq!(io_category(&remote), category);
         let remote = io::Error::other(io::Error::other(remote));
         assert_eq!(io_category(&remote), category);
-        let local = Error::new(
+        let local = Error::failure(
             Category::from_status(io_category(&remote).status()),
             "authority denied or unavailable",
         );
@@ -34,7 +35,7 @@ fn test_missing_authority_socket_is_unavailable_while_a_missing_grant_keeps_its_
         rejection(&missing_socket).status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    let missing_grant = authority_error(Error::new(Category::NotFound, "grant not found"));
+    let missing_grant = authority_error(Error::failure(Category::NotFound, "grant not found"));
     assert_eq!(missing_grant.category(), Category::NotFound);
 }
 

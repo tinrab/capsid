@@ -11,7 +11,7 @@ use capsid_cluster_protocol::{
 use capsid_cluster_registry::{Moment, Registry};
 use capsid_core::ErrorReport;
 use capsid_egress_authority::AuthorityRoute;
-use capsid_error::{self as error, Error, Result};
+use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::Value;
@@ -563,7 +563,7 @@ fn respond(status: StatusCode, body: Bytes, content_type: &'static str) -> Respo
 fn failure(error: &Error) -> Response<Full<Bytes>> {
     let body =
         serde_json::to_vec(error).unwrap_or_else(|_| error.report().to_string().into_bytes());
-    let Some(leader) = error::leader(error) else {
+    let Some(leader) = error.leader() else {
         return respond(error.status(), Bytes::from(body), JSON);
     };
     let mut response = respond(StatusCode::MISDIRECTED_REQUEST, Bytes::from(body), JSON);

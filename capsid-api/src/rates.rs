@@ -93,7 +93,7 @@ impl Rates {
 }
 
 fn over(who: &str, rate: u32, wait_ms: u64) -> Error {
-    Error::quota(format!(
+    Error::quota_exceeded(format!(
         "{who} is over its rate of {rate} requests a minute; retry in {} s",
         wait_ms.div_ceil(1000)
     ))

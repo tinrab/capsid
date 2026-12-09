@@ -86,7 +86,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     store.observe_instance(id, current.attempt, stopped.clone())?;
     assert!(matches!(
         store.request_operation(id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let stop_request = RequestId::new();
     let stop = store.request_operation(id, stop_request, OperationKind::Stop)?;

@@ -282,10 +282,10 @@ fn bearer(headers: &HeaderMap) -> Result<Option<Bearer>> {
         .to_str()
         .ok()
         .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or_else(Error::unauthenticated)?;
+        .ok_or_else(Error::invalid_token)?;
     Bearer::parse(value.trim())
         .map(Some)
-        .map_err(|_| Error::unauthenticated())
+        .map_err(|_| Error::invalid_token())
 }
 
 fn selected_project(headers: &HeaderMap) -> Result<Option<String>> {
@@ -320,7 +320,7 @@ async fn authorize(
     let bearer = bearer(headers)?;
     let project = selected_project(headers)?;
     if transport == Transport::Network && bearer.is_none() {
-        return Err(Error::unauthenticated());
+        return Err(Error::invalid_token());
     }
 
     // A follower may not have applied a revocation the leader committed yet;

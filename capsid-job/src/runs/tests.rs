@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use capsid_core::{procfs, testing::Result};
-use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_image_catalog::ImageCatalog;
 use capsid_model::{InstanceSpec, PreparationId, ProjectId, Runtime};
@@ -208,7 +207,7 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
     conflicting.name = valid_name("other");
     assert!(matches!(
         start(&mut core.context()?, request, conflicting, None),
-        Err(Error::Store(StoreError::Conflict(_)))
+        Err(Error::Store(ref error)) if error.category() == Category::Conflict
     ));
     Ok(())
 }

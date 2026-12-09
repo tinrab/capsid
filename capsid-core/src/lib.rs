@@ -22,11 +22,12 @@ pub mod units;
 
 #[cfg(feature = "sql")]
 pub use rusqlite;
+pub use rustix;
 pub use uuid;
 
 pub use conversion::{len_u64, millis};
 pub use enums::UnknownName;
-pub use error::{Categorized, Category, Failure, category_of, io_category};
+pub use error::{Categorized, Category, Failure, category_of, find, io_category};
 pub use not_found::IgnoreNotFound;
 pub use poll::poll_until;
 pub use report::{ErrorReport, Report, truncate};

@@ -8,7 +8,7 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{Category, files};
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Name, RequestId, Runtime,
@@ -170,7 +170,7 @@ async fn prepare_project(client: &Client) -> Result<()> {
         .await;
     match existing {
         Ok(_) => Ok(()),
-        Err(error) if error.category() == Category::NotFound => {
+        Err(error) if error.is_not_found() => {
             let request = CreateRequest {
                 request_id: RequestId::new(),
                 path: PROJECT.to_owned(),

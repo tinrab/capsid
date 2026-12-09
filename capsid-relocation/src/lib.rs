@@ -70,8 +70,8 @@ fn start_moves(
             .store
             .create_relocation(instance.id, &request, drain)
         {
-            Err(error) if error.category() == Category::Busy && stop_when_busy => break,
-            Err(error) if error.category() == Category::Busy => {}
+            Err(error) if error.is_busy() && stop_when_busy => break,
+            Err(error) if error.is_busy() => {}
             result => {
                 result?;
             }

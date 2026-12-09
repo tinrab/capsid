@@ -56,7 +56,7 @@ fn create(store: &mut ControllerStore, spec: InstanceSpec) -> capsid_database::R
 
 fn denied(result: capsid_database::Result<()>) -> Result<String> {
     match result {
-        Err(StoreError::Denied(message)) => Ok(message.into_owned()),
+        Err(error) if error.category() == Category::PermissionDenied => Ok(error.to_string()),
         Err(error) if error.category() == Category::PermissionDenied => Ok(error.to_string()),
         Err(error) => Err(error.into()),
         Ok(()) => Err("the policy admitted what it does not allow".into()),
@@ -209,7 +209,7 @@ fn test_placement_labels_choose_workers_and_keep_the_project_off_the_controller(
         NewInstance::new(RequestId::new(), testing::small_spec("pinned"))
             .targeted(candidates[0].node, &candidates),
     );
-    assert!(matches!(refused, Err(StoreError::Denied(_))));
+    assert!(matches!(refused, Err(ref error) if error.category() == Category::PermissionDenied));
     let placed = store
         .create_instance(
             NewInstance::new(RequestId::new(), testing::small_spec("placed"))

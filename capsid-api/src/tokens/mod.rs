@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use capsid_controller::{Context, Request};
-use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_model::{
     ProjectId,
@@ -128,7 +127,7 @@ pub(crate) fn authenticate(
         Some(bearer) => {
             let token = store
                 .authenticate_token(bearer.id, &secret_digest(&bearer.secret), now)?
-                .ok_or_else(Error::unauthenticated)?;
+                .ok_or_else(Error::invalid_token)?;
             (
                 Principal::Token {
                     id: token.id,
@@ -300,7 +299,7 @@ fn creates(store: &ControllerStore, check: Check, param: Param, target: &str) ->
     check.action.verb == Verb::Write
         && matches!(
             store.resolve_object(&target),
-            Err(StoreError::NotFound { .. })
+            Err(ref error) if error.is_not_found()
         )
 }
 

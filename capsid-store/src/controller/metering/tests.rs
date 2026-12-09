@@ -1,4 +1,4 @@
-use capsid_core::{testing::Result, units::HOUR_MS};
+use capsid_core::{Category, testing::Result, units::HOUR_MS};
 use capsid_model::{
     RequestId, Valid,
     profile::LimitsUpdate,
@@ -137,7 +137,7 @@ fn test_a_spent_budget_refuses_new_work_and_a_stopping_one_suspends() -> Result 
     store.restrict_project(&update)?;
     let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("more")));
     assert!(
-        matches!(&refused, Err(capsid_database::StoreError::QuotaExceeded(message)) if message.contains("budget")),
+        matches!(&refused, Err(error) if error.category() == Category::QuotaExceeded && error.to_string().contains("budget")),
         "{refused:?}"
     );
     assert!(store.enforce_budgets(now)?.is_empty());

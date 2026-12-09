@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_authority::Authority;
-use capsid_core::{testing::Result, thread::JoinExt as _};
+use capsid_core::{Category, testing::Result, thread::JoinExt as _};
 use capsid_database::StoreError;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_model::{
@@ -338,7 +338,7 @@ async fn test_local_execution_and_more_controllers_exclude_each_other() -> Resul
     let refused = a
         .store_mut()?
         .create_instance(NewInstance::new(RequestId::new(), local_spec()?));
-    assert!(matches!(refused, Err(StoreError::Conflict(_))));
+    assert!(matches!(refused, Err(ref error) if error.category() == Category::Conflict));
     for controller in [&mut a, &mut b] {
         controller.stop().await;
     }

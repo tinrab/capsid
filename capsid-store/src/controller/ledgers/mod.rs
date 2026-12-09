@@ -141,7 +141,7 @@ fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
 fn load_active(connection: &Connection, id: LedgerId) -> Result<Ledger> {
     let ledger = load(connection, id)?;
     if ledger.state != State::Active {
-        return Err(StoreError::not_found(Resource::Ledger, id.to_string()));
+        return Err(StoreError::missing(Resource::Ledger, id.to_string()));
     }
     Ok(ledger)
 }

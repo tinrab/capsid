@@ -1,6 +1,5 @@
 use capsid_cluster_registry::placement::{placement_candidates, require_worker};
 use capsid_controller::Context;
-use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
@@ -490,9 +489,9 @@ fn retry(
             Ok(())
         }
         Ok(_) => Ok(()),
-        Err(
-            error @ (StoreError::Busy(_) | StoreError::Unplaced(_) | StoreError::QuotaExceeded(_)),
-        ) => step.block(context.store, plan, Error::from(error).blocked()),
+        Err(error) if error.is_temporary_refusal() => {
+            step.block(context.store, plan, Error::from(error).blocked())
+        }
         Err(error) => Err(error.into()),
     }
 }

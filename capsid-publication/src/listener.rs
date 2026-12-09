@@ -17,9 +17,10 @@ fn bind(port: &PublishedPort) -> Result<TcpListener> {
     let address = SocketAddrV4::new(port.bind_address, port.host_port.get());
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     socket.set_reuse_address(true)?;
-    socket
-        .bind(&address.into())
-        .map_err(|error| Error::from(error).context(format!("cannot publish TCP {address}")))?;
+    socket.bind(&address.into()).map_err(|error| {
+        let error = Error::from(error);
+        Error::failure(error.category(), format!("cannot publish TCP {address}")).with_source(error)
+    })?;
     socket.listen(BACKLOG)?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())

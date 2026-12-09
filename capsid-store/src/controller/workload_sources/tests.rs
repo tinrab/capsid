@@ -1,5 +1,5 @@
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{NamedCreation, Valid, time::UnixMillis, workload::Spec};
 
@@ -101,7 +101,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
                 manifest
             })
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(
         store
@@ -154,7 +154,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
     let deferred = store.find_revision_source(extra.id)?;
     assert!(matches!(
         store.request_revision_source(extra.id),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert_eq!(store.find_revision_source(extra.id)?, deferred);
     assert_eq!(store.request_revision_source(first.revision)?, first);

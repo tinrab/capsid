@@ -57,7 +57,7 @@ pub(crate) fn find(
     owner: Option<ProjectId>,
     name: &str,
 ) -> Result<Profile> {
-    get(connection, owner, name)?.ok_or_else(|| StoreError::not_found(Resource::Profile, name))
+    get(connection, owner, name)?.ok_or_else(|| StoreError::missing(Resource::Profile, name))
 }
 
 pub(crate) fn remove_owned(connection: &Connection, owner: ProjectId) -> Result<()> {

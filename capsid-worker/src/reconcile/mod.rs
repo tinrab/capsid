@@ -8,10 +8,10 @@ use std::{
 
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_checkpoint::transfer as checkpoints;
-use capsid_core::{Category, ErrorReport, IgnoreNotFound, diagnostic};
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_disk as disk;
 use capsid_egress::grants::Scope;
-use capsid_error::{Error, Result, find, retained_category};
+use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{AttemptDir, StateLayout, systemd};
 use capsid_model::{
@@ -437,17 +437,13 @@ impl Worker {
         error: &Error,
         store: &mut impl IntentStore,
     ) -> Result<()> {
-        if error.category() == Category::Busy {
+        if error.is_busy() {
             let pending = ObservedState::Pending {
                 stage: match instance.observed {
                     ObservedState::Pending { stage, .. } => stage,
                     _ => StartupStage::Admission,
                 },
-                reason: Some(
-                    find::<PendingReason>(error)
-                        .copied()
-                        .unwrap_or(PendingReason::ResourceCapacity),
-                ),
+                reason: Some(error.pending().unwrap_or(PendingReason::ResourceCapacity)),
             };
             if instance.observed != pending {
                 store.observe(instance.id, instance.attempt, pending)?;
@@ -459,7 +455,7 @@ impl Worker {
             instance.id,
             instance.attempt,
             ObservedState::Failed {
-                category: retained_category(error),
+                category: error.typed_category(),
                 stage: StartupStage::Admission,
                 reason: reason::of(&error),
             },
@@ -473,15 +469,12 @@ impl Worker {
         error: &Error,
         store: &mut impl IntentStore,
     ) -> Result<()> {
-        if error.category() == Category::Busy
-            && !retained_category(error).is_some_and(Category::is_terminal_startup_rejection)
-            && !directory.launch_intent().exists()
-        {
+        if error.is_busy() && !directory.launch_intent().exists() {
             let pending = ObservedState::Pending {
                 stage: StartupStage::Preparation,
                 reason: Some(
-                    find::<PendingReason>(error)
-                        .copied()
+                    error
+                        .pending()
                         .unwrap_or(PendingReason::PreparationUnavailable),
                 ),
             };
@@ -498,7 +491,7 @@ impl Worker {
             }
         } else {
             ObservedState::Failed {
-                category: retained_category(error),
+                category: error.typed_category(),
                 stage: StartupStage::Preparation,
                 reason: reason::of(&error),
             }

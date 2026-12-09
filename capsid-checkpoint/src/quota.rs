@@ -18,7 +18,7 @@ pub fn reserve(root: &Path, additional: u64) -> Result<()> {
     if used(root)?.saturating_add(additional) > STORAGE_BUDGET
         || !capsid_host::keeps_disk_headroom(root, additional)?
     {
-        return Err(Error::new(
+        return Err(Error::failure(
             Category::StorageFull,
             "checkpoint would exceed its logical storage budget or host disk headroom",
         ));

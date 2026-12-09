@@ -276,7 +276,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 pub fn reconcile_system(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
     let candidates = match placement_candidates(context.store, context.root) {
         Ok(candidates) => candidates,
-        Err(error) if error.category() == Category::Busy => return Ok(()),
+        Err(error) if error.is_busy() => return Ok(()),
         Err(error) => return Err(error),
     };
     context

@@ -11,7 +11,7 @@ use capsid_model::{
 
 use crate::{
     NewInstance,
-    controller::workspaces::tests::{RequestId, StoreError},
+    controller::workspaces::tests::RequestId,
     testing::{self, spec, valid_name, workspace::Fixture},
 };
 
@@ -62,12 +62,12 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
     assert!(matches!(
         f.store
             .create_instance(NewInstance::new(rejected, selected)),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(f.store.get_creation(rejected)?.is_none());
     assert!(matches!(
         f.store.find_instance("conflicting-writer"),
-        Err(StoreError::NotFound { .. })
+        Err(ref error) if error.is_not_found()
     ));
     assert_eq!(f.store.inspect_workspace("shared")?.attachments.len(), 1);
     Ok(())
@@ -91,7 +91,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
     assert_eq!(f.store.inspect_workspace("shared")?.runs, vec![id]);
     assert!(matches!(
         f.store.remove_workspace("shared", RequestId::new()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     f.store.cancel_run(id)?;
     assert!(f.store.inspect_workspace("shared")?.runs.is_empty());
@@ -143,7 +143,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     assert!(f.store.inspect_workspace("shared")?.attachments.is_empty());
     assert!(matches!(
         f.store.remove_workspace("shared", RequestId::new()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let removed = f.store.remove_workload(
         workload.id.to_string(),

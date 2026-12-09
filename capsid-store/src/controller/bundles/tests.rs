@@ -1,5 +1,4 @@
 use capsid_core::testing::Result;
-use capsid_database::StoreError;
 use capsid_model::bundle::Bundle;
 use capsid_protocol::ContentDigest;
 
@@ -20,7 +19,7 @@ fn test_pushed_bundles_are_recorded_once_and_removed_by_id() -> Result {
     assert!(store.list_bundles()?.is_empty());
     assert!(matches!(
         store.remove_bundle(&bundle.id),
-        Err(StoreError::NotFound { .. })
+        Err(ref error) if error.is_not_found()
     ));
     Ok(())
 }
@@ -51,7 +50,7 @@ fn test_a_bundle_is_referenced_per_project_and_its_content_outlives_one_removal(
     super::check(&store.connection, capsid_model::ProjectId::DEFAULT, &mounts)?;
     assert!(matches!(
         super::check(&store.connection, team.id, &mounts),
-        Err(StoreError::NotFound { .. })
+        Err(ref error) if error.is_not_found()
     ));
     store.set_scope(Scope::Project(team.id));
     assert!(store.list_bundles()?.is_empty());

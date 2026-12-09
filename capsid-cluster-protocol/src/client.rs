@@ -1,7 +1,7 @@
 use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use capsid_client::Attachment;
-use capsid_error::{self as error, Error, Result};
+use capsid_error::{Error, Result};
 use capsid_host::ServiceTask;
 use capsid_identity::{ControlTransport, Credentials, Info};
 use capsid_model::{
@@ -195,13 +195,14 @@ pub async fn request_bytes(
 }
 
 fn not_executed(error: &Error) -> bool {
-    error::leader(error).is_some()
-        || error::find::<io::Error>(error)
+    error.leader().is_some()
+        || error
+            .io()
             .is_some_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
 }
 
 fn leader_hint(error: &Error) -> Option<Endpoint> {
-    let address: SocketAddr = error::leader(error)??.parse().ok()?;
+    let address: SocketAddr = error.leader()??.parse().ok()?;
     Endpoint::try_from(address).ok()
 }
 

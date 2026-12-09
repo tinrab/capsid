@@ -50,7 +50,7 @@ async fn control(root: &Path, request: &DirectRequest) -> Result<Reply> {
         request,
     )
     .await
-    .map_err(|error| error.context("attachment control"))
+    .map_err(|error| Error::failure(error.category(), "attachment control").with_source(error))
 }
 
 struct Admitted {
@@ -91,7 +91,10 @@ async fn admit<T: Stream>(
     let ticket: Ticket =
         capsid_host::with_deadline(TICKET_TIMEOUT, "attachment ticket", read_frame(stream))
             .await?
-            .map_err(|error| Error::from(error).context("reading attachment ticket"))?;
+            .map_err(|error| {
+                let error = Error::from(error);
+                Error::failure(error.category(), "reading attachment ticket").with_source(error)
+            })?;
     if grant != DirectGrant::create(member.cluster.id, &ticket, grant.proxy)? {
         return Err(Error::denied(
             "attachment payload differs from its signed operation",
@@ -160,7 +163,9 @@ where
     let work = async {
         answer(&root, session, ticket, stream, context.management)
             .await
-            .map_err(|error| error.context("serving attachment"))
+            .map_err(|error| {
+                Error::failure(error.category(), "serving attachment").with_source(error)
+            })
     };
     let monitor = async {
         loop {

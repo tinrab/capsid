@@ -1,5 +1,5 @@
 use capsid_authority::Authority;
-use capsid_core::{Category, testing::Result};
+use capsid_core::testing::Result;
 use capsid_host::{StateLayout, secret::Keyring};
 use capsid_model::{OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::identity::{CertificateRequest, TokenRequest};
@@ -32,7 +32,7 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
 
     // Sealed, the controller cannot open its signing keys.
     let refused = execute(root.path(), &mut store, &sealed, None, &call, NOW);
-    assert!(matches!(refused, Err(error) if error.category() == Category::Busy));
+    assert!(matches!(refused, Err(error) if error.is_busy()));
 
     store.maintain_identity(&unsealed.root()?, NOW)?;
     let GuestReply::Token(token) = execute(root.path(), &mut store, &unsealed, None, &call, NOW)?

@@ -75,7 +75,8 @@ struct Refusals(Option<String>);
 impl Refusals {
     fn note<T>(&mut self, what: impl Display, result: Result<T>) {
         match result {
-            Ok(_) | Err(StoreError::NotFound { .. }) => {}
+            Ok(_) => {}
+            Err(error) if error.is_not_found() => {}
             Err(error) => {
                 if self.0.is_none() {
                     self.0 = Some(format!("{what}: {error}"));
@@ -300,9 +301,10 @@ fn egress_policies(connection: &Connection, project: ProjectId) -> Result<Vec<Po
         .collect::<rusqlite::Result<_>>()?;
     rows.into_iter()
         .map(|(id, revision)| {
-            let id = Uuid::parse_str(&id).map_err(|_| StoreError::corrupt("egress policy ID"))?;
+            let id = Uuid::parse_str(&id)
+                .map_err(|_| StoreError::corrupt("stored egress policy ID is corrupt"))?;
             let revision = NonZeroU64::new(records::unsigned(revision)?)
-                .ok_or_else(|| StoreError::corrupt("egress policy revision"))?;
+                .ok_or_else(|| StoreError::corrupt("stored egress policy revision is corrupt"))?;
             Ok(PolicyReference { id, revision })
         })
         .collect()

@@ -1,4 +1,4 @@
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{ClusterId, NodeId, time::UnixMillis};
 
@@ -120,7 +120,10 @@ fn test_a_snapshot_refuses_another_key_a_cut_file_and_another_schema() -> Result
         &SealingKey::random()?,
         |_| Ok(()),
     );
-    assert!(matches!(other, Err(StoreError::Denied(_))), "{other:?}");
+    assert!(
+        matches!(other, Err(ref error) if error.category() == Category::PermissionDenied),
+        "{other:?}"
+    );
 
     let cut = &saved.bytes[..saved.bytes.len() - 10];
     let truncated = restore_snapshot(

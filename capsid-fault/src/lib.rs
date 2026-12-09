@@ -140,7 +140,7 @@ fn inject(
 ) -> Result<()> {
     if let Some(fault) = Fault::armed(root, name)? {
         fault.reach(record)?;
-        return Err(Error::new(category, reason));
+        return Err(Error::failure(category, reason));
     }
     Ok(())
 }
@@ -259,7 +259,7 @@ pub async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> Result<()>
             }
         };
         fault.reach(attempt.record())?;
-        Err(Error::new(
+        Err(Error::failure(
             code,
             "REJECTION_CANARY: raw controller diagnostic must not be persisted",
         ))

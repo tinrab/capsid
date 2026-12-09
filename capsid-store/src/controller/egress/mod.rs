@@ -2,6 +2,7 @@ mod grants;
 
 use std::{mem, num::NonZeroU64};
 
+use capsid_core::Category;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_egress::access::{Definition, Entry, Policy};
 use capsid_model::{EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate};
@@ -84,7 +85,7 @@ fn resolve(connection: &Connection, scope: Scope, reference: PolicyReference) ->
     entry
         .definition
         .validate()
-        .map_err(|_| StoreError::corrupt("network catalogue revision"))?;
+        .map_err(|_| StoreError::corrupt("stored network catalogue revision is corrupt"))?;
     if entry.reference != reference {
         return Err(StoreError::corrupt(
             "network catalogue revision identity mismatch",
@@ -102,7 +103,7 @@ pub(crate) fn resolve_any(connection: &Connection, reference: PolicyReference) -
 // as not found; specs that pin one see it as unavailable.
 fn named(connection: &Connection, scope: Scope, reference: PolicyReference) -> Result<Entry> {
     match resolve(connection, scope, reference) {
-        Err(StoreError::Conflict(_)) => Err(StoreError::not_found(
+        Err(error) if error.category() == Category::Conflict => Err(StoreError::missing(
             Resource::EgressRevision,
             reference.to_string(),
         )),
@@ -165,7 +166,7 @@ fn next_reference(
             Ok(PolicyReference {
                 id: expected.id,
                 revision: NonZeroU64::new(next)
-                    .ok_or_else(|| StoreError::corrupt("network revision"))?,
+                    .ok_or_else(|| StoreError::corrupt("stored network revision is corrupt"))?,
             })
         }
         _ => Err(StoreError::conflict(

@@ -1,3 +1,5 @@
+use capsid_core::Category;
+
 use super::*;
 
 #[test]
@@ -297,7 +299,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
         .instance;
     assert!(matches!(
         store.request_operation(original.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let first_result = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
@@ -350,7 +352,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
     assert!(store.find_attempt("restart", AttemptId::new()).is_err());
     assert!(matches!(
         store.request_operation(original.id, request, OperationKind::Stop),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     store.observe_instance(
         third.id,
@@ -364,7 +366,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
         .instance;
     assert!(matches!(
         store.request_operation(replacement.id, request, OperationKind::Start),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(
         store

@@ -29,7 +29,7 @@ pub(crate) async fn push(
     capsid_host::with_deadline(UPLOAD_TIMEOUT, "bundle upload", async move {
         let bytes = body::to_bytes(body, MAX_STREAM_BYTES)
             .await
-            .map_err(|_| Error::quota("a bundle upload exceeds 64 MiB"))?;
+            .map_err(|_| Error::quota_exceeded("a bundle upload exceeds 64 MiB"))?;
         let root = Arc::clone(&state.root);
         let bundle =
             tokio::task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))

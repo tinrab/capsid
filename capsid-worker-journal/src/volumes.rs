@@ -54,7 +54,7 @@ pub(crate) fn check(connection: &Connection) -> Result<()> {
             ));
         }
     } else if !rows.is_empty() {
-        return Err(StoreError::conflict(
+        return Err(StoreError::corrupt(
             "worker volume catalogue has no accepted head",
         ));
     }

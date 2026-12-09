@@ -43,7 +43,7 @@ pub fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<B
     }
 
     if snapshot.size_bytes() > MAX_BYTES || snapshot.tree().entries.len() > MAX_ENTRIES {
-        return Err(Error::quota(format!(
+        return Err(Error::quota_exceeded(format!(
             "a bundle holds at most {} MiB in {MAX_ENTRIES} entries; put data in a volume",
             MAX_BYTES / MIB
         )));

@@ -33,7 +33,7 @@ pub fn find<T: DeserializeOwned>(
     resource: Resource,
     name: impl Display,
 ) -> Result<T> {
-    get(connection, sql, params)?.ok_or_else(|| StoreError::not_found(resource, name.to_string()))
+    get(connection, sql, params)?.ok_or_else(|| StoreError::missing(resource, name.to_string()))
 }
 
 pub fn list<T: DeserializeOwned>(
@@ -105,7 +105,7 @@ pub fn update(
 ) -> Result<()> {
     match connection.prepare_cached(sql)?.execute(params)? {
         1 => Ok(()),
-        0 => Err(StoreError::not_found(resource, name.to_string())),
+        0 => Err(StoreError::missing(resource, name.to_string())),
         _ => Err(StoreError::corrupt("an update matched several records")),
     }
 }

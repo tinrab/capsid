@@ -477,7 +477,11 @@ impl<'a> ServiceProxy<'a> {
             )
             .await
             .map_err(|error| {
-                error.context("proxy listeners stopped; controller release remains pending")
+                Error::failure(
+                    error.category(),
+                    "proxy listeners stopped; controller release remains pending",
+                )
+                .with_source(error)
             })?;
         }
         result

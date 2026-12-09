@@ -493,7 +493,7 @@ impl ControllerStore {
     // same checks as its routes; a service the caller may not use reads as
     // missing.
     pub fn private_service_view(&self, caller: InstanceId, name: &str) -> Result<ServiceView> {
-        let missing = || StoreError::not_found(Resource::PrivateService, name.to_owned());
+        let missing = || StoreError::missing(Resource::PrivateService, name.to_owned());
         let caller = self.party(self.find_instance(caller)?)?;
         let attachment = caller.attachment().ok_or_else(missing)?;
         let network = self.find_private_network(attachment.network)?;

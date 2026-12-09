@@ -186,9 +186,12 @@ impl Terminal {
                         rustix::fs::Mode::empty(),
                     )
                     .map_err(|error| {
-                        Error::from(error).context(
+                        let error = Error::from(error);
+                        Error::failure(
+                            error.category(),
                             "cannot open an independent stdin descriptor for streaming exec",
                         )
+                        .with_source(error)
                     })?,
                 );
                 let reopened = isolated.metadata()?;
@@ -373,9 +376,9 @@ impl Exchange {
         let event = event
             .ok_or_else(|| Error::internal("output reader stopped"))?
             .map_err(|error| {
-                error.context(format!(
+                Error::failure(error.category(), format!(
                     "exec connection lost at output offset {offset}; retry the original request ID to reattach, command was not rerun"
-                ))
+                )).with_source(error)
             })?;
         match event {
             Event::Data {

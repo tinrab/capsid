@@ -12,7 +12,7 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_core::{Category, sync::lock};
+use capsid_core::{Category, category_of, sync::lock};
 use capsid_host::{
     net::{self, Activity, ErrorLog, Tracked},
     secret::Value,
@@ -41,7 +41,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     access::BrokerRoute,
-    error::{Error, Result, retained_category},
+    error::{Error, Result},
     gateway::{AUTHORITY_TIMEOUT, Authority, Metered, broker, request},
     grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
     resolver::Resolver,
@@ -464,8 +464,8 @@ async fn exchange(
     *request.headers_mut() = prepared.headers;
     let request = request.map(|incoming| body(incoming, None));
     let mut upstream = sender.send_request(request).await.map_err(|error| {
-        let category = retained_category(&error).unwrap_or(Category::Internal);
-        Error::new(category, "upstream request outcome uncertain").with_source(error)
+        let category = category_of(&error).unwrap_or(Category::Internal);
+        Error::failure(category, "upstream request outcome uncertain").with_source(error)
     })?;
     if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
         return Err(Error::denied("upstream upgrades unsupported"));

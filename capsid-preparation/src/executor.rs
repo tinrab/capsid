@@ -11,7 +11,7 @@ use std::{
 use capsid_artifact::{ArtifactCache, Writer, WriterKind, image};
 use capsid_attempt::ProcessState;
 use capsid_core::{
-    Category, files,
+    files,
     thread::JoinExt as _,
     units::{MIB, mib},
 };
@@ -217,7 +217,7 @@ pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> R
             (conversion, publication)
         }
         Err(error) => {
-            let failure = error.failure(FailureCategory::ConversionFailed);
+            let failure = error.image_failure(FailureCategory::ConversionFailed);
             snapshot.state = ExecutionState::Failed {
                 reason: failure.reason,
                 category: failure.category,
@@ -768,9 +768,7 @@ fn claim_conversion(
         match Conversion::claim(root, key) {
             Ok(conversion) => return Ok(conversion),
             Err(error)
-                if error.category() == Category::Busy
-                    && Instant::now() < deadline
-                    && child.try_wait()?.is_none() =>
+                if error.is_busy() && Instant::now() < deadline && child.try_wait()?.is_none() =>
             {
                 thread::sleep(POLL_INTERVAL)
             }

@@ -11,7 +11,6 @@ use capsid_artifact::image::PreparedImage;
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_authority::Authority;
 use capsid_core::{files, testing::Result};
-use capsid_database::StoreError;
 use capsid_error::{self as error, Error};
 use capsid_host::{StateLayout, find_executable};
 use capsid_model::{
@@ -513,7 +512,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     );
     assert!(matches!(
         source.request_operation(parent.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert_eq!(source.find_instance("managed")?.attempt, stopped.attempt);
     sync(&mut source, &mut journal, &mut delivery)?;

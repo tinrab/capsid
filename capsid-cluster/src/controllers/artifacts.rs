@@ -205,10 +205,14 @@ async fn replicate(
             }
         }
         if !fetched && let Some(error) = failure.take() {
-            return Err(error.context(format!(
-                "image {image} is unavailable from every peer ({})",
-                reports.join("; ")
-            )));
+            return Err(Error::failure(
+                error.category(),
+                format!(
+                    "image {image} is unavailable from every peer ({})",
+                    reports.join("; ")
+                ),
+            )
+            .with_source(error));
         }
     }
 
@@ -325,7 +329,7 @@ async fn fetch_bundle(
         let last = bytes.len() < CHUNK_BYTES;
         stream.extend_from_slice(&bytes);
         if stream.len() as u64 > bundle::MAX_STREAM_BYTES {
-            return Err(Error::quota("bundle stream exceeds its bound"));
+            return Err(Error::quota_exceeded("bundle stream exceeds its bound"));
         }
 
         if last {

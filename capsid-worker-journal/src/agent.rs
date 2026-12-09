@@ -55,12 +55,13 @@ pub(crate) fn find_state(connection: &Connection) -> Result<AgentState> {
         Some((generation, Some(id), epoch)) if generation > 0 && epoch >= 0 => Ok(AgentState {
             agent: Some(AgentTag {
                 id,
-                generation: NonZeroU64::new(records::unsigned(generation)?)
-                    .ok_or_else(|| StoreError::corrupt("worker agent generation"))?,
+                generation: NonZeroU64::new(records::unsigned(generation)?).ok_or_else(|| {
+                    StoreError::corrupt("stored worker agent generation is corrupt")
+                })?,
             }),
             controller_epoch: records::unsigned(epoch)?,
         }),
-        _ => Err(StoreError::conflict(
+        _ => Err(StoreError::corrupt(
             "worker agent history is missing or invalid",
         )),
     }

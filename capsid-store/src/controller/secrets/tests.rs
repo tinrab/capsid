@@ -129,7 +129,7 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
     ] {
         assert!(matches!(
             store.put_secret(request, &key, name, expected, value, UnixMillis::now()),
-            Err(StoreError::Conflict(_))
+            Err(ref error) if error.category() == Category::Conflict
         ));
     }
     assert!(

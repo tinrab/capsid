@@ -464,7 +464,10 @@ pub async fn answer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Se
     });
     write_frame(&mut channel, &Handshake { failure })
         .await
-        .map_err(|error| Error::from(error).context("sending attachment handshake"))?;
+        .map_err(|error| {
+            let error = Error::from(error);
+            Error::failure(error.category(), "sending attachment handshake").with_source(error)
+        })?;
     match prepared {
         Ok(prepared) => transfer(root, prepared, channel, management).await,
         Err(error) => {

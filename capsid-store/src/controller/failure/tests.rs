@@ -1,7 +1,7 @@
 use std::{fs, slice};
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, Valid,
@@ -368,7 +368,7 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
             Valid::create(replacement.clone())?,
             UnixMillis::now()
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let changed = store.deploy_workload(
         RequestId::new(),

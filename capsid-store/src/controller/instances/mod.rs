@@ -358,7 +358,7 @@ impl ControllerStore {
         }
 
         if matches!(instance.observed, ObservedState::Removed) {
-            return Err(StoreError::not_found(
+            return Err(StoreError::missing(
                 Resource::Instance,
                 format!("{target} data has been removed"),
             ));
@@ -392,7 +392,7 @@ impl ControllerStore {
             .into_iter()
             .find(|record| record.id == attempt)
             .ok_or_else(|| {
-                StoreError::not_found(
+                StoreError::missing(
                     Resource::Attempt,
                     format!("{attempt} does not belong to instance {target} or is not retained"),
                 )
@@ -485,7 +485,7 @@ impl ControllerStore {
         let bytes = records::value::<Vec<u8>>(&self.connection, query, [id])?.unwrap_or_default();
         let start = end
             .checked_sub(bytes.len() as u64)
-            .ok_or_else(|| StoreError::corrupt("completion log offsets"))?;
+            .ok_or_else(|| StoreError::corrupt("stored completion log offsets are corrupt"))?;
         let log = RetainedLog { start, end, bytes };
         log.validate()?;
         Ok(Some(log))

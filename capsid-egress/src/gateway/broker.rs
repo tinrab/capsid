@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use capsid_core::{Failure, find};
 use capsid_host::secret::Value;
 use capsid_model::api::valid_credential;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -10,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     access::BrokerRoute,
-    error::{Error, Result, retained_category},
+    error::{Error, Result},
     grants::MAX_CREDENTIAL_BYTES,
 };
 
@@ -56,7 +57,7 @@ pub(crate) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .await?
     .map_err(|error| {
-        if retained_category(&error).is_some() {
+        if find::<Failure>(&error).is_some() {
             return Error::from(error);
         }
         Error::internal("broker TLS verification failed").with_source(error)

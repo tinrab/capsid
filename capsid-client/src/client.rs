@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, sync::lock};
+use capsid_core::{Category, io_category, sync::lock};
 use capsid_host::with_deadline;
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
@@ -189,7 +189,11 @@ impl Client {
                 expected_pid,
             } => {
                 let stream = UnixStream::connect(socket).await.map_err(|error| {
-                    Error::from(error).context(format!("connect to {}", socket.display()))
+                    Error::failure(
+                        io_category(&error),
+                        format!("connect to {}", socket.display()),
+                    )
+                    .with_source(error)
                 })?;
                 if let Some(expected) = expected_pid {
                     let actual = stream

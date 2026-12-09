@@ -151,7 +151,7 @@ fn version_owner(
     id: &ContentDigest,
 ) -> Result<Script> {
     let script: ScriptId = records::value(connection, PROJECT_VERSION, params![id, project])?
-        .ok_or_else(|| StoreError::not_found(Resource::Script, format!("version {id}")))?;
+        .ok_or_else(|| StoreError::missing(Resource::Script, format!("version {id}")))?;
     named::find_id(connection, &script)
 }
 
@@ -349,7 +349,7 @@ impl ControllerStore {
                 .iter()
                 .find(|candidate| candidate.number == number)
                 .ok_or_else(|| {
-                    StoreError::not_found(Resource::Script, format!("{target} version {number}"))
+                    StoreError::missing(Resource::Script, format!("{target} version {number}"))
                 })?,
             None => all
                 .iter()
@@ -494,7 +494,7 @@ impl ControllerStore {
         let version = find_version(&self.connection, script.id, &id)?;
         let encoded: String =
             records::value(&self.connection, VERSION_MODULES, params![script.id, id])?
-                .ok_or_else(|| StoreError::not_found(Resource::Script, id.to_string()))?;
+                .ok_or_else(|| StoreError::missing(Resource::Script, id.to_string()))?;
         let modules: Vec<Module> = records::decode(&encoded)?;
         let mut env: BTreeMap<String, String> = self
             .secret_values(keyring, project, &version.spec.secrets, &version.spec.vars)?

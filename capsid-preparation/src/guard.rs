@@ -229,7 +229,7 @@ pub fn run_guard(root: &Path, id: PreparationId) -> Result<()> {
         ),
         (Ok(false), false) => Outcome::WorkerFinished { code },
         (Err(error), false) => Outcome::Failed {
-            failure: error.failure(FailureCategory::Interrupted),
+            failure: error.image_failure(FailureCategory::Interrupted),
         },
     });
     Ok(capsid_host::atomic_json(&path, &record)?)

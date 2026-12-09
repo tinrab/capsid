@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
-use capsid_core::testing::Result;
-use capsid_database::StoreError;
+use capsid_core::{Category, testing::Result};
 use capsid_model::{
     NodeId,
     cluster::Labels,
@@ -185,7 +184,7 @@ fn test_a_deploy_fails_when_the_workload_changed_since_its_plan() -> Result {
     let created = deploy(&mut store, service(json!({}))?, Expectation::New)?;
     assert!(matches!(
         deploy(&mut store, service(json!({}))?, Expectation::New),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let seen = Expectation::Generation {
         generation: created.generation,
@@ -194,7 +193,7 @@ fn test_a_deploy_fails_when_the_workload_changed_since_its_plan() -> Result {
     assert_ne!(scaled.generation, created.generation);
     assert!(matches!(
         deploy(&mut store, service(json!({"replicas": 3}))?, seen),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }

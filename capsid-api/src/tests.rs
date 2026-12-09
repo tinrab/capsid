@@ -196,7 +196,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
         },
         &mut core,
     );
-    assert!(busy.is_err_and(|error| error.category() == Category::Busy));
+    assert!(busy.is_err_and(|error| error.is_busy()));
     let mut changed = run.clone();
     changed.launch.image = "a different alias".to_owned();
     let conflict = dispatch(

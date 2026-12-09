@@ -1,11 +1,9 @@
-use std::{error::Error as StdError, io, path::PathBuf};
+use std::{io, path::PathBuf};
 
-use capsid_core::Category;
+use capsid_core::{Category, io_category};
 use capsid_model::Runtime;
 use capsid_protocol::{DigestError, image::ImageFailure};
 use capsid_runtime::ArtifactError;
-
-use crate::chain::io_category;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {
@@ -65,16 +63,6 @@ impl ImageError {
             Self::Archive(error) => error.category(),
             Self::Failure(failure) => Category::from(failure.category),
             _ => Category::InvalidInput,
-        }
-    }
-
-    // The wrapped error of a transparent variant, so error chains reach it.
-    pub(crate) fn inner(&self) -> &(dyn StdError + 'static) {
-        match self {
-            Self::Artifact(error) => error,
-            Self::Archive(error) => error,
-            Self::Failure(failure) => failure,
-            error => error,
         }
     }
 }

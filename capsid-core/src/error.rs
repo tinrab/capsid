@@ -125,6 +125,12 @@ impl Failure {
         }
     }
 
+    // A failure that stands for a typed error, with its category and message,
+    // where only a type-erased error can pass.
+    pub fn wrap<E: Categorized + StdError + Send + Sync + 'static>(error: E) -> Self {
+        Self::new(error.category(), error.to_string()).with_source(error)
+    }
+
     pub fn with_source(mut self, source: impl Into<Box<dyn StdError + Send + Sync>>) -> Self {
         self.source = Some(source.into());
         self
@@ -165,33 +171,43 @@ impl Categorized for Failure {
     }
 }
 
+// The errors of a chain, stepping into the error an `io::Error` wraps, which
+// `io::Error::source` skips.
+fn chain<'a>(
+    error: &'a (dyn StdError + 'static),
+) -> impl Iterator<Item = &'a (dyn StdError + 'static)> {
+    std::iter::successors(Some(error), |&error| {
+        match error.downcast_ref::<io::Error>() {
+            Some(io) => io.get_ref().map(|inner| inner as &(dyn StdError + 'static)),
+            None => error.source(),
+        }
+    })
+    .take(MAX_CHAIN_DEPTH)
+}
+
+// The first error of type `T` in a chain; a typed error's transparent
+// variants hide what they wrap, so match those before calling this.
+pub fn find<'a, T: StdError + 'static>(error: &'a (dyn StdError + 'static)) -> Option<&'a T> {
+    chain(error).find_map(|error| error.downcast_ref::<T>())
+}
+
 // The category of a type-erased error: the first `Failure` in its chain, or
 // else the kind of the innermost I/O error that wraps nothing.
 pub fn category_of(error: &(dyn StdError + 'static)) -> Option<Category> {
-    let mut current = Some(error);
     let mut fallback = None;
-    for _ in 0..MAX_CHAIN_DEPTH {
-        let Some(error) = current else {
-            break;
-        };
+    for error in chain(error) {
         if let Some(failure) = error.downcast_ref::<Failure>() {
             return Some(failure.category);
         }
 
         if let Some(io) = error.downcast_ref::<io::Error>() {
-            // `io::Error::source` skips the wrapped error itself.
-            match io.get_ref() {
-                Some(inner) => {
-                    fallback = Some(Category::from_io_kind(io.kind()));
-                    current = Some(inner as &(dyn StdError + 'static));
-                }
-                None => return Some(Category::from_io_kind(io.kind())),
+            let category = Category::from_io_kind(io.kind());
+            if io.get_ref().is_none() {
+                return Some(category);
             }
 
-            continue;
+            fallback = Some(category);
         }
-
-        current = error.source();
     }
     fallback
 }
@@ -316,6 +332,19 @@ macro_rules! failure_constructors {
 
         $vis fn is_busy(&self) -> bool {
             self.category() == $crate::Category::Busy
+        }
+    };
+}
+
+// Lets `?` turn a system call's errno into a crate error with an
+// `Io(io::Error)` variant.
+#[macro_export]
+macro_rules! errno_conversion {
+    ($error:ty) => {
+        impl ::core::convert::From<$crate::rustix::io::Errno> for $error {
+            fn from(error: $crate::rustix::io::Errno) -> Self {
+                Self::Io(::std::io::Error::from(error))
+            }
         }
     };
 }

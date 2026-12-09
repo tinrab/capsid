@@ -24,7 +24,7 @@ const HAS_ATTEMPTS: &str = "SELECT EXISTS(SELECT 1 FROM attempts)";
 
 pub(crate) fn find_identity(connection: &Connection) -> Result<NodeId> {
     records::value(connection, IDENTITY, [])?.ok_or_else(|| {
-        StoreError::conflict("worker node identity is missing; restore its worker journal")
+        StoreError::corrupt("worker node identity is missing; restore its worker journal")
     })
 }
 
@@ -44,7 +44,7 @@ pub(crate) fn get_cluster(connection: &Connection) -> Result<Option<(ClusterId, 
     match record {
         Some((None, None)) => Ok(None),
         Some((Some(cluster), Some(ca))) => Ok(Some((cluster, ca))),
-        _ => Err(StoreError::conflict(
+        _ => Err(StoreError::corrupt(
             "worker cluster ownership is missing or invalid",
         )),
     }
@@ -103,7 +103,7 @@ pub fn check_worker_cluster(
     role: Role,
 ) -> Result<()> {
     let connection = schema::open_read_only(&root.worker_db())?
-        .ok_or_else(|| StoreError::conflict("worker journal is missing or uninitialized"))?;
+        .ok_or_else(|| StoreError::corrupt("worker journal is missing or uninitialized"))?;
     if find_identity(&connection)? != node
         || get_cluster(&connection)? != Some((cluster, ca.clone()))
         || find_role(&connection)? != role

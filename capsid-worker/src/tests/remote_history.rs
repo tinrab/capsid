@@ -1,7 +1,6 @@
 use std::{fs, mem, num::NonZeroU64};
 
 use capsid_core::testing::Result;
-use capsid_database::StoreError;
 use capsid_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
@@ -278,7 +277,7 @@ fn test_filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay
     assert!(matches!(
         f.source
             .request_operation(f.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     fs::remove_file(obstruction)?;
     f.worker.collect_remote_history(&mut f.journal)?;

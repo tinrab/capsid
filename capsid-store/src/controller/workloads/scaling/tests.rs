@@ -1,5 +1,5 @@
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Name, NamedCreation, ObservedState, OperationKind, Valid,
@@ -144,7 +144,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
     assert_eq!(current.restart.phase, Phase::Suspended);
     assert!(matches!(
         store.request_operation(instance.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(zero.replicas[0].retirement_launches().len(), 1);
     Ok(())
@@ -235,7 +235,7 @@ fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_alloca
     let request = RequestId::new();
     assert!(matches!(
         store.scale_workload("web", request, 2, UnixMillis::now()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_workload("web")?, first);
     assert!(store.get_workload_selection(request)?.is_none());
