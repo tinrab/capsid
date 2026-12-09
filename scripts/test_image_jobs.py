@@ -371,7 +371,8 @@ def main():
                     instance = session.inspect(member["instance"])
                     if instance["observed"]["kind"] == "running":
                         # The job exits within one poll of the release file, and the
-                        # guest can stop before the exec status is read back.
+                        # guest can stop before the exec status is read back, or
+                        # before it answers the exec request itself.
                         result = session.execute(
                             "exec",
                             instance["id"],
@@ -385,6 +386,7 @@ def main():
                         assert (
                             result.returncode == 0
                             or "outcome is unknown" in result.stderr
+                            or "unexpected end of file" in result.stderr
                         ), result.stderr
                         released.add(member["attempt"])
             return False

@@ -573,11 +573,17 @@ def main():
         )
         for name in ("hello", "scoped"):
             session.json("script", "rm", name)
-        session.wait(lambda: published("/")[0] == 404, timeout=30)
+        # Each script host drops the removed routes on its own poll.
         report.check(
             "a request matching no route answers 404",
-            published("/", "unknown.example")[0] == 404
-            and published("/", "api.example")[0] == 404,
+            session.wait(
+                lambda: (
+                    published("/")[0] == 404
+                    and published("/", "unknown.example")[0] == 404
+                    and published("/", "api.example")[0] == 404
+                ),
+                timeout=30,
+            ),
         )
         for name in ("scripts-a", "scripts-b"):
             session.command("stop", name, timeout=120)
