@@ -37,8 +37,8 @@ mod derived {
     )]
 
     use super::{
-        Digest, Gossip, NetworkBehaviour, Toggle, allow_block_list, connection_limits, identify,
-        ping, relay, streams,
+        Gossip, NetworkBehaviour, Toggle, allow_block_list, connection_limits, identify, ping,
+        relay, streams,
     };
 
     #[derive(NetworkBehaviour)]
