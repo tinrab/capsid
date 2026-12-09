@@ -8,8 +8,10 @@ use std::{
     time::Duration,
 };
 
-use libp2p::core::transport::ListenerId;
-use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm, gossipsub::MessageId, swarm::ConnectionId};
+use libp2p::{
+    Multiaddr, PeerId, StreamProtocol, Swarm, core::transport, gossipsub::MessageId,
+    swarm::ConnectionId,
+};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncWriteExt,
@@ -536,7 +538,7 @@ impl Retry {
 }
 
 struct RelayListener {
-    id: Option<ListenerId>,
+    id: Option<transport::ListenerId>,
     retry: Retry,
 }
 

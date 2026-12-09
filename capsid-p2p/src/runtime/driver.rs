@@ -2,9 +2,10 @@ use std::{mem, sync::Arc, time::Duration};
 
 use capsid_core::millis;
 use futures_util::StreamExt;
-use libp2p::core::transport::ListenerId;
 use libp2p::{
-    Multiaddr, PeerId, gossipsub, identify,
+    Multiaddr, PeerId,
+    core::transport,
+    gossipsub, identify,
     multiaddr::Protocol,
     relay::client,
     swarm::{
@@ -401,7 +402,7 @@ impl Driver {
         }
     }
 
-    fn listener_closed(&mut self, listener_id: ListenerId) -> Result<()> {
+    fn listener_closed(&mut self, listener_id: transport::ListenerId) -> Result<()> {
         let mut relay = false;
         for (address, listener) in &mut self.relay_listeners {
             if listener.id != Some(listener_id) {
