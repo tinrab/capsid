@@ -332,7 +332,7 @@ where
                 FAILED,
                 b"peer stream failed; remote outcome is unknown",
             )
-            .await?
+            .await?;
         }
     }
     local_write.shutdown().await

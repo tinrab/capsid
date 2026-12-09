@@ -77,7 +77,7 @@ fn test_stale_success_cannot_report_readiness() {
     let monitor = Monitor {
         state: Arc::new(Mutex::new(Observation {
             status: Status::file(true),
-            checked_at: Some(Instant::now() - Duration::from_secs(1)),
+            checked_at: Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap()),
         })),
         stop: StopFlag::default(),
         worker: None,

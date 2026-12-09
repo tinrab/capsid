@@ -494,7 +494,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
                 timeout_ms: None,
             })
             .collect(),
-        pre_stop: args.pre_stop.map(shell).unwrap_or_default(),
+        pre_stop: args.pre_stop.map_or_default(shell),
         stop_grace_ms: args.stop_grace.map(millis),
         workspaces: args.workspaces,
         mounts: args.mounts,

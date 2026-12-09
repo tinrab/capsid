@@ -260,7 +260,7 @@ pub enum Export {
     Ready,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Volume {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]

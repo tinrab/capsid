@@ -259,7 +259,7 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
             &Grant {
                 cluster: info,
                 role: Role::Worker,
-                expires_at: UnixMillis::now() + Duration::from_secs(900),
+                expires_at: UnixMillis::now() + Duration::from_mins(15),
                 token: "invalid-trust-never-dispatched".into(),
             },
         )?;

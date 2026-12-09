@@ -32,7 +32,7 @@ pub(crate) fn create_identity(connection: &Connection) -> Result<()> {
 }
 
 pub(crate) fn find_role(connection: &Connection) -> Result<Role> {
-    Ok(records::one(connection, ROLE, [])?)
+    records::one(connection, ROLE, [])
 }
 
 pub(crate) fn get_cluster(connection: &Connection) -> Result<Option<(ClusterId, ContentDigest)>> {

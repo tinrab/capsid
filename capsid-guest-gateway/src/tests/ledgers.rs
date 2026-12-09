@@ -237,11 +237,9 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
         &guest(&instance, ledger, LedgerOperation::Append(append(json!(2)))),
         5
     )));
-    assert!(
-        store
-            .read_ledger(ledger, Query::default())?
-            .entries
-            .is_empty()
+    assert_eq!(
+        store.read_ledger(ledger, Query::default())?.entries,
+        [] as [capsid_model::ledger::Entry; 0]
     );
     Ok(())
 }

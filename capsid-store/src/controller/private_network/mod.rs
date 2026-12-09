@@ -254,8 +254,7 @@ impl Party {
     // The HTTP rules of the provided `binding`.
     fn rules(&self, binding: &ServicePort) -> Vec<HttpRule> {
         self.attachment()
-            .map(|attachment| attachment.rules(binding))
-            .unwrap_or_default()
+            .map_or_default(|attachment| attachment.rules(binding))
     }
 
     fn endpoint(&self) -> Option<Endpoint> {

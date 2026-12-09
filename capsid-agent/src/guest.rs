@@ -92,21 +92,21 @@ trait Local: Read + Write + Send + Sized + 'static {
 
 impl Local for UnixStream {
     fn try_clone(&self) -> io::Result<Self> {
-        UnixStream::try_clone(self)
+        Self::try_clone(self)
     }
 
     fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        UnixStream::shutdown(self, how)
+        Self::shutdown(self, how)
     }
 }
 
 impl Local for TcpStream {
     fn try_clone(&self) -> io::Result<Self> {
-        TcpStream::try_clone(self)
+        Self::try_clone(self)
     }
 
     fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        TcpStream::shutdown(self, how)
+        Self::shutdown(self, how)
     }
 }
 

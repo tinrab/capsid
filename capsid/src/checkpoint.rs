@@ -320,7 +320,7 @@ fn stored_bytes(record: &Checkpoint) -> u64 {
     record
         .manifest
         .as_ref()
-        .map_or(0, |manifest| manifest.stored_bytes())
+        .map_or(0, capsid_model::checkpoint::Manifest::stored_bytes)
 }
 
 fn describe(out: &mut impl Write, record: &Checkpoint) -> io::Result<()> {

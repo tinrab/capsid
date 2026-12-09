@@ -166,7 +166,7 @@ async fn accept<G: AttemptGateway>(
             diagnostic::warning!(
                 "{} {id}: the attempt's connection limit is reached",
                 G::NAME
-            )
+            );
         },
         move |stream| {
             let (attempt, gateway) = (Arc::clone(&attempt), Arc::clone(&gateway));

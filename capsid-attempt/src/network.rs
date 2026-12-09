@@ -68,15 +68,16 @@ pub fn is_public(address: IpAddr) -> Result<bool> {
         IpAddr::V4(address) => !blocked_networks()?
             .iter()
             .any(|network| network.contains(&address)),
-        IpAddr::V6(address) => match address.to_ipv4_mapped() {
-            Some(mapped) => is_public(IpAddr::V4(mapped))?,
-            None => {
+        IpAddr::V6(address) => {
+            if let Some(mapped) = address.to_ipv4_mapped() {
+                is_public(IpAddr::V4(mapped))?
+            } else {
                 let first = address.segments()[0];
                 // Global unicast only: not loopback, unspecified, unique
                 // local (fc00::/7), link local (fe80::/10), or multicast.
                 (first & 0xe000) == 0x2000
             }
-        },
+        }
     })
 }
 

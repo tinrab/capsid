@@ -91,12 +91,27 @@ fn run() {
 
     #[test]
     fn test_entry_points_the_helper_and_tests_are_accepted() {
-        assert!(findings_in(check, "capsid/src/main.rs", CODE).is_empty());
-        assert!(findings_in(check, "capsid-daemon/src/runtime.rs", CODE).is_empty());
-        assert!(findings_in(check, "capsid-daemon/examples/egress_proxy.rs", CODE).is_empty());
-        assert!(findings_in(check, "capsid-p2p/tests/relay_limits.rs", CODE).is_empty());
+        assert_eq!(
+            findings_in(check, "capsid/src/main.rs", CODE),
+            [] as [String; 0]
+        );
+        assert_eq!(
+            findings_in(check, "capsid-daemon/src/runtime.rs", CODE),
+            [] as [String; 0]
+        );
+        assert_eq!(
+            findings_in(check, "capsid-daemon/examples/egress_proxy.rs", CODE),
+            [] as [String; 0]
+        );
+        assert_eq!(
+            findings_in(check, "capsid-p2p/tests/relay_limits.rs", CODE),
+            [] as [String; 0]
+        );
         let test =
             "#[cfg(test)]\nmod tests {\n    fn run() { Builder::new_current_thread(); }\n}\n";
-        assert!(findings_in(check, "capsid-host/src/net/mod.rs", test).is_empty());
+        assert_eq!(
+            findings_in(check, "capsid-host/src/net/mod.rs", test),
+            [] as [String; 0]
+        );
     }
 }

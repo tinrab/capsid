@@ -248,7 +248,7 @@ impl Network {
         self.api.spawn(async move {
             loop {
                 tokio::select! {
-                    _ = stop.cancelled() => return Ok(()),
+                    () = stop.cancelled() => return Ok(()),
                     stream = incoming.recv() => {
                         if stream.is_none() {
                             return Ok(());

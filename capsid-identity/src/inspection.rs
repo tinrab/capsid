@@ -35,7 +35,7 @@ pub fn inspect(der: &[u8]) -> Result<Inspection> {
     let names = certificate
         .subject_alternative_name()
         .map_err(|_| Error::denied("certificate has invalid names"))?
-        .map(|names| {
+        .map_or_default(|names| {
             names
                 .value
                 .general_names
@@ -46,8 +46,7 @@ pub fn inspect(der: &[u8]) -> Result<Inspection> {
                     _ => SubjectName::Other,
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Ok(Inspection {
         is_ca: certificate.is_ca(),
         client_auth: usage.as_ref().is_some_and(|usage| usage.value.client_auth),

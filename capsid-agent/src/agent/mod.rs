@@ -312,7 +312,7 @@ impl Agent {
         };
         match failure {
             Some(result) => {
-                diagnostic::warning!("liveness check failed: {result}; stopping the application")
+                diagnostic::warning!("liveness check failed: {result}; stopping the application");
             }
             None => diagnostic::warning!("liveness check failed; stopping the application"),
         }
@@ -498,7 +498,7 @@ impl Agent {
             match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::Exited(pid, code)) => self.record_exit(pid, ExitOutcome::Code(code)),
                 Ok(WaitStatus::Signaled(pid, signal, _)) => {
-                    self.record_exit(pid, ExitOutcome::Signal(signal as i32))
+                    self.record_exit(pid, ExitOutcome::Signal(signal as i32));
                 }
                 Ok(WaitStatus::StillAlive) | Err(Errno::ECHILD) => return Ok(()),
                 Err(Errno::EINTR) | Ok(_) => {}

@@ -1,4 +1,8 @@
-use std::{fmt, ops::{Add, Sub}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{
+    fmt,
+    ops::{Add, Sub},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use capsid_core::{millis, units::SECOND_MS};
 use serde::{Deserialize, Serialize};

@@ -54,6 +54,9 @@ mod tests {
 
     #[test]
     fn test_a_conventional_module_is_accepted() {
-        assert!(findings(check, "#[cfg(test)]\nmod tests;\nmod inline {}\n").is_empty());
+        assert_eq!(
+            findings(check, "#[cfg(test)]\nmod tests;\nmod inline {}\n"),
+            [] as [String; 0]
+        );
     }
 }

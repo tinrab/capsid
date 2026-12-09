@@ -164,8 +164,8 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
         Roots::default(),
         RequestId::new(),
     )?;
-    assert!(prepared.plan.images.is_empty());
-    assert!(prepared.plan.artifacts.is_empty());
+    assert_eq!(prepared.plan.images, [] as [ContentDigest; 0]);
+    assert_eq!(prepared.plan.artifacts, [] as [ContentDigest; 0]);
     Ok(())
 }
 
@@ -208,8 +208,8 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
         Roots::default(),
         RequestId::new(),
     )?;
-    assert!(prepared.plan.images.is_empty());
-    assert!(prepared.plan.artifacts.is_empty());
+    assert_eq!(prepared.plan.images, [] as [ContentDigest; 0]);
+    assert_eq!(prepared.plan.artifacts, [] as [ContentDigest; 0]);
     assert_eq!(
         cache.try_lock().err().map(|error| error.category()),
         Some(Category::Busy)
@@ -230,7 +230,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
         RequestId::new(),
     )?;
     assert_eq!(prepared.plan.images, vec![id.clone()]);
-    assert!(prepared.plan.artifacts.is_empty());
+    assert_eq!(prepared.plan.artifacts, [] as [ContentDigest; 0]);
     delete(&state_root, prepared)?;
     assert!(!directory.join(READY_RECORD).exists());
     assert_eq!(fs::metadata(directory.join(OWNER_LOCK))?.ino(), inode);

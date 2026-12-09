@@ -143,14 +143,14 @@ mod tests {
 
     #[test]
     fn test_copies_of_shared_helpers_are_reported() {
-        let code = r#"
+        let code = r"
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(PoisonError::into_inner) }
 fn is_zero(value: &u64) -> bool { *value == 0 }
 fn is_default<T: Default + PartialEq>(value: &T) -> bool { *value == T::default() }
 trait IgnoreNotFound<T> {}
 const MIB: u64 = 1024 * 1024;
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-"#;
+";
         assert_eq!(findings(check, code).len(), 6);
     }
 
@@ -175,12 +175,15 @@ impl Project {
     fn is_default(&self) -> bool { self.name == "default" }
 }
 "#;
-        assert!(findings(check, code).is_empty());
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 
     #[test]
     fn test_the_shared_crate_is_accepted() {
         let code = "pub const MIB: u64 = 1024 * KIB;\n";
-        assert!(findings_in(check, "capsid-core/src/units.rs", code).is_empty());
+        assert_eq!(
+            findings_in(check, "capsid-core/src/units.rs", code),
+            [] as [String; 0]
+        );
     }
 }

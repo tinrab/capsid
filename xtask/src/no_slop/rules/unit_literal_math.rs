@@ -125,6 +125,6 @@ mod tests {
     fn expected(seconds: u64) -> u64 { seconds * 1000 }
 }
 ";
-        assert!(findings(check, code).is_empty());
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 }

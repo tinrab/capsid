@@ -116,20 +116,19 @@ pub async fn renew_locked(root: &StateRoot, role: Role) -> Result<MemberInfo> {
 
     let mut membership = load_membership(root, role)?;
     let path = root.renewal_pending();
-    let pending = match private_read::<PendingRenewal>(&path).ignore_not_found()? {
-        Some(pending) => pending,
-        None => {
-            let key = SigningRequest::generate()?;
-            let pending = PendingRenewal {
-                request: Renewal {
-                    request_id: RequestId::new(),
-                    csr: key.csr,
-                },
-                key: key.key,
-            };
-            capsid_host::atomic_json(&path, &pending)?;
-            pending
-        }
+    let pending = if let Some(pending) = private_read::<PendingRenewal>(&path).ignore_not_found()? {
+        pending
+    } else {
+        let key = SigningRequest::generate()?;
+        let pending = PendingRenewal {
+            request: Renewal {
+                request_id: RequestId::new(),
+                csr: key.csr,
+            },
+            key: key.key,
+        };
+        capsid_host::atomic_json(&path, &pending)?;
+        pending
     };
     let certificate: Certificate = capsid_cluster_protocol::call(
         root,

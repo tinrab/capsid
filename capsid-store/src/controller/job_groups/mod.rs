@@ -228,12 +228,12 @@ fn read_members(
     filter: &str,
     parameters: impl Params,
 ) -> Result<Vec<Membership>> {
-    Ok(records::rows(
+    records::rows(
         connection,
         &format!("{MEMBERS} {filter} ORDER BY queue_order"),
         parameters,
         member,
-    )?)
+    )
 }
 
 pub(crate) fn members(

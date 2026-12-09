@@ -199,10 +199,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     .await??;
     {
         let client = hello.client_hello();
-        let protocols = client
-            .alpn()
-            .map(|protocols| protocols.collect::<Vec<_>>())
-            .unwrap_or_default();
+        let protocols = client.alpn().map_or_default(Iterator::collect::<Vec<_>>);
         if !matches!(protocols.as_slice(), [only] if WORKER_PROTOCOLS.contains(only)) {
             return Err(Error::denied(
                 "relay requires an authorized worker protocol",

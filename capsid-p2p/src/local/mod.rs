@@ -450,7 +450,7 @@ impl Socket {
     fn bind(path: PathBuf, user: u32) -> io::Result<Self> {
         match fs::symlink_metadata(&path).ignore_not_found()? {
             Some(metadata) if metadata.file_type().is_socket() && metadata.uid() == user => {
-                fs::remove_file(&path)?
+                fs::remove_file(&path)?;
             }
             Some(_) => {
                 return Err(io::Error::new(

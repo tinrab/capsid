@@ -185,7 +185,7 @@ pub(crate) fn insert_default(connection: &Connection) -> Result<()> {
 // The `owner` column of profiles and roles: a project's ID, or empty for the
 // cluster.
 pub(crate) fn owner_column(owner: Option<ProjectId>) -> String {
-    owner.map(|owner| owner.to_string()).unwrap_or_default()
+    owner.map_or_default(|owner| owner.to_string())
 }
 
 fn insert(connection: &Connection, project: &Project) -> Result<()> {
@@ -198,10 +198,7 @@ fn insert(connection: &Connection, project: &Project) -> Result<()> {
         INSERT_PROJECT,
         params![
             project.id,
-            project
-                .parent
-                .map(|parent| parent.to_string())
-                .unwrap_or_default(),
+            project.parent.map_or_default(|parent| parent.to_string()),
             project.name,
             project.path,
             format!("{parent}{}/", project.id),

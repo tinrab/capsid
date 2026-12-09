@@ -56,7 +56,7 @@ fn test_resolves_image_accounts_and_explicit_group_removes_supplementary_members
     assert_eq!((identity.uid.as_raw(), identity.gid.as_raw()), (1001, 1002));
     assert_eq!(identity.groups, [Gid::from_raw(1003)]);
     assert_eq!(root.resolve("1001")?.groups, identity.groups);
-    assert!(root.resolve("alice:extra")?.groups.is_empty());
+    assert_eq!(root.resolve("alice:extra")?.groups, [] as [Gid; 0]);
     assert_eq!(root.resolve("1234:app")?.gid.as_raw(), 1002);
     assert!(root.resolve("missing").is_err());
     assert!(root.resolve("alice:missing").is_err());

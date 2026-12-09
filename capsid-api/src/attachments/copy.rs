@@ -282,8 +282,8 @@ async fn managed_remote(
             }
         };
         tokio::select! {
-            _ = broker.stopped() => {}
-            _ = work => {}
+            () = broker.stopped() => {}
+            () = work => {}
         }
     });
     Ok(net::switching_protocols(FILES_PROTOCOL))

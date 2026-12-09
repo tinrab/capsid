@@ -147,27 +147,25 @@ impl Controller {
             let path = root.management_job(attempt);
             // Metadata is published before any supervisor launch. A crash before
             // publication owns only this empty staging directory.
-            let mut job: Job = match capsid_host::read_json_optional(&path)? {
-                Some(job) => job,
-                None => {
-                    for temporary in fs::read_dir(&entry)? {
-                        let temporary = temporary?;
-                        let metadata = fs::symlink_metadata(temporary.path())?;
-                        let name = temporary.file_name();
-                        if !metadata.is_file()
-                            || !name.to_str().is_some_and(files::is_atomic_temporary)
-                        {
-                            return Err(Error::internal(
-                                "unrecognized unpublished management metadata; collection refused",
-                            ));
-                        }
-
-                        fs::remove_file(temporary.path())?;
+            let mut job: Job = if let Some(job) = capsid_host::read_json_optional(&path)? {
+                job
+            } else {
+                for temporary in fs::read_dir(&entry)? {
+                    let temporary = temporary?;
+                    let metadata = fs::symlink_metadata(temporary.path())?;
+                    let name = temporary.file_name();
+                    if !metadata.is_file() || !name.to_str().is_some_and(files::is_atomic_temporary)
+                    {
+                        return Err(Error::internal(
+                            "unrecognized unpublished management metadata; collection refused",
+                        ));
                     }
 
-                    fs::remove_dir(&entry)?;
-                    continue;
+                    fs::remove_file(temporary.path())?;
                 }
+
+                fs::remove_dir(&entry)?;
+                continue;
             };
             if !job.belongs_to(attempt) || jobs.len() >= MAX_JOBS {
                 return Err(Error::internal(

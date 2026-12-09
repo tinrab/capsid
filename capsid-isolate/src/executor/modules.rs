@@ -207,18 +207,17 @@ fn resolve<'s>(
         let name = resolve_name(referrer, &specifier)?;
         registry.modules.get(&name).cloned()
     });
-    match found {
-        Some(module) => Some(v8::Local::new(scope, &module)),
-        None => {
-            let message = format!(
-                "cannot import {specifier}: a script imports only its own modules by relative path"
-            );
-            if let Some(message) = v8::String::new(scope, &message) {
-                let error = v8::Exception::type_error(scope, message);
-                scope.throw_exception(error);
-            }
-            None
+    if let Some(module) = found {
+        Some(v8::Local::new(scope, &module))
+    } else {
+        let message = format!(
+            "cannot import {specifier}: a script imports only its own modules by relative path"
+        );
+        if let Some(message) = v8::String::new(scope, &message) {
+            let error = v8::Exception::type_error(scope, message);
+            scope.throw_exception(error);
         }
+        None
     }
 }
 

@@ -368,7 +368,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let grant = capsid_cluster_protocol::Grant {
         cluster: authority.info,
         role: Role::Worker,
-        expires_at: UnixMillis::now() + Duration::from_secs(900),
+        expires_at: UnixMillis::now() + Duration::from_mins(15),
         token: "a".repeat(64),
     };
     let file = temporary.path().join("grant.json");
@@ -421,7 +421,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
     let grant = capsid_cluster_protocol::Grant {
         cluster: authority.info,
         role: Role::Worker,
-        expires_at: UnixMillis::now() + Duration::from_secs(900),
+        expires_at: UnixMillis::now() + Duration::from_mins(15),
         token: "b".repeat(64),
     };
     let file = temporary.path().join("grant.json");

@@ -1,10 +1,20 @@
-use std::{collections::{BTreeMap, BTreeSet}, io, ops::Range, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use capsid_core::sync::lock;
+pub(crate) use capsid_core::testing::Result;
 use rusqlite::{Connection, session::Session};
-pub ( crate ) use capsid_core::testing::Result;
 
-use crate::{BasicNode, Command, MemberId, Outcome, Raft, Request, Response, Timing, Transport, initialize, propose, serve, start};
+use crate::{
+    BasicNode, Command, MemberId, Outcome, Raft, Request, Response, Timing, Transport, initialize,
+    propose, serve, start,
+};
 
 pub(crate) const TIMING: Timing = Timing {
     heartbeat: Duration::from_millis(50),

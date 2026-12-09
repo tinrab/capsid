@@ -108,7 +108,7 @@ mod tests {
             },
             core.context()?,
         )?;
-        assert!(!seen.events.is_empty());
+        assert_ne!(seen.events, [] as [capsid_model::event::Event; 0]);
         assert!(seen.events.iter().all(|event| event.kind == Kind::Workload));
         let hidden = execute(
             List {
@@ -117,7 +117,7 @@ mod tests {
             },
             core.context()?,
         )?;
-        assert!(hidden.events.is_empty());
+        assert_eq!(hidden.events, [] as [capsid_model::event::Event; 0]);
         assert_eq!(hidden.next, seen.next);
         Ok(())
     }

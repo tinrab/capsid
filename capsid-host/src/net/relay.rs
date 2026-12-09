@@ -15,7 +15,7 @@ use crate::{Error, timed_out, with_deadline};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+pub const SESSION_LIFETIME: Duration = Duration::from_hours(24);
 
 pub const RELAY_BUFFER_BYTES: usize = 8192;
 
@@ -259,7 +259,7 @@ mod tests {
             result = &mut forwarding => result,
             _ = &mut application => return Err("application closed before the drain".into()),
             _ = &mut client => return Err("client closed before the bounded drain".into()),
-            _ = tokio::time::sleep(Duration::from_secs(2)) => return Err("drain deadline passed".into()),
+            () = tokio::time::sleep(Duration::from_secs(2)) => return Err("drain deadline passed".into()),
         };
         let error = result
             .err()

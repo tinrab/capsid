@@ -111,7 +111,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Grant { id, details } => grant(client, id, details, output).await?,
         Command::Operations { id, after, state } => {
-            operations(client, id, after, state, output).await?
+            operations(client, id, after, state, output).await?;
         }
         Command::Revoke { id, request } => revoke(client, id, request, output).await?,
         Command::Put {

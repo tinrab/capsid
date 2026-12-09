@@ -273,7 +273,7 @@ impl ControllerStore {
             instance: instance.id,
             name: workload
                 .as_ref()
-                .map_or_else(|| instance.spec.name.to_string(), |w| w.name.to_string()),
+                .map_or_else(|| instance.spec.name.to_string(), |w| w.name.clone()),
             workload: workload.map(|workload| workload.id),
             node: request.node,
             drain,

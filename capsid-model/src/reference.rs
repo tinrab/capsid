@@ -20,8 +20,7 @@ impl RegistryReference {
     pub fn registry(&self) -> &str {
         self.0
             .registry()
-            .map(|registry| registry.as_str())
-            .unwrap_or(DOCKER_HUB)
+            .map_or(DOCKER_HUB, capsid_oci_spec::distribution::Registry::as_str)
     }
 
     pub fn repository(&self) -> &str {
@@ -29,7 +28,7 @@ impl RegistryReference {
     }
 
     pub fn digest(&self) -> Option<&str> {
-        self.0.digest().map(|digest| digest.as_str())
+        self.0.digest().map(capsid_oci_spec::Digest::as_str)
     }
 
     pub fn host(&self) -> &str {
@@ -41,7 +40,7 @@ impl RegistryReference {
 
     pub fn selector(&self) -> &str {
         self.digest()
-            .or_else(|| self.0.tag().map(|tag| tag.as_str()))
+            .or_else(|| self.0.tag().map(capsid_oci_spec::distribution::Tag::as_str))
             .unwrap_or(DEFAULT_TAG)
     }
 }
@@ -89,8 +88,7 @@ impl FromStr for RegistryReference {
 
         let registry = reference
             .registry()
-            .map(|registry| registry.as_str())
-            .unwrap_or(DOCKER_HUB)
+            .map_or(DOCKER_HUB, capsid_oci_spec::distribution::Registry::as_str)
             .to_ascii_lowercase();
         let registry = match registry.as_str() {
             "index.docker.io" | "registry-1.docker.io" => DOCKER_HUB.to_owned(),

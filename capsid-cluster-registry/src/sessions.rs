@@ -295,14 +295,11 @@ impl Registry {
         };
         let sha = ContentDigest::of(&serde_json::to_vec(request)?);
         let volumes = request.report.has(Capability::RemoteVolumes);
-        let repeated = match last {
-            Some(last) => {
-                poll::repeated(last.sequence, &last.sha, request.sequence, &sha, "worker")?
-            }
-            None => {
-                poll::first_sequence(request.sequence, "worker")?;
-                false
-            }
+        let repeated = if let Some(last) = last {
+            poll::repeated(last.sequence, &last.sha, request.sequence, &sha, "worker")?
+        } else {
+            poll::first_sequence(request.sequence, "worker")?;
+            false
         };
         if repeated {
             return Ok(Ack::new(

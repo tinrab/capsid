@@ -153,7 +153,7 @@ pub(crate) async fn follow(
         }
 
         tokio::select! {
-            _ = tokio::time::sleep(wait::INTERVAL) => continue,
+            () = tokio::time::sleep(wait::INTERVAL) => continue,
             _ = interrupt.recv() => {}
         }
         if !options.stop_on_interrupt {

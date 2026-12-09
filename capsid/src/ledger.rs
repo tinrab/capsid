@@ -246,13 +246,12 @@ async fn read(client: &Client, target: &Target, mut from: u64, follow: bool) -> 
 }
 
 fn json_argument(data: Option<String>) -> Result<serde_json::Value> {
-    let text = match data {
-        Some(text) => text,
-        None => {
-            let mut text = String::new();
-            io::stdin().lock().read_to_string(&mut text)?;
-            text
-        }
+    let text = if let Some(text) = data {
+        text
+    } else {
+        let mut text = String::new();
+        io::stdin().lock().read_to_string(&mut text)?;
+        text
     };
     serde_json::from_str(&text)
         .map_err(|error| Error::invalid(format!("input is not JSON: {}", error.report())))

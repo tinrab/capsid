@@ -294,7 +294,7 @@ fn retire(
     request: &BindRequest,
     node: NodeId,
 ) -> Result<()> {
-    if !previous.is_some_and(|binding| binding.peer == expected) || expected == request.peer {
+    if previous.is_none_or(|binding| binding.peer != expected) || expected == request.peer {
         return Err(Error::denied(
             "peer replacement no longer matches the retained identity",
         ));

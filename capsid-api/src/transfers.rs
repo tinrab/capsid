@@ -10,7 +10,7 @@ use capsid_model::{TransferId, access::Principal};
 
 // Longer than an upload's cache lease, so a transfer keeps its owner for as
 // long as its objects can be used.
-const RETENTION: Duration = Duration::from_secs(2 * 60 * 60);
+const RETENTION: Duration = Duration::from_hours(2);
 
 const MAX_TRANSFERS: usize = 4096;
 

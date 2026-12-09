@@ -347,7 +347,7 @@ mod tests {
         let reserved = reservations(&state, &store)?;
         assert_eq!(reserved.memory_mib, 0);
         assert_eq!(reserved.disk_bytes, 0);
-        assert!(store.volumes()?.is_empty());
+        assert_eq!(store.volumes()?, [] as [Volume; 0]);
         assert!(path.staging().is_dir());
         Ok(())
     }

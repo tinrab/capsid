@@ -137,11 +137,11 @@ pub struct Session {
 
 impl management::transfer::Control for Session {
     fn ready(&self) -> Result<Channel> {
-        Session::ready(self)
+        Self::ready(self)
     }
 
     fn finish(&self, receipt: Option<&capsid_protocol::copy::Receipt>) -> Result<()> {
-        Session::finish(self, receipt)
+        Self::finish(self, receipt)
     }
 }
 

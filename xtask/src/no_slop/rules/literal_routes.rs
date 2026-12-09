@@ -45,6 +45,9 @@ mod tests {
     fn test_route_literals_are_reported_outside_the_route_table() {
         let code = "const PATH: &str = \"/v1/instances\";\n";
         assert_eq!(findings_in(check, "capsid-api/src/lib.rs", code).len(), 1);
-        assert!(findings_in(check, "capsid-model/src/api/route.rs", code).is_empty());
+        assert_eq!(
+            findings_in(check, "capsid-model/src/api/route.rs", code),
+            [] as [String; 0]
+        );
     }
 }

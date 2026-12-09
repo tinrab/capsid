@@ -88,6 +88,6 @@ mod tests {
     #[test]
     fn test_a_single_super_and_crate_paths_are_accepted() {
         let code = "use super::store;\nuse crate::store::open;\nfn run() { super::open(); }\n";
-        assert!(findings(check, code).is_empty());
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 }

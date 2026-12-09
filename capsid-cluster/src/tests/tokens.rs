@@ -216,7 +216,10 @@ fn test_controllers_keep_their_network_api_addresses_with_their_membership() -> 
         ControlTransport::Tcp,
     )?;
     let mut registry = Registry::open(&authority, identity.clone())?;
-    assert!(registry::api_endpoints(&registry.connection)?.is_empty());
+    assert_eq!(
+        registry::api_endpoints(&registry.connection)?,
+        [] as [capsid_model::access::ApiEndpoint; 0]
+    );
     let first_api: SocketAddr = "127.0.0.1:7443".parse()?;
     registry.record_api(identity.node, first_api)?;
     assert!(registry.record_api(NodeId::new(), first_api).is_err());

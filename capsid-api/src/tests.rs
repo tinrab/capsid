@@ -89,7 +89,10 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
         )
         .is_err()
     );
-    assert!(core.store.list_instances()?.is_empty());
+    assert_eq!(
+        core.store.list_instances()?,
+        [] as [capsid_model::Instance; 0]
+    );
     assert!(fs::read_dir(root.attempts())?.next().is_none());
     Ok(())
 }
@@ -211,7 +214,10 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
         &mut core,
     );
     assert!(conflict.is_err_and(|error| error.category() == Category::Conflict));
-    assert!(core.store.list_instances()?.is_empty());
+    assert_eq!(
+        core.store.list_instances()?,
+        [] as [capsid_model::Instance; 0]
+    );
     Ok(())
 }
 

@@ -373,7 +373,7 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
     })?;
     let _ = claimed.response.send(Err(Error::conflict("blocked")));
     task::yield_now().await;
-    assert!(tasks.iter().any(|task| task.is_finished()));
+    assert!(tasks.iter().any(task::JoinHandle::is_finished));
     for task in tasks {
         task.abort();
         let _ = task.await;

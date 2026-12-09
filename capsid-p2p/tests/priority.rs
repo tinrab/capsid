@@ -352,7 +352,7 @@ async fn test_bulk_rate_limit_does_not_delay_control_requests() -> Result {
         data.write_all(&[1; 64]).await?;
         started
             .send(())
-            .map_err(|_| io::Error::other("control receiver closed"))?;
+            .map_err(|()| io::Error::other("control receiver closed"))?;
         let result = data.write_all(&vec![2; 128 * 1024]).await;
         assert_eq!(
             result.err().map(|error| error.kind()),

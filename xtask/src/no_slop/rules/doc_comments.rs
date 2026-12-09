@@ -41,6 +41,6 @@ mod tests {
     #[test]
     fn test_ordinary_comments_are_accepted() {
         let code = "// Why.\n//// Banner.\n/* Note. */\nfn run() {}\n";
-        assert!(findings(check, code).is_empty());
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 }

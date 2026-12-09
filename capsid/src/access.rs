@@ -117,7 +117,7 @@ fn show(output: Output, relationships: &[Relationship]) -> Result<()> {
             relationship.role,
             relationship
                 .expires_at
-                .map_or_else(|| "-".to_owned(), |at| at.timestamp().to_string())
+                .map_or_else(|| "-".to_owned(), |at| at.timestamp().clone())
         ));
     }
 

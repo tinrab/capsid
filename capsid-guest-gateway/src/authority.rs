@@ -211,7 +211,7 @@ fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Res
         .brokers
         .into_iter()
         .map(|(name, broker)| Broker {
-            url: format!("http://{}/broker/{name}", PROXY_ADDRESS),
+            url: format!("http://{PROXY_ADDRESS}/broker/{name}"),
             name,
             upstream: broker.route.upstream,
             methods: broker.route.methods,

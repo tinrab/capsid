@@ -205,16 +205,14 @@ impl Blocked {
     pub fn new(reason: &str, refusal: Option<&Refusal>) -> Self {
         Self {
             reason: reason::truncate(reason),
-            workers: refusal
-                .map(|refusal| {
-                    refusal
-                        .workers
-                        .iter()
-                        .take(MAX_LISTED_WORKERS)
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default(),
+            workers: refusal.map_or_default(|refusal| {
+                refusal
+                    .workers
+                    .iter()
+                    .take(MAX_LISTED_WORKERS)
+                    .cloned()
+                    .collect()
+            }),
         }
     }
 }

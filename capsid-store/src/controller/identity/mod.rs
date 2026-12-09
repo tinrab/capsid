@@ -20,14 +20,14 @@ use crate::controller::{ControllerStore, projects};
 
 // A new key is published this long before it signs, so verifiers that cache
 // the key set see it first.
-const PUBLISH_DELAY: Duration = Duration::from_secs(60 * 60);
+const PUBLISH_DELAY: Duration = Duration::from_hours(1);
 
 // The leader rotates a key that has signed for this long.
-const ROTATION_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const ROTATION_AGE: Duration = Duration::from_hours(720);
 
 // A retired key stays published until what it signed has expired, with room
 // for the verifiers' clock skew.
-const RETIRED_MARGIN: Duration = Duration::from_secs(10 * 60);
+const RETIRED_MARGIN: Duration = Duration::from_mins(10);
 
 const KINDS: [KeyKind; 2] = [KeyKind::Token, KeyKind::Certificate];
 

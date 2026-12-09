@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(duration("30s")?, Duration::from_secs(30));
         assert_eq!(duration("5m")?, Duration::from_secs(300));
         assert_eq!(duration("2h")?, Duration::from_secs(7200));
-        assert_eq!(duration("7d")?, Duration::from_secs(7 * 86_400));
+        assert_eq!(duration("7d")?, Duration::from_hours(168));
         for value in [
             "",
             "30",

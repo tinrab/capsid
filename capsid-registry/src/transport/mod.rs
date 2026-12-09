@@ -33,7 +33,7 @@ const MAX_POLICY_ENTRIES: usize = 16;
 const MAX_DEADLINE: Duration = Duration::from_secs(180);
 
 // A push sends whole layers, which can take longer than a pull's metadata.
-const PUSH_DEADLINE: Duration = Duration::from_secs(30 * 60);
+const PUSH_DEADLINE: Duration = Duration::from_mins(30);
 
 const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -421,7 +421,7 @@ impl RegistrySession {
                 }
                 Ok(response) => return Ok(response),
                 Err(error) if attempt < MAX_RETRIES && error.is_connect() => {
-                    self.pause(backoff).await?
+                    self.pause(backoff).await?;
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -535,7 +535,7 @@ impl RegistrySession {
                 Err(error)
                     if attempt < MAX_RETRIES && (error.is_connect() || error.is_timeout()) =>
                 {
-                    self.pause(backoff).await?
+                    self.pause(backoff).await?;
                 }
                 Err(error) => return Err(error.into()),
             }

@@ -33,7 +33,7 @@ const BUDGET_BYTES: u64 = 4 * 1024 * MIB;
 const MAX_SNAPSHOTS: usize = 16;
 
 // A snapshot that no attempt restored for this long is removed.
-const IDLE: Duration = Duration::from_secs(60 * 60);
+const IDLE: Duration = Duration::from_hours(1);
 
 // A capture that left its staging directory this long ago has died.
 
@@ -153,7 +153,7 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
         tcp_ports: spec
             .tcp_ports()?
             .into_iter()
-            .map(|port| port.get())
+            .map(std::num::NonZero::get)
             .collect(),
     };
     Ok(Some(Plan {

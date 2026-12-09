@@ -88,7 +88,7 @@ fn test_a_guest_reads_only_its_projects_events_of_the_kinds_it_declares() -> Res
     let GuestReply::Events(page) = reader(&[Kind::Workload], Query::default())? else {
         return Err("expected events".into());
     };
-    assert!(!page.events.is_empty());
+    assert_ne!(page.events, [] as [capsid_model::event::Event; 0]);
     assert!(page.events.iter().all(|event| event.kind == Kind::Workload));
     assert!(
         page.events
@@ -104,7 +104,7 @@ fn test_a_guest_reads_only_its_projects_events_of_the_kinds_it_declares() -> Res
     let GuestReply::Events(page) = reader(&[Kind::Workload], narrowed)? else {
         return Err("expected events".into());
     };
-    assert!(page.events.is_empty());
+    assert_eq!(page.events, [] as [capsid_model::event::Event; 0]);
 
     assert!(reader(&[], Query::default()).is_err());
     Ok(())

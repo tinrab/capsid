@@ -297,7 +297,7 @@ pub(crate) fn closed(error: &Error) -> bool {
 fn closed_io(error: &io::Error) -> bool {
     error
         .get_ref()
-        .is_some_and(|inner| inner.is::<ClosedStdout>())
+        .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<ClosedStdout>)
 }
 
 #[cfg(test)]

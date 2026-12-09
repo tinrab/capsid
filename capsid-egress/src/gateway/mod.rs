@@ -23,7 +23,7 @@ pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub const MEMORY_MIB: u64 = 256;
 
-const MAX_AUTHORITY_WINDOW: Duration = Duration::from_secs(60 * 60);
+const MAX_AUTHORITY_WINDOW: Duration = Duration::from_hours(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Proxied {

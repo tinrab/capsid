@@ -395,7 +395,7 @@ async fn test_new_relay_circuit_communicates_while_another_circuit_fills_its_bud
         receiving.read_exact(&mut first).await?;
         started
             .send(())
-            .map_err(|_| io::Error::other("relay probe closed"))?;
+            .map_err(|()| io::Error::other("relay probe closed"))?;
         let mut remaining = Vec::new();
         receiving.read_to_end(&mut remaining).await?;
         Ok::<_, io::Error>(())

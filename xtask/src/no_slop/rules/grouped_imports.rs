@@ -235,21 +235,19 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
             }
 
             // A rendering that does not parse matches nothing, so the run is reported and fix validation rejects the edit.
-            let expected: Vec<_> = syn::parse_file(&replacement)
-                .map(|parsed| {
-                    parsed
-                        .items
-                        .iter()
-                        .filter_map(|item| {
-                            if let syn::Item::Use(item) = item {
-                                Some(signature(item, &replacement))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let expected: Vec<_> = syn::parse_file(&replacement).map_or_default(|parsed| {
+                parsed
+                    .items
+                    .iter()
+                    .filter_map(|item| {
+                        if let syn::Item::Use(item) = item {
+                            Some(signature(item, &replacement))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            });
             let actual: Vec<_> = run
                 .iter()
                 .map(|item| signature(item, context.source))

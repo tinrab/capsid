@@ -129,14 +129,12 @@ impl Daemon {
         }
 
         self.finish_log()?;
-        let detail = capsid_host::read_json::<RetainedLog>(&self.log_path)
-            .map(|log| {
-                let start = log.bytes.len().saturating_sub(MAX_LOG_DETAIL);
-                String::from_utf8_lossy(&log.bytes[start..])
-                    .escape_debug()
-                    .to_string()
-            })
-            .unwrap_or_default();
+        let detail = capsid_host::read_json::<RetainedLog>(&self.log_path).map_or_default(|log| {
+            let start = log.bytes.len().saturating_sub(MAX_LOG_DETAIL);
+            String::from_utf8_lossy(&log.bytes[start..])
+                .escape_debug()
+                .to_string()
+        });
         Err(Error::internal(format!(
             "{} exited: {detail}",
             self.kind.as_str()

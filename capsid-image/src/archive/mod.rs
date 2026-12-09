@@ -98,8 +98,7 @@ pub(crate) fn visit(
             .as_deref()
             .map(|name| name.strip_suffix(&[0]).unwrap_or(name))
             .or_else(|| pax.iter().find(|p| p.key == b"path").map(|p| p.value))
-            .map(Cow::Borrowed)
-            .unwrap_or_else(|| header.path_bytes().into_owned().into());
+            .map_or_else(|| header.path_bytes().into_owned().into(), Cow::Borrowed);
         let entry = Entry {
             header,
             size,

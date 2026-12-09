@@ -418,7 +418,7 @@ impl ControllerStore {
                         issuer.spec.guest_address(),
                     )?,
                     password: password.to_owned(),
-                    valid_until_ms: credential.valid_until.map_or(0, |at| at.as_ms()),
+                    valid_until_ms: credential.valid_until.map_or(0, UnixMillis::as_ms),
                     username: credential.username,
                 },
             );
@@ -568,28 +568,25 @@ impl ControllerStore {
             return Ok(());
         }
 
-        match error {
-            Some(error) => {
-                credential.failures = credential.failures.saturating_add(1);
-                credential.retry_at = Some(wall.after(BACKOFF.delay_ms(credential.failures)));
-                credential.error = Some(error);
-            }
-            None => {
-                credential.failures = 0;
-                credential.retry_at = None;
-                credential.error = None;
-                match step {
-                    CredentialStep::Issue => {
-                        credential.state = CredentialState::Issued;
-                        credential.valid_until = valid_until;
-                        tx.secret_changed();
-                    }
-                    CredentialStep::Renew => credential.valid_until = valid_until,
-                    CredentialStep::Revoke => {
-                        credential.state = CredentialState::Revoked;
-                        credential.revoked = Some(wall);
-                        records::execute(&tx, FORGET_PASSWORD, [credential.id])?;
-                    }
+        if let Some(error) = error {
+            credential.failures = credential.failures.saturating_add(1);
+            credential.retry_at = Some(wall.after(BACKOFF.delay_ms(credential.failures)));
+            credential.error = Some(error);
+        } else {
+            credential.failures = 0;
+            credential.retry_at = None;
+            credential.error = None;
+            match step {
+                CredentialStep::Issue => {
+                    credential.state = CredentialState::Issued;
+                    credential.valid_until = valid_until;
+                    tx.secret_changed();
+                }
+                CredentialStep::Renew => credential.valid_until = valid_until,
+                CredentialStep::Revoke => {
+                    credential.state = CredentialState::Revoked;
+                    credential.revoked = Some(wall);
+                    records::execute(&tx, FORGET_PASSWORD, [credential.id])?;
                 }
             }
         }

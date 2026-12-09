@@ -129,8 +129,7 @@ impl ControllerStore {
     pub fn project_path(&self) -> Result<String> {
         Ok(projects::path_to(&self.connection, self.project())?
             .pop()
-            .map(|project| project.path)
-            .unwrap_or_default())
+            .map_or_default(|project| project.path))
     }
 
     // What hooks admitted under the request ID, if they ran for it.

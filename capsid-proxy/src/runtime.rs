@@ -181,7 +181,7 @@ pub async fn serve(root: &StateRoot, service: String, ports: Vec<PublishedPort>)
 impl Definition {
     fn retain(&self, root: &StateRoot) -> Result<()> {
         let file = root.proxy_definition();
-        match private_read::<Definition>(&file).ignore_not_found()? {
+        match private_read::<Self>(&file).ignore_not_found()? {
             Some(old) if old.service != self.service || old.ports != self.ports => {
                 Err(Error::conflict(
                     "proxy definition is immutable; enroll another proxy identity for different bindings",
@@ -275,7 +275,7 @@ impl<'a> ServiceProxy<'a> {
         let mut shutdown = capsid_host::Shutdown::listen()?;
         let served = async {
             loop {
-                if let Next::Stop = self.tick().await? {
+                if matches!(self.tick().await?, Next::Stop) {
                     return Ok(());
                 }
 
@@ -293,7 +293,7 @@ impl<'a> ServiceProxy<'a> {
         self.renew().await?;
         match self.poll().await {
             Ok(snapshot) => {
-                if let Next::Stop = self.accept(snapshot)? {
+                if matches!(self.accept(snapshot)?, Next::Stop) {
                     return Ok(Next::Stop);
                 }
             }

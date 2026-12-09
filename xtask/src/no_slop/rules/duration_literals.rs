@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn test_constants_computed_durations_and_tests_are_accepted() {
-        let code = r#"const POLL: Duration = Duration::from_millis(250);
+        let code = r"const POLL: Duration = Duration::from_millis(250);
 static LIMIT: Duration = Duration::from_secs(5);
 impl Worker { const GRACE: Duration = Duration::from_secs(1); }
 fn wait(seconds: u64) {
@@ -108,7 +108,7 @@ fn wait(seconds: u64) {
 mod tests {
     fn fast() { sleep(Duration::from_millis(1)); }
 }
-"#;
-        assert!(findings(check, code).is_empty());
+";
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 }

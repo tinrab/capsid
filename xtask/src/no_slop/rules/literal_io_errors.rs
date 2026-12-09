@@ -131,7 +131,7 @@ mod tests {
     Err(Error::new(Code::Invalid, "bad request"))
 }
 "#;
-        assert!(findings(check, code).is_empty());
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 
     #[test]
@@ -145,6 +145,6 @@ mod tests {
     fn fake() -> std::io::Error { io::Error::other("injected") }
 }
 "#;
-        assert!(findings(check, code).is_empty());
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 }

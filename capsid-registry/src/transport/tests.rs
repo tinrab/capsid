@@ -10,7 +10,11 @@ fn test_credentials_become_a_sensitive_basic_header() {
     }
     .basic()
     .ok();
-    assert!(header.as_ref().is_some_and(|value| value.is_sensitive()));
+    assert!(
+        header
+            .as_ref()
+            .is_some_and(reqwest::header::HeaderValue::is_sensitive)
+    );
     assert_eq!(
         header.as_ref().and_then(|value| value.to_str().ok()),
         Some("Basic dXNlcjpzZWNyZXQ=")

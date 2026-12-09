@@ -163,7 +163,7 @@ pub struct PutHook {
 
 // What a hook receives: the request it decides on, and the spec as the
 // hooks before it left it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookRequest {
     pub operation: Operation,
@@ -180,7 +180,7 @@ pub struct HookRequest {
 }
 
 // What a hook answers. A mutating hook may return the whole new spec.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookAnswer {
     pub allow: bool,
@@ -240,7 +240,7 @@ impl fmt::Display for Outcome {
 
 // The submitted spec and the spec the hooks admitted under one request ID,
 // so a retry replays without calling the hooks again.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Admitted {
     pub operation: Operation,

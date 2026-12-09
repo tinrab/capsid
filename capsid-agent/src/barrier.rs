@@ -60,9 +60,9 @@ impl Barrier {
 
         self.pause.stop_all()?;
         if let Some(main) = main
-            && !procfs::stat(main)
+            && procfs::stat(main)
                 .ignore_not_found()?
-                .is_some_and(|task| !task.exited())
+                .is_none_or(|task| task.exited())
         {
             return Err(Error::conflict(
                 "application exited before checkpoint quiescence",

@@ -648,18 +648,17 @@ async fn command_result(
         move |_| {
             let known = first.take();
             async move {
-                match known {
-                    Some(command) => Ok(command),
-                    None => {
-                        let operation = ChildOperation::Exec {
-                            name: name.to_owned(),
-                            replica,
-                            attempt: Some(attempt),
-                            request,
-                            argv: None,
-                        };
-                        command_state(context, operation).await
-                    }
+                if let Some(command) = known {
+                    Ok(command)
+                } else {
+                    let operation = ChildOperation::Exec {
+                        name: name.to_owned(),
+                        replica,
+                        attempt: Some(attempt),
+                        request,
+                        argv: None,
+                    };
+                    command_state(context, operation).await
                 }
             }
         },

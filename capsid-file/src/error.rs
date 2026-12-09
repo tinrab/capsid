@@ -25,9 +25,9 @@ pub enum Error {
     Interrupted {
         index: usize,
 
-        source: Box<Error>,
+        source: Box<Self>,
 
-        directories: Option<Box<Error>>,
+        directories: Option<Box<Self>>,
     },
 }
 

@@ -263,36 +263,33 @@ pub(crate) fn preempt(
     );
     for &victim in &preemption.victims {
         let mut instance = instances::find(tx, victim)?;
-        match workloads::owner(tx, victim)? {
-            Some(mut workload) => {
-                let Some(index) = workload
-                    .replicas
-                    .iter()
-                    .position(|replica| replica.state == State::Bound { instance: victim })
-                else {
-                    continue;
-                };
-                scaling::retire(
-                    tx,
-                    &mut workload.replicas[index],
-                    workload.update.drain_timeout_ms,
-                )?;
-                scaling::add_replica(tx, &mut workload, RequestId::new(), None)?;
-                workloads::update_workload(tx, &workload, now)?;
-            }
-            None => {
-                // A preempted instance stays stopped until someone starts it.
-                instance.restart.phase = Phase::Suspended;
-                update_instance(tx, &instance)?;
-                request_in_transaction(
-                    tx,
-                    None,
-                    victim,
-                    RequestId::new(),
-                    OperationKind::Stop,
-                    Origin::Rollout,
-                )?;
-            }
+        if let Some(mut workload) = workloads::owner(tx, victim)? {
+            let Some(index) = workload
+                .replicas
+                .iter()
+                .position(|replica| replica.state == State::Bound { instance: victim })
+            else {
+                continue;
+            };
+            scaling::retire(
+                tx,
+                &mut workload.replicas[index],
+                workload.update.drain_timeout_ms,
+            )?;
+            scaling::add_replica(tx, &mut workload, RequestId::new(), None)?;
+            workloads::update_workload(tx, &workload, now)?;
+        } else {
+            // A preempted instance stays stopped until someone starts it.
+            instance.restart.phase = Phase::Suspended;
+            update_instance(tx, &instance)?;
+            request_in_transaction(
+                tx,
+                None,
+                victim,
+                RequestId::new(),
+                OperationKind::Stop,
+                Origin::Rollout,
+            )?;
         }
 
         events::noted(

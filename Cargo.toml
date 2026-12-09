@@ -303,6 +303,9 @@ unused_rounding = "warn"
 use_self = "warn"
 useless_let_if_seq = "warn"
 # Pedantic lints the workspace allows.
+default_trait_access = "allow" # A struct field initializer already names the field, so `Default::default()` reads without the type.
+large_futures = "allow" # Boxing large futures is a performance change, and the project does no performance work.
+needless_pass_by_value = "allow" # Axum extractors and values moved into spawned tasks are taken by value on purpose.
 cast_precision_loss = "allow" # `u64` has no lossless conversion to `f64`; the ratios and estimates that convert accept rounding above 2^53.
 implicit_hasher = "allow" # No crate is a library for outside callers, so a hasher type parameter would never be supplied.
 missing_errors_doc = "allow" # The workspace writes no documentation comments.

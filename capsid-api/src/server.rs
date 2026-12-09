@@ -124,12 +124,13 @@ async fn serve_network(
         identity = tls::identity(&state.root) => identity,
         () = stop.cancelled() => return,
     };
-    let address = match flag {
-        Some(address) => address,
-        None => tokio::select! {
+    let address = if let Some(address) = flag {
+        address
+    } else {
+        tokio::select! {
             address = stored_api(&state, identity.node) => address,
             () = stop.cancelled() => return,
-        },
+        }
     };
     let listener = match tls::Listener::bind(address, &identity).await {
         Ok(listener) => listener,

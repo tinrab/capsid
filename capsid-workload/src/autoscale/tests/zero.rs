@@ -392,7 +392,10 @@ fn test_empty_replica_set_cannot_hide_an_owned_historical_vmm() -> Result {
         submit(&mut store, &report(&authority, sequence, 1, &[]), millis)?;
         observe(&runtime, &state_root, &mut store, millis)?;
     }
-    assert!(store.find_workload("workers")?.replicas.is_empty());
+    assert_eq!(
+        store.find_workload("workers")?.replicas,
+        [] as [capsid_model::workload::Replica; 0]
+    );
     assert_eq!(store.find_workload("workers")?.desired_replicas, 0);
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Retiring);
     store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;

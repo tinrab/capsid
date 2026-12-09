@@ -21,7 +21,7 @@ pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_LAYER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 // A layer can hold gigabytes, so its transfer gets longer than a copy's.
-pub const LAYER_DEADLINE: Duration = Duration::from_secs(30 * 60);
+pub const LAYER_DEADLINE: Duration = Duration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

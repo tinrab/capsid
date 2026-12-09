@@ -92,7 +92,7 @@ fn deliver(
             }
             // The host held the call as long as it would; ask again.
             Ok(Outcome::Waiting(waiting)) => {
-                capsid_core::sync::lock(progress).waiting = Some(waiting)
+                capsid_core::sync::lock(progress).waiting = Some(waiting);
             }
             Err(failure) => {
                 let message = format!("credentials: {}", reason::of(&failure));

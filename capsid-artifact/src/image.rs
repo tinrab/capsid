@@ -283,7 +283,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
         return Err(ImageError::Unsupported);
     }
 
-    if manifest.argv.first().is_some_and(|value| value.is_empty()) {
+    if manifest.argv.first().is_some_and(String::is_empty) {
         return Err(ImageError::EmptyExecutable);
     }
 

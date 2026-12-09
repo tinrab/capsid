@@ -264,10 +264,7 @@ impl WorkerJournal {
         let intents: Vec<Intent> = records::list(
             &self.connection,
             COLLECTIONS,
-            params![
-                after.map(|id| id.to_string()).unwrap_or_default(),
-                COLLECTION_BATCH
-            ],
+            params![after.map_or_default(|id| id.to_string()), COLLECTION_BATCH],
         )?;
         let mut pending = Vec::new();
         for value in intents {
@@ -532,7 +529,7 @@ fn check_command(connection: &Connection, delivery: &Delivery) -> Result<Command
 
     incoming.spec.validate()?;
     volumes::check_worker_mounts(connection, incoming, delivery.session.node)?;
-    if incoming.spec.argv.first().is_none_or(|v| v.is_empty()) {
+    if incoming.spec.argv.first().is_none_or(String::is_empty) {
         return Err(StoreError::invalid("invalid worker executable"));
     }
 

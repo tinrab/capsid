@@ -84,17 +84,17 @@ impl State {
                     Error::internal("disk lease disappeared during termination inspection")
                 })?;
                 match &final_record.state {
-                    State::Reserved { owner: final_owner } if final_owner == owner => Ok(true),
-                    State::Starting { owner: final_owner }
-                    | State::Running {
+                    Self::Reserved { owner: final_owner } if final_owner == owner => Ok(true),
+                    Self::Starting { owner: final_owner }
+                    | Self::Running {
                         owner: final_owner, ..
                     }
-                    | State::Grouped { owner: final_owner }
+                    | Self::Grouped { owner: final_owner }
                         if final_owner == owner =>
                     {
                         final_record.state.available(root, boot, disk)
                     }
-                    State::Available | State::Removed => Ok(true),
+                    Self::Available | Self::Removed => Ok(true),
                     _ => Ok(false),
                 }
             }

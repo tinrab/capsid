@@ -53,12 +53,7 @@ impl Server {
     }
 
     pub fn check(&mut self) -> Result<()> {
-        if self.stop.is_stopped()
-            || !self
-                .worker
-                .as_ref()
-                .is_some_and(|worker| worker.is_finished())
-        {
+        if self.stop.is_stopped() || !self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return Ok(());
         }
 

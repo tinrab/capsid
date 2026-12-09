@@ -77,7 +77,10 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         }
     ));
     assert_eq!(retained.source, RunSource::Preparation { preparation: id });
-    assert!(core.store.list_instances()?.is_empty());
+    assert_eq!(
+        core.store.list_instances()?,
+        [] as [capsid_model::Instance; 0]
+    );
     let cancelled = RequestId::new();
     let mut other = run.clone();
     other.name = valid_name("cancelled");
@@ -107,7 +110,10 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         assert!(core.store.get_creation(cancelled)?.is_none());
         cancel(&mut core.store, request)?;
         poll(&mut core.context()?)?;
-        assert!(core.store.list_instances()?.is_empty());
+        assert_eq!(
+            core.store.list_instances()?,
+            [] as [capsid_model::Instance; 0]
+        );
         return Ok(());
     }
     let created = core
@@ -199,7 +205,10 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
     ));
     assert!(matches!(intent.source, RunSource::Resolved { .. }));
     assert!(core.store.get_creation(request)?.is_none());
-    assert!(core.store.list_instances()?.is_empty());
+    assert_eq!(
+        core.store.list_instances()?,
+        [] as [capsid_model::Instance; 0]
+    );
     assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
     let mut conflicting = run;
     conflicting.name = valid_name("other");

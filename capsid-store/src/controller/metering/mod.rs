@@ -274,14 +274,13 @@ impl ControllerStore {
                 Grouping::Resource => (bucket.project, Some(bucket.name), None),
                 Grouping::Hour => (bucket.project, None, Some(bucket.hour)),
                 Grouping::Child => {
-                    let (child, path) = match children.get(&bucket.project) {
-                        Some(found) => found.clone(),
-                        None => {
-                            let child = self.child_within(scope, bucket.project)?;
-                            let found = (child, self.find_project(child)?.path);
-                            children.insert(bucket.project, found.clone());
-                            found
-                        }
+                    let (child, path) = if let Some(found) = children.get(&bucket.project) {
+                        found.clone()
+                    } else {
+                        let child = self.child_within(scope, bucket.project)?;
+                        let found = (child, self.find_project(child)?.path);
+                        children.insert(bucket.project, found.clone());
+                        found
                     };
                     (child, Some(path), None)
                 }

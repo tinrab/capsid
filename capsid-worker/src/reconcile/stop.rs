@@ -41,8 +41,7 @@ impl Worker {
         }
 
         if self.mode == RuntimeMode::DiagnosticUnjailed
-            && (snapshot.is_none()
-                || snapshot.is_some_and(|s| s.host_boot_id == self.boot && s.creation_uncertain()))
+            && snapshot.is_none_or(|s| s.host_boot_id == self.boot && s.creation_uncertain())
             && self.root.attempt(instance.attempt).launch_intent().exists()
         {
             return Err(Error::internal(

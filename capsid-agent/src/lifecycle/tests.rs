@@ -62,8 +62,7 @@ impl Spawner {
             .iter()
             .rev()
             .find(|(started, _)| started == name)
-            .map(|(_, pid)| *pid)
-            .unwrap_or(Pid::from_raw(0))
+            .map_or(Pid::from_raw(0), |(_, pid)| *pid)
     }
 }
 

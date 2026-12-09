@@ -118,6 +118,6 @@ mod tests {
     fn fixture(value: u64) -> u32 { u32::try_from(value).unwrap_or(u32::MAX) }
 }
 ";
-        assert!(findings(check, code).is_empty());
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 }

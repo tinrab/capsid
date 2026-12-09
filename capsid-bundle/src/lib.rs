@@ -46,17 +46,17 @@ pub fn store(root: &StateRoot, id: &ContentDigest, input: &mut impl Read) -> Res
         )));
     }
 
-    if !path.is_file() {
-        let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
-        snapshot.send(staged.as_file_mut())?;
-        staged.as_file().sync_all()?;
-        staged.persist(&path).map_err(|error| error.error)?;
-    } else {
+    if path.is_file() {
         // A repeated push restarts the grace period before a sweep.
         File::options()
             .write(true)
             .open(&path)?
             .set_modified(SystemTime::now())?;
+    } else {
+        let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
+        snapshot.send(staged.as_file_mut())?;
+        staged.as_file().sync_all()?;
+        staged.persist(&path).map_err(|error| error.error)?;
     }
 
     describe(id, &path)

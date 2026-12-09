@@ -42,8 +42,8 @@ impl<Id: fmt::Display> fmt::Display for Target<Id> {
     }
 }
 
-impl<Id: Clone> From<&Target<Id>> for Target<Id> {
-    fn from(target: &Target<Id>) -> Self {
+impl<Id: Clone> From<&Self> for Target<Id> {
+    fn from(target: &Self) -> Self {
         target.clone()
     }
 }

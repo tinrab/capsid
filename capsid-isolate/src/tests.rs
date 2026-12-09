@@ -307,13 +307,13 @@ async fn test_wait_until_work_runs_after_the_response() -> Result {
     let pool = pool()?;
     let response = respond(
         &pool,
-        r#"let finished = 0;
+        r"let finished = 0;
         export default {
             fetch(request, env, ctx) {
                 ctx.waitUntil(new Promise((resolve) => setTimeout(() => { finished++; resolve(); }, 10)));
                 return new Response(String(finished));
             },
-        };"#,
+        };",
         "/",
     )
     .await?;

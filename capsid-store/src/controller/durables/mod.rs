@@ -419,70 +419,65 @@ impl ControllerStore {
         }
 
         let existing: Option<Durable> = records::get(&tx, BY_KEY, params![record.id, key])?;
-        let mut durable = match existing {
-            Some(durable) => durable,
-            None => {
-                let instance_name = durable::instance_name(&record.spec.name, key)?;
-                records::ensure_capacity(
-                    &tx,
-                    LIVE_IN_CLASS,
-                    [record.id],
-                    MAX_DURABLES_PER_CLASS,
-                    || {
-                        StoreError::quota_exceeded(
-                            "the durable class holds its maximum of sandboxes",
-                        )
-                    },
-                )?;
-                // Another key's hash or an instance of the project's own may
-                // hold the name; the sandbox would then adopt an instance that
-                // is not its own.
-                let taken = records::exists(
-                    &tx,
-                    NAME_HELD,
-                    params![record.id, instance_name, record.project],
-                )?;
-                if taken {
-                    return Err(StoreError::conflict(format!(
-                        "instance name {instance_name} for this key is already taken"
-                    )));
-                }
-
-                let durable = Durable {
-                    id: DurableId::new(),
-                    class: record.id,
-                    project: record.project,
-                    key: key.to_owned(),
-                    instance_name,
-                    request_id: RequestId::internal(),
-                    revision: record.revision,
-                    generation: 0,
-                    cycle: 0,
-                    volume: None,
-                    instance: None,
-                    checkpoint: None,
-                    checkpoint_error: None,
-                    state: State::Creating,
-                    replace: false,
-                    active_until: now,
-                    blocked: None,
-                    created_at: now,
-                };
-                records::execute(
-                    &tx,
-                    INSERT_DURABLE,
-                    params![
-                        durable.id,
-                        durable.project,
-                        durable.class,
-                        durable.key,
-                        durable.state.as_str(),
-                        records::encode(&durable)?
-                    ],
-                )?;
-                events::record(&tx, None, &durable, now)?;
-                durable
+        let mut durable = if let Some(durable) = existing {
+            durable
+        } else {
+            let instance_name = durable::instance_name(&record.spec.name, key)?;
+            records::ensure_capacity(
+                &tx,
+                LIVE_IN_CLASS,
+                [record.id],
+                MAX_DURABLES_PER_CLASS,
+                || StoreError::quota_exceeded("the durable class holds its maximum of sandboxes"),
+            )?;
+            // Another key's hash or an instance of the project's own may
+            // hold the name; the sandbox would then adopt an instance that
+            // is not its own.
+            let taken = records::exists(
+                &tx,
+                NAME_HELD,
+                params![record.id, instance_name, record.project],
+            )?;
+            if taken {
+                return Err(StoreError::conflict(format!(
+                    "instance name {instance_name} for this key is already taken"
+                )));
             }
+
+            let durable = Durable {
+                id: DurableId::new(),
+                class: record.id,
+                project: record.project,
+                key: key.to_owned(),
+                instance_name,
+                request_id: RequestId::internal(),
+                revision: record.revision,
+                generation: 0,
+                cycle: 0,
+                volume: None,
+                instance: None,
+                checkpoint: None,
+                checkpoint_error: None,
+                state: State::Creating,
+                replace: false,
+                active_until: now,
+                blocked: None,
+                created_at: now,
+            };
+            records::execute(
+                &tx,
+                INSERT_DURABLE,
+                params![
+                    durable.id,
+                    durable.project,
+                    durable.class,
+                    durable.key,
+                    durable.state.as_str(),
+                    records::encode(&durable)?
+                ],
+            )?;
+            events::record(&tx, None, &durable, now)?;
+            durable
         };
         if durable.state == State::Removing {
             return Err(StoreError::conflict("the durable sandbox is being removed"));
@@ -706,21 +701,20 @@ impl ControllerStore {
 
         let mut node = class.spec.node;
         if let Some(spec) = &class.spec.volume {
-            let volume = match durable.volume {
-                Some(volume) => self.find_volume(volume)?,
-                None => {
-                    let created = self.create_volume_with(
-                        step(durable, "volume"),
-                        Valid::create(
-                            spec.volume(durable.instance_name.clone(), class.sandbox.runtime),
-                        )?,
-                        class.spec.node,
-                        None,
-                        spec.backups.clone().map(Valid::create).transpose()?,
-                    )?;
-                    durable.volume = Some(created.id);
-                    created
-                }
+            let volume = if let Some(volume) = durable.volume {
+                self.find_volume(volume)?
+            } else {
+                let created = self.create_volume_with(
+                    step(durable, "volume"),
+                    Valid::create(
+                        spec.volume(durable.instance_name.clone(), class.sandbox.runtime),
+                    )?,
+                    class.spec.node,
+                    None,
+                    spec.backups.clone().map(Valid::create).transpose()?,
+                )?;
+                durable.volume = Some(created.id);
+                created
             };
             if volume.state != volume::State::Ready {
                 return Ok(Some(format!("its volume is {}", volume.state)));
@@ -755,30 +749,31 @@ impl ControllerStore {
         local: &dyn Fn(&Instance) -> bool,
     ) -> Result<Option<String>> {
         let Some(current) = instance else {
-            return Ok(match self.get_run_intent(run_request(durable))? {
-                Some(intent) => match intent.state {
-                    RunState::Pending {
-                        blocked: Some(blocked),
-                        ..
-                    } => Some(format!("its run is pending: {}", blocked.reason)),
-                    RunState::Pending { stage, .. } => {
-                        Some(format!("its run is pending: {stage:?}"))
+            return Ok(
+                if let Some(intent) = self.get_run_intent(run_request(durable))? {
+                    match intent.state {
+                        RunState::Pending {
+                            blocked: Some(blocked),
+                            ..
+                        } => Some(format!("its run is pending: {}", blocked.reason)),
+                        RunState::Pending { stage, .. } => {
+                            Some(format!("its run is pending: {stage:?}"))
+                        }
+                        RunState::Failed { reason } => {
+                            durable.state = State::Stopped;
+                            Some(format!("its run failed: {reason}"))
+                        }
+                        RunState::Cancelled => {
+                            durable.state = State::Stopped;
+                            Some("its run was cancelled".to_owned())
+                        }
+                        RunState::Created { .. } => None,
                     }
-                    RunState::Failed { reason } => {
-                        durable.state = State::Stopped;
-                        Some(format!("its run failed: {reason}"))
-                    }
-                    RunState::Cancelled => {
-                        durable.state = State::Stopped;
-                        Some("its run was cancelled".to_owned())
-                    }
-                    RunState::Created { .. } => None,
-                },
-                None => {
+                } else {
                     durable.state = State::Creating;
                     None
-                }
-            });
+                },
+            );
         };
         if current.desired != DesiredState::Running {
             if !self.restartable(current, local)? {

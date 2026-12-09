@@ -24,7 +24,7 @@ impl Drop for Prepared {
                     diagnostic::error!(
                         "management artifact pin remains until expiry: {}",
                         error.report()
-                    )
+                    );
                 }
             }
         }

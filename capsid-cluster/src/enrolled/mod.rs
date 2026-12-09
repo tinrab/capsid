@@ -184,7 +184,11 @@ impl Enrolled {
     }
 
     pub fn inspect(&self) -> Result<Report> {
-        if self.task.as_ref().is_none_or(|task| task.is_finished()) {
+        if self
+            .task
+            .as_ref()
+            .is_none_or(thread::JoinHandle::is_finished)
+        {
             return Err(Error::internal("worker runtime stopped unexpectedly"));
         }
         capsid_core::sync::lock(&self.report)

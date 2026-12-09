@@ -74,7 +74,7 @@ impl Worker {
             {
                 Ok(()) => {}
                 Err(error) => {
-                    diagnostic::error!("remote attempt history {}: {}", attempt.id, error.report())
+                    diagnostic::error!("remote attempt history {}: {}", attempt.id, error.report());
                 }
             }
         }
@@ -154,7 +154,7 @@ mod tests {
         let root = StateRoot::new(state.as_path());
         let mut store = open_store(&root.controller_db())?;
         let mut worker = Worker::open(WorkerConfig::new(Host::new(
-            root.to_owned(),
+            root.clone(),
             RuntimeMode::DiagnosticUnjailed,
             Drivers {
                 executable: "unused".into(),

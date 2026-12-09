@@ -90,7 +90,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_worker_admission_uses_current_execution_capability() -> Result {
-    let (root, service, worker, mut report) = fixture(Duration::from_secs(1800)).await?;
+    let (root, service, worker, mut report) = fixture(Duration::from_mins(30)).await?;
     let state = StateRoot::new(root.path());
     report.scheduling = Some(capsid_placement::node::Scheduling {
         labels: Default::default(),
@@ -112,7 +112,7 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enrollment() -> Result {
-    let (root, service, worker, report) = fixture(Duration::from_secs(1800)).await?;
+    let (root, service, worker, report) = fixture(Duration::from_mins(30)).await?;
     let identity = Identity::load(&StateRoot::new(root.path()))?;
     let joined: SocketAddr = "127.0.0.1:9".parse()?;
     {
@@ -135,7 +135,7 @@ async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enroll
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_incarnation() -> Result
 {
-    let (root, service, worker, report) = fixture(Duration::from_secs(24 * 3600 - 1800)).await?;
+    let (root, service, worker, report) = fixture(Duration::from_mins(1410)).await?;
     let state = StateRoot::new(root.path());
     let before = load_membership(&worker, Role::Worker)?;
     let old_key = ContentDigest::of(before.key.as_bytes());
@@ -241,7 +241,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_session_creation()
 -> Result {
-    let (_root, service, worker, report) = fixture(Duration::from_secs(2 * 24 * 3600)).await?;
+    let (_root, service, worker, report) = fixture(Duration::from_hours(48)).await?;
     let original = fs::read(worker.membership())?;
     let mut client = ClientState::open(&worker)?;
     assert_eq!(

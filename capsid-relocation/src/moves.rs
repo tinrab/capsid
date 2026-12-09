@@ -112,24 +112,23 @@ fn moving_volumes(
         .ok_or_else(|| Error::internal("a volume move has no target worker"))?;
     let mut ready = true;
     for volume in &mut record.volumes {
-        let to = match volume.to {
-            Some(to) => to,
-            None => {
-                let new = if context.store.find_volume(volume.from)?.state == volume::State::Lost {
-                    restore_lost(context.store, volume, node, source)?
-                } else {
-                    let request = MoveRequest {
-                        request_id: volume.request_id,
-                        node: Some(node),
-                        force: false,
-                    };
-                    context
-                        .store
-                        .move_volume(volume.from, &request, node, Some(source.id))?
+        let to = if let Some(to) = volume.to {
+            to
+        } else {
+            let new = if context.store.find_volume(volume.from)?.state == volume::State::Lost {
+                restore_lost(context.store, volume, node, source)?
+            } else {
+                let request = MoveRequest {
+                    request_id: volume.request_id,
+                    node: Some(node),
+                    force: false,
                 };
-                volume.to = Some(new.id);
-                new.id
-            }
+                context
+                    .store
+                    .move_volume(volume.from, &request, node, Some(source.id))?
+            };
+            volume.to = Some(new.id);
+            new.id
         };
         match context.store.find_volume(to)?.state {
             volume::State::Ready => {}
@@ -256,23 +255,20 @@ fn replace(
     let new = NewInstance::new(record.replacement_request, spec)
         .fork(checkpoint.id)
         .replaces(source.id);
-    let creation = match record.node {
-        Some(node) => {
-            if !candidates.iter().any(|candidate| candidate.node == node) {
-                return Err(Error::conflict(format!(
-                    "worker {node} is not an online worker that can restore this sandbox"
-                )));
-            }
-            store.create_instance(new.targeted(node, &candidates))?
+    let creation = if let Some(node) = record.node {
+        if !candidates.iter().any(|candidate| candidate.node == node) {
+            return Err(Error::conflict(format!(
+                "worker {node} is not an online worker that can restore this sandbox"
+            )));
         }
-        None => {
-            if candidates.is_empty() {
-                return Err(Error::conflict(
-                    "no other online worker can restore this sandbox",
-                ));
-            }
-            store.create_instance(new.scheduled(&candidates))?
+        store.create_instance(new.targeted(node, &candidates))?
+    } else {
+        if candidates.is_empty() {
+            return Err(Error::conflict(
+                "no other online worker can restore this sandbox",
+            ));
         }
+        store.create_instance(new.scheduled(&candidates))?
     };
     Ok(creation.instance)
 }

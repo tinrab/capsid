@@ -126,7 +126,10 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_only_their_ingress()
     );
 
     let backend_table = RouteTable::compile(&store, &nodes, reachable)?;
-    assert!(backend_table.routes.calls.is_empty());
+    assert_eq!(
+        backend_table.routes.calls,
+        [] as [capsid_model::private_network::CallRoute; 0]
+    );
     assert_eq!(backend_table.ingress, BTreeMap::new());
     let [serve] = backend_table.routes.serves.as_slice() else {
         return Err("expected one serve route".into());

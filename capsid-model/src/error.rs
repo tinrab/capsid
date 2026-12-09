@@ -12,7 +12,7 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 
     #[error("invalid egress policy reference")]
-    PolicyReference(#[source] Box<Error>),
+    PolicyReference(#[source] Box<Self>),
 
     #[error(transparent)]
     Protocol(#[from] ProtocolError),

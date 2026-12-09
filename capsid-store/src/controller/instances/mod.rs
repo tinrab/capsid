@@ -945,10 +945,10 @@ fn begin_attempt(
     if !instance.spec.restart.is_never() {
         match origin {
             Origin::Operator | Origin::Rollout | Origin::Job { .. } => {
-                instance.restart.consecutive = 0
+                instance.restart.consecutive = 0;
             }
             Origin::Policy { .. } => {
-                instance.restart.restarts = instance.restart.restarts.saturating_add(1)
+                instance.restart.restarts = instance.restart.restarts.saturating_add(1);
             }
         }
 

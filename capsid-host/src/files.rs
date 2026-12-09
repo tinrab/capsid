@@ -26,7 +26,7 @@ pub const NOBODY: u32 = 65534;
 // Staging that a failed transfer, capture, or push left behind, and a pushed
 // file that nothing names yet, are removed only once this long has passed
 // since they were last written.
-pub const STAGING_GRACE: Duration = Duration::from_secs(10 * 60);
+pub const STAGING_GRACE: Duration = Duration::from_mins(10);
 
 // What a directory scan does with an entry whose name does not parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -303,10 +303,7 @@ impl Inspection {
     // Running and ready for requests on the class port.
     pub fn ready(&self) -> bool {
         self.durable.state == State::Running
-            && self
-                .instance
-                .as_ref()
-                .is_some_and(|instance| instance.serves_traffic())
+            && self.instance.as_ref().is_some_and(Instance::serves_traffic)
     }
 }
 

@@ -319,8 +319,8 @@ async fn follow(
                 }
             }
             // An unconfirmed claim is retried even without a metrics change.
-            _ = tokio::time::sleep(CONFIRM), if claimed.is_some() && !value => {}
-            _ = leading.closed() => return,
+            () = tokio::time::sleep(CONFIRM), if claimed.is_some() && !value => {}
+            () = leading.closed() => return,
         }
     }
 }

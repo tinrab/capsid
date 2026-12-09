@@ -279,8 +279,7 @@ impl ControllerStore {
     // snapshot, never made.
     pub fn worker_strays(&self, node: NodeId) -> Result<Vec<InstanceId>> {
         Ok(channel(&self.connection, node)?
-            .map(|channel| channel.strays.into_iter().collect())
-            .unwrap_or_default())
+            .map_or_default(|channel| channel.strays.into_iter().collect()))
     }
 
     // Whether the worker should report every instance again; a restored
@@ -642,8 +641,7 @@ fn next_command(tx: &Connection, channel: &Channel, instance: Instance) -> Resul
     let collection = old
         .as_ref()
         .and_then(|a| a.collection.as_ref())
-        .map(|g| g.command)
-        .unwrap_or(sequence);
+        .map_or(sequence, |g| g.command);
     let entry = Assignment {
         collection: (!collect.is_empty()).then(|| Collection {
             command: collection,

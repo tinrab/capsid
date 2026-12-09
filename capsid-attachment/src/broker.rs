@@ -180,19 +180,16 @@ impl Broker {
             broker: Arc::clone(self),
             id,
         };
-        let stream = match tokio::time::timeout(PENDING_TTL, &mut receive).await {
-            Ok(result) => result,
-            Err(_) => {
-                // Expiry makes a late claim fail, so an unclaimed ticket never starts.
-                if !self.claimed(id)? {
-                    return Err(Error::busy("remote attachment capacity is unavailable; the operation was not started"));
-                }
-                capsid_host::with_deadline(
-                    PREPARE_TTL,
-                    "remote attachment (the command outcome may be uncertain; retry only with the same attempt and request ID)",
-                    receive,
-                ).await?
+        let stream = if let Ok(result) = tokio::time::timeout(PENDING_TTL, &mut receive).await { result } else {
+            // Expiry makes a late claim fail, so an unclaimed ticket never starts.
+            if !self.claimed(id)? {
+                return Err(Error::busy("remote attachment capacity is unavailable; the operation was not started"));
             }
+            capsid_host::with_deadline(
+                PREPARE_TTL,
+                "remote attachment (the command outcome may be uncertain; retry only with the same attempt and request ID)",
+                receive,
+            ).await?
         }
         .map_err(|_| {
             Error::internal(

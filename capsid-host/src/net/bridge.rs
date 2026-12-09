@@ -23,7 +23,7 @@ where
     let (mut handler_read, mut handler_write) = tokio::io::split(bridge);
     let incoming = async {
         tokio::select! {
-            _ = stop_input.cancelled() => {}
+            () = stop_input.cancelled() => {}
             result = tokio::io::copy(&mut peer_read, &mut handler_write) => {
                 result?;
             }

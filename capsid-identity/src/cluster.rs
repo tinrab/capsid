@@ -16,7 +16,7 @@ use crate::{
     error::{Error, Result},
 };
 
-pub const CERT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const CERT_TTL: Duration = Duration::from_hours(24);
 
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -50,7 +50,7 @@ impl Upload {
         };
         let names = trailers
             .keys()
-            .map(|name| name.as_str())
+            .map(hyper::http::HeaderName::as_str)
             .collect::<Vec<_>>()
             .join(", ");
         headers.insert(

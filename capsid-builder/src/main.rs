@@ -80,7 +80,7 @@ impl Error {
             Self::Failure(failure) => failure.category(),
             Self::Io(error) => io_category(error),
             Self::Json(_) => Category::InvalidInput,
-            Self::Image(error) => error.category().into(),
+            Self::Image(error) => error.category(),
             Self::Guest(error) => error.category(),
         }
     }

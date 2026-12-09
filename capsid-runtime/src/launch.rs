@@ -109,7 +109,7 @@ pub(crate) fn boot_config(launch: &LaunchSpec<'_>, platform: Platform) -> Result
             .spec
             .tcp_ports()?
             .into_iter()
-            .map(|port| port.get())
+            .map(std::num::NonZero::get)
             .collect(),
     };
     boot.validate()?;

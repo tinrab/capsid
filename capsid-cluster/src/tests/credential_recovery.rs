@@ -251,7 +251,7 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
     );
     assert!(!worker.renewal_pending().exists());
     assert!(!worker.recovery_pending().exists());
-    assert!(!pending.is_empty());
+    assert_ne!(pending, [] as [u8; 0]);
     service.shutdown().await;
     Ok(())
 }

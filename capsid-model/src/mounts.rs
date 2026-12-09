@@ -188,7 +188,7 @@ impl FromStr for VolumeMountRequest {
                 "volume" if volume.is_none() => volume = Some(value.to_owned()),
                 "target" if target.is_none() => target = Some(value.to_owned()),
                 "mode" if mode.is_none() && matches!(value, "rw" | "ro") => {
-                    mode = Some(value == "ro")
+                    mode = Some(value == "ro");
                 }
                 _ => {
                     return Err(Error::invalid(

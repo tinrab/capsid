@@ -428,7 +428,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     drop(worker);
     let mut reopened = testing::worker(&root)?;
     reopened.reconcile(&mut store)?;
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, [] as [Instance; 0]);
     assert!(!directory.exists());
     assert!(!private.exists());
     assert_eq!(fs::read_to_string(unrelated)?, "preserve");

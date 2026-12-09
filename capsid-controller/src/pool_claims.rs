@@ -31,7 +31,7 @@ impl PoolClaimWaiters {
             .filter_map(|(request, replies)| {
                 replies
                     .iter()
-                    .all(|reply| reply.is_closed())
+                    .all(tokio::sync::oneshot::Sender::is_closed)
                     .then_some(*request)
             })
             .collect()
@@ -97,7 +97,7 @@ mod tests {
         pending.hold(request, first);
         pending.hold(request, second);
         drop(first_response);
-        assert!(pending.disconnected().is_empty());
+        assert_eq!(pending.disconnected(), [] as [RequestId; 0]);
         drop(second_response);
         assert_eq!(pending.disconnected(), vec![request]);
     }

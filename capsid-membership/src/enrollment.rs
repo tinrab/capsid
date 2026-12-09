@@ -80,14 +80,13 @@ fn prepare_enrollment(
         role,
     )?;
     check_pending(root, grant)?;
-    match grant.cluster.libp2p {
-        Some(controller) => install_enrolled_profile(root, grant, supplied, controller),
-        None => {
-            if supplied.is_some() || present(&root.peer())? {
-                return Err(Error::invalid("enrollment grant does not enable libp2p"));
-            }
-            Ok(())
+    if let Some(controller) = grant.cluster.libp2p {
+        install_enrolled_profile(root, grant, supplied, controller)
+    } else {
+        if supplied.is_some() || present(&root.peer())? {
+            return Err(Error::invalid("enrollment grant does not enable libp2p"));
         }
+        Ok(())
     }
 }
 

@@ -36,7 +36,10 @@ mod derived {
         reason = "the derive forwards events from behaviours whose event type is uninhabited"
     )]
 
-    use super::*;
+    use super::{
+        Digest, Gossip, NetworkBehaviour, Toggle, allow_block_list, connection_limits, identify,
+        ping, relay, streams,
+    };
 
     #[derive(NetworkBehaviour)]
     pub(crate) struct Behaviour {
@@ -238,7 +241,7 @@ fn application_limits(config: &Config) -> Result<Option<connection_limits::Behav
     for peer in control_peers {
         limits.bypass_peer_id(&peer.id);
         for address in &peer.addresses {
-            for part in address.iter() {
+            for part in address {
                 if let Protocol::P2p(id) = part {
                     limits.bypass_peer_id(&id);
                 }

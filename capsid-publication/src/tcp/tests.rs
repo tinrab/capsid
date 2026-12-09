@@ -182,7 +182,7 @@ impl Guest {
                         })?;
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(1))
+                        thread::sleep(Duration::from_millis(1));
                     }
                     Err(error) => return Err(error),
                 }
@@ -328,7 +328,7 @@ fn test_a_failed_selected_backend_never_replays_the_connection_on_another_target
     )?);
     publication.start_routed(routing)?;
     match exchange(&publication, b"do-not-replay") {
-        Ok(bytes) => assert!(bytes.is_empty()),
+        Ok(bytes) => assert_eq!(bytes, [] as [u8; 0]),
         Err(error) => assert!(matches!(
             error.kind(),
             io::ErrorKind::ConnectionReset

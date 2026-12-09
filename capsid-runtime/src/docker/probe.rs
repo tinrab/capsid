@@ -177,7 +177,7 @@ async fn exchange(
     let stream = loop {
         tokio::select! {
             accepted = listener.accept() => break accepted?.0,
-            _ = time::sleep(POLL) => {
+            () = time::sleep(POLL) => {
                 let running = inspect(client, name).await?.is_some_and(|state| state.running);
                 if !running || Instant::now() >= deadline {
                     let output = output(client, name).await;

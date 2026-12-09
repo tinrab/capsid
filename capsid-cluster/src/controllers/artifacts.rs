@@ -344,7 +344,10 @@ mod tests {
             })
         };
         assert_eq!(serve(&state, &request(0)?)?, stream);
-        assert!(serve(&state, &request(len_u64(stream.len()))?)?.is_empty());
+        assert_eq!(
+            serve(&state, &request(len_u64(stream.len()))?)?,
+            [] as [u8; 0]
+        );
         assert!(serve(&state, &request(len_u64(stream.len()) + 1)?).is_err());
         Ok(())
     }

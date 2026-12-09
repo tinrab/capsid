@@ -38,7 +38,7 @@ impl Accept for TcpListener {
     type Stream = TcpStream;
 
     async fn accept(&mut self) -> io::Result<TcpStream> {
-        TcpListener::accept(self).await.map(|(stream, _)| stream)
+        Self::accept(self).await.map(|(stream, _)| stream)
     }
 }
 
@@ -46,7 +46,7 @@ impl Accept for UnixListener {
     type Stream = UnixStream;
 
     async fn accept(&mut self) -> io::Result<UnixStream> {
-        UnixListener::accept(self).await.map(|(stream, _)| stream)
+        Self::accept(self).await.map(|(stream, _)| stream)
     }
 }
 

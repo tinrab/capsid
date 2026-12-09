@@ -391,10 +391,10 @@ impl CacheLock {
         let mut leases = Vec::new();
         for entry in fs::read_dir(self.cache.root.cache().leases())? {
             let entry = entry?;
-            if !entry
+            if entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| Uuid::parse_str(name).is_ok())
+                .is_none_or(|name| Uuid::parse_str(name).is_err())
             {
                 return Err(Error::internal("unexpected cache lease directory"));
             }
@@ -452,10 +452,10 @@ impl CacheLock {
         for (parent, nested) in [(root.artifacts(), false), (root.images(), true)] {
             for entry in fs::read_dir(parent)? {
                 let entry = entry?;
-                if !entry
+                if entry
                     .file_name()
                     .to_str()
-                    .is_some_and(|name| ContentDigest::from_hex(name).is_ok())
+                    .is_none_or(|name| ContentDigest::from_hex(name).is_err())
                 {
                     continue;
                 }

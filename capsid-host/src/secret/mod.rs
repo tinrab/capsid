@@ -324,11 +324,11 @@ impl SealingKey {
     }
 
     // Seals another key under this one.
-    pub fn seal_key(&self, context: Context, key: &SealingKey) -> Result<Vec<u8>> {
+    pub fn seal_key(&self, context: Context, key: &Self) -> Result<Vec<u8>> {
         self.seal(context, key.expose())
     }
 
-    pub fn open_key(&self, context: Context, envelope: &[u8]) -> Result<SealingKey> {
+    pub fn open_key(&self, context: Context, envelope: &[u8]) -> Result<Self> {
         Self::from_bytes(self.open(context, envelope)?.expose())
     }
 }

@@ -199,7 +199,7 @@ impl ControllerStore {
         };
         if !self.sees(instance.project)? {
             return Ok(None);
-        };
+        }
         Ok(Some(Creation {
             instance,
             operation: find_operation_for_request(&tx, request)?,

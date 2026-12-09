@@ -75,7 +75,13 @@ mod tests {
     fn test_printing_is_reported_only_in_libraries() {
         let code = "fn run() { eprintln!(\"done\"); }\n";
         assert_eq!(findings_in(check, "capsid-host/src/run.rs", code).len(), 1);
-        assert!(findings_in(check, "capsid/src/run.rs", code).is_empty());
-        assert!(findings_in(check, "capsid-daemon/src/main.rs", code).is_empty());
+        assert_eq!(
+            findings_in(check, "capsid/src/run.rs", code),
+            [] as [String; 0]
+        );
+        assert_eq!(
+            findings_in(check, "capsid-daemon/src/main.rs", code),
+            [] as [String; 0]
+        );
     }
 }

@@ -301,7 +301,7 @@ mod distribution {
         assert!("future-error".parse::<ErrorCode>().is_err());
         assert!("FUTURE ERROR".parse::<ErrorCode>().is_err());
         let tags: TagList = json::from_slice(br#"{"name":"repo","tags":null}"#).unwrap();
-        assert!(tags.tags.is_empty());
+        assert_eq!(tags.tags, [] as [String; 0]);
         assert_eq!(serde_json::to_value(tags).unwrap()["tags"], json!([]));
     }
 

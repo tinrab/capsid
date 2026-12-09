@@ -139,18 +139,17 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        let mut profile = match get(&tx, owner, name)? {
-            Some(profile) => profile,
-            None => {
-                records::ensure_capacity(&tx, COUNT, [owner_column(owner)], MAX_PROFILES, || {
-                    StoreError::quota_exceeded(format!(
-                        "a project or the cluster holds at most {MAX_PROFILES} profiles"
-                    ))
-                })?;
-                Profile {
-                    owner,
-                    ..Profile::named(name)
-                }
+        let mut profile = if let Some(profile) = get(&tx, owner, name)? {
+            profile
+        } else {
+            records::ensure_capacity(&tx, COUNT, [owner_column(owner)], MAX_PROFILES, || {
+                StoreError::quota_exceeded(format!(
+                    "a project or the cluster holds at most {MAX_PROFILES} profiles"
+                ))
+            })?;
+            Profile {
+                owner,
+                ..Profile::named(name)
             }
         };
         update.apply(&mut profile)?;
