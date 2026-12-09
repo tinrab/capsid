@@ -1,0 +1,78 @@
+---
+title: The egress gateway
+description: How Capsid enforces an allowlist of hosts, and how it adds an API key to a request without letting the key into the guest.
+---
+
+An [egress policy](/docs/guides/restrict-outbound-traffic) says which hosts an instance may reach.
+Firewall rules can't enforce that well, because they know addresses, not names, and one address can serve thousands of sites.
+So Capsid uses a proxy.
+
+## All roads lead to the proxy
+
+Each instance with a policy gets its own proxy process on the host, inside the instance's network namespace.
+The firewall lets the guest reach that proxy and the local DNS server, and nothing else.
+
+Capsid sets `HTTP_PROXY` and `HTTPS_PROXY` in the guest, and most programs follow them.
+A program that doesn't can't connect at all.
+The variables are a convenience, and the firewall is the rule.
+
+## What happens to a request
+
+```mermaid
+sequenceDiagram
+  participant Guest
+  participant Proxy
+  participant Controller
+  participant Site as pypi.org
+  Guest->>Proxy: CONNECT pypi.org:443
+  Proxy->>Controller: may this instance do that?
+  Controller-->>Proxy: yes, for this long and this many bytes
+  Proxy->>Proxy: look up pypi.org, check the address
+  Proxy->>Site: connect
+  Guest-->>Site: encrypted traffic through the proxy
+```
+
+The controller decides, and not the proxy, because limits like "1,000 requests" have to add up across restarts and hosts.
+The answer isn't a blank check either.
+The proxy asks for permission to pass on data in small portions, so a limit on bytes can't be overrun.
+
+The proxy looks up the name itself and connects to the address it checked.
+If a hostile DNS server answers with `10.0.0.5` or the host's own address, the proxy refuses.
+The guest never chooses the address.
+
+For HTTPS, the proxy sees the name of the host and how much data goes by.
+It doesn't decrypt anything.
+
+If the controller can't be reached, new connections are refused.
+
+## Keys that stay outside
+
+Some programs need an API key, and anything a program can read, it can leak.
+A **broker route** lets a program use a key it never sees.
+
+The program sends a plain request to a local address, such as `$CAPSID_BROKER_URL/model/v1/messages`.
+The proxy then:
+
+1. checks the method and path against the route;
+2. asks the controller for the key, for this one request;
+3. opens a TLS connection to the real API and checks its certificate;
+4. drops any headers the route doesn't allow, adds the key, and sends the request.
+
+The key is in the proxy's memory for a moment, on the host, and never in the guest.
+
+A program in the guest can still use the route for anything the route allows.
+A broker stops a key from being stolen, not from being used, which is why routes have limits of their own.
+
+## In a cluster
+
+The proxy runs on the worker, next to the instance, and the controller may be elsewhere.
+The worker has a small service that passes the proxy's questions on.
+Only the worker that runs the attempt can ask on its behalf, and only while the attempt is running.
+
+## Where the code is
+
+| Crate                     | What it holds                                  |
+| ------------------------- | ---------------------------------------------- |
+| `capsid-egress`           | Policies, the proxy, the resolver, and brokers |
+| `capsid-egress-authority` | The worker's service that asks the controller  |
+| `capsid-store`            | The controller's records and limits            |

@@ -1,0 +1,86 @@
+---
+title: Checkpoints
+description: What a Capsid checkpoint contains, how restore, fork, and move use it, why it needs a matching host, and how Capsid uses the same trick to start VMs faster.
+---
+
+A checkpoint is a running VM, saved to disk: its memory, its CPU state, and its private disk.
+Restore it, and the programs inside carry on in the middle of whatever they were doing.
+
+## Taking one
+
+1. The guest agent closes open connections and pauses the programs in the VM.
+2. Firecracker pauses the VM and writes out its memory and CPU state.
+3. The supervisor copies the private disk and writes a list of all the files with their hashes.
+4. The VM is stopped.
+
+The last step may surprise you.
+A checkpoint and its instance share one identity, and two copies of the same instance mustn't run at once.
+If something fails along the way, the VM is resumed instead.
+
+## Using one
+
+**Restore** continues the same instance, as a new attempt.
+
+**Fork** starts a new instance from the checkpoint, with its own name and its own disk.
+You can fork one checkpoint many times, and the forks all begin at the same moment.
+
+**Move** takes a checkpoint, restores it on another worker under the same name, and removes the original.
+If the restore fails, the original is brought back.
+
+When you call `sandbox.fork()` in Python, the SDK takes a checkpoint, starts the forks, restores the original, and deletes the checkpoint.
+The original stops for a moment and then goes on.
+
+## Waking up somewhere else
+
+A restored VM has missed some time, and may not be alone any more.
+Before its programs continue, the agent:
+
+- sets the clock;
+- gives a fork its own machine ID;
+- fetches fresh identity tokens, since the old ones belonged to another attempt.
+
+It can't fix what's inside your programs.
+Open connections are gone, so a program has to reconnect.
+And forks share their memory: if a program had already seeded a random number generator, every fork will produce the same numbers.
+
+## Why hosts have to match
+
+Memory is full of assumptions.
+A program may have checked which instructions the CPU supports and remembered the answer.
+If it wakes up on a CPU without them, it crashes.
+
+So a checkpoint records the CPU model and its features, the host's kernel version, and the exact Firecracker binary.
+Capsid restores it only where all of them are the same.
+In a mixed cluster, a checkpoint may have only a few places to go.
+After an upgrade of the kernel or Firecracker, older checkpoints can't be restored.
+
+Treat checkpoints as short-lived.
+To keep files for longer, use a volume or `capsid commit`.
+
+## What can't be checkpointed
+
+Instances with volumes, shared workspaces, a private network, or issued database users can't be, because part of their state is outside the VM.
+Service replicas and instances started with `--rm` can't be either.
+Durable sandboxes are the exception for volumes: their idle checkpoint is only ever restored in the same place, with the same volume.
+
+A host keeps at most 4 GiB of checkpoints.
+
+## Boot snapshots
+
+Capsid uses the same trick on its own to start VMs faster.
+
+When two instances have the same image, size, and ports, their VMs are identical until the moment your program starts.
+So Capsid can save a VM at that point and start the next ones from the copy, without booting a kernel.
+
+This is automatic, and you never manage these snapshots.
+Instances with volumes, workspaces, a private network, or GPUs boot normally.
+A host keeps up to 16 of them, in at most 4 GiB, and drops one that hasn't been used for an hour.
+They contain nothing of yours: no environment, no secrets, and no running program.
+
+## Where the code is
+
+| Crate               | What it holds                               |
+| ------------------- | ------------------------------------------- |
+| `capsid-checkpoint` | Taking, checking, and restoring checkpoints |
+| `capsid-relocation` | Moves, and restarts after a host is lost    |
+| `capsid-supervisor` | Boot snapshots, in `src/snapshot.rs`        |

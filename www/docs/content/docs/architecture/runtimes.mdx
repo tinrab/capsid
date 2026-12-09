@@ -1,0 +1,72 @@
+---
+title: Runtimes and isolation
+description: What separates a Capsid instance from the host in a Firecracker microVM, in a Docker container, under gVisor, and in the host runtime.
+---
+
+Capsid can run the same image in different ways.
+They differ in what stands between your program and the host.
+
+| You ask for                           | Your program talks to          | To reach the host, it has to break    |
+| ------------------------------------- | ------------------------------ | ------------------------------------- |
+| `--runtime firecracker`, the default  | its own Linux kernel           | KVM or Firecracker, and then the jail |
+| `--runtime docker --isolation gvisor` | gVisor's kernel, in user space | gVisor, and then its sandbox          |
+| `--runtime docker`                    | the host's kernel              | the host's kernel                     |
+| `--runtime host`                      | the host's kernel              | nothing much                          |
+
+## Firecracker
+
+Firecracker is a small program that runs a VM.
+It was made for this job and leaves out most of what a desktop VM has: no graphics, no USB, just disks, a network card, and vsock.
+Less code means fewer places to attack.
+
+Capsid starts it through the **jailer**, which comes with Firecracker.
+The jailer moves the process into a directory that holds only this VM's files, puts it under the limits of the supervisor's systemd service, and gives up root to run as `nobody`.
+If someone breaks out of the VM and into Firecracker, they're an unprivileged user in an almost empty directory.
+
+A VM sees these disks:
+
+| Disk        | Contents                         | Writable                 |
+| ----------- | -------------------------------- | ------------------------ |
+| Runtime     | The guest agent                  | no                       |
+| Application | Your image's files               | no                       |
+| Private     | Everything this instance changed | yes                      |
+| Volumes     | One for each volume you mount    | unless mounted read-only |
+
+The agent puts the private disk on top of the application disk, so your program sees one normal filesystem.
+
+## Docker and gVisor
+
+Here Capsid asks the Docker Engine to run a container.
+The agent is the container's entrypoint and starts your program, as in a VM.
+
+The container gets the CPU and memory limits you asked for, no new privileges, and no raw network access.
+It doesn't use Docker's networking: it either has no network, or gets the one Capsid builds for VMs.
+
+With plain `runc`, every system call goes to the host's kernel, so a kernel bug can be enough to get out.
+Containers also run without a user namespace today, so root in the container is root to the host's kernel, with Docker's default set of privileges.
+
+With gVisor, system calls go to a kernel written in Go that runs as an ordinary process.
+The host's kernel sees only the few calls that gVisor makes itself.
+Start the daemon with `--require-isolation gvisor` to refuse containers without it.
+
+## The host runtime
+
+This runs your image as a normal process.
+It gets its own view of the filesystem and its own process list, through a user namespace.
+It runs as the daemon's user and uses the host's network.
+
+That's convenient for trusted tools on a laptop, and no protection at all against a hostile program.
+A daemon refuses it unless you start it with `--allow-host-runtime`.
+
+## One interface
+
+The rest of Capsid doesn't care which runtime you picked.
+The supervisor prepares it, starts it, waits for it, and kills it, and everything in between goes through the guest agent.
+
+Some features do depend on the runtime.
+Checkpoints, forks, and `capsid commit` need Firecracker, and GPUs need Docker.
+
+## Where the code is
+
+`capsid-runtime` has one module for each runtime: `firecracker`, `docker`, and `host`.
+`capsid doctor` checks that the host can run them.

@@ -1,0 +1,68 @@
+---
+title: The guest agent
+description: What runs as PID 1 inside every Capsid instance, how it talks to the host without a network, and what the host refuses to trust.
+---
+
+Every instance has a small Capsid program inside it, the guest agent.
+It's the first process to start, PID 1, and your application is its child.
+
+The agent mounts the disks, starts your program with the right user and environment, runs init steps and sidecars, checks readiness, and collects output.
+It also does the guest's half of `capsid exec`, `capsid cp`, and published ports.
+
+It's the same program in a VM, in a container, and in the host runtime.
+That's why those commands behave the same in all three.
+
+## Talking without a network
+
+An instance without network access still answers `capsid exec`.
+The host and the guest talk over **vsock**, a kind of socket that connects a VM to its host and nothing else.
+On the host side it's a Unix socket that only Capsid can open.
+In a container, a Unix socket in a shared directory does the same job.
+
+There are separate vsock ports for separate jobs, such as control, terminal sessions, file copies, and forwarded connections.
+So a large `capsid cp` doesn't hold up a stop request.
+
+## Control messages
+
+The supervisor asks and the agent answers.
+Each message is a piece of JSON with its length in front, at most 64 KiB, and names the attempt it's meant for.
+
+The protocol has a version number, and the two sides must match exactly.
+A prepared image carries its agent with it, so after an upgrade an old image can have an old agent.
+That agent answers that it speaks another version, and you get an error that says so.
+
+## The guest API
+
+Programs in the guest can ask Capsid for things too.
+The agent listens on `/run/capsid/capsid.sock` and on `127.0.0.1:7377`, and passes each request to the host.
+From inside a sandbox, this asks "who am I?":
+
+```sh
+curl -s http://127.0.0.1:7377/v1/self
+```
+
+There's no token to manage.
+Each VM has its own socket on the host, and the host checks that the process on the other end is that VM.
+So the host knows which instance is asking, and answers with what that instance may see: its own identity, its own secrets, and the sandboxes it started itself.
+
+In the host runtime, only the socket file is available, since `127.0.0.1` is shared with the rest of the machine.
+
+## What the host doesn't trust
+
+Your code runs as your image's user, which is often root.
+Root in a guest can replace or imitate the agent, so the host treats everything that comes out of a guest as if an attacker wrote it:
+
+- Every message has a size limit and a deadline.
+- A path in a `capsid cp` can't climb out of the directory you copy to.
+- One guest can hold 16 connections to the guest API at once, so it can't take them all.
+- The guest can lie about itself, for example by saying it's ready when it isn't.
+  It can't change another instance, or its own CPU, memory, or network rules, because those are enforced outside.
+
+## Where the code is
+
+| Crate                  | What it holds                                         |
+| ---------------------- | ----------------------------------------------------- |
+| `capsid-agent`         | The agent                                             |
+| `capsid-protocol`      | The messages, ports, and limits that both sides share |
+| `capsid-runtime`       | The host's end of the channel                         |
+| `capsid-guest-gateway` | The host's side of the guest API                      |

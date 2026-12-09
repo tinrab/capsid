@@ -12,7 +12,7 @@ Before it starts an attempt, a worker checks that the host can take it:
 
 - **CPU:** the vCPUs of everything it runs, added up, can't be more than the host has.
 - **Memory:** the same, plus what the supervisor and the instance's network helpers need.
-- **Disk:** the whole writable disk counts, even though the file starts out almost empty.
+- **Disk:** the whole writable disk has to fit, because Capsid reserves all of it up front.
 
 It counts what you asked for, not what your programs use.
 A host with ten idle VMs can be full.

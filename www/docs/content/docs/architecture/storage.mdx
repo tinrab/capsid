@@ -1,0 +1,81 @@
+---
+title: Storage
+description: How Capsid creates disks, makes sure only one VM writes to each, backs up a volume that's in use, and copies disks between hosts.
+---
+
+Every disk a VM sees is a file on the host.
+There's no storage cluster and no special driver.
+This page is about keeping those files safe.
+
+## Two kinds of disk
+
+The **private disk** belongs to one instance and holds what it changed.
+It's created on the first start and deleted with the instance.
+
+A **volume** has a name and a life of its own.
+You create it, mount it in an instance, and it's still there when the instance is gone.
+
+Both are ext4 filesystems in ordinary files.
+Capsid reserves a disk's full size when it creates it, so a 10 GiB volume takes 10 GiB from the start.
+In return, your program can't hit a full host disk halfway through a write.
+
+Volumes have to be on ext4, XFS, or Btrfs on the host.
+Capsid refuses network filesystems and `tmpfs`, where data you thought was saved might not be.
+
+## One writer at a time
+
+Two VMs writing to the same ext4 disk would destroy it.
+So before a supervisor opens a disk, it claims it.
+
+A claim is a lock file and a record of which attempt holds it.
+Linux releases the lock when the process dies, but that isn't enough: a supervisor can die while its VM lives on and keeps writing.
+The record is what says who to check on.
+The next attempt gets the disk only when the worker is sure that the last one has really stopped.
+
+This is also why Capsid doesn't move a volume away from a host it merely lost contact with.
+The VM there may be fine, and busy writing.
+You have to say that the host is gone, with `capsid cluster forget`.
+
+Capsid never quietly replaces a missing disk either.
+If an instance's private disk has disappeared, the start fails instead of giving your program an empty one.
+
+## Backing up a volume in use
+
+Copying a disk while a program writes to it gives you a copy that's half old and half new.
+Stopping the program for every backup isn't great either.
+
+When a VM has the volume mounted, Capsid does this:
+
+1. It asks the guest agent to freeze the filesystem.
+   Linux finishes what's in progress, and new writes wait.
+2. It copies the file.
+3. It thaws the filesystem, and the writes go on.
+
+The agent thaws by itself after 30 seconds, whatever happens.
+A crashed backup can't freeze your program forever, and a copy that took too long is thrown away.
+
+The result is like a disk after a sudden power cut: consistent as a filesystem, with whatever your program had written by then.
+Databases are built to recover from that.
+
+A volume that nothing uses is copied without any of this.
+A volume in a Docker container can't be backed up.
+
+## Copying between hosts
+
+Moves, backups, checkpoints, and images all travel the same way.
+A file is sent in pieces of up to 1 MiB, and empty stretches are sent as "nothing here for this long".
+
+If the connection drops, the copy continues from the last piece.
+When everything has arrived, the receiver checks the hash and only then gives the file its real name.
+So a half-copied disk never looks like a finished one.
+
+Workers don't send disks to each other directly.
+They upload to the controllers and download from them, which also means that the copy survives if the first worker dies.
+
+## Where the code is
+
+| Crate             | What it holds                            |
+| ----------------- | ---------------------------------------- |
+| `capsid-disk`     | Creating, formatting, and claiming disks |
+| `capsid-volume`   | Volumes, backups, and moves              |
+| `capsid-transfer` | Copying files in pieces                  |

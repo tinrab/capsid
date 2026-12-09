@@ -1,0 +1,98 @@
+---
+title: Networking
+description: How a packet leaves a Capsid guest, why destinations are checked twice, and how a published port reaches a guest that has no network.
+---
+
+An instance starts with no network.
+If you give it one, it gets a network of its own, not a place on a shared bridge.
+
+## The way out
+
+With `--egress public`, the supervisor builds this:
+
+```mermaid
+flowchart LR
+  subgraph ns["The instance's network namespace"]
+    guest["Guest<br/>172.30.0.2"] --> r1["First rules"]
+  end
+  r1 --> r2["The host's rules"]
+  r2 --> net["Internet"]
+```
+
+A network namespace is a separate copy of Linux's network stack, with its own interfaces, routes, and firewall.
+Each attempt has one to itself.
+That's why every guest can have the same address, `172.30.0.2`: they never meet.
+
+Two guests can't see each other's traffic, or even find each other.
+When they should talk, use a private network.
+
+## Two sets of rules
+
+Packets pass two nftables rule sets.
+
+The first is inside the instance's namespace.
+It drops anything with a false source address, all IPv6, and any destination on the blocked list: private ranges, loopback, link-local addresses with the cloud metadata service, and the host's own addresses.
+It then translates the guest's address, so all traffic leaves under the namespace's address.
+
+The second is on the host, and checks the destination again.
+
+Why twice?
+Because the host may have rules of its own.
+Say it forwards a public address to `10.0.0.1`.
+The first check sees the public address and lets it through.
+The second check runs after the host has rewritten the address, sees `10.0.0.1`, and drops it.
+
+The guest can't touch either rule set, since both are outside the VM.
+
+Capsid's rules only match interfaces that Capsid made, and it never clears or edits anyone else's tables.
+
+## Limits for each instance
+
+So that one guest can't swamp the host, each network has limits:
+
+| Limit               | Value                                |
+| ------------------- | ------------------------------------ |
+| Open connections    | 1,024                                |
+| New connections     | 128 a second, after a burst of 1,024 |
+| Bandwidth, each way | 8 MiB a second                       |
+| Packets, each way   | 20,000 a second                      |
+
+## DNS
+
+The guest's resolver is `172.30.0.1`, a small DNS server that runs in the instance's namespace.
+It forwards public names, and answers the names of private services itself.
+
+## Published ports
+
+`-p 8080:80` works even for an instance with no network.
+
+The connection never becomes a packet in the guest's network.
+The supervisor listens on port 8080 on the host, and passes each connection to the guest agent over vsock.
+The agent then connects to port 80 on the guest's own loopback interface.
+
+So opening a port in doesn't open a way out.
+
+For a service with several replicas, one publisher process holds the port and picks a ready replica for each connection.
+It's a separate process, so your traffic doesn't pass through the daemon.
+
+## Policies and private networks
+
+With an egress policy, the guest can reach only a proxy in its own namespace, which decides about each connection.
+See [The egress gateway](/docs/architecture/egress-gateway).
+
+Private services work in a similar way.
+Their addresses lead to a gateway in the namespace, which carries the connection to the right backend.
+
+## Cleaning up
+
+The supervisor takes down the network when the attempt ends.
+If the supervisor was killed, the worker does it.
+Each interface and table carries the ID of its attempt, so there's no guessing about what belongs to whom.
+
+## Where the code is
+
+| Crate                | What it holds                                                        |
+| -------------------- | -------------------------------------------------------------------- |
+| `capsid-network`     | Namespaces, links, and rules; `rules/` has the nftables templates    |
+| `capsid-publication` | Published ports                                                      |
+| `capsid-daemon`      | The DNS server, proxy, and private gateway, in `src/helper_process/` |
