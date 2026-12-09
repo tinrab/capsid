@@ -18,7 +18,9 @@ use crate::error::{Error, Result};
 // can record the helper's identity first.
 const START_TOKEN: [u8; 1] = *b"G";
 
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
+// Short-lived commands, such as the network setup tools, exit within a few
+// milliseconds, so their exit is checked often.
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 pub fn boot_id() -> io::Result<BootId> {
     Ok(BootId::new(procfs::boot_id()?.to_string()))

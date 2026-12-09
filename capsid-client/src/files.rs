@@ -6,12 +6,10 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     task::{Context, Poll},
-    thread::{self, Builder},
     time::Duration,
 };
 
-use capsid_core::thread::JoinExt as _;
-use capsid_file::{Durability, Root, Snapshot};
+use capsid_file::{Durability, Root, Snapshot, send_with_reply};
 use capsid_host::with_deadline;
 use capsid_model::{
     AttemptId, RequestId,
@@ -37,7 +35,6 @@ use tokio_util::{
 use crate::{Attachment, Client, DelegatedCopy, Error, Result, exchange};
 
 const COPY_SETUP_TIMEOUT: Duration = Duration::from_secs(45);
-const UPLOAD_STACK_BYTES: usize = 256 * 1024;
 
 enum Connection {
     Stream { stream: Attachment, drain: bool },
@@ -328,49 +325,49 @@ async fn upload(stream: Attachment, drain: bool, snapshot: Snapshot) -> Result<R
     let write_handle = tokio::runtime::Handle::current();
     let read_handle = write_handle.clone();
     tokio::task::spawn_blocking(move || -> Result<Receipt> {
-        thread::scope(|scope| -> Result<Receipt> {
-            let sender_stop = cancel.clone();
-            let sending = Builder::new()
-                .name("copy-upload".into())
-                .stack_size(UPLOAD_STACK_BYTES)
-                .spawn_scoped(scope, move || {
-                    let mut failure = SenderFailure {
-                        stop: sender_stop,
-                        complete: false,
-                    };
-                    let mut wire = SyncIoBridge::new_with_handle(writer, write_handle);
-                    let sent = snapshot.send(&mut wire);
-                    failure.complete = sent.is_ok();
-                    if sent.is_err() {
-                        let _ = wire.shutdown();
-                    }
-                    (sent, wire)
-                })?;
-            let mut reader = SyncIoBridge::new_with_handle(reader, read_handle);
-            let received = read_frame::<Response>(&mut reader);
-            if !matches!(&received, Ok(Response::Complete { .. })) {
-                cancel.cancel();
-            }
-
-            let (sent, mut writer) = sending.join_named("copy sender")?;
-            let receipt = match received {
-                Ok(reply) => response(reply)?,
-                Err(error) => {
-                    sent?;
-                    return Err(error.into());
+        let sender_stop = cancel.clone();
+        let mut reader = SyncIoBridge::new_with_handle(reader, read_handle);
+        let exchange = send_with_reply(
+            SyncIoBridge::new_with_handle(writer, write_handle),
+            move |wire| {
+                // Cancels both halves if the send fails or panics.
+                let mut failure = SenderFailure {
+                    stop: sender_stop,
+                    complete: false,
+                };
+                let sent = snapshot.send(wire);
+                failure.complete = sent.is_ok();
+                sent
+            },
+            |wire| {
+                let _ = wire.shutdown();
+            },
+            || {
+                let received = read_frame::<Response>(&mut reader);
+                if !matches!(&received, Ok(Response::Complete { .. })) {
+                    cancel.cancel();
                 }
-            };
-            write_frame(
-                &mut writer,
-                &Ack {
-                    request_id: receipt.request_id,
-                },
-            )?;
-            if drain {
-                expect_eof(&mut reader)?;
+                received
+            },
+        )?;
+        let receipt = match exchange.reply {
+            Ok(reply) => response(reply)?,
+            Err(error) => {
+                exchange.sent?;
+                return Err(error.into());
             }
-            Ok(receipt)
-        })
+        };
+        let mut writer = exchange.writer;
+        write_frame(
+            &mut writer,
+            &Ack {
+                request_id: receipt.request_id,
+            },
+        )?;
+        if drain {
+            expect_eof(&mut reader)?;
+        }
+        Ok(receipt)
     })
     .await?
 }

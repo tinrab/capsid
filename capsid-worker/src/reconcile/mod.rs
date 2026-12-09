@@ -504,17 +504,8 @@ impl Worker {
         let Some(snapshot) = snapshot else {
             return Ok(false);
         };
-        if snapshot.host_boot_id != self.boot {
-            return Ok(false);
-        }
-
-        if capsid_host::process_is_live(&snapshot.supervisor)? {
-            return Ok(true);
-        }
-        match &snapshot.runtime {
-            ProcessState::Running { process } => Ok(capsid_host::process_is_live(process)?),
-            _ => Ok(false),
-        }
+        Ok(snapshot.host_boot_id == self.boot
+            && (snapshot.live(&self.boot)? || snapshot.runtime.is_live()?))
     }
 
     pub(crate) fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {

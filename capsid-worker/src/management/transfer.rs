@@ -4,13 +4,12 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     task::{Context, Poll},
-    thread::{self, Builder},
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, thread::JoinExt as _};
+use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
-use capsid_file::{Snapshot, send_failure};
+use capsid_file::{Snapshot, send_failure, send_with_reply};
 use capsid_protocol::{
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
     read_frame, reason, write_frame,
@@ -25,7 +24,6 @@ use tokio_util::{
     sync::{CancellationToken, WaitForCancellationFutureOwned},
 };
 
-const SENDER_STACK_BYTES: usize = 256 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub trait Control {
@@ -139,28 +137,23 @@ fn send_upload(
     snapshot: &Snapshot,
     may_have_written: &mut bool,
 ) -> Result<Receipt> {
-    let mut sender = guest.try_clone()?;
-    let (sent, received) = thread::scope(|scope| -> Result<_> {
-        let sending = Builder::new()
-            .name("managed-copy-send".into())
-            .stack_size(SENDER_STACK_BYTES)
-            .spawn_scoped(scope, || {
-                let result = snapshot.send(&mut sender);
-                if result.is_err() {
-                    let _ = sender.shutdown(Shutdown::Both);
-                }
-                result
-            })?;
-        let received = read_frame::<Response>(guest);
-        if !matches!(&received, Ok(Response::Complete { .. })) {
-            let _ = guest.shutdown(Shutdown::Write);
-        }
-
-        let sent = sending.join_named("managed copy sender")?;
-        Ok((sent, received))
-    })?;
-    let receipt = completed(received?, may_have_written)?;
-    sent?;
+    let exchange = send_with_reply(
+        guest.try_clone()?,
+        |sender| snapshot.send(sender),
+        |sender| {
+            let _ = sender.shutdown(Shutdown::Both);
+        },
+        || {
+            let received = read_frame::<Response>(guest);
+            if !matches!(&received, Ok(Response::Complete { .. })) {
+                // Unblocks a sender that the guest stopped reading.
+                let _ = guest.shutdown(Shutdown::Write);
+            }
+            received
+        },
+    )?;
+    let receipt = completed(exchange.reply?, may_have_written)?;
+    exchange.sent?;
     Ok(receipt)
 }
 

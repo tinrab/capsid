@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use capsid_attempt::{ProcessState, Snapshot};
+use capsid_attempt::Snapshot;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, units::MIB};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
@@ -100,14 +100,10 @@ impl Worker {
                     "historical snapshot identity or version mismatch",
                 ));
             }
-            if snapshot.host_boot_id == self.boot {
-                let runtime_live = match &snapshot.runtime {
-                    ProcessState::Running { process } => capsid_host::process_is_live(process)?,
-                    _ => false,
-                };
-                if capsid_host::process_is_live(&snapshot.supervisor)? || runtime_live {
-                    return Err(Error::busy("historical execution is still live"));
-                }
+            if snapshot.host_boot_id == self.boot
+                && (snapshot.live(&self.boot)? || snapshot.runtime.is_live()?)
+            {
+                return Err(Error::busy("historical execution is still live"));
             }
         }
 
@@ -137,6 +133,7 @@ impl Worker {
 mod tests {
     use std::process::Command;
 
+    use capsid_attempt::ProcessState;
     use capsid_core::{files, testing::Result};
     use capsid_model::{
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,

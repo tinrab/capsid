@@ -13,8 +13,6 @@ use serde::{Deserialize, de::DeserializeOwned};
 const MAX_OUTPUT: u64 = 512 * 1024;
 const MAX_ERROR_OUTPUT: u64 = 4096;
 const TIMEOUT: Duration = Duration::from_secs(5);
-const POLL_INTERVAL: Duration = Duration::from_millis(5);
-
 pub(crate) const THREAD_NAMESPACE: &str = "/proc/thread-self/ns/net";
 
 // The namespace a command runs in: the calling thread's, the node namespace
@@ -172,9 +170,7 @@ fn execute(
         })
         .stderr(stderr.try_clone()?)
         .spawn()?;
-    let Some(status) = capsid_core::poll_until(TIMEOUT, POLL_INTERVAL, || child.try_wait())? else {
-        child.kill()?;
-        child.wait()?;
+    let Some(status) = capsid_host::wait_bounded(&mut child, TIMEOUT)? else {
         return Err(Error::timed_out(format!(
             "network command {name} timed out"
         )));

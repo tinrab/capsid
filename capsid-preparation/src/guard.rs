@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeSet,
-    fmt, fs,
-    io::{self, Read, Write},
+    fmt, fs, io,
     path::Path,
     process::{self, Child, Stdio},
     thread,
@@ -11,7 +10,7 @@ use std::{
 use capsid_attempt::ProcessState;
 use capsid_core::{IgnoreNotFound, millis};
 use capsid_error::{Error, Result};
-use capsid_host::{PreparationDir, StateLayout};
+use capsid_host::{Entries, PreparationDir, StateLayout};
 use capsid_model::{
     AttemptId, PreparationId, ProcessIdentity, RuntimeMode,
     time::{BootId, BootTime},
@@ -25,12 +24,12 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::executor::{Config, FormatterState, Snapshot, pipeline_timeout};
+use crate::{
+    conversion::to_i32,
+    executor::{Config, Snapshot, pipeline_timeout},
+};
 
 const WATCH_INTERVAL: Duration = Duration::from_millis(20);
-
-// The token the guard writes to the worker's stdin once its record names the worker.
-const START_TOKEN: [u8; 1] = *b"G";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -50,6 +49,8 @@ pub(crate) struct Record {
     deadline: BootTime,
     outcome: Option<Outcome>,
 }
+
+capsid_host::versioned!(Record => versions::PREPARATION_GUARD);
 
 impl Record {
     fn boot(&self) -> &BootId {
@@ -98,7 +99,7 @@ pub(crate) enum Observation {
 }
 
 fn pid(value: u32) -> Result<Pid> {
-    Pid::from_raw(i32::try_from(value)?)
+    Pid::from_raw(to_i32(value, "preparation child PID")?)
         .ok_or_else(|| Error::internal("invalid preparation child PID"))
 }
 
@@ -118,11 +119,13 @@ fn watch(record: &mut Record, path: &Path, child: &mut Child, worker_pid: Pid) -
         return Ok(true);
     }
 
-    child
-        .stdin
-        .take()
-        .ok_or_else(|| Error::internal("missing preparation start pipe"))?
-        .write_all(&START_TOKEN)?;
+    // The worker waits for the token until this record names it.
+    capsid_host::send_start_token(
+        &mut child
+            .stdin
+            .take()
+            .ok_or_else(|| Error::internal("missing preparation start pipe"))?,
+    )?;
     loop {
         if record.expired()? {
             return Ok(true);
@@ -276,19 +279,14 @@ pub(crate) fn authorize_worker(
     id: PreparationId,
     owner: &ProcessIdentity,
 ) -> Result<AttemptId> {
-    rustix::process::set_parent_process_death_signal(Some(Signal::KILL))?;
-    if rustix::process::getppid().map(|pid| pid.as_raw_pid() as u32) != Some(owner.pid)
-        || !capsid_host::process_is_live(owner)?
-    {
+    if !capsid_host::bind_to_owner(owner)? {
         return Err(Error::internal("preparation lifetime guard changed"));
     }
 
     capsid_host::detach_supervisor_session()?;
-    let mut token = [0];
-    io::stdin().read_exact(&mut token)?;
-    let record: Record = capsid_host::read_json(&root.preparation(id).guard())?;
-    if token != START_TOKEN
-        || record.schema_version != versions::PREPARATION_GUARD
+    let started = capsid_host::receive_start_token(&mut io::stdin())?;
+    let record: Record = capsid_host::read_record(&root.preparation(id).guard())?;
+    if !started
         || record.id != id
         || *record.boot() != capsid_host::boot_id()?
         || record.owner != *owner
@@ -367,7 +365,7 @@ struct Receipts {
 
 impl Receipts {
     fn record_if_present(&self) -> Result<Option<Record>> {
-        let Some(record) = capsid_host::read_json_optional::<Record>(&self.directory.guard())?
+        let Some(record) = capsid_host::read_record_optional::<Record>(&self.directory.guard())?
         else {
             return Ok(None);
         };
@@ -376,7 +374,7 @@ impl Receipts {
     }
 
     fn record(&self) -> Result<Record> {
-        let record = capsid_host::read_json(&self.directory.guard())?;
+        let record = capsid_host::read_record(&self.directory.guard())?;
         self.validate(&record)?;
         Ok(record)
     }
@@ -393,12 +391,9 @@ impl Receipts {
     }
 
     fn validate(&self, record: &Record) -> Result<()> {
-        if record.schema_version != versions::PREPARATION_GUARD
-            || record.id != self.id
-            || record.attempt != self.attempt
-        {
-            return Err(Error::internal(
-                "preparation lifetime receipt identity or version mismatch",
+        if record.id != self.id || record.attempt != self.attempt {
+            return Err(Error::corrupt(
+                "preparation lifetime receipt names another preparation",
             ));
         }
         Ok(())
@@ -417,8 +412,7 @@ impl Receipts {
     }
 
     fn terminate_worker(&self, worker: &ProcessIdentity) -> Result<()> {
-        capsid_host::terminate_process(worker)?;
-        if capsid_host::process_is_live(worker)? {
+        if !capsid_host::terminate_and_confirm(worker, Duration::ZERO)? {
             return Ok(());
         }
 
@@ -430,12 +424,10 @@ impl Receipts {
             return Err(Error::internal("preparation worker changed"));
         }
 
-        if let FormatterState::Running { process } = &latest.formatter {
-            capsid_host::terminate_process(process)?;
-        }
-
-        if let ProcessState::Running { process } = &latest.runtime {
-            capsid_host::terminate_process(process)?;
+        for state in [&latest.formatter, &latest.runtime] {
+            if let ProcessState::Running { process } = state {
+                capsid_host::terminate_process(process)?;
+            }
         }
         Ok(())
     }
@@ -444,17 +436,13 @@ impl Receipts {
 pub fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, Blocker)>> {
     let mut blocked = Vec::new();
     let boot = capsid_host::boot_id()?;
-    for directory in capsid_host::sorted_entries(&root.preparations())? {
-        let metadata = fs::symlink_metadata(&directory)?;
-        if !metadata.is_dir() {
-            return Err(Error::internal("preparation path is not a directory"));
+    for (id, directory) in
+        capsid_host::named_entries::<PreparationId>(&root.preparations(), Entries::Strict)?
+    {
+        if !fs::symlink_metadata(&directory)?.is_dir() {
+            return Err(Error::corrupt("preparation path is not a directory"));
         }
 
-        let id = directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| Error::internal("invalid preparation directory"))?
-            .parse::<PreparationId>()?;
         let path = root.preparation(id).guard();
         if !path.try_exists()? {
             blocked.push((id, Blocker::NoReceipt));
@@ -462,7 +450,7 @@ pub fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, Blocker)>> {
         }
 
         capsid_host::require_regular_file(&path)?;
-        let record: Record = capsid_host::read_json(&path)?;
+        let record: Record = capsid_host::read_record(&path)?;
         let receipts = Receipts {
             directory: root.preparation(id),
             id,

@@ -10,11 +10,11 @@ use std::{
 
 use capsid_core::{Category, testing::Result};
 use capsid_file::{Root, Snapshot};
-use capsid_host::StateLayout;
+use capsid_host::{STAGING_GRACE, StateLayout};
 use capsid_model::bundle::Mount;
 use capsid_protocol::ContentDigest;
 
-use crate::{SWEEP_GRACE, check, remove, store, sweep};
+use crate::{check, remove, store, sweep};
 
 fn stream(source: &Path, scratch: &Path) -> Result<(ContentDigest, Vec<u8>)> {
     let selected = source.join(".");
@@ -82,7 +82,7 @@ fn test_pushing_a_stored_digest_still_needs_its_content() -> Result {
 fn test_a_sweep_removes_only_old_unreferenced_bundles() -> Result {
     let root = tempfile::tempdir()?;
     fs::create_dir(root.path().bundles())?;
-    let old = SystemTime::now() - SWEEP_GRACE - Duration::from_secs(1);
+    let old = SystemTime::now() - STAGING_GRACE - Duration::from_secs(1);
     let digest = |byte: char| ContentDigest::from_hex(&byte.to_string().repeat(64));
     let (kept, swept, fresh) = (digest('a')?, digest('b')?, digest('c')?);
     for id in [&kept, &swept, &fresh] {

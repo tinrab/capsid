@@ -3,7 +3,7 @@ pub mod transfer;
 
 use std::{
     collections::HashMap,
-    fs::{self, File},
+    fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -545,8 +545,9 @@ impl Controller {
             job.close();
         }
 
-        let old_boot = snapshot.host_boot_id != capsid_host::boot_id()?;
-        if !old_boot && capsid_host::process_is_live(&snapshot.supervisor)? {
+        let boot = capsid_host::boot_id()?;
+        let old_boot = snapshot.host_boot_id != boot;
+        if snapshot.live(&boot)? {
             return Ok(());
         }
 
@@ -572,12 +573,7 @@ impl Controller {
         match &snapshot.runtime {
             ProcessState::NotStarted | ProcessState::Exited { .. } => Ok(true),
             ProcessState::Running { process } => {
-                if capsid_host::process_is_live(process)? {
-                    capsid_host::terminate_process(process)?;
-                    Ok(false)
-                } else {
-                    Ok(true)
-                }
+                Ok(capsid_host::terminate_and_confirm(process, Duration::ZERO)?)
             }
             ProcessState::Starting => Ok(DiskLease::owner_terminated(
                 &self.root,
@@ -599,15 +595,7 @@ impl Controller {
 
         // Persist the launch marker before the external launcher. Stop
         // recovery can safely retry only the unclaimed bootstrap.
-        let directory = self.root.attempt(id);
-        if !directory.launch_intent().try_exists()? {
-            fs::write(
-                directory.launch_intent(),
-                b"file-management supervisor bootstrap\n",
-            )?;
-            File::open(directory.launch_intent())?.sync_all()?;
-            capsid_host::sync_directory(&directory)?;
-        }
+        self.root.attempt(id).write_launch_intent()?;
 
         if fault::run_blocked(&self.root, "management_bootstrap", job.request)? {
             return Ok(ControlFlow::Break(()));

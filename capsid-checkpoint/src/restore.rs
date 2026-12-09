@@ -116,14 +116,7 @@ pub fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Result<()> 
 // verify_manifest hashed the checkpoint's files just before; their size
 // guards the clone against a file replaced in between.
 fn copy(source: &Path, target: &Path, expected: &Artifact) -> Result<()> {
-    let source = open_file(source)?;
-    if source.metadata()?.len() != expected.size_bytes {
-        return Err(Error::invalid("checkpoint file changed during restore"));
-    }
-
-    let target = capsid_host::create_private(target)?;
-    capsid_host::clone_file(&source, &target)?;
-    Ok(target.sync_all()?)
+    Ok(capsid_host::clone_private(source, target, Some(expected.size_bytes))?.sync_all()?)
 }
 
 pub fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {

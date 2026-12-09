@@ -1,4 +1,5 @@
 mod error;
+mod exchange;
 mod filesystem;
 mod snapshot;
 mod transfer;
@@ -14,6 +15,7 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
+pub use exchange::{Exchange, send_with_reply};
 pub use filesystem::{Owner, Root};
 pub use snapshot::{Durability, Publication, Snapshot};
 pub use transfer::send_failure;

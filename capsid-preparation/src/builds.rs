@@ -1,8 +1,6 @@
 use std::{
-    fs::{self, File},
-    io::Write,
+    fs,
     path::Path,
-    process::{Command, Stdio},
     str::FromStr,
     time::{Duration, Instant},
 };
@@ -21,11 +19,11 @@ use capsid_model::{
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::{ContentDigest, image::FailureCategory};
-use capsid_task::{Invocation, Task};
+use capsid_task::{Invocation, Placement, Task, spawn_helper};
 
 use crate::{
     Controller,
-    executor::{self, Config, ExecutionState, FormatterState, Snapshot},
+    executor::{self, Config, ExecutionState, Snapshot},
     guard::{self, Observation, Outcome},
 };
 
@@ -182,8 +180,7 @@ impl Controller {
             job.state = interrupted("host reboot interrupted image preparation");
             job.cleanup = CleanupState::TerminationConfirmed;
         } else if let ProcessState::Running { process } = &snapshot.runtime {
-            capsid_host::terminate_process(process)?;
-            if !capsid_host::process_is_live(process)? {
+            if capsid_host::terminate_and_confirm(process, Duration::ZERO)? {
                 job.state =
                     interrupted("builder supervisor disappeared; its recorded VMM was terminated");
                 job.cleanup = CleanupState::TerminationConfirmed;
@@ -265,43 +262,22 @@ impl Controller {
         }
 
         self.launches.insert(job.id, now);
-        let directory = self.root.preparation(job.id);
-        if !directory.launch_intent().exists() {
-            let mut file = File::options()
-                .write(true)
-                .create_new(true)
-                .open(directory.launch_intent())?;
-            file.write_all(
-                b"Supervisor must durably claim this image preparation before creating a VMM.\n",
-            )?;
-            file.sync_all()?;
-            capsid_host::sync_directory(&directory)?;
-        }
-
-        let mut command = if self.mode == RuntimeMode::Jailed {
-            systemd::run_command(
-                job.attempt,
-                BUILDER_MEMORY_MIB,
-                BUILDER_VCPUS,
-                &self.drivers.executable,
-            )
-        } else {
-            Command::new(&self.drivers.executable)
-        };
-        command
-            .args(Invocation::new(&self.root, Task::PrepareImage { id: job.id }).args())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if self.mode == RuntimeMode::Jailed {
-            if !command.status()?.success() {
-                return Err(Error::internal(
-                    "could not launch image preparation service",
-                ));
+        self.root.preparation(job.id).write_launch_intent()?;
+        let placement = if self.mode == RuntimeMode::Jailed {
+            Placement::Unit {
+                attempt: job.attempt,
+                memory_mib: BUILDER_MEMORY_MIB,
+                vcpus: BUILDER_VCPUS,
             }
         } else {
-            self.children.push(command.spawn()?);
-        }
+            Placement::Child
+        };
+        let invocation = Invocation::new(&self.root, Task::PrepareImage { id: job.id });
+        self.children.extend(spawn_helper(
+            &self.drivers.executable,
+            &invocation,
+            placement,
+        )?);
         Ok(())
     }
 }
@@ -414,16 +390,16 @@ fn observe_guard(job: &mut Preparation, observation: Observation) {
 
 // A formatter left behind by a lost supervisor must be confirmed dead before
 // the preparation can settle.
-fn formatter_unconfirmed(formatter: &FormatterState) -> Result<Option<&'static str>> {
+fn formatter_unconfirmed(formatter: &ProcessState) -> Result<Option<&'static str>> {
     match formatter {
-        FormatterState::Running { process } => {
-            capsid_host::terminate_process(process)?;
-            Ok(capsid_host::process_is_live(process)?
-                .then_some("builder formatter termination remains unconfirmed"))
-        }
-        FormatterState::Starting => Ok(Some(
+        ProcessState::Running { process } => Ok((!capsid_host::terminate_and_confirm(
+            process,
+            Duration::ZERO,
+        )?)
+        .then_some("builder formatter termination remains unconfirmed")),
+        ProcessState::Starting => Ok(Some(
             "builder supervisor disappeared without an authoritative formatter spawn result",
         )),
-        FormatterState::NotStarted | FormatterState::Exited { .. } => Ok(None),
+        ProcessState::NotStarted | ProcessState::Exited { .. } => Ok(None),
     }
 }

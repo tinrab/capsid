@@ -1,4 +1,6 @@
 use std::{
+    fs::File,
+    io::{self, Write},
     ops::Deref,
     path::{Path, PathBuf},
 };
@@ -513,6 +515,20 @@ impl StateLayout for Path {
     }
 }
 
+// Records durably that a supervisor was asked to start, before it is, so
+// recovery knows the start may have happened; the supervisor must claim the
+// work before it creates anything.
+fn write_launch_intent(directory: &Path, path: &Path) -> io::Result<()> {
+    let mut file = match File::options().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    file.write_all(b"a supervisor was requested\n")?;
+    file.sync_all()?;
+    File::open(directory)?.sync_all()
+}
+
 // Each directory type is a path that only `StateLayout` builds.
 macro_rules! directory {
     ($($name:ident),+ $(,)?) => {$(
@@ -601,6 +617,10 @@ impl AttemptDir {
         self.0.join("launch.intent")
     }
 
+    pub fn write_launch_intent(&self) -> io::Result<()> {
+        write_launch_intent(&self.0, &self.launch_intent())
+    }
+
     pub fn network(&self) -> PathBuf {
         self.0.join("network.json")
     }
@@ -684,6 +704,10 @@ impl PreparationDir {
 
     pub fn launch_intent(&self) -> PathBuf {
         self.0.join("launch.intent")
+    }
+
+    pub fn write_launch_intent(&self) -> io::Result<()> {
+        write_launch_intent(&self.0, &self.launch_intent())
     }
 
     pub fn serial(&self) -> PathBuf {

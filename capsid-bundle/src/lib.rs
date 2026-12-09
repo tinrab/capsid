@@ -4,27 +4,24 @@ use std::{
     io::{self, ErrorKind, Read, Seek, SeekFrom},
     net::Shutdown,
     path::Path,
-    thread,
+    str::FromStr,
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{IgnoreNotFound, files, thread::JoinExt as _, units::MIB};
+use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_error::{Error, Result};
-use capsid_file::Snapshot;
-use capsid_host::StateLayout;
+use capsid_file::{Snapshot, send_with_reply};
+use capsid_host::{Entries, STAGING_GRACE, StateLayout};
 use capsid_model::{
     AttemptId, RequestId,
     bundle::{Bundle, MAX_BYTES, MAX_ENTRIES, Mount},
 };
 use capsid_protocol::{
-    ContentDigest,
+    ContentDigest, DigestError,
     copy::{self, Ack, Action, Response},
     ports, read_frame, write_frame,
 };
 use capsid_runtime::Channel;
-
-// A pushed bundle is unreferenced until the run that names it is created.
-pub const SWEEP_GRACE: Duration = Duration::from_secs(600);
 
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -77,34 +74,32 @@ pub fn read_chunk(root: &Path, id: &ContentDigest, offset: u64, limit: usize) ->
     Ok(bytes)
 }
 
-// Removes stored bundles that nothing references and that are older than the
-// grace period, and returns how many it removed.
+// Removes stored bundles that nothing references and that are older than
+// STAGING_GRACE, and returns how many it removed. A pushed bundle is
+// unreferenced until the run that names it is created.
 pub fn sweep(root: &Path, referenced: &BTreeSet<ContentDigest>) -> Result<usize> {
-    let Some(entries) = fs::read_dir(root.bundles()).ignore_not_found()? else {
-        return Ok(0);
-    };
-    let cutoff = SystemTime::now()
-        .checked_sub(SWEEP_GRACE)
-        .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut removed = 0;
-    for entry in entries {
-        let entry = entry?;
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| ContentDigest::from_hex(name).ok())
-        else {
-            continue;
-        };
-        if referenced.contains(&id) || entry.metadata()?.modified()? > cutoff {
+    for (id, path) in capsid_host::named_entries::<Hex>(&root.bundles(), Entries::Skip)? {
+        if referenced.contains(&id.0) || !capsid_host::older_than(&path, STAGING_GRACE)? {
             continue;
         }
 
-        if fs::remove_file(entry.path()).ignore_not_found()?.is_some() {
+        if fs::remove_file(path).ignore_not_found()?.is_some() {
             removed += 1;
         }
     }
     Ok(removed)
+}
+
+// A stored bundle's file name: the hex form of its digest.
+struct Hex(ContentDigest);
+
+impl FromStr for Hex {
+    type Err = DigestError;
+
+    fn from_str(name: &str) -> std::result::Result<Self, Self::Err> {
+        ContentDigest::from_hex(name).map(Self)
+    }
 }
 
 pub fn remove(root: &Path, id: &ContentDigest) -> Result<()> {
@@ -145,24 +140,20 @@ pub fn deliver(channel: &Channel, attempt: AttemptId, root: &Path, mount: &Mount
         reply => return Err(refused(mount, reply)),
     }
 
-    let mut sender = guest.try_clone()?;
-    let (sent, reply) = thread::scope(|scope| {
-        let sending = scope.spawn(|| {
-            let result = io::copy(&mut file, &mut sender);
-            if result.is_err() {
-                // Unblocks the reply read below; the copy error is reported.
-                let _ = sender.shutdown(Shutdown::Both);
-            }
-            result
-        });
-        let reply = read_frame::<Response>(&mut guest);
-        (sending.join_named("bundle sender"), reply)
-    });
-    let receipt = match reply? {
+    let exchange = send_with_reply(
+        guest.try_clone()?,
+        |sender| io::copy(&mut file, sender).map(drop),
+        // Unblocks the reply read; the copy error is reported.
+        |sender| {
+            let _ = sender.shutdown(Shutdown::Both);
+        },
+        || read_frame::<Response>(&mut guest),
+    )?;
+    let receipt = match exchange.reply? {
         Response::Complete { receipt } => receipt,
         reply => return Err(refused(mount, reply)),
     };
-    sent??;
+    exchange.sent?;
     if receipt.request_id != request.request_id || receipt.identity != mount.bundle {
         return Err(Error::internal(
             "guest receipt differs from the delivered bundle",

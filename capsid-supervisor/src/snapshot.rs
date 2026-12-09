@@ -13,7 +13,7 @@ use capsid_core::{
     units::{MIB, mib},
 };
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::{STAGING_GRACE, StateLayout};
 use capsid_model::{AttemptId, RuntimeMode, checkpoint::Compatibility, time::BootId, versions};
 use capsid_protocol::{
     CheckpointId, ContentDigest,
@@ -41,7 +41,6 @@ const MAX_SNAPSHOTS: usize = 16;
 const IDLE: Duration = Duration::from_secs(60 * 60);
 
 // A capture that left its staging directory this long ago has died.
-const STAGING_GRACE: Duration = Duration::from_secs(10 * 60);
 
 const STAGE: &str = "snapshot-stage";
 
@@ -212,15 +211,13 @@ pub(crate) fn claim(
             fs::hard_link(source.join(name), vm.join(target))?;
         }
 
-        let input = open_file(&source.join(PRIVATE_DISK))?;
-        if input.metadata()?.len() != manifest.disk_bytes {
-            return Err(Error::invalid("snapshot disk size does not match"));
-        }
-
         let staging = Scratch::new(disk.with_extension("snapshot.tmp"));
         fs::remove_file(staging.path()).ignore_not_found()?;
-        let output = capsid_host::create_private(staging.path())?;
-        capsid_host::clone_file(&input, &output)?;
+        let output = capsid_host::clone_private(
+            &source.join(PRIVATE_DISK),
+            staging.path(),
+            Some(manifest.disk_bytes),
+        )?;
         if config.mode == RuntimeMode::Jailed {
             capsid_host::fchown_nobody(&output)?;
         }
@@ -384,9 +381,7 @@ fn freeze(
         firecracker::create_snapshot(&api, &path(SNAPSHOT_MACHINE), &path(SNAPSHOT_MEMORY))?;
         // The disk must be cloned while the VCPUs are paused so that it matches
         // the memory snapshot's page cache.
-        let input = open_file(disk)?;
-        let output = capsid_host::create_private(&staging.join(PRIVATE_DISK))?;
-        capsid_host::clone_file(&input, &output)?;
+        let output = capsid_host::clone_private(disk, &staging.join(PRIVATE_DISK), None)?;
         Ok(Manifest {
             version: versions::STATE_RECORD,
             key: ContentDigest::of(b""),
@@ -396,7 +391,7 @@ fn freeze(
             compatibility,
             memory_bytes: open_file(&stage.join(SNAPSHOT_MEMORY))?.metadata()?.len(),
             machine_bytes: open_file(&stage.join(SNAPSHOT_MACHINE))?.metadata()?.len(),
-            disk_bytes: input.metadata()?.len(),
+            disk_bytes: output.metadata()?.len(),
         })
     })();
     // A failed Prepare may still have left a barrier that refuses the launch.
@@ -507,10 +502,7 @@ pub fn sweep(state: &Path) -> Result<usize> {
     for entry in entries {
         let entry = entry?;
         if entry.file_name().to_string_lossy().starts_with('.')
-            && now
-                .duration_since(entry.metadata()?.modified()?)
-                .unwrap_or_default()
-                >= STAGING_GRACE
+            && capsid_host::older_than(&entry.path(), STAGING_GRACE)?
         {
             fs::remove_dir_all(entry.path()).ignore_not_found()?;
         }
@@ -536,7 +528,9 @@ mod tests {
     use capsid_protocol::{CheckpointId, ContentDigest};
     use capsid_transfer::MANIFEST;
 
-    use crate::snapshot::{IDLE, Manifest, STAGING_GRACE, make_room, sweep};
+    use capsid_host::STAGING_GRACE;
+
+    use crate::snapshot::{IDLE, Manifest, make_room, sweep};
 
     fn manifest(bytes: u64) -> Result<Manifest> {
         Ok(Manifest {

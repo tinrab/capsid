@@ -3,6 +3,7 @@ mod assets;
 mod builds;
 mod cache;
 mod catalog;
+mod conversion;
 mod executor;
 mod guard;
 mod inspection;

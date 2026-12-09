@@ -2,12 +2,12 @@ use std::time::Duration;
 
 use capsid_error::{Error, Result};
 use capsid_host::AttemptDir;
-use capsid_model::{AttemptId, ProcessIdentity};
+use capsid_model::AttemptId;
 
 use crate::{
     FaultPoint,
     command::{self, Link, Namespace, THREAD_NAMESPACE},
-    daemons::{self, Kind},
+    daemons,
     lease::LeaseRecord,
     policy::LEASE_SET,
 };
@@ -32,17 +32,14 @@ pub fn cleanup(directory: &AttemptDir, attempt: AttemptId) -> Result<()> {
     }
 
     for (kind, process) in lease.daemons() {
-        capsid_host::terminate_process(process)?;
-        await_termination(process, kind)?;
+        if !capsid_host::terminate_and_confirm(process, TERMINATION_TIMEOUT)? {
+            return Err(Error::timed_out(format!(
+                "{} termination remains uncertain",
+                kind.as_str()
+            )));
+        }
     }
     release(&lease, None)
-}
-
-fn await_termination(process: &ProcessIdentity, kind: Kind) -> Result<()> {
-    capsid_core::poll_until(TERMINATION_TIMEOUT, daemons::POLL_INTERVAL, || {
-        Ok::<_, Error>((!capsid_host::process_is_live(process)?).then_some(()))
-    })?
-    .ok_or_else(|| Error::timed_out(format!("{} termination remains uncertain", kind.as_str())))
 }
 
 // Deletes the node end of the uplink and the node table, after checking that

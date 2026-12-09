@@ -14,7 +14,6 @@ use capsid_host::{AttemptDir, StateLayout};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use capsid_protocol::network;
 use capsid_task::{Invocation, Task};
-use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 
 use crate::{command::THREAD_NAMESPACE, lease::LeaseRecord};
 
@@ -198,14 +197,11 @@ pub(crate) fn listening(address: &str) -> Result<bool> {
 // Loads the lease for a helper process and checks that the supervisor that
 // spawned it still owns it, from inside the supervisor's namespace.
 pub fn owned_lease(root: &Path, attempt: AttemptId) -> Result<LeaseRecord> {
-    set_parent_process_death_signal(Some(Signal::KILL))?;
     let lease = LeaseRecord::read(&root.attempt(attempt))?
         .ok_or_else(|| Error::not_found("network lease is missing"))?;
-    let parent = getppid().map(|pid| pid.as_raw_pid().unsigned_abs());
     if lease.attempt != attempt
         || lease.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::process_is_live(&lease.supervisor)?
-        || parent != Some(lease.supervisor.pid)
+        || !capsid_host::bind_to_owner(&lease.supervisor)?
         || namespace(THREAD_NAMESPACE)?
             != namespace(&format!("/proc/{}/ns/net", lease.supervisor.pid))?
     {
