@@ -29,12 +29,4 @@ impl ControllerStore {
             params![project, image],
         )
     }
-
-    // Requests from the socket owner and the controller's own work are
-    // trusted; a token must show its project holds what it names.
-    pub fn requires_references(&self) -> bool {
-        self.actor
-            .as_ref()
-            .is_some_and(|actor| *actor != capsid_model::access::Principal::Root)
-    }
 }

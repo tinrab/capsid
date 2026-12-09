@@ -29,12 +29,7 @@ const REGISTRY_LOGIN_BY_REGISTRY: &str =
 impl ControllerStore {
     pub fn put_registry_login(&mut self, login: &RegistryLogin) -> Result<()> {
         let project = self.project();
-        if login.username.is_empty()
-            || login.username.len() > 256
-            || login.username.contains([':', '\0', '\n'])
-        {
-            return Err(StoreError::invalid("invalid registry username"));
-        }
+        login.validate()?;
 
         if self.get_secret(&login.secret)?.is_none() {
             return Err(StoreError::conflict(format!(

@@ -7,8 +7,8 @@ use capsid_protocol::{ExecOverrides, copy, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec,
-    RuntimeMode, SecretReference, bundle, project::Share,
+    AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
+    RunSpec, RuntimeMode, SecretReference, bundle, project::Share,
 };
 
 pub const VERSION: u32 = 1;
@@ -197,6 +197,20 @@ pub struct RegistryLogin {
     pub username: String,
 
     pub secret: String,
+}
+
+impl RegistryLogin {
+    const MAX_USERNAME: usize = 256;
+
+    pub fn validate(&self) -> Result<()> {
+        if self.username.is_empty()
+            || self.username.len() > Self::MAX_USERNAME
+            || self.username.contains([':', '\0', '\n'])
+        {
+            return Err(Error::invalid("invalid registry username"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
