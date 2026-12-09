@@ -23,7 +23,7 @@ use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_checkpoint as checkpoint;
 use capsid_core::{ErrorReport, diagnostic, files, procfs};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, NetworkId, Runtime, RuntimeMode, checkpoint::Compatibility,
     private_network::Network, time::BootId,
@@ -85,7 +85,7 @@ pub struct PrivateGateway {
 
 // Where a node keeps its state and how it runs instances.
 pub struct Host {
-    pub root: PathBuf,
+    pub root: StateRoot,
 
     pub mode: RuntimeMode,
 
@@ -95,7 +95,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(root: PathBuf, mode: RuntimeMode, drivers: Drivers) -> Self {
+    pub fn new(root: StateRoot, mode: RuntimeMode, drivers: Drivers) -> Self {
         Self {
             root,
             mode,
@@ -137,7 +137,7 @@ pub struct Worker {
     private_catalog: BTreeMap<NetworkId, Network>,
     // An enrolled worker reaches its controller's network authority through its runtime.
     egress_authority: bool,
-    pub root: PathBuf,
+    pub root: StateRoot,
     pub mode: RuntimeMode,
     pub drivers: Drivers,
     journal: WorkerJournal,
@@ -199,7 +199,7 @@ impl Worker {
 
     pub fn inspect_node(&self) -> Result<Report> {
         let memory = procfs::meminfo()?;
-        let filesystem = rustix::fs::statvfs(&self.root)?;
+        let filesystem = rustix::fs::statvfs(&*self.root)?;
         Ok(Report {
             restore: self.restore_compatibility(),
             peer_network: self.admission.peer_network,
@@ -257,7 +257,7 @@ impl Worker {
         }
 
         files::private_directory(&root)?;
-        let root = fs::canonicalize(root)?;
+        let root = StateRoot::new(fs::canonicalize(root)?);
         for directory in [
             root.artifacts(),
             root.imports(),

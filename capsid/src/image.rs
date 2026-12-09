@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
+    IMAGE_ALIAS, RegistryReference, RequestId, Runtime, Selector,
     api::{CacheUsage, CommitRequest, ShareRequest, route},
     image::{
         Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PushReceipt,
@@ -17,7 +17,7 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, Selector},
+    cli::RequestArgs,
     output::{Output, Table},
     wait,
 };

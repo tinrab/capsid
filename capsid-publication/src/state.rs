@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
-use capsid_host::{Entries, PublisherDir, StateLayout};
+use capsid_host::{Entries, PublisherDir, StateRoot};
 use capsid_model::{
     PublishedPort, WorkloadId,
     publication::{Http, Publication, Route},
@@ -46,7 +46,7 @@ pub fn save_route(path: &Path, route: &Route) -> Result<()> {
     Ok(capsid_host::atomic_json(path, route)?)
 }
 
-pub(crate) fn read_snapshot(root: &Path, id: WorkloadId) -> Result<Option<Snapshot>> {
+pub(crate) fn read_snapshot(root: &StateRoot, id: WorkloadId) -> Result<Option<Snapshot>> {
     Snapshot::read(&root.publisher(id).status(), id).ignore_not_found()
 }
 
@@ -55,11 +55,11 @@ pub(crate) fn alive(snapshot: &Snapshot) -> Result<bool> {
         && capsid_host::process_is_live(&snapshot.process)?)
 }
 
-pub fn create_root(root: &Path) -> Result<()> {
+pub fn create_root(root: &StateRoot) -> Result<()> {
     Ok(files::private_directory(&root.publishers())?)
 }
 
-pub fn withdraw_all(root: &Path) -> Result<()> {
+pub fn withdraw_all(root: &StateRoot) -> Result<()> {
     for (id, _) in capsid_host::named_entries::<WorkloadId>(&root.publishers(), Entries::Skip)? {
         let state = PublisherState::new(root, id);
         if !state.stopped()? {
@@ -72,13 +72,13 @@ pub fn withdraw_all(root: &Path) -> Result<()> {
 // The controller's side of one workload's publisher: its declaration, route,
 // stop request, and the status the publisher reports back.
 pub struct PublisherState<'a> {
-    root: &'a Path,
+    root: &'a StateRoot,
     id: WorkloadId,
     directory: PublisherDir,
 }
 
 impl<'a> PublisherState<'a> {
-    pub fn new(root: &'a Path, id: WorkloadId) -> Self {
+    pub fn new(root: &'a StateRoot, id: WorkloadId) -> Self {
         Self {
             root,
             id,

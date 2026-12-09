@@ -6,7 +6,7 @@ use crate::controller::tests::*;
 #[test]
 fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let request = RequestId::new();
@@ -129,7 +129,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
 fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at_capacity() -> Result
 {
     let temporary = tempfile::tempdir()?;
-    let path = temporary.path().controller_db();
+    let path = StateRoot::new(temporary.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let original = store
         .create_instance(NewInstance::new(RequestId::new(), spec("copy")))?
@@ -263,7 +263,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
 #[test]
 fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let allocation = volume::Spec {
         runtime: Default::default(),

@@ -1,7 +1,5 @@
-use std::path::Path;
-
 use capsid_database::{Result, records, schema};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::RequestId;
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -23,9 +21,9 @@ pub struct PruneJournal {
 }
 
 impl PruneJournal {
-    pub fn open(root: &Path) -> Result<Self> {
+    pub fn open(root: &StateRoot) -> Result<Self> {
         Ok(Self {
-            connection: schema::open(&root.prunes_db(), SCHEMA)?,
+            connection: schema::open(&root.cache().prunes_db(), SCHEMA)?,
         })
     }
 

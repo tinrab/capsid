@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process, thread,
     time::{Duration, Instant},
 };
@@ -10,7 +10,7 @@ use capsid_attempt::SupervisorConfig;
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{PublisherDir, StateLayout};
+use capsid_host::{PublisherDir, StateRoot};
 use capsid_model::{
     AttemptId, Instance, PublishedPort, WorkloadId,
     publication::{HttpInspection, PublicationTarget, Route},
@@ -36,8 +36,12 @@ const PUBLISHER_REFRESH: Duration = Duration::from_secs(1);
 
 // Serves one workload's published ports until `stop.json` appears. `remotes`
 // opens the routes to attempts on other workers.
-pub fn serve_publisher(root: &Path, id: WorkloadId, remotes: &dyn RemoteConnector) -> Result<()> {
-    let root = fs::canonicalize(root)?;
+pub fn serve_publisher(
+    root: &StateRoot,
+    id: WorkloadId,
+    remotes: &dyn RemoteConnector,
+) -> Result<()> {
+    let root = StateRoot::new(fs::canonicalize(root)?);
     let dir = root.publisher(id);
     files::private_directory(&dir)?;
     let Some(lock) = capsid_host::try_lock_file(&dir.lock())? else {
@@ -130,7 +134,7 @@ impl Ports {
 }
 
 struct Publisher<'a> {
-    root: PathBuf,
+    root: StateRoot,
     dir: PublisherDir,
     config: Config,
     remotes: &'a dyn RemoteConnector,
@@ -308,7 +312,7 @@ impl Publisher<'_> {
 
 // Reads the instance launched for `target` straight from the controller
 // database, so the publisher keeps routing while the controller is down.
-fn owned_launch(root: &Path, id: WorkloadId, target: &PublicationTarget) -> Result<Instance> {
+fn owned_launch(root: &StateRoot, id: WorkloadId, target: &PublicationTarget) -> Result<Instance> {
     let database = OfflineDatabase::open(&root.controller_db())?;
     database.connection().busy_timeout(READ_BUSY_TIMEOUT)?;
     database.owned_launch(id, target)?.ok_or_else(|| {

@@ -1,7 +1,6 @@
-use std::path::Path;
-
 use capsid_cluster_protocol::{Call, Route};
 use capsid_error::Result;
+use capsid_host::StateRoot;
 use capsid_membership::load_membership;
 use capsid_model::cluster::{Role, WorkerSession};
 use serde::{Deserialize, Serialize};
@@ -23,7 +22,7 @@ impl Call for GuestCallRequest {
     }
 }
 
-pub async fn call(root: &Path, session: WorkerSession, call: GuestCall) -> Result<GuestReply> {
+pub async fn call(root: &StateRoot, session: WorkerSession, call: GuestCall) -> Result<GuestReply> {
     let member = load_membership(root, Role::Worker)?;
     capsid_cluster_protocol::call(
         root,

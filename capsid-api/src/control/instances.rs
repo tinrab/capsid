@@ -12,7 +12,6 @@ use capsid_cluster_registry::placement::{
 };
 use capsid_controller::{Context, InstanceUse, Request};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
 use capsid_job::runs;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, NodeId, ObservedState,

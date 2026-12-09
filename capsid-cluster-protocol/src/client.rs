@@ -1,9 +1,9 @@
-use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
 use capsid_host::{
-    ServiceTask,
+    ServiceTask, StateRoot,
     net::{self, Upgrade},
 };
 use capsid_identity::{ControlTransport, Credentials, Info};
@@ -43,7 +43,7 @@ const MAX_ATTEMPTS: usize = 8;
 // Opens the node's transport to a controller and its TLS session, which names
 // the controller by the address it is known at.
 pub async fn connect_tls(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     target: Endpoint,
     traffic: Traffic,
@@ -56,7 +56,7 @@ pub async fn connect_tls(
 }
 
 async fn handshake(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     target: Endpoint,
     route: Route,
@@ -69,7 +69,7 @@ async fn handshake(
 }
 
 pub async fn attachment_connect(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     credentials: Credentials<'_>,
     claim: &Claim,
@@ -96,7 +96,7 @@ where
 }
 
 async fn attachment_once(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     target: Endpoint,
     credentials: Credentials<'_>,
@@ -133,7 +133,7 @@ async fn attachment_once(
 }
 
 pub(crate) async fn request<T: DeserializeOwned>(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     credentials: Option<Credentials<'_>>,
     route: Route,
@@ -145,7 +145,7 @@ pub(crate) async fn request<T: DeserializeOwned>(
 }
 
 pub async fn request_bytes(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     credentials: Option<Credentials<'_>>,
     route: Route,
@@ -200,7 +200,7 @@ fn leader_hint(error: &Error) -> Option<Endpoint> {
 }
 
 async fn request_once(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     target: Endpoint,
     credentials: Option<Credentials<'_>>,

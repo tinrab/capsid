@@ -1,14 +1,10 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::Enrollment;
 use capsid_cluster_registry::Registry;
 use capsid_core::{files, testing::Result};
-use capsid_host::{StateLayout, testing::free_address};
+use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{
     CERT_TTL, ControlTransport, Identity, Membership, SigningRequest, SubjectName, private_read,
 };
@@ -22,11 +18,11 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::Service;
 
-async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf)> {
+async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot)> {
     fixture_as(age, Role::Worker).await
 }
 
-async fn fixture_as(age: Duration, role: Role) -> Result<(tempfile::TempDir, Service, PathBuf)> {
+async fn fixture_as(age: Duration, role: Role) -> Result<(tempfile::TempDir, Service, StateRoot)> {
     fixture_transport(age, role, false).await
 }
 
@@ -34,17 +30,15 @@ async fn fixture_transport(
     age: Duration,
     role: Role,
     peer: bool,
-) -> Result<(tempfile::TempDir, Service, PathBuf)> {
+) -> Result<(tempfile::TempDir, Service, StateRoot)> {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let endpoint = free_address()?.try_into()?;
-    let service = Service::new(
-        root.path().to_owned(),
-        Authority::isolated(&root.path().controller_db())?,
-    );
-    let worker = root.path().join("worker");
+    let service = Service::new(state.clone(), Authority::isolated(&state.controller_db())?);
+    let worker = StateRoot::new(root.path().join("worker"));
     files::private_directory(&worker)?;
     if peer {
-        configure_peers(root.path(), &worker)?;
+        configure_peers(&state, &worker)?;
     }
     let info = service
         .initialize(
@@ -57,7 +51,7 @@ async fn fixture_transport(
             },
         )
         .await?;
-    let identity = Identity::load(root.path())?;
+    let identity = Identity::load(&state)?;
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(
         info.id,
@@ -100,7 +94,7 @@ async fn fixture_transport(
     Ok((root, service, worker))
 }
 
-fn configure_peers(controller: &Path, worker: &Path) -> Result<()> {
+fn configure_peers(controller: &StateRoot, worker: &StateRoot) -> Result<()> {
     use std::collections::BTreeSet;
 
     use capsid_p2p::{Config, Identity, Limits, Peer};
@@ -289,7 +283,7 @@ async fn test_failed_recovery_transaction_preserves_the_original_credential_and_
     let (root, service, worker) = fixture(Duration::ZERO).await?;
     let old = load_membership(&worker, Role::Worker)?;
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
-    let identity = Identity::load(root.path())?;
+    let identity = Identity::load(&StateRoot::new(root.path()))?;
     let registry = Registry::open(service.authority(), identity.clone())?;
     registry.connection.execute_batch_unreplicated(
         "CREATE TRIGGER deny_recovery BEFORE INSERT ON certificates BEGIN SELECT

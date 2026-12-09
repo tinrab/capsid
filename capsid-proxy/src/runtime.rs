@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Duration};
 
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::{Membership, private_read};
 use capsid_membership::{
     self as membership, Renewer,
@@ -62,7 +62,7 @@ pub struct ProxyStatus {
     pub error: Option<String>,
 }
 
-pub fn status(root: &Path) -> Result<ProxyStatus> {
+pub fn status(root: &StateRoot) -> Result<ProxyStatus> {
     let member = membership::load_membership(root, Role::Proxy)?;
     let mut status: ProxyStatus = private_read(&root.proxy_status())?;
     if status.node != member.certificate.member.node {
@@ -77,7 +77,7 @@ pub fn status(root: &Path) -> Result<ProxyStatus> {
     Ok(status)
 }
 
-pub async fn release(root: &Path) -> Result<()> {
+pub async fn release(root: &StateRoot) -> Result<()> {
     let _lock = membership::lock(root)?;
     let member = membership::load_membership(root, Role::Proxy)?;
     let mut status: ProxyStatus = private_read(&root.proxy_status())?;
@@ -149,7 +149,7 @@ fn validate(
     Ok(PublishedPort::validate_all(ports)?)
 }
 
-pub async fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> Result<()> {
+pub async fn serve(root: &StateRoot, service: String, ports: Vec<PublishedPort>) -> Result<()> {
     PublishedPort::validate_all(&ports)?;
     if ports.is_empty() || service.is_empty() || service.len() > MAX_SERVICE_BYTES {
         return Err(Error::invalid(
@@ -179,7 +179,7 @@ pub async fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> R
 }
 
 impl Definition {
-    fn retain(&self, root: &Path) -> Result<()> {
+    fn retain(&self, root: &StateRoot) -> Result<()> {
         let file = root.proxy_definition();
         match private_read::<Definition>(&file).ignore_not_found()? {
             Some(old) if old.service != self.service || old.ports != self.ports => {
@@ -194,7 +194,7 @@ impl Definition {
 }
 
 struct ServiceProxy<'a> {
-    root: &'a Path,
+    root: &'a StateRoot,
     definition: Definition,
     renewer: Renewer,
     journal: WorkerJournal,
@@ -216,7 +216,7 @@ enum Next {
 }
 
 impl<'a> ServiceProxy<'a> {
-    fn start(root: &'a Path, definition: Definition) -> Result<Self> {
+    fn start(root: &'a StateRoot, definition: Definition) -> Result<Self> {
         let Agent {
             renewer,
             journal,

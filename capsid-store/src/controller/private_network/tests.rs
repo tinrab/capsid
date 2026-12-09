@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
     time::UnixMillis,
@@ -518,7 +518,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
 #[test]
 fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses() -> Result {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().controller_db();
+    let path = StateRoot::new(dir.path()).controller_db();
     let create = RequestId::new();
     let remove = RequestId::new();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;

@@ -61,7 +61,7 @@ pub use capsid_protocol::{
     AttemptId, CheckpointId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
     WorkspaceId,
 };
-pub use egress::{EgressPolicy, PolicyReference};
+pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
     AgentId, AgentTag, BackupId, ClusterId, CredentialId, DiskStagingId, DurableClassId, DurableId,
@@ -75,7 +75,7 @@ pub use instance::{
     StartupStage,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
-pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR};
+pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR, SecretName, Selector};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;

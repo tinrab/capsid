@@ -1,7 +1,6 @@
 use std::{
     io,
     net::{Ipv4Addr, SocketAddrV4},
-    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -14,7 +13,7 @@ use capsid_egress::{
     resolver::{LiveProtection, Resolver},
 };
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, StateLayout, limit_resources};
+use capsid_host::{AttemptDir, StateRoot, limit_resources};
 use capsid_model::{AttemptId, RequestId};
 use capsid_network::{owned_lease, protection};
 use capsid_protocol::network;
@@ -32,7 +31,7 @@ const MAX_NODE_ADDRESSES: usize = 1024;
 
 const DNS_PORT: u16 = 53;
 
-pub(crate) fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
+pub(crate) fn run_proxy(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     let lease = owned_lease(root, attempt)?;
     if !lease.proxied() {
         return Err(Error::conflict("proxy has no restricted context"));
@@ -106,7 +105,7 @@ async fn serve_until_stopped(
 
 // The node's protected addresses are re-read while the proxy runs, since they change.
 fn resolver(
-    root: &Path,
+    root: &StateRoot,
     options: &NetworkOptions,
     node_addresses: &[Ipv4Addr],
 ) -> Result<Resolver> {
@@ -121,7 +120,7 @@ fn resolver(
         .chain(node_addresses)
         .copied()
         .collect();
-    let root: PathBuf = root.to_owned();
+    let root: StateRoot = root.to_owned();
     Ok(Resolver::create(
         SocketAddrV4::new(options.dns_upstream, DNS_PORT),
         blocked_networks()?,

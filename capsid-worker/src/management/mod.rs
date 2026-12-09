@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     fs,
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -14,7 +14,7 @@ use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{Entries, StateLayout, systemd};
+use capsid_host::{Entries, StateRoot, systemd};
 use capsid_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
     RuntimeMode, Validate,
@@ -112,7 +112,7 @@ pub enum State {
 }
 
 pub struct Controller {
-    root: PathBuf,
+    root: StateRoot,
     mode: RuntimeMode,
     drivers: Drivers,
     assets: Option<ManagementRuntime>,
@@ -122,7 +122,7 @@ pub struct Controller {
 
 impl Controller {
     pub fn open(
-        root: &Path,
+        root: &StateRoot,
         mode: RuntimeMode,
         drivers: Drivers,
         assets: Option<ManagementRuntime>,
@@ -666,7 +666,7 @@ fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> Result<bool> {
     Ok(systemd::is_stopped(attempt)?)
 }
 
-pub fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
+pub fn recovery_blockers(root: &StateRoot) -> Result<Vec<AttemptId>> {
     let mut blocked = Vec::new();
     for (attempt, directory) in
         capsid_host::named_entries::<AttemptId>(&root.management(), Entries::Strict)?

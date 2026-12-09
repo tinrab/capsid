@@ -3,7 +3,6 @@ use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 use capsid_core::{Category, IgnoreNotFound, len_u64, procfs, units::mib};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::StateLayout;
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
     StartupStage,
@@ -40,7 +39,7 @@ impl AcquisitionAdmission for Worker {
             total_mib: total,
             available_mib: available,
         } = procfs::meminfo()?;
-        let disk = rustix::fs::statvfs(&self.root)?;
+        let disk = rustix::fs::statvfs(&*self.root)?;
         Ok(
             if !shared.fits_memory(total, needed.memory_mib)
                 || !Reservations::default().fits_memory(available, needed.memory_mib)
@@ -261,7 +260,7 @@ impl Worker {
     pub fn reserve_upload(&mut self, bytes: u64, all: &[Instance]) -> Result<UploadAllocation> {
         let auxiliary = self.auxiliary().ok_or_else(|| Error::busy("shared resource reservations are unavailable; retry after node state can be inspected"))?;
         let shared = self.reservations(all, None)? + auxiliary;
-        let disk = rustix::fs::statvfs(&self.root)?;
+        let disk = rustix::fs::statvfs(&*self.root)?;
         let block = NonZeroU64::new(disk.f_frsize)
             .ok_or_else(|| Error::internal("filesystem reported a zero allocation block size"))?
             .get();
@@ -470,7 +469,7 @@ impl Worker {
             return Err(Error::from(PendingReason::MemoryCapacity));
         }
 
-        let disk = rustix::fs::statvfs(&self.root)?;
+        let disk = rustix::fs::statvfs(&*self.root)?;
         let available = disk.f_bavail.saturating_mul(disk.f_frsize);
         if !shared.fits_disk(available, mib(disk_mib)) {
             return Err(Error::from(PendingReason::DiskCapacity));

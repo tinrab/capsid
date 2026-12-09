@@ -10,7 +10,7 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, Instance, InstanceId, Name, RequestId, SecretBindings, Validate,
+    AttemptId, Instance, InstanceId, Name, RequestId, SecretBindings, Selector, Validate,
     api::route,
     script::{
         CONTROL_PORT, DeployRequest, Inspection, LimitRequest, MAX_MODULES, MAX_SOURCE_BYTES,
@@ -24,7 +24,7 @@ use serde::Deserialize;
 use tokio::time::sleep;
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs, parse},
+    cli::{RequestArgs, TargetArgs, parse},
     definition::MAX_DEFINITION_BYTES,
     http,
     output::{self, Output, Table},

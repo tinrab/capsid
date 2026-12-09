@@ -1,9 +1,9 @@
-use std::{iter, net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc};
+use std::{iter, net::SocketAddr, num::NonZeroU64, sync::Arc};
 
 use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
 use capsid_database::records;
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, present};
+use capsid_host::{StateRoot, present};
 use capsid_identity::{Identity, PeerDigest};
 use capsid_model::{
     ClusterId, NodeId,
@@ -165,7 +165,7 @@ impl Registry {
         Ok(())
     }
 
-    pub fn initialized(root: &Path) -> Result<bool> {
+    pub fn initialized(root: &StateRoot) -> Result<bool> {
         let path = registry_path(&root.controller_db());
         if !present(&path)? {
             return Ok(false);
@@ -210,12 +210,12 @@ impl Registry {
         }))
     }
 
-    pub fn load(root: &Path, store: &ControllerStore) -> Result<Self> {
+    pub fn load(root: &StateRoot, store: &ControllerStore) -> Result<Self> {
         Self::open(&store.authority(), Identity::load(root)?)
     }
 
     // `None` on a host where `capsid cluster init` has not run.
-    pub fn load_if_initialized(root: &Path, store: &ControllerStore) -> Result<Option<Self>> {
+    pub fn load_if_initialized(root: &StateRoot, store: &ControllerStore) -> Result<Option<Self>> {
         Identity::load_if_present(root)?
             .map(|identity| Self::open(&store.authority(), identity))
             .transpose()
@@ -279,7 +279,7 @@ impl Registry {
 
 // An authenticated worker's call, with the registry and store it may change.
 pub struct Worker<'a> {
-    pub root: &'a Path,
+    pub root: &'a StateRoot,
     pub registry: &'a mut Registry,
     pub store: &'a mut ControllerStore,
     pub peer: &'a PeerDigest,

@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
 
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{NOBODY, ServiceTask, net};
+use capsid_host::{NOBODY, ServiceTask, StateRoot, net};
 use capsid_model::{AttemptId, Instance, ProcessIdentity, RuntimeMode};
 use capsid_worker::InstanceFeed;
 use tokio::{
@@ -58,7 +58,7 @@ pub trait AttemptGateway: Send + Sync + 'static {
 // Listens for each attempt the feed selects, with `host_connections` shared
 // by all of them.
 pub fn listen<G: AttemptGateway>(
-    root: PathBuf,
+    root: StateRoot,
     mode: RuntimeMode,
     gateway: Arc<G>,
     host_connections: usize,
@@ -75,7 +75,7 @@ pub fn listen<G: AttemptGateway>(
 }
 
 struct Watch<G> {
-    root: PathBuf,
+    root: StateRoot,
     mode: RuntimeMode,
     gateway: Arc<G>,
     host: Arc<Semaphore>,

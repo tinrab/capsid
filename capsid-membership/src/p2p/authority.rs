@@ -1,7 +1,8 @@
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use capsid_cluster_protocol::Binding;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{NodeId, cluster::Role};
 use capsid_p2p::PeerId;
@@ -21,7 +22,7 @@ struct Authority {
 }
 
 pub async fn with_authority<F: Future<Output = Result<()>>>(
-    root: &Path,
+    root: &StateRoot,
     role: Role,
     peer: PeerId,
     serve: impl FnOnce(Origin) -> F,
@@ -43,7 +44,7 @@ pub async fn with_authority<F: Future<Output = Result<()>>>(
     tokio::select! { result = serving => result, result = checking => result }
 }
 
-async fn authorize(root: &Path, role: Role, remote: PeerId) -> Result<Authority> {
+async fn authorize(root: &StateRoot, role: Role, remote: PeerId) -> Result<Authority> {
     let member = load_membership(root, role)?;
     capsid_host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
         let local = local_binding(root, &member).await?;

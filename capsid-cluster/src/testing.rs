@@ -8,7 +8,7 @@ use capsid_cluster_protocol::{
 use capsid_cluster_registry::Registry;
 use capsid_core::testing::Result;
 use capsid_error::Error;
-use capsid_host::{StateLayout, testing::free_address};
+use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, PeerDigest, SigningRequest};
 use capsid_model::{
     AgentId, AgentTag, NodeId,
@@ -80,9 +80,10 @@ impl Cluster {
 
     pub(crate) fn at(endpoint: Endpoint) -> Result<Self, Error> {
         let root = tempfile::tempdir()?;
-        let authority = Authority::isolated(&root.path().controller_db())?;
+        let state = StateRoot::new(root.path());
+        let authority = Authority::isolated(&state.controller_db())?;
         let identity = initialize(
-            root.path(),
+            &state,
             &authority,
             NodeId::new(),
             endpoint,

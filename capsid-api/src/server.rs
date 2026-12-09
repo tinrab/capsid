@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -19,7 +19,7 @@ use capsid_cluster::{Service, egress_authority};
 use capsid_controller::Channel;
 use capsid_core::{ErrorReport, diagnostic, files};
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, net::bind_unserved_socket, secret::Keyring};
+use capsid_host::{ServiceTask, StateRoot, net::bind_unserved_socket, secret::Keyring};
 use capsid_model::{
     NodeId, RuntimeMode,
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
@@ -44,7 +44,7 @@ const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
 const API_ADDRESS_POLL: Duration = Duration::from_secs(5);
 
 pub struct Config {
-    pub root: PathBuf,
+    pub root: StateRoot,
 
     pub mode: RuntimeMode,
 

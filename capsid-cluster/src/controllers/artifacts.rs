@@ -1,9 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{fs, sync::Arc, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_bundle as bundle;
@@ -11,7 +6,7 @@ use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::Identity;
 use capsid_model::{
     BackupId, CheckpointId,
@@ -56,7 +51,7 @@ pub enum Fetch {
     },
 }
 
-pub fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
+pub fn serve(root: &StateRoot, body: &[u8]) -> Result<Vec<u8>> {
     let fetch: Fetch =
         serde_json::from_slice(body).map_err(|_| Error::invalid("invalid artifact request"))?;
     let (image, object, offset) = match fetch {
@@ -85,7 +80,7 @@ pub fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
-pub async fn run(root: PathBuf, authority: Authority, connections: Arc<ControllerConnections>) {
+pub async fn run(root: StateRoot, authority: Authority, connections: Arc<ControllerConnections>) {
     let mut last = None;
     loop {
         let error = replicate(&root, &authority, &connections)
@@ -105,7 +100,7 @@ pub async fn run(root: PathBuf, authority: Authority, connections: Arc<Controlle
 }
 
 async fn replicate(
-    root: &Path,
+    root: &StateRoot,
     authority: &Authority,
     connections: &ControllerConnections,
 ) -> Result<()> {
@@ -289,7 +284,7 @@ async fn request(
 }
 
 async fn fetch_image(
-    root: &Path,
+    root: &StateRoot,
     connections: &ControllerConnections,
     identity: &Identity,
     peer: &str,
@@ -319,7 +314,7 @@ async fn fetch_image(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::ffi::OsStrExt};
+    use std::{fs, os::unix::ffi::OsStrExt, path::Path};
 
     use capsid_core::{len_u64, testing::Result};
     use capsid_file::{Root, Snapshot};
@@ -329,6 +324,7 @@ mod tests {
     #[test]
     fn test_a_controller_serves_a_stored_bundle_stream_in_chunks() -> Result {
         let (root, source) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let state = StateRoot::new(root.path());
         fs::write(source.path().join("main.py"), "print('hello')\n")?;
         let selected = source.path().join(".");
         let snapshot = Snapshot::capture(
@@ -339,7 +335,7 @@ mod tests {
         let mut stream = Vec::new();
         snapshot.send(&mut stream)?;
         let id = snapshot.tree().identity()?;
-        bundle::store(root.path(), &id, &mut stream.as_slice())?;
+        bundle::store(&state, &id, &mut stream.as_slice())?;
 
         let request = |offset| {
             serde_json::to_vec(&Fetch::Bundle {
@@ -347,9 +343,9 @@ mod tests {
                 offset,
             })
         };
-        assert_eq!(serve(root.path(), &request(0)?)?, stream);
-        assert!(serve(root.path(), &request(len_u64(stream.len()))?)?.is_empty());
-        assert!(serve(root.path(), &request(len_u64(stream.len()) + 1)?).is_err());
+        assert_eq!(serve(&state, &request(0)?)?, stream);
+        assert!(serve(&state, &request(len_u64(stream.len()))?)?.is_empty());
+        assert!(serve(&state, &request(len_u64(stream.len()) + 1)?).is_err());
         Ok(())
     }
 }

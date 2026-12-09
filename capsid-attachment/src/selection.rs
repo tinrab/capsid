@@ -1,10 +1,9 @@
-use std::path::Path;
-
 use capsid_attempt::local_channel;
 use capsid_cluster_registry::placement::require_online_worker;
 use capsid_core::IgnoreNotFound;
 use capsid_database::target::Target as InstanceTarget;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, InstanceId, ObservedState, logs::LogStream, time::BootTime,
 };
@@ -51,7 +50,7 @@ pub enum Purpose {
 }
 
 pub fn select(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     target: impl Into<InstanceTarget<InstanceId>>,
     attempt: Option<AttemptId>,
@@ -74,7 +73,7 @@ pub fn select(
 }
 
 fn select_logs(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: Option<AttemptId>,
@@ -107,7 +106,7 @@ fn select_logs(
 
 // A remote attempt is read through its worker; a local one from this host's files.
 fn remote_or_local(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: AttemptId,
@@ -131,7 +130,7 @@ fn remote_or_local(
 }
 
 fn select_command(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     expected: Option<AttemptId>,

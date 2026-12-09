@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest, Validate,
+    IdempotentRequest, Selector, Validate,
     api::route,
     private_network::{
         Attachment, Caller, CreateRequest, DnsLabel, HttpRule, Inspection, Network, NetworkSpec,
@@ -13,7 +13,7 @@ use capsid_model::{
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs},
+    cli::{RequestArgs, TargetArgs},
     output::Output,
 };
 

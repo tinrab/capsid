@@ -3,7 +3,7 @@ use std::fs;
 use capsid_authority::{Authority, CONTROLLER_SCHEMA};
 use capsid_core::{Category, testing::Result};
 use capsid_database::schema;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DesiredState, OperationKind, RequestId,
     execution::{ACTIVE_CAPACITY, Completion},
@@ -177,7 +177,7 @@ fn observation(
 #[test]
 fn test_command_retries_and_controller_recovery_preserve_the_original_pending_payload() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let request = RequestId::new();

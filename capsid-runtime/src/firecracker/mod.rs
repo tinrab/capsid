@@ -9,7 +9,7 @@ use std::{
 
 pub use api::{VmState, create_snapshot, load_snapshot, set_state, state};
 use capsid_core::files;
-use capsid_host::{StateLayout, systemd};
+use capsid_host::{StateRoot, systemd};
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_protocol::boot::{Network, Platform};
 pub use config::{Drive, VmConfig};
@@ -88,7 +88,7 @@ fn executable(name: &str) -> Result<PathBuf> {
     Ok(fs::canonicalize(path)?)
 }
 
-pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
+pub fn directory(state: &StateRoot, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.mode {
         RuntimeMode::Jailed => state.jail(launch.attempt).join(JAIL_ROOT),
         RuntimeMode::DiagnosticUnjailed => state.attempt(launch.attempt).vm(),
@@ -96,7 +96,7 @@ pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
 }
 
 // Creates the VM root with its boot files and returns it.
-pub fn stage(state: &Path, launch: &LaunchSpec<'_>, files: &BootFiles) -> Result<PathBuf> {
+pub fn stage(state: &StateRoot, launch: &LaunchSpec<'_>, files: &BootFiles) -> Result<PathBuf> {
     let root = directory(state, launch);
     files::private_directory(&root)?;
     for (artifact, name) in [
@@ -174,7 +174,7 @@ pub struct VmmFiles {
 impl Firecracker {
     pub fn command(
         &self,
-        state: &Path,
+        state: &StateRoot,
         mode: RuntimeMode,
         attempt: AttemptId,
         root: &Path,

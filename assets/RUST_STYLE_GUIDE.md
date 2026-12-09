@@ -51,7 +51,8 @@ Where older code differs, change it to match when you touch it.
   Each operation has its own request type with a typed reply.
   Other tasks reach the actor only through `capsid_controller::Channel` or the `ExecutionHandle` it hands out.
   Domain entry points take `&mut Context<'_>`, or `&Context<'_>` for reads, and pass it down instead of destructuring it.
-- **State paths.** Paths under the state root come from `capsid_host::StateLayout` and its directory types, such as `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
+- **State paths.** Paths under the state root come from `capsid_host::StateRoot` and its directory types, such as `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
+  A function that reads the layout takes `&StateRoot`; the daemon, the CLI, and test fixtures build the `StateRoot` once.
   Do not join literal file or directory names onto the root.
   Lock files are taken through `capsid_host::try_lock_file` and its siblings, which return a `FileLock` guard and refuse links, FIFOs, and loose permissions.
 - **Serde.** Enums use `snake_case`. Strict control messages use `deny_unknown_fields`.

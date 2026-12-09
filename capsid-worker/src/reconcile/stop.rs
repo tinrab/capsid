@@ -2,7 +2,7 @@ use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_checkpoint::restore;
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, StateLayout, systemd};
+use capsid_host::{AttemptDir, systemd};
 use capsid_model::{
     Instance, Runtime, RuntimeMode,
     time::UnixMillis,

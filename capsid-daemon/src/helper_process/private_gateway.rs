@@ -1,9 +1,10 @@
-use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Duration};
+use std::{io, net::Ipv4Addr, num::NonZeroU16, sync::Arc, time::Duration};
 
 use capsid_attempt::private_network::{Context, GatewayKind, Route};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_host::{
+    StateRoot,
     net::{self, Policy},
     with_deadline,
 };
@@ -22,7 +23,7 @@ const SERVICE_NETWORK: [u8; 2] = [198, 19];
 
 // Serves 172.30.0.1:1054, where the instance policy redirects guest
 // connections to private service addresses.
-pub(crate) fn run_gateway(root: &Path, attempt: AttemptId) -> Result<()> {
+pub(crate) fn run_gateway(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     let lease = owned_lease(root, attempt)?;
     let context = lease
         .private_context

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_host::net;
+use capsid_host::{StateRoot, net};
 use capsid_model::AttemptId;
 use capsid_protocol::{
     GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned,
@@ -71,7 +71,7 @@ pub enum Channel {
 }
 
 impl Channel {
-    pub fn of(state: &Path, launch: &LaunchSpec<'_>) -> Self {
+    pub fn of(state: &StateRoot, launch: &LaunchSpec<'_>) -> Self {
         let directory = directory(state, launch);
         match launch.runtime {
             RuntimeConfig::Firecracker(_) => Self::in_directory(&directory),

@@ -9,7 +9,7 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, RequestId, Validate,
+    IdempotentRequest, RequestId, Selector, Validate,
     api::route,
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
     workload::Inspection as WorkloadInspection,
@@ -17,7 +17,7 @@ use capsid_model::{
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs, parse},
+    cli::{RequestArgs, TargetArgs, parse},
     definition::read_definition,
     exit,
     output::{Output, Table},

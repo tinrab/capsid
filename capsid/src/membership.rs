@@ -2,6 +2,7 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use capsid_cluster_protocol::RecoveryCertificate;
 use capsid_error::Result;
+use capsid_host::StateRoot;
 use capsid_identity::private_read;
 use capsid_membership::credential_recovery::{self, PendingRequest};
 use capsid_model::cluster::Role;
@@ -17,7 +18,7 @@ use crate::{
 pub(crate) enum Command {
     Join {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         enrollment_file: PathBuf,
@@ -32,7 +33,7 @@ pub(crate) enum Command {
 
     RecoveryRequest {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long = "output")]
         file: PathBuf,
@@ -43,7 +44,7 @@ pub(crate) enum Command {
 
     Recover {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         certificate: PathBuf,

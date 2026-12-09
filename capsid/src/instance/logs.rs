@@ -3,14 +3,13 @@ use std::{fmt::Display, io::Write, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Attempt, AttemptId, Instance, InstanceId, ObservedState, RequestId, api::route,
+    Attempt, AttemptId, Instance, InstanceId, ObservedState, RequestId, Selector, api::route,
 };
 use capsid_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{
-    cli::Selector,
     exit,
     instance::{Change, change, startup_error},
     output::{self, Output},

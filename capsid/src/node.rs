@@ -2,6 +2,7 @@ use std::{io::Write, net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use capsid_cluster as cluster;
 use capsid_error::Result;
+use capsid_host::StateRoot;
 use capsid_membership::peers;
 use capsid_model::{api::route, cluster::Role};
 use capsid_p2p::PeerId;
@@ -30,7 +31,7 @@ pub(crate) enum HostCommand {
 
     Networking {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long, default_value = "worker")]
         role: Role,
@@ -38,7 +39,7 @@ pub(crate) enum HostCommand {
 
     ConfigurePeer {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         config: PathBuf,
@@ -46,7 +47,7 @@ pub(crate) enum HostCommand {
 
     ActivatePeer {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         peer_state_dir: PathBuf,
@@ -60,7 +61,7 @@ pub(crate) enum HostCommand {
 
     BindPeer {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long, default_value = "worker")]
         role: Role,
@@ -68,7 +69,7 @@ pub(crate) enum HostCommand {
 
     PeerProof {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         peer_state_dir: PathBuf,
@@ -79,7 +80,7 @@ pub(crate) enum HostCommand {
 
     JoinController {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         enrollment_file: PathBuf,

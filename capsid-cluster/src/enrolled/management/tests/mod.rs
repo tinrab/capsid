@@ -1,9 +1,9 @@
 mod native;
 
-use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
+use std::{fs, num::NonZeroU64, thread, time::Instant};
 
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
     execution::Delivery,
@@ -22,9 +22,9 @@ fn drivers() -> Drivers {
     capsid_runtime::testing::drivers()
 }
 
-fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {
+fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {
     let mut worker = Worker::open(WorkerConfig::new(Host::new(
-        root.into(),
+        root.clone(),
         RuntimeMode::DiagnosticUnjailed,
         drivers,
     )))?;
@@ -98,7 +98,8 @@ fn request(intent: &Intent) -> capsid_protocol::copy::Request {
 #[test]
 fn test_never_launched_grant_is_released_on_recovery_without_creating_execution_files() -> Result {
     let root = tempfile::tempdir()?;
-    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), drivers())?;
+    let (worker, mut journal, mut delivery) =
+        stopped(&StateRoot::new(root.path().join("node")), drivers())?;
     let intent = grant(&mut journal, &mut delivery)?;
     let runtime = Enrolled::start(worker, Default::default())?;
     assert!(Coordinator::fact(&journal, &intent)?.released());
@@ -122,7 +123,8 @@ fn test_never_launched_grant_is_released_on_recovery_without_creating_execution_
 fn test_lost_recovery_metadata_after_launch_marker_refuses_startup_without_releasing_ownership()
 -> Result {
     let root = tempfile::tempdir()?;
-    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), drivers())?;
+    let (worker, mut journal, mut delivery) =
+        stopped(&StateRoot::new(root.path().join("node")), drivers())?;
     let intent = grant(&mut journal, &mut delivery)?;
     journal.start_management(intent.id)?;
     assert!(Enrolled::start(worker, Default::default()).is_err());
@@ -134,7 +136,8 @@ fn test_lost_recovery_metadata_after_launch_marker_refuses_startup_without_relea
 #[test]
 fn test_execution_artifacts_contradict_a_never_launched_grant_and_keep_the_disk_fenced() -> Result {
     let root = tempfile::tempdir()?;
-    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), drivers())?;
+    let (worker, mut journal, mut delivery) =
+        stopped(&StateRoot::new(root.path().join("node")), drivers())?;
     let intent = grant(&mut journal, &mut delivery)?;
     fs::create_dir(
         root.path()
@@ -150,7 +153,8 @@ fn test_execution_artifacts_contradict_a_never_launched_grant_and_keep_the_disk_
 #[test]
 fn test_cancelled_body_cannot_activate_a_pending_grant_and_source_close_releases_it() -> Result {
     let root = tempfile::tempdir()?;
-    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), drivers())?;
+    let (worker, mut journal, mut delivery) =
+        stopped(&StateRoot::new(root.path().join("node")), drivers())?;
     let runtime = Enrolled::start(worker, Default::default())?;
     let intent = grant(&mut journal, &mut delivery)?;
     let cancel = CancellationToken::new();

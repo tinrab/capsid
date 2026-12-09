@@ -1,4 +1,4 @@
-use std::path::Path;
+use capsid_host::StateRoot;
 
 use capsid_core::{Categorized, Category, testing::Result};
 use capsid_error::Error;
@@ -93,7 +93,7 @@ fn execute(
     now: u64,
 ) -> capsid_error::Result<LedgerReply> {
     match super::execute(
-        Path::new("/nonexistent"),
+        &StateRoot::new("/nonexistent"),
         store,
         &Keyring::default(),
         node,

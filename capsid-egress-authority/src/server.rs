@@ -1,9 +1,9 @@
-use std::{convert::Infallible, fs, os::unix::fs::MetadataExt as _, path::PathBuf, time::Duration};
+use std::{convert::Infallible, fs, os::unix::fs::MetadataExt as _, time::Duration};
 
 use capsid_error::{Error, Result};
 #[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
-use capsid_host::{ServiceTask, StateLayout, net};
+use capsid_host::{ServiceTask, StateRoot, net};
 use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
@@ -131,7 +131,7 @@ impl Drop for Detached {
 }
 
 impl Authority {
-    pub fn start(root: PathBuf) -> Result<Self> {
+    pub fn start(root: StateRoot) -> Result<Self> {
         let path = root.egress_socket();
         let listener = net::bind_owned_socket(&path)?;
         let inode = fs::metadata(&path)?.ino();

@@ -9,7 +9,7 @@ use capsid_cluster_protocol::{
 };
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, remove_synced};
+use capsid_host::{StateRoot, remove_synced};
 use capsid_identity::{Connectivity, ControlTransport, Membership, private_read};
 use capsid_model::{
     ClusterId, NodeId, RequestId,
@@ -123,7 +123,7 @@ impl RuntimeInspection {
     }
 }
 
-pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
+pub async fn inspect(root: &StateRoot, role: Role) -> Result<Inspection> {
     let member = load_membership(root, node_role(role)?)?;
     let data_connectivity = match role {
         Role::Worker => DataConnectivity::Worker(Connectivity::load(root)?),
@@ -185,7 +185,7 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
     })
 }
 
-async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> RuntimeInspection {
+async fn inspect_runtime(root: &StateRoot, peer: PeerId, cluster: ClusterId) -> RuntimeInspection {
     let query = async {
         let mut socket = capsid_p2p::connect_control(&root.peer(), &LocalRequest::Inspect).await?;
         capsid_p2p::receive_local::<LocalReply>(&mut socket).await
@@ -206,7 +206,7 @@ async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> Runti
     }
 }
 
-pub async fn bind(root: &Path, role: Role) -> Result<Binding> {
+pub async fn bind(root: &StateRoot, role: Role) -> Result<Binding> {
     let _lock = lock(root)?;
     let member = load_membership(root, role)?;
     let network = Network::client(root, &member.cluster).await?;
@@ -214,12 +214,12 @@ pub async fn bind(root: &Path, role: Role) -> Result<Binding> {
     Network::finish(network, result).await
 }
 
-pub async fn bind_locked(root: &Path, role: Role) -> Result<Binding> {
+pub async fn bind_locked(root: &StateRoot, role: Role) -> Result<Binding> {
     let member = load_membership(root, role)?;
     bind_membership(root, role, &member).await
 }
 
-pub async fn bind_membership(root: &Path, role: Role, member: &Membership) -> Result<Binding> {
+pub async fn bind_membership(root: &StateRoot, role: Role, member: &Membership) -> Result<Binding> {
     let identity = PeerIdentity::load(&root.peer())?;
     let path = root.peer_binding_pending();
     let retained = root.peer_binding_request();
@@ -273,7 +273,7 @@ pub async fn bind_membership(root: &Path, role: Role, member: &Membership) -> Re
 }
 
 pub fn replacement_proof(
-    root: &Path,
+    root: &StateRoot,
     identity_directory: &Path,
     role: Role,
 ) -> Result<BindRequest> {
@@ -286,7 +286,7 @@ pub fn replacement_proof(
 }
 
 pub(crate) async fn current_binding(
-    root: &Path,
+    root: &StateRoot,
     member: &Membership,
     peer: PeerId,
 ) -> Result<Binding> {
@@ -314,7 +314,7 @@ pub(crate) async fn current_binding(
     Ok(binding)
 }
 
-pub(crate) async fn local_binding(root: &Path, member: &Membership) -> Result<Binding> {
+pub(crate) async fn local_binding(root: &StateRoot, member: &Membership) -> Result<Binding> {
     let own = PeerIdentity::load(&root.peer())?.peer_id();
     let binding = current_binding(root, member, own).await?;
     let expected = &member.certificate.member;

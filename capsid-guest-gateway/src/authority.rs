@@ -1,9 +1,9 @@
-use std::{future::Future, path::Path, sync::Arc};
+use std::{future::Future, sync::Arc};
 
 use capsid_attachment as attachment;
 use capsid_authority::Commits;
 use capsid_error::{Error, Result};
-use capsid_host::secret::Keyring;
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     DesiredState, Instance, NodeId,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
@@ -21,7 +21,7 @@ use tokio::time::Instant;
 use crate::{Broker, GuestCall, GuestOperation, GuestReply, ScriptOperation, children};
 
 pub fn execute(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     keyring: &Keyring,
     node: Option<NodeId>,

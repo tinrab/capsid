@@ -16,7 +16,7 @@ use capsid_disk::{self as disk, Disk, DiskClaims};
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{AttemptDir, FileLock, InstanceDir, StateLayout, secret::LaunchEnvironment};
+use capsid_host::{AttemptDir, FileLock, InstanceDir, StateRoot, secret::LaunchEnvironment};
 use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
     logs::LogStream, versions,
@@ -49,7 +49,7 @@ impl From<Error> for Ending {
     }
 }
 
-pub fn run(state: &Path, attempt: AttemptId) -> Result<()> {
+pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let directory = state.attempt(attempt);
     let lock = lock(&directory)?;
     let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
@@ -132,7 +132,7 @@ fn validate_private_attachment(config: &SupervisorConfig) -> Result<()> {
     }
 }
 
-fn boot_files(state: &Path, config: &SupervisorConfig) -> Result<BootFiles> {
+fn boot_files(state: &StateRoot, config: &SupervisorConfig) -> Result<BootFiles> {
     let image = PreparedImage::open(state, &config.spec.image)?;
     // A file-management boot runs its own kernel and runtime instead of the image's.
     let (kernel, runtime) = match &config.purpose {
@@ -154,7 +154,7 @@ fn boot_files(state: &Path, config: &SupervisorConfig) -> Result<BootFiles> {
     })
 }
 
-fn volume_backings(state: &Path, config: &SupervisorConfig) -> Vec<PathBuf> {
+fn volume_backings(state: &StateRoot, config: &SupervisorConfig) -> Vec<PathBuf> {
     config
         .spec
         .mounts
@@ -164,7 +164,7 @@ fn volume_backings(state: &Path, config: &SupervisorConfig) -> Vec<PathBuf> {
 }
 
 fn format_private_disk(
-    state: &Path,
+    state: &StateRoot,
     config: &SupervisorConfig,
     claims: &mut DiskClaims,
     private: &InstanceDir,
@@ -268,7 +268,7 @@ impl Status {
 }
 
 pub(crate) struct Attempt<'a> {
-    pub state: &'a Path,
+    pub state: &'a StateRoot,
     pub directory: &'a AttemptDir,
     pub config: &'a SupervisorConfig,
     pub status: Status,
@@ -713,7 +713,7 @@ fn proxy_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironme
     Ok(Some(launch))
 }
 
-fn claim_disks(state: &Path, config: &SupervisorConfig) -> Result<Option<DiskClaims>> {
+fn claim_disks(state: &StateRoot, config: &SupervisorConfig) -> Result<Option<DiskClaims>> {
     match &config.runtime {
         RuntimeConfig::Firecracker(_) => {
             let disks = iter::once(Disk::Instance(config.instance))

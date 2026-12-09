@@ -1,10 +1,11 @@
 pub(crate) mod parse;
 
-use std::{ffi::OsString, fmt, path::PathBuf, process::ExitCode, str::FromStr};
+use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_model::{RequestId, SELECTOR};
+use capsid_host::StateRoot;
+use capsid_model::{RequestId, Selector};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
@@ -349,32 +350,7 @@ impl RequestArgs {
 #[derive(Args)]
 pub(crate) struct StateDirArgs {
     #[arg(long)]
-    pub(crate) state_dir: PathBuf,
-}
-
-// A record named on the command line by its name or ID.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Selector(String);
-
-impl Selector {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl FromStr for Selector {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        SELECTOR.validate(value)?;
-        Ok(Self(value.to_owned()))
-    }
-}
-
-impl fmt::Display for Selector {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
+    pub(crate) state_dir: StateRoot,
 }
 
 #[derive(Args)]

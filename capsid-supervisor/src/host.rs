@@ -1,6 +1,5 @@
 use std::{
     fs,
-    path::Path,
     process::{Command, Stdio},
 };
 
@@ -8,7 +7,7 @@ use capsid_artifact::image;
 use capsid_attempt::SupervisorConfig;
 use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::AttemptId;
 use capsid_runtime::{
     DiskSource, Host, LaunchSpec, RuntimeConfig,
@@ -19,7 +18,7 @@ use capsid_task::{Invocation, Task};
 // Makes sure the instance has its root, unpacking the image the first time.
 // The unpacking runs as a task of its own, inside a user namespace.
 pub(crate) fn prepare(
-    state: &Path,
+    state: &StateRoot,
     config: &SupervisorConfig,
     launch: &LaunchSpec<'_>,
 ) -> Result<()> {
@@ -62,7 +61,7 @@ pub(crate) fn prepare(
 
 // The process that creates the attempt's namespaces; its first process is
 // the guest agent.
-pub(crate) fn command(state: &Path, attempt: AttemptId) -> Command {
+pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
     let mut command = Invocation::new(state, Task::HostLaunch { attempt }).reexec();
     command
         .stdin(Stdio::null())
@@ -71,14 +70,14 @@ pub(crate) fn command(state: &Path, attempt: AttemptId) -> Command {
     command
 }
 
-pub fn run_unpack(state: &Path, attempt: AttemptId) -> Result<()> {
+pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = read_config(state, attempt)?;
     let image = image::container_image(state, &config.spec.image)?;
     let staging = state.instance(config.instance).host_root_staging();
     Ok(host::unpack(&image.archive, &image.manifest, &staging)?)
 }
 
-pub fn run_launch(state: &Path, attempt: AttemptId) -> Result<()> {
+pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let mut init = Invocation::new(state, Task::HostInit { attempt }).reexec();
     init.stdin(Stdio::null());
     let status = host::launch(init)?;
@@ -90,7 +89,7 @@ pub fn run_launch(state: &Path, attempt: AttemptId) -> Result<()> {
     Ok(())
 }
 
-pub fn run_init(state: &Path, attempt: AttemptId) -> Result<()> {
+pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = read_config(state, attempt)?;
     let sandbox = Sandbox::of(
         state,
@@ -101,7 +100,7 @@ pub fn run_init(state: &Path, attempt: AttemptId) -> Result<()> {
     match host::init(&sandbox)? {}
 }
 
-fn read_config(state: &Path, attempt: AttemptId) -> Result<SupervisorConfig> {
+fn read_config(state: &StateRoot, attempt: AttemptId) -> Result<SupervisorConfig> {
     let config: SupervisorConfig = capsid_host::read_json(&state.attempt(attempt).supervisor())?;
     if config.attempt != attempt {
         return Err(Error::internal(

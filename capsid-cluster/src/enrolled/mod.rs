@@ -13,7 +13,6 @@ use capsid_core::{ErrorReport, diagnostic, units::MIB};
 use capsid_egress::grants::{Handle, Scope};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
 use capsid_model::{
     Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, checkpoint::RestoreSource,
     logs::RetainedLog, worker::WorkerRecord,

@@ -1,14 +1,8 @@
-use std::{
-    fmt::Display,
-    fs::File,
-    path::{Path, PathBuf},
-    process, str, thread,
-    time::Duration,
-};
+use std::{fmt::Display, fs::File, path::PathBuf, process, str, thread, time::Duration};
 
 use capsid_core::Category;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{AttemptId, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId};
 use serde::Serialize;
 
@@ -70,7 +64,7 @@ struct Fault {
 }
 
 impl Fault {
-    fn armed(root: &Path, name: &str) -> Result<Option<Self>> {
+    fn armed(root: &StateRoot, name: &str) -> Result<Option<Self>> {
         if !ENABLED {
             return Ok(None);
         }
@@ -80,7 +74,7 @@ impl Fault {
     }
 
     fn selected(
-        root: &Path,
+        root: &StateRoot,
         name: &str,
         subject: &(impl Display + ?Sized),
     ) -> Result<Option<Self>> {
@@ -125,7 +119,7 @@ impl Fault {
 }
 
 fn inject(
-    root: &Path,
+    root: &StateRoot,
     name: &str,
     record: Record,
     category: Category,
@@ -138,7 +132,7 @@ fn inject(
     Ok(())
 }
 
-pub fn point<S: Subject>(root: &Path, name: &str, subject: S) -> Result<()> {
+pub fn point<S: Subject>(root: &StateRoot, name: &str, subject: S) -> Result<()> {
     if let Some(fault) = Fault::selected(root, name, &subject)? {
         fault.reach(subject.record())?;
         fault.hold()?;
@@ -146,7 +140,7 @@ pub fn point<S: Subject>(root: &Path, name: &str, subject: S) -> Result<()> {
     Ok(())
 }
 
-pub fn run_blocked(root: &Path, name: &str, request: RequestId) -> Result<bool> {
+pub fn run_blocked(root: &StateRoot, name: &str, request: RequestId) -> Result<bool> {
     let Some(fault) = Fault::selected(root, name, &request)? else {
         return Ok(false);
     };
@@ -154,7 +148,7 @@ pub fn run_blocked(root: &Path, name: &str, request: RequestId) -> Result<bool> 
     Ok(true)
 }
 
-pub fn admit(root: &Path, attempt: AttemptId) -> Result<()> {
+pub fn admit(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     inject(
         root,
         "worker_admission_failed",
@@ -171,7 +165,7 @@ pub fn admit(root: &Path, attempt: AttemptId) -> Result<()> {
     )
 }
 
-pub fn restart_capacity(root: &Path, attempt: AttemptId) -> Result<()> {
+pub fn restart_capacity(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     inject(
         root,
         "restart_capacity_busy",
@@ -181,7 +175,7 @@ pub fn restart_capacity(root: &Path, attempt: AttemptId) -> Result<()> {
     )
 }
 
-pub fn service_capacity(root: &Path, request: RequestId) -> Result<()> {
+pub fn service_capacity(root: &StateRoot, request: RequestId) -> Result<()> {
     inject(
         root,
         "service_capacity_busy",
@@ -191,7 +185,7 @@ pub fn service_capacity(root: &Path, request: RequestId) -> Result<()> {
     )
 }
 
-pub fn restart_delay(root: &Path, normal: Duration) -> Duration {
+pub fn restart_delay(root: &StateRoot, normal: Duration) -> Duration {
     if matches!(Fault::armed(root, "restart_fast_backoff"), Ok(Some(_))) {
         FAST_RESTART_DELAY
     } else {
@@ -199,7 +193,7 @@ pub fn restart_delay(root: &Path, normal: Duration) -> Duration {
     }
 }
 
-pub async fn reply(root: &Path, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {
+pub async fn reply(root: &StateRoot, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {
     if !ENABLED || !hold_reply(root, name, subject.to_string()).await? {
         return Ok(());
     }
@@ -209,7 +203,11 @@ pub async fn reply(root: &Path, name: &str, subject: &(impl Display + ?Sized)) -
     ))
 }
 
-pub async fn delay_reply(root: &Path, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {
+pub async fn delay_reply(
+    root: &StateRoot,
+    name: &str,
+    subject: &(impl Display + ?Sized),
+) -> Result<()> {
     if !ENABLED {
         return Ok(());
     }
@@ -217,7 +215,7 @@ pub async fn delay_reply(root: &Path, name: &str, subject: &(impl Display + ?Siz
     hold_reply(root, name, subject.to_string()).await.map(drop)
 }
 
-async fn hold_reply(root: &Path, name: &str, binding: String) -> Result<bool> {
+async fn hold_reply(root: &StateRoot, name: &str, binding: String) -> Result<bool> {
     let (root, name) = (root.to_owned(), name.to_owned());
     tokio::task::spawn_blocking(move || {
         let Some(fault) = Fault::selected(&root, &name, &binding)? else {
@@ -232,7 +230,7 @@ async fn hold_reply(root: &Path, name: &str, binding: String) -> Result<bool> {
     .await?
 }
 
-pub async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> Result<()> {
+pub async fn reject_egress_launch(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     if !ENABLED {
         return Ok(());
     }

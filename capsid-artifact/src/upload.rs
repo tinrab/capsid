@@ -1,12 +1,13 @@
 use std::{
     fs::{self, File},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Duration,
 };
 
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::Hasher;
 use futures_util::{Stream, StreamExt};
@@ -49,7 +50,7 @@ impl Upload {
 
     pub fn stage(
         cache: &ArtifactCache,
-        root: &Path,
+        root: &StateRoot,
         transfer: TransferId,
         object: &ObjectSpec,
         preallocate: impl FnOnce(&File) -> Result<()>,

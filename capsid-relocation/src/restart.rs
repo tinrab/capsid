@@ -1,10 +1,11 @@
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use capsid_cluster_registry::placement::{placement_candidates, require_worker};
 use capsid_controller::Context;
 use capsid_core::{Category, millis};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, ObservedState, RequestId,
     restart::{Control, Decision, Phase, Plan, RESET_AFTER_MS, Waiting, decision, delay_ms},
@@ -100,7 +101,7 @@ fn advance(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
 const UNKNOWN_OUTCOME: &str = "application outcome is unknown; on-failure does not retry uncertain side effects; explicitly stop and start, or remove this instance";
 
 fn watch(
-    root: &Path,
+    root: &StateRoot,
     instance: &Instance,
     running_since: Option<&BootTime>,
     boot: &BootTime,

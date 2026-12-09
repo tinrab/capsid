@@ -6,7 +6,6 @@ use capsid_cluster_registry::placement::require_online_worker;
 use capsid_controller::{Context, InstanceUse, Request};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, ObservedState, Runtime,
     access::{Action, ObjectKind, Verb},

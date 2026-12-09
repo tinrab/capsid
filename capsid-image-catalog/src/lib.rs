@@ -1,10 +1,10 @@
 mod prunes;
 mod pulls;
 
-use std::{fmt::Display, path::Path};
+use std::fmt::Display;
 
 use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     PreparationId, ProjectId, RequestId, Runtime,
     project::{Lineage, Share},
@@ -123,7 +123,7 @@ pub struct ImageCatalog {
 }
 
 impl ImageCatalog {
-    pub fn open(root: &Path) -> Result<Self> {
+    pub fn open(root: &StateRoot) -> Result<Self> {
         Ok(Self {
             connection: schema::open(&root.images_db(), SCHEMA)?,
         })
@@ -255,7 +255,7 @@ impl ImageCatalog {
 
 // The preparations of a stopped host, for recovery.
 pub fn offline_preparations<T: DeserializeOwned, K: Display>(
-    root: &Path,
+    root: &StateRoot,
     key: impl Fn(&T) -> K,
 ) -> Result<Vec<T>> {
     let connection = schema::open_offline(&root.images_db())?;

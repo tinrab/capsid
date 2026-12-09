@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     ClusterId, RequestId, Valid,
     cluster::WorkerSession,
@@ -33,9 +33,9 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut source =
-            ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-        let (worker, session) = enrolled_journal(&root.path().worker_db())?;
+        let state = StateRoot::new(root.path());
+        let mut source = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+        let (worker, session) = enrolled_journal(&state.worker_db())?;
         let cluster = session.cluster;
         let volume = source.create_volume_on(
             RequestId::new(),
@@ -85,7 +85,7 @@ fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewou
     let mut stale = f.session;
     stale.controller_epoch = NonZeroU64::new(2).ok_or("epoch")?;
     assert!(f.worker.accept_volumes(stale, &ready).is_err());
-    let reopened = WorkerJournal::open(&f.root.path().worker_db())?;
+    let reopened = WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db())?;
     assert_eq!(reopened.list_worker_volumes()?[0].state, State::Ready);
     Ok(())
 }
@@ -141,7 +141,7 @@ fn test_lost_projection_and_ready_volume_without_history_fail_before_reprovision
     f.worker
         .connection
         .execute("DELETE FROM worker_volumes", [])?;
-    assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
+    assert!(WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db()).is_err());
     Ok(())
 }
 

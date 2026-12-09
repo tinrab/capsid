@@ -1,10 +1,5 @@
 use std::{
-    collections::BTreeMap,
-    fs,
-    num::NonZeroU16,
-    os::unix::net::UnixStream,
-    path::{Path, PathBuf},
-    thread,
+    collections::BTreeMap, fs, num::NonZeroU16, os::unix::net::UnixStream, path::PathBuf, thread,
     time::Duration,
 };
 
@@ -17,7 +12,7 @@ use capsid_cluster_protocol::Claim;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated};
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateLayout,
+    StateRoot,
     net::{self, write_frame},
 };
 use capsid_membership::load_membership;
@@ -56,7 +51,7 @@ pub struct Attachments {
 }
 
 impl Attachments {
-    pub fn start(root: PathBuf, management: ManagementHandle) -> Self {
+    pub fn start(root: StateRoot, management: ManagementHandle) -> Self {
         let work = Tickets {
             root,
             management,
@@ -86,7 +81,7 @@ impl Attachments {
 }
 
 struct Tickets {
-    root: PathBuf,
+    root: StateRoot,
     management: ManagementHandle,
     channels: JoinSet<TicketId>,
     // Ticket identifiers in flight, mapped to whether each one moves data.
@@ -183,7 +178,7 @@ fn validate_workspace_action(action: &capsid_protocol::GuestAction) -> Result<()
     Ok(())
 }
 
-pub fn prepare(root: &Path, session: WorkerSession, ticket: &Ticket) -> Result<Prepared> {
+pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Result<Prepared> {
     if let Operation::WorkspaceClient { action, .. } = &ticket.operation {
         validate_workspace_action(action)?;
     }
@@ -252,7 +247,7 @@ pub fn prepare(root: &Path, session: WorkerSession, ticket: &Ticket) -> Result<P
 }
 
 fn prepare_managed(
-    root: &Path,
+    root: &StateRoot,
     journal: &WorkerJournal,
     instance: &Instance,
     ticket: &Ticket,
@@ -285,7 +280,7 @@ fn prepare_managed(
 }
 
 struct Running<'a> {
-    root: &'a Path,
+    root: &'a StateRoot,
     ticket: &'a Ticket,
     instance: &'a Instance,
     snapshot: &'a Snapshot,
@@ -426,7 +421,7 @@ fn detach(wire: DeadlineStream) -> Result<UnixStream> {
 }
 
 async fn serve(
-    root: &Path,
+    root: &StateRoot,
     session: WorkerSession,
     ticket: Ticket,
     management: ManagementHandle,
@@ -448,7 +443,7 @@ async fn serve(
 }
 
 pub async fn answer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
-    root: &Path,
+    root: &StateRoot,
     session: WorkerSession,
     ticket: Ticket,
     mut channel: T,
@@ -478,7 +473,7 @@ pub async fn answer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Se
 }
 
 async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
-    root: &Path,
+    root: &StateRoot,
     prepared: Prepared,
     mut channel: T,
     management: ManagementHandle,
@@ -510,7 +505,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
 }
 
 async fn managed<T>(
-    root: &Path,
+    root: &StateRoot,
     request: copy::Request,
     id: AttemptId,
     staging: PathBuf,
@@ -555,7 +550,11 @@ where
     Ok(closed??)
 }
 
-fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken) -> Result<()> {
+fn wait_management_image(
+    root: &StateRoot,
+    id: AttemptId,
+    cancel: &CancellationToken,
+) -> Result<()> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     loop {
         if cancel.is_cancelled() {
@@ -602,7 +601,7 @@ mod tests {
     #[test]
     fn test_a_ticket_for_an_attempt_of_another_instance_or_node_is_refused() -> TestResult {
         let temporary = tempfile::tempdir()?;
-        let root = temporary.path();
+        let root = &StateRoot::new(temporary.path());
         let (mut journal, session) = testing::enrolled_journal(&root.worker_db())?;
         let mut source = testing::store()?;
         let mut accepted = Vec::new();

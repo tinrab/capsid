@@ -12,7 +12,7 @@ use capsid_attachment::Operation;
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateLayout,
+    StateRoot,
     net::{read_frame, write_frame},
 };
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, Process, pack_layout, unpack_transport};
@@ -210,7 +210,7 @@ async fn receive(
 // Unpacks the base archive beside the layer, extends it, and packs the
 // result; returns the new archive's size and digest.
 fn compose(
-    root: &Path,
+    root: &StateRoot,
     directory: &Path,
     base: &Base,
     digest: &ContentDigest,

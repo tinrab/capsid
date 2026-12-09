@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{NamedCreation, Valid, time::UnixMillis, workload::Spec};
 
 use crate::{NewInstance, controller::workload_sources::*, testing};
@@ -22,7 +22,7 @@ fn ready(revision: &Revision) -> Result<AcquisitionState> {
 fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its_cache_root()
 -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let receipt = RequestId::new();
     let mut workload =

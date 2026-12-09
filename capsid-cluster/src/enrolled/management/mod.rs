@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
     sync::{Arc, Weak, mpsc},
     time::Duration,
 };
@@ -9,7 +8,7 @@ use std::{
 use capsid_artifact::image;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId,
     management::{self as protocol, Intent, Observation, State},
@@ -466,7 +465,7 @@ impl Coordinator {
     }
 }
 
-fn load_runtime(root: &Path, intent: &Intent) -> Result<Option<ManagementRuntime>> {
+fn load_runtime(root: &StateRoot, intent: &Intent) -> Result<Option<ManagementRuntime>> {
     let Some(id) = &intent.runtime_image else {
         return Ok(None);
     };

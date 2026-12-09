@@ -1,7 +1,5 @@
-use std::path::Path;
-
 use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{ClusterId, NodeId, cluster::Role};
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
@@ -51,7 +49,7 @@ pub(crate) fn get_cluster(connection: &Connection) -> Result<Option<(ClusterId, 
     }
 }
 
-pub fn cluster_worker(root: &Path) -> Result<bool> {
+pub fn cluster_worker(root: &StateRoot) -> Result<bool> {
     let Some(connection) = schema::open_read_only(&root.worker_db())? else {
         return Ok(false);
     };
@@ -97,7 +95,7 @@ impl WorkerJournal {
 }
 
 pub fn check_worker_cluster(
-    root: &Path,
+    root: &StateRoot,
     node: NodeId,
     cluster: ClusterId,
     ca: &ContentDigest,
@@ -117,7 +115,7 @@ pub fn check_worker_cluster(
 }
 
 pub fn check_enrollment_state(
-    root: &Path,
+    root: &StateRoot,
     cluster: ClusterId,
     ca: &ContentDigest,
     role: Role,

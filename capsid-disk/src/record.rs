@@ -1,7 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, versions};
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +67,7 @@ pub(crate) enum State {
 }
 
 impl State {
-    pub(crate) fn available(&self, root: &Path, boot: &BootId, disk: Disk) -> Result<bool> {
+    pub(crate) fn available(&self, root: &StateRoot, boot: &BootId, disk: Disk) -> Result<bool> {
         match self {
             Self::Available => Ok(true),
             Self::Removed => Ok(false),
@@ -136,7 +136,7 @@ impl Record {
 
     // Who holds the disk: nobody, a live attempt that runs with it, or
     // something starting or stopping.
-    pub(crate) fn holder(&self, root: &Path) -> Result<Holder> {
+    pub(crate) fn holder(&self, root: &StateRoot) -> Result<Holder> {
         let boot = capsid_host::boot_id()?;
         if matches!(self.state, State::Removed) {
             return Err(Error::not_found("the disk was removed"));
@@ -155,17 +155,17 @@ impl Record {
     }
 }
 
-pub(crate) fn record_path(root: &Path, disk: Disk) -> PathBuf {
+pub(crate) fn record_path(root: &StateRoot, disk: Disk) -> PathBuf {
     root.disk_leases().join(format!("{}.json", disk.stem()))
 }
 
-pub(crate) fn lock_path(root: &Path, disk: Disk) -> PathBuf {
+pub(crate) fn lock_path(root: &StateRoot, disk: Disk) -> PathBuf {
     root.disk_leases().join(format!("{}.lock", disk.stem()))
 }
 
 // Reads a disk's record and checks that it is the current version and names
 // the disk it is stored under.
-pub(crate) fn read_record(root: &Path, disk: Disk) -> Result<Option<Record>> {
+pub(crate) fn read_record(root: &StateRoot, disk: Disk) -> Result<Option<Record>> {
     let Some(record) = capsid_host::read_record_optional::<Record>(&record_path(root, disk))?
     else {
         return Ok(None);
@@ -207,7 +207,7 @@ impl GroupRecord {
         Ok(())
     }
 
-    pub(crate) fn available(&self, root: &Path) -> Result<bool> {
+    pub(crate) fn available(&self, root: &StateRoot) -> Result<bool> {
         if matches!(self.phase, GroupPhase::Exited) {
             return Ok(true);
         }
@@ -238,7 +238,7 @@ impl GroupRecord {
     }
 }
 
-pub(crate) fn group_path(root: &Path, owner: &Owner) -> PathBuf {
+pub(crate) fn group_path(root: &StateRoot, owner: &Owner) -> PathBuf {
     // A retry can replace the supervisor while retaining its logical attempt.
     // Never overwrite the receipt referenced by that supervisor's old disks
     // before every disk has durably recorded the replacement owner.
@@ -248,6 +248,6 @@ pub(crate) fn group_path(root: &Path, owner: &Owner) -> PathBuf {
     ))
 }
 
-pub(crate) fn read_group(root: &Path, owner: &Owner) -> Result<GroupRecord> {
+pub(crate) fn read_group(root: &StateRoot, owner: &Owner) -> Result<GroupRecord> {
     Ok(capsid_host::read_record(&group_path(root, owner))?)
 }

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use bollard::models::MountType;
 use capsid_core::{Category, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Isolation, Resources, Runtime, RuntimeMode,
 };
@@ -82,7 +83,7 @@ fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_m
     let purpose = Purpose::Application;
     let config = launch(&instance, &runtime, &purpose);
     let body = spec(
-        Path::new("/state"),
+        &StateRoot::new("/state"),
         &config,
         &docker,
         "sha256:abc",
@@ -155,7 +156,7 @@ fn test_networked_containers_join_a_runc_holder_that_has_no_capabilities() -> Re
     for network in [Network::Egress, Network::Private] {
         let mut config = launch(&instance, &runtime, &purpose);
         config.network = network;
-        let state = Path::new("/state");
+        let state = &StateRoot::new("/state");
         let body = spec(
             state,
             &config,
@@ -200,7 +201,7 @@ fn test_gvisor_instances_use_the_probed_runtime_and_are_refused_without_one() ->
     let config = launch(&instance, &runtime, &purpose);
     let create = |docker: &Docker, config: &LaunchSpec<'_>| {
         spec(
-            Path::new("/state"),
+            &StateRoot::new("/state"),
             config,
             docker,
             "sha256:abc",

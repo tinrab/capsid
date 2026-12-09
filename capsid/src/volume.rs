@@ -3,7 +3,7 @@ use std::{io::Write, process::ExitCode, time::Duration};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, NodeId, Runtime, Validate,
+    IdempotentRequest, NodeId, Runtime, Selector, Validate,
     api::route,
     relocation::MoveRequest,
     volume::{
@@ -15,7 +15,7 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs},
+    cli::{RequestArgs, TargetArgs},
     output::{Output, Table},
     wait,
 };

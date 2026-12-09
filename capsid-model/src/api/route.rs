@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use crate::{LedgerId, NAME, PolicyReference, SECRET_NAME, SELECTOR, error::Result};
+use crate::EgressSelector;
 
 // Each route is written once: the axum router mounts the pattern constant,
 // clients build an item's path with the function of the same name, and `ALL`
@@ -281,41 +281,18 @@ pub fn within(collection: &str, path: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-pub fn selector(target: &str) -> Result<&str> {
-    SELECTOR.validate(target)?;
-    Ok(target)
-}
-
-pub fn ledger_target(target: &str) -> Result<&str> {
-    if target.parse::<LedgerId>().is_err() {
-        NAME.validate(target)?;
+pub fn egress_policy(selector: &EgressSelector) -> String {
+    match selector {
+        EgressSelector::Name(name) => egress_name(name),
+        EgressSelector::Revision(reference) => egress_revision(reference.id, reference.revision),
     }
-    Ok(target)
-}
-
-pub fn secret_name(name: &str) -> Result<&str> {
-    SECRET_NAME.validate(name)?;
-    Ok(name)
-}
-
-pub fn name(name: &str) -> Result<&str> {
-    NAME.validate(name)?;
-    Ok(name)
-}
-
-// An egress entry selected by name, or by `ID:REVISION` for one revision.
-pub fn egress_policy(selector: &str) -> Result<String> {
-    if selector.contains(':') {
-        let reference: PolicyReference = selector.parse()?;
-        return Ok(egress_revision(reference.id, reference.revision));
-    }
-
-    NAME.validate(selector)?;
-    Ok(egress_name(selector))
 }
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+    use uuid::Uuid;
+
     use super::*;
 
     #[test]
@@ -329,6 +306,18 @@ mod tests {
             image("library/alpine:3"),
             "/v1/image-catalog/library/alpine:3"
         );
+    }
+
+    #[test]
+    fn test_egress_selectors_route_to_a_name_or_a_revision() -> Result {
+        assert_eq!(egress_policy(&"web".parse()?), "/v1/egress/names/web");
+        let id = Uuid::new_v4();
+        assert_eq!(
+            egress_policy(&format!("{id}:2").parse()?),
+            format!("/v1/egress/revisions/{id}/2")
+        );
+        assert!("-web".parse::<EgressSelector>().is_err());
+        Ok(())
     }
 
     #[test]

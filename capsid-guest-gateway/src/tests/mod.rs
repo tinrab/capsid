@@ -7,7 +7,6 @@ mod secrets;
 
 use std::{
     io,
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -17,7 +16,7 @@ use std::{
 
 use capsid_authority::Commits;
 use capsid_core::testing::Result;
-use capsid_host::secret::Keyring;
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     AttemptId, InstanceId, LedgerId, NodeId, RequestId,
     ledger::{LedgerOperation, LedgerReply, Page, Query},
@@ -30,7 +29,7 @@ use super::*;
 
 // A guest call decided at `now`, on this host's boot.
 fn execute(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     keyring: &Keyring,
     node: Option<NodeId>,

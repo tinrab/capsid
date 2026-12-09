@@ -1,7 +1,7 @@
-use std::{collections::BTreeSet, future::Future, path::Path};
+use std::{collections::BTreeSet, future::Future};
 
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     CheckpointId,
     checkpoint::{Artifact, Manifest},
@@ -31,12 +31,12 @@ impl capsid_transfer::Manifest for Transferred {
     }
 }
 
-pub fn present(root: &Path, id: CheckpointId) -> bool {
+pub fn present(root: &StateRoot, id: CheckpointId) -> bool {
     capsid_transfer::present(&root.checkpoint(id))
 }
 
 // Answers one transfer request for a checkpoint held under root.
-pub fn read(root: &Path, id: CheckpointId, part: &Part, offset: u64) -> Result<Vec<u8>> {
+pub fn read(root: &StateRoot, id: CheckpointId, part: &Part, offset: u64) -> Result<Vec<u8>> {
     let folder = root.checkpoint(id);
     match part {
         Part::Manifest => read_manifest(&folder, MAX_MANIFEST_BYTES),
@@ -65,7 +65,7 @@ fn accept(id: CheckpointId, bytes: &[u8], expected: Option<&Manifest>) -> Result
 // Copies a checkpoint from a holder into root. A worker's copy is swept once
 // no restore names it.
 pub async fn fetch<F, Fut>(
-    root: &Path,
+    root: &StateRoot,
     id: CheckpointId,
     expected: Option<&Manifest>,
     retention: Retention,
@@ -88,7 +88,7 @@ where
 }
 
 // Sends a checkpoint this worker captured to its controller.
-pub async fn upload<F, Fut>(root: &Path, id: CheckpointId, send: F) -> Result<()>
+pub async fn upload<F, Fut>(root: &StateRoot, id: CheckpointId, send: F) -> Result<()>
 where
     F: FnMut(Step) -> Fut,
     Fut: Future<Output = Result<bool>>,
@@ -100,20 +100,20 @@ where
 
 // Applies one upload step on the controller and answers whether the
 // checkpoint is now published there.
-pub fn receive(root: &Path, manifest: &Manifest, step: Step) -> Result<bool> {
+pub fn receive(root: &StateRoot, manifest: &Manifest, step: Step) -> Result<bool> {
     capsid_transfer::receive(&root.checkpoint(manifest.id), step, |bytes| {
         accept(manifest.id, bytes, Some(manifest))
     })
 }
 
 // Removes a controller's copy of a checkpoint that was removed.
-pub fn discard(root: &Path, id: CheckpointId) -> Result<()> {
+pub fn discard(root: &StateRoot, id: CheckpointId) -> Result<()> {
     capsid_transfer::discard(&root.checkpoint(id))
 }
 
 // Removes fetched checkpoints that no restore names, and staging that a
 // failed transfer left.
-pub fn sweep(root: &Path, referenced: &BTreeSet<CheckpointId>) -> Result<usize> {
+pub fn sweep(root: &StateRoot, referenced: &BTreeSet<CheckpointId>) -> Result<usize> {
     sweep_fetched(&root.checkpoints(), referenced)
 }
 

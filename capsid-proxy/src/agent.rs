@@ -1,8 +1,6 @@
-use std::path::Path;
-
 use capsid_core::Category;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_membership::Renewer;
 use capsid_model::{AgentTag, ProcessIdentity, cluster::Role, time::BootId};
 use capsid_worker_journal::WorkerJournal;
@@ -24,7 +22,7 @@ pub(crate) struct Agent {
 }
 
 impl Agent {
-    pub(crate) fn begin(root: &Path) -> Result<Self> {
+    pub(crate) fn begin(root: &StateRoot) -> Result<Self> {
         let renewer = Renewer::load(root, Role::Proxy)?;
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_proxy()?;

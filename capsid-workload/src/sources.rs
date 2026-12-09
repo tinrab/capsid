@@ -265,7 +265,7 @@ mod tests {
 
     use capsid_controller::testing;
     use capsid_core::{procfs, testing::Result};
-    use capsid_host::StateLayout;
+    use capsid_host::StateRoot;
     use capsid_model::{
         RequestId, Valid,
         time::UnixMillis,
@@ -286,7 +286,7 @@ mod tests {
 
     fn capacity_wait(kind: Kind) -> Result {
         let temporary = tempfile::tempdir()?;
-        let root = temporary.path().join("node");
+        let root = StateRoot::new(temporary.path().join("node"));
         let mut core = testing::core(&root)?;
         let store = &mut core.store;
         let mut definition: Spec = serde_json::from_value(serde_json::json!({

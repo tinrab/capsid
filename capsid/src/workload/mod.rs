@@ -7,7 +7,7 @@ use std::{path::PathBuf, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    JobRunId, Name, NodeId, RequestId, RevisionId,
+    JobRunId, Name, NodeId, RequestId, RevisionId, Selector,
     api::route,
     job::{RetryRequest, Run as JobRun},
     relocation::{MoveRequest, Relocation},
@@ -20,7 +20,7 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs},
+    cli::{RequestArgs, TargetArgs},
     definition::read_definition,
     egress,
     instance::{self, exec},

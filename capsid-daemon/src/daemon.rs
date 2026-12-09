@@ -19,7 +19,7 @@ use capsid_core::{thread::JoinExt as _, throttle::Every, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
 use capsid_host::{
-    FileLock, Shutdown, StateLayout,
+    FileLock, Shutdown, StateRoot,
     secret::{Keyring, SealingKey},
 };
 use capsid_model::RuntimeMode;
@@ -50,7 +50,7 @@ use crate::{
 
 // What a controller daemon starts from.
 pub struct Config {
-    pub state_dir: PathBuf,
+    pub state_dir: StateRoot,
 
     pub runtime: RuntimeOptions,
 
@@ -92,7 +92,7 @@ pub async fn serve(config: Config) -> Result<()> {
         .transpose()?;
     let registry = pull::registry_options(registry_http_loopback, &registry_ca)?;
     let lock = lock_state(&host.root)?;
-    let root = fs::canonicalize(&host.root)?;
+    let root = StateRoot::new(fs::canonicalize(&host.root)?);
     let mode = host.mode;
     let seal_file = load_seal_file(seal_file.as_deref(), &root)?;
     check_state(&root)?;
@@ -175,7 +175,7 @@ struct Gateways {
 }
 
 impl Gateways {
-    fn start(root: &Path, mode: RuntimeMode, socket: &Path) -> Self {
+    fn start(root: &StateRoot, mode: RuntimeMode, socket: &Path) -> Self {
         Self {
             workspace: workspace::gateway::Service::start(
                 root.to_owned(),
@@ -228,7 +228,7 @@ struct Controllers {
 
 impl Controllers {
     fn open(
-        root: &Path,
+        root: &StateRoot,
         mode: RuntimeMode,
         drivers: Drivers,
         guest_assets: Option<&Path>,
@@ -270,7 +270,7 @@ impl Controllers {
 
     fn into_actor(
         self,
-        root: PathBuf,
+        root: StateRoot,
         store: ControllerStore,
         worker: Worker,
         keyring: Keyring,
@@ -307,7 +307,7 @@ impl Controllers {
     }
 }
 
-fn check_state(root: &Path) -> Result<()> {
+fn check_state(root: &StateRoot) -> Result<()> {
     recovery::check(root)?;
     cluster::check_standalone(root)?;
     Ok(capsid_worker_journal::check_controller_binding(root)?)
@@ -336,12 +336,12 @@ async fn drain(
     Ok(actor.join_named("control worker")?)
 }
 
-fn lock_state(root: &Path) -> Result<FileLock> {
+fn lock_state(root: &StateRoot) -> Result<FileLock> {
     capsid_host::lock_state(root)?
         .ok_or_else(|| Error::busy("another daemon owns this state directory"))
 }
 
-fn load_seal_file(path: Option<&Path>, root: &Path) -> Result<Option<SealingKey>> {
+fn load_seal_file(path: Option<&Path>, root: &StateRoot) -> Result<Option<SealingKey>> {
     let Some(path) = path else {
         return Ok(None);
     };

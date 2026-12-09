@@ -1,7 +1,7 @@
-use std::{fs, path::Path, time::Duration};
+use std::{fs, time::Duration};
 
 use capsid_core::{IgnoreNotFound, named_enum};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     ClusterId, NodeId,
     cluster::{Endpoint, Role},
@@ -95,14 +95,14 @@ pub struct Identity {
 }
 
 impl Identity {
-    pub fn load(root: &Path) -> Result<Self> {
-        let identity: Self = private_read(&root.cluster_identity())?;
+    pub fn load(root: &StateRoot) -> Result<Self> {
+        let identity: Self = private_read(&root.cluster().identity())?;
         identity.info.validate()?;
         Ok(identity)
     }
 
-    pub fn load_if_present(root: &Path) -> Result<Option<Self>> {
-        if fs::symlink_metadata(root.cluster_identity())
+    pub fn load_if_present(root: &StateRoot) -> Result<Option<Self>> {
+        if fs::symlink_metadata(root.cluster().identity())
             .ignore_not_found()?
             .is_none()
         {

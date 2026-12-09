@@ -1,7 +1,6 @@
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
@@ -10,7 +9,7 @@ use capsid_core::{files, units::mib};
 use capsid_disk::{Disk, DiskLease, allocated_bytes};
 use capsid_error::Result;
 use capsid_fault as fault;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     ObservedState, Runtime, RuntimeMode, VolumeId,
     volume::{Source, State, Volume},
@@ -66,7 +65,7 @@ impl Catalog for WorkerJournal {
     }
 }
 
-pub fn reserves_resources(root: &Path, volume: &Volume) -> Result<bool> {
+pub fn reserves_resources(root: &StateRoot, volume: &Volume) -> Result<bool> {
     if volume.spec.runtime == Runtime::Docker {
         return Ok(false);
     }
@@ -82,7 +81,7 @@ pub fn reserves_resources(root: &Path, volume: &Volume) -> Result<bool> {
     }
 }
 
-pub fn reservations(root: &Path, store: &impl Catalog) -> Result<Reservations> {
+pub fn reservations(root: &StateRoot, store: &impl Catalog) -> Result<Reservations> {
     store
         .volumes()?
         .iter()
@@ -91,7 +90,7 @@ pub fn reservations(root: &Path, store: &impl Catalog) -> Result<Reservations> {
         })
 }
 
-pub fn reservation(root: &Path, volume: &Volume) -> Result<Reservations> {
+pub fn reservation(root: &StateRoot, volume: &Volume) -> Result<Reservations> {
     if !reserves_resources(root, volume)? {
         return Ok(Reservations::default());
     }
@@ -105,7 +104,7 @@ pub fn reservation(root: &Path, volume: &Volume) -> Result<Reservations> {
 }
 
 pub struct Controller {
-    root: PathBuf,
+    root: StateRoot,
     drivers: Drivers,
     mode: RuntimeMode,
     children: Vec<Child>,
@@ -113,7 +112,7 @@ pub struct Controller {
 }
 
 impl Controller {
-    pub fn open(root: &Path, mode: RuntimeMode, drivers: Drivers) -> Result<Self> {
+    pub fn open(root: &StateRoot, mode: RuntimeMode, drivers: Drivers) -> Result<Self> {
         files::private_directory(&root.volumes())?;
         Ok(Self {
             root: root.to_owned(),
@@ -311,7 +310,7 @@ mod tests {
     use capsid_authority::Authority;
     use capsid_core::{Category, files, testing::Result};
     use capsid_disk::{Disk, DiskClaims};
-    use capsid_host::StateLayout;
+    use capsid_host::StateRoot;
     use capsid_model::{
         AttemptId, NodeId, ProcessIdentity, ProjectId, RequestId, Valid, VolumeId,
         volume::{Filesystem, Spec, State, Volume},
@@ -327,7 +326,8 @@ mod tests {
     #[test]
     fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths() -> Result {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+        let state = StateRoot::new(root.path());
+        let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
         let volume = store.create_volume_on(
             RequestId::new(),
             Valid::create(Spec {
@@ -341,10 +341,10 @@ mod tests {
             Some(NodeId::new()),
         )?;
         // A conflicting local path must be ignored, rather than inspected or removed.
-        let path = root.path().volume(volume.id);
+        let path = state.volume(volume.id);
         fs::create_dir_all(&path)?;
         fs::create_dir(path.staging())?;
-        let reserved = reservations(root.path(), &store)?;
+        let reserved = reservations(&state, &store)?;
         assert_eq!(reserved.memory_mib, 0);
         assert_eq!(reserved.disk_bytes, 0);
         assert!(store.volumes()?.is_empty());
@@ -364,6 +364,7 @@ mod tests {
     #[test]
     fn test_failed_and_deleting_jobs_reserve_resources_until_the_formatter_terminates() -> Result {
         let root = tempfile::tempdir()?;
+        let state_root = StateRoot::new(root.path());
         let mut volume = Volume {
             created_by: None,
             project: ProjectId::DEFAULT,
@@ -387,7 +388,7 @@ mod tests {
             },
             state: State::Creating,
         };
-        let path = root.path().volume(volume.id);
+        let path = state_root.volume(volume.id);
         files::private_directory(&path)?;
         capsid_host::atomic_json(
             &path.worker(),
@@ -404,11 +405,11 @@ mod tests {
             },
         )?;
         let mut claims =
-            DiskClaims::acquire(root.path(), vec![Disk::Volume(volume.id)], volume.attempt)?;
+            DiskClaims::acquire(&state_root, vec![Disk::Volume(volume.id)], volume.attempt)?;
         let mut command = Command::new("sleep");
         command.arg("60");
         let mut formatter = ChildGuard(claims.spawn(&mut command)?);
-        assert!(provision::dead(root.path(), &volume)?);
+        assert!(provision::dead(&state_root, &volume)?);
         for state in [
             State::Deleting,
             State::Failed {
@@ -416,14 +417,14 @@ mod tests {
             },
         ] {
             volume.state = state;
-            assert!(reserves_resources(root.path(), &volume)?);
+            assert!(reserves_resources(&state_root, &volume)?);
         }
         formatter.0.kill()?;
         formatter.0.wait()?;
         claims.release()?;
-        assert!(!reserves_resources(root.path(), &volume)?);
+        assert!(!reserves_resources(&state_root, &volume)?);
         volume.state = State::Deleting;
-        assert!(!reserves_resources(root.path(), &volume)?);
+        assert!(!reserves_resources(&state_root, &volume)?);
         Ok(())
     }
 

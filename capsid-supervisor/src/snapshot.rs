@@ -13,7 +13,7 @@ use capsid_core::{
     units::{MIB, mib},
 };
 use capsid_error::{Error, Result};
-use capsid_host::{STAGING_GRACE, StateLayout};
+use capsid_host::{STAGING_GRACE, StateRoot};
 use capsid_model::{AttemptId, RuntimeMode, checkpoint::Compatibility, time::BootId, versions};
 use capsid_protocol::{CheckpointId, ContentDigest, boot::Network};
 use capsid_runtime::{
@@ -116,7 +116,7 @@ struct Stored {
     bytes: u64,
 }
 
-fn directory(state: &Path, key: &ContentDigest) -> PathBuf {
+fn directory(state: &StateRoot, key: &ContentDigest) -> PathBuf {
     state.snapshots().join(key.hex())
 }
 
@@ -162,7 +162,7 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
     }))
 }
 
-fn read_manifest(state: &Path, key: &ContentDigest) -> Result<Option<Manifest>> {
+fn read_manifest(state: &StateRoot, key: &ContentDigest) -> Result<Option<Manifest>> {
     let manifest: Option<Manifest> =
         capsid_host::read_json_optional(&directory(state, key).join(MANIFEST))?;
     Ok(manifest.filter(|manifest| manifest.schema_version == versions::STATE_RECORD))
@@ -172,7 +172,7 @@ fn read_manifest(state: &Path, key: &ContentDigest) -> Result<Option<Manifest>> 
 // disk to the instance's private disk. None means the attempt boots instead,
 // and captures the snapshot once its guest is ready.
 pub(crate) fn claim(
-    state: &Path,
+    state: &StateRoot,
     config: &SupervisorConfig,
     plan: &mut Plan,
     vm: &Path,
@@ -257,7 +257,7 @@ pub(crate) fn resume(config: &SupervisorConfig, vm: &Path, restore: &Restore) ->
 // to its own launch. An error after the guest was released leaves the attempt
 // usable; Err(Fatal) means the guest could not be released.
 pub(crate) fn capture(
-    state: &Path,
+    state: &StateRoot,
     config: &SupervisorConfig,
     plan: &Plan,
     vm: &Path,
@@ -390,7 +390,7 @@ fn freeze(
 }
 
 // Removes the least recently restored snapshots until one more of this size fits.
-fn make_room(state: &Path, memory_bytes: u64) -> Result<()> {
+fn make_room(state: &StateRoot, memory_bytes: u64) -> Result<()> {
     let mut snapshots = list(state)?;
     snapshots.sort_by_key(|stored| stored.used);
     let mut total: u64 = snapshots.iter().map(|stored| stored.bytes).sum();
@@ -413,7 +413,7 @@ fn make_room(state: &Path, memory_bytes: u64) -> Result<()> {
     Ok(())
 }
 
-fn list(state: &Path) -> Result<Vec<Stored>> {
+fn list(state: &StateRoot) -> Result<Vec<Stored>> {
     let mut snapshots = Vec::new();
     let Some(entries) = fs::read_dir(state.snapshots()).ignore_not_found()? else {
         return Ok(snapshots);
@@ -441,7 +441,7 @@ fn list(state: &Path) -> Result<Vec<Stored>> {
 }
 
 // The number of snapshots this host keeps and the bytes they hold.
-pub fn usage(state: &Path) -> Result<(usize, u64)> {
+pub fn usage(state: &StateRoot) -> Result<(usize, u64)> {
     let snapshots = list(state)?;
     Ok((
         snapshots.len(),
@@ -449,19 +449,19 @@ pub fn usage(state: &Path) -> Result<(usize, u64)> {
     ))
 }
 
-fn discard(state: &Path, key: &ContentDigest) -> Result<()> {
+fn discard(state: &StateRoot, key: &ContentDigest) -> Result<()> {
     fs::remove_dir_all(directory(state, key)).ignore_not_found()?;
     Ok(())
 }
 
-pub(crate) fn discard_plan(state: &Path, plan: &Plan) -> Result<()> {
+pub(crate) fn discard_plan(state: &StateRoot, plan: &Plan) -> Result<()> {
     discard(state, &plan.key)
 }
 
 // Removes snapshots that no attempt restored within IDLE and staging that a
 // dead capture left behind. A clone links what it uses, so removal never
 // pulls files from under a running VM.
-pub fn sweep(state: &Path) -> Result<usize> {
+pub fn sweep(state: &StateRoot) -> Result<usize> {
     let now = SystemTime::now();
     let mut removed = 0;
     for stored in list(state)? {
@@ -489,12 +489,12 @@ pub fn sweep(state: &Path) -> Result<usize> {
 mod tests {
     use std::{
         fs::{self, File},
-        path::{Path, PathBuf},
+        path::PathBuf,
         time::{Duration, SystemTime},
     };
 
     use capsid_core::{testing::Result, units::MIB};
-    use capsid_host::StateLayout;
+    use capsid_host::StateRoot;
     use capsid_model::{
         AttemptId,
         checkpoint::{Artifact, Compatibility},
@@ -530,7 +530,7 @@ mod tests {
         })
     }
 
-    fn publish(state: &Path, name: &str, bytes: u64, used: SystemTime) -> Result<PathBuf> {
+    fn publish(state: &StateRoot, name: &str, bytes: u64, used: SystemTime) -> Result<PathBuf> {
         let path = state.snapshots().join(name);
         fs::create_dir_all(&path)?;
         capsid_host::atomic_json(&path.join(MANIFEST), &manifest(bytes)?)?;
@@ -541,29 +541,31 @@ mod tests {
     #[test]
     fn test_room_for_a_capture_removes_the_least_recently_restored_snapshots() -> Result {
         let state = tempfile::tempdir()?;
+        let state_root = StateRoot::new(state.path());
         let now = SystemTime::now();
         let gib = 1024 * MIB;
-        let old = publish(state.path(), "old", 3 * gib, now - Duration::from_secs(60))?;
-        let new = publish(state.path(), "new", gib, now)?;
-        make_room(state.path(), gib / 2)?;
+        let old = publish(&state_root, "old", 3 * gib, now - Duration::from_secs(60))?;
+        let new = publish(&state_root, "new", gib, now)?;
+        make_room(&state_root, gib / 2)?;
         assert!(!old.exists());
         assert!(new.exists());
-        assert!(make_room(state.path(), 4 * gib).is_err());
+        assert!(make_room(&state_root, 4 * gib).is_err());
         Ok(())
     }
 
     #[test]
     fn test_a_sweep_removes_idle_snapshots_and_dead_staging() -> Result {
         let state = tempfile::tempdir()?;
+        let state_root = StateRoot::new(state.path());
         let now = SystemTime::now();
-        let idle = publish(state.path(), "idle", 1, now - IDLE - Duration::from_secs(1))?;
-        let used = publish(state.path(), "used", 1, now)?;
-        let staging = state.path().snapshots().join(".dead.capture");
+        let idle = publish(&state_root, "idle", 1, now - IDLE - Duration::from_secs(1))?;
+        let used = publish(&state_root, "used", 1, now)?;
+        let staging = state_root.snapshots().join(".dead.capture");
         fs::create_dir_all(&staging)?;
         File::open(&staging)?.set_modified(now - STAGING_GRACE - Duration::from_secs(1))?;
-        let live = state.path().snapshots().join(".live.capture");
+        let live = state_root.snapshots().join(".live.capture");
         fs::create_dir_all(&live)?;
-        assert_eq!(sweep(state.path())?, 1);
+        assert_eq!(sweep(&state_root)?, 1);
         assert!(!idle.exists());
         assert!(used.exists());
         assert!(!staging.exists());

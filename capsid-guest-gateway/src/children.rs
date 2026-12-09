@@ -1,4 +1,4 @@
-use std::{fs, path::Path, sync::Arc};
+use std::{fs, sync::Arc};
 
 use capsid_attachment::{
     Broker, Operation, Target, request_local,
@@ -7,7 +7,7 @@ use capsid_attachment::{
 use capsid_attempt::logs::local;
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, RequestId,
     job::State,
@@ -44,7 +44,7 @@ pub enum Attachment {
 }
 
 pub fn execute(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     parent: &Instance,
     operation: &ChildOperation,
@@ -114,7 +114,7 @@ pub fn execute(
 }
 
 fn child_logs(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: Option<AttemptId>,
@@ -135,7 +135,7 @@ fn child_logs(
 }
 
 fn child_result(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: Option<AttemptId>,
@@ -159,7 +159,7 @@ fn child_result(
 }
 
 fn child_exec(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: Option<AttemptId>,
@@ -370,7 +370,7 @@ fn replica_instance(
 }
 
 fn describe(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     name: &str,
     workload: Workload,
@@ -379,7 +379,7 @@ fn describe(
 }
 
 fn describe_child(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     name: &str,
     workload: Workload,

@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{AttemptId, RequestId, Valid, time::UnixMillis};
 use capsid_store::{
     ChildDefinition, ControllerStore,
@@ -15,7 +15,8 @@ use super::*;
 #[test]
 fn test_commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let state = StateRoot::new(root.path());
+    let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
         Valid::create(capsid_model::ledger::Spec {
@@ -41,7 +42,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         }),
     };
     let refusal = |store: &mut ControllerStore, call: &GuestCall| match execute(
-        root.path(),
+        &state,
         store,
         &Keyring::default(),
         None,

@@ -10,7 +10,7 @@ use std::{
 use capsid_attempt::ProcessState;
 use capsid_core::{IgnoreNotFound, millis};
 use capsid_error::{Error, Result};
-use capsid_host::{Entries, PreparationDir, StateLayout};
+use capsid_host::{Entries, PreparationDir, StateRoot};
 use capsid_model::{
     AttemptId, PreparationId, ProcessIdentity, RuntimeMode,
     time::{BootId, BootTime},
@@ -152,7 +152,7 @@ fn failure(category: FailureCategory, reason: &str) -> Outcome {
     }
 }
 
-pub fn run_guard(root: &Path, id: PreparationId) -> Result<()> {
+pub fn run_guard(root: &StateRoot, id: PreparationId) -> Result<()> {
     let started = capsid_host::boot_time()?;
     let directory = root.preparation(id);
     let _lock = capsid_host::try_lock_file(&directory.lock())?
@@ -275,7 +275,7 @@ fn terminate_tree(worker: Pid) -> Result<Option<i32>> {
 }
 
 pub(crate) fn authorize_worker(
-    root: &Path,
+    root: &StateRoot,
     id: PreparationId,
     owner: &ProcessIdentity,
 ) -> Result<AttemptId> {
@@ -302,7 +302,7 @@ pub(crate) fn authorize_worker(
 }
 
 pub(crate) fn observe(
-    root: &Path,
+    root: &StateRoot,
     id: PreparationId,
     attempt: AttemptId,
     boot: &BootId,
@@ -433,7 +433,7 @@ impl Receipts {
     }
 }
 
-pub fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, Blocker)>> {
+pub fn recovery_blockers(root: &StateRoot) -> Result<Vec<(PreparationId, Blocker)>> {
     let mut blocked = Vec::new();
     let boot = capsid_host::boot_id()?;
     for (id, directory) in

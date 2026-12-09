@@ -3,6 +3,7 @@ use capsid_cluster_registry::{Moment, Worker};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::access;
 use capsid_error as error;
+use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AgentId, AgentTag, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
@@ -98,7 +99,7 @@ impl Fixture {
         };
         let mut registry = self.cluster.registry()?;
         let worker = Worker {
-            root: self.cluster.path(),
+            root: &StateRoot::new(self.cluster.path()),
             registry: &mut registry,
             store: &mut self.store,
             peer: &self.peer,
@@ -125,9 +126,11 @@ impl Fixture {
     }
 
     fn another_worker(&mut self) -> Result {
-        let (_, nodes) =
-            capsid_cluster_registry::placement::worker_inventory(self.cluster.path(), &self.store)?
-                .ok_or("missing inventory")?;
+        let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(
+            &StateRoot::new(self.cluster.path()),
+            &self.store,
+        )?
+        .ok_or("missing inventory")?;
         let report = nodes
             .into_iter()
             .find(|node| node.id == self.session.node)
@@ -422,7 +425,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
     fixture.accept()?;
     let previous = fixture.epoch;
     let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(
-        fixture.cluster.path(),
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
     )?
     .ok_or("missing inventory")?;

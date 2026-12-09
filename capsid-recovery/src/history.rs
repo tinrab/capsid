@@ -1,8 +1,8 @@
-use std::{collections::HashMap, fs, path::Path};
+use std::{collections::HashMap, fs};
 
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId,
     worker::{CleanupState, WorkerRecord},
@@ -10,7 +10,7 @@ use capsid_model::{
 use capsid_store::OfflineDatabase;
 use capsid_worker_journal::offline_attempts;
 
-fn controller_attempts(root: &Path) -> Result<HashMap<AttemptId, InstanceId>> {
+fn controller_attempts(root: &StateRoot) -> Result<HashMap<AttemptId, InstanceId>> {
     let controller = OfflineDatabase::open(&root.controller_db())?;
     let history = controller.attempt_history()?;
     let instances = controller.instances()?;
@@ -30,7 +30,7 @@ fn controller_attempts(root: &Path) -> Result<HashMap<AttemptId, InstanceId>> {
     Ok(attempts)
 }
 
-pub fn check_worker_history(root: &Path) -> Result<()> {
+pub fn check_worker_history(root: &StateRoot) -> Result<()> {
     if fs::symlink_metadata(root.worker_db())
         .ignore_not_found()?
         .is_none()
@@ -54,7 +54,7 @@ pub fn check_worker_history(root: &Path) -> Result<()> {
 // The worker's attempts and the controller's record of which instance owns
 // each attempt.
 pub(crate) fn worker_attempts(
-    root: &Path,
+    root: &StateRoot,
 ) -> Result<(Vec<WorkerRecord>, HashMap<AttemptId, InstanceId>)> {
     let attempts = controller_attempts(root)?;
     let workers = offline_attempts(&root.worker_db())?;

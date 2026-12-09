@@ -1,9 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, StateLayout};
+use capsid_host::{FileLock, StateRoot};
 use capsid_model::image::{ConversionKey, PreparedRecord};
 use capsid_protocol::ContentDigest;
 
@@ -20,7 +20,7 @@ pub(crate) struct Conversion {
 }
 
 impl Conversion {
-    pub(crate) fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
+    pub(crate) fn claim(root: &StateRoot, key: &ConversionKey) -> Result<Self> {
         let directory = root.conversion(key);
         files::private_directory(&directory)?;
         let lock = capsid_host::try_lock_file(&directory.join(OWNER_LOCK))?
@@ -31,7 +31,11 @@ impl Conversion {
         })
     }
 
-    pub(crate) fn load(&self, root: &Path, key: &ConversionKey) -> Result<Option<PreparedRecord>> {
+    pub(crate) fn load(
+        &self,
+        root: &StateRoot,
+        key: &ConversionKey,
+    ) -> Result<Option<PreparedRecord>> {
         let Some(record): Option<PreparedRecord> =
             capsid_host::read_json_optional(&self.directory.join(READY_RECORD))?
         else {

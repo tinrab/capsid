@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
-    Validate,
+    Name, Validate,
     api::route,
     issuer::{
         DEFAULT_LEASE_MS, DEFAULT_MAX_LIVE, Issuer, IssuerInspection, IssuerSpec, PostgresIssuer,
@@ -24,7 +24,7 @@ pub(crate) enum Command {
         about = "Creates or changes a PostgreSQL issuer, which makes a database user for each attempt that binds it and drops the user when the attempt ends"
     )]
     Put {
-        name: String,
+        name: Name,
 
         #[arg(
             long,
@@ -58,11 +58,11 @@ pub(crate) enum Command {
     Ls,
 
     Inspect {
-        name: String,
+        name: Name,
     },
 
     Rm {
-        name: String,
+        name: Name,
     },
 }
 
@@ -85,7 +85,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             });
             spec.validate()?;
             let issuer: Issuer = client
-                .post(&route::issuer(route::name(&name)?), &PutIssuer { spec })
+                .post(&route::issuer(&name), &PutIssuer { spec })
                 .await?;
             output.describe(&issuer)?;
         }
@@ -107,14 +107,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.table(&issuers, table)?;
         }
         Command::Inspect { name } => {
-            let inspection: IssuerInspection =
-                client.get(&route::issuer(route::name(&name)?)).await?;
+            let inspection: IssuerInspection = client.get(&route::issuer(&name)).await?;
             output.describe(&inspection)?;
         }
         Command::Rm { name } => {
-            let issuer: Issuer = client
-                .post_empty(&route::issuer_remove(route::name(&name)?))
-                .await?;
+            let issuer: Issuer = client.post_empty(&route::issuer_remove(&name)).await?;
             output.describe(&issuer)?;
         }
     }

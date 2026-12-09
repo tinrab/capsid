@@ -4,7 +4,6 @@ mod tasks;
 
 use std::{
     collections::BTreeMap,
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,6 +15,7 @@ use capsid_cluster_registry::placement::require_online_worker;
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, WorkspaceId,
     time::UnixMillis,
@@ -172,7 +172,7 @@ impl Controller {
     }
 }
 
-async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageResult> {
+async fn run(work: &Work, broker: Arc<Broker>, root: &StateRoot) -> Result<StorageResult> {
     let result = perform(work, broker).await?;
     if !matches!(result, StorageResult::Error { .. }) {
         let name = if work.workspace.state == State::Creating {
@@ -186,7 +186,7 @@ async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageRes
 }
 
 fn select_route(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     side: Side,

@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use capsid_client::Client;
 use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_error::{Error, Result};
-use capsid_host::ServiceTask;
+use capsid_host::{ServiceTask, StateRoot};
 use capsid_model::{
     Isolation, Runtime, RuntimeMode, api::route, cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
 };
@@ -58,7 +58,7 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(root: PathBuf, mode: RuntimeMode, endpoint: Endpoint) -> Self {
+    pub fn start(root: StateRoot, mode: RuntimeMode, endpoint: Endpoint) -> Self {
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
             root: root.clone(),
@@ -89,7 +89,7 @@ impl Service {
 }
 
 struct Gateway {
-    root: PathBuf,
+    root: StateRoot,
     endpoint: Endpoint,
     session: watch::Receiver<Option<WorkerSession>>,
 }

@@ -2,7 +2,6 @@ use std::{
     collections::BTreeMap,
     future, io,
     num::NonZeroU64,
-    path::{Path, PathBuf},
     pin::Pin,
     sync::{
         Arc, RwLock,
@@ -20,7 +19,7 @@ use capsid_cluster_protocol::{
 use capsid_core::{IgnoreNotFound, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateLayout,
+    StateRoot,
     net::{self, ErrorLog, SESSION_LIFETIME},
 };
 use capsid_identity::private_read;
@@ -87,7 +86,7 @@ pub struct RelayStatus {
     pub error: Option<String>,
 }
 
-pub fn status(root: &Path) -> Result<RelayStatus> {
+pub fn status(root: &StateRoot) -> Result<RelayStatus> {
     let member = membership::load_membership(root, Role::Proxy)?;
     let mut value: RelayStatus = private_read(&root.relay_status())?;
     if value.node != member.certificate.member.node {
@@ -162,7 +161,7 @@ struct Traffic {
 
 #[derive(Clone)]
 struct RelayContext {
-    root: PathBuf,
+    root: StateRoot,
 
     routes: Routes,
 
@@ -252,7 +251,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     Ok(())
 }
 
-pub async fn serve(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
+pub async fn serve(root: &StateRoot, connectivity: RelayConnectivity) -> Result<()> {
     if let RelayConnectivity::Tcp { listen, advertise } = connectivity {
         if listen.port() == 0 {
             return Err(Error::invalid("relay requires a nonzero listener"));
@@ -310,7 +309,7 @@ pub async fn serve(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
 }
 
 // A relay identity keeps the bindings it first served with.
-fn claim_definition(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
+fn claim_definition(root: &StateRoot, connectivity: RelayConnectivity) -> Result<()> {
     if root.proxy_definition().try_exists()? {
         return Err(Error::conflict(
             "use a separate identity from service proxy state",
@@ -336,7 +335,7 @@ struct Endpoint {
 }
 
 impl Endpoint {
-    async fn open(root: &Path, connectivity: RelayConnectivity) -> Result<Self> {
+    async fn open(root: &StateRoot, connectivity: RelayConnectivity) -> Result<Self> {
         match connectivity {
             RelayConnectivity::Tcp { listen, advertise } => {
                 let network =
@@ -376,7 +375,7 @@ impl Endpoint {
 }
 
 struct Relay<'a> {
-    root: &'a Path,
+    root: &'a StateRoot,
     renewer: Renewer,
     journal: WorkerJournal,
     agent: AgentTag,
@@ -391,7 +390,7 @@ struct Relay<'a> {
 }
 
 impl<'a> Relay<'a> {
-    fn start(root: &'a Path, destination: NodeAddress) -> Result<Self> {
+    fn start(root: &'a StateRoot, destination: NodeAddress) -> Result<Self> {
         let Agent {
             renewer,
             journal,

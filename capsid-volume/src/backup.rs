@@ -1,14 +1,10 @@
-use std::{
-    fs,
-    future::Future,
-    path::{Path, PathBuf},
-};
+use std::{fs, future::Future, path::PathBuf};
 
 use capsid_attempt::SupervisorConfig;
 use capsid_core::{IgnoreNotFound, files};
 use capsid_disk::{Disk, DiskLease, Holder};
 use capsid_error::{Error, Result};
-use capsid_host::{Entries, MANIFEST, StateLayout};
+use capsid_host::{Entries, MANIFEST, StateRoot};
 use capsid_model::{
     BackupId,
     volume::{
@@ -27,7 +23,7 @@ use crate::{
 };
 
 // Where a backup's data is copied before it is uploaded or published.
-fn capture_folder(root: &Path, backup: BackupId) -> PathBuf {
+fn capture_folder(root: &StateRoot, backup: BackupId) -> PathBuf {
     staging_path(&root.volume_backup(backup), StagingPurpose::Capture)
 }
 
@@ -35,7 +31,7 @@ fn capture_folder(root: &Path, backup: BackupId) -> PathBuf {
 // under its lease lock, which keeps an instance from starting with it; one
 // that a running Firecracker guest mounts is frozen in the guest while it is
 // copied.
-pub fn capture(root: &Path, volume: &Volume, backup: BackupId) -> Result<()> {
+pub fn capture(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()> {
     let disk = Disk::Volume(volume.id);
     // A running VM's supervisor holds the lease lock for the VM's life.
     let holder = match DiskLease::locked(root, disk) {
@@ -116,7 +112,7 @@ fn expect_state(result: GuestResult) -> Result<()> {
 
 // Copies the volume's data into the capture directory. The caller makes sure
 // nothing writes the volume meanwhile.
-fn copy_data(root: &Path, volume: &Volume, backup: BackupId) -> Result<()> {
+fn copy_data(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()> {
     let folder = capture_folder(root, backup);
     fs::remove_dir_all(&folder).ignore_not_found()?;
     files::private_directory(&root.volume_backups())?;
@@ -126,12 +122,17 @@ fn copy_data(root: &Path, volume: &Volume, backup: BackupId) -> Result<()> {
     Ok(())
 }
 
-pub fn captured(root: &Path, backup: BackupId) -> bool {
+pub fn captured(root: &StateRoot, backup: BackupId) -> bool {
     capture_folder(root, backup).join(DATA).is_file()
 }
 
 // Sends a captured backup to the controllers.
-pub async fn upload<F, Fut>(root: &Path, volume: &Volume, backup: BackupId, upload: F) -> Result<()>
+pub async fn upload<F, Fut>(
+    root: &StateRoot,
+    volume: &Volume,
+    backup: BackupId,
+    upload: F,
+) -> Result<()>
 where
     F: FnMut(Step) -> Fut,
     Fut: Future<Output = Result<bool>>,
@@ -143,7 +144,7 @@ where
 }
 
 // Publishes a backup captured on the controller's own host.
-pub fn publish_capture(root: &Path, volume: &Volume, backup: BackupId) -> Result<()> {
+pub fn publish_capture(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()> {
     let folder = capture_folder(root, backup);
     capsid_host::atomic_json(
         &folder.join(MANIFEST),
@@ -157,26 +158,26 @@ pub fn publish_capture(root: &Path, volume: &Volume, backup: BackupId) -> Result
 
 // Applies one upload step of a backup on the controller and answers whether
 // the backup is now published there.
-pub fn receive(root: &Path, backup: &Backup, step: Step) -> Result<bool> {
+pub fn receive(root: &StateRoot, backup: &Backup, step: Step) -> Result<bool> {
     capsid_transfer::receive(&root.volume_backup(backup.id), step, |bytes| {
         accept(Some(backup.volume), backup.spec.size_mib, bytes)
     })
 }
 
-pub fn read(root: &Path, id: BackupId, part: &Part, offset: u64) -> Result<Vec<u8>> {
+pub fn read(root: &StateRoot, id: BackupId, part: &Part, offset: u64) -> Result<Vec<u8>> {
     read_from(&root.volume_backup(id), part, offset)
 }
 
-pub fn present(root: &Path, id: BackupId) -> bool {
+pub fn present(root: &StateRoot, id: BackupId) -> bool {
     capsid_transfer::present(&root.volume_backup(id))
 }
 
-pub fn discard(root: &Path, id: BackupId) -> Result<()> {
+pub fn discard(root: &StateRoot, id: BackupId) -> Result<()> {
     capsid_transfer::discard(&root.volume_backup(id))
 }
 
 // Drops the files of backups that no longer have a record.
-pub fn sweep(root: &Path, records: &[Backup]) -> Result<()> {
+pub fn sweep(root: &StateRoot, records: &[Backup]) -> Result<()> {
     for (id, _) in capsid_host::named_entries::<BackupId>(&root.volume_backups(), Entries::Skip)? {
         if !records.iter().any(|record| record.id == id) {
             discard(root, id)?;
@@ -186,7 +187,7 @@ pub fn sweep(root: &Path, records: &[Backup]) -> Result<()> {
 }
 
 // Fills a volume of the controller's own host from a backup it holds.
-pub fn restore_local(root: &Path, volume: &Volume, backup: BackupId) -> Result<()> {
+pub fn restore_local(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()> {
     let folder = root.volume(volume.id);
     let data = folder.data();
     if !data.try_exists()? {
@@ -200,7 +201,7 @@ pub fn restore_local(root: &Path, volume: &Volume, backup: BackupId) -> Result<(
 }
 
 // Copies a backup that another controller holds.
-pub async fn fetch<F, Fut>(root: &Path, backup: &Backup, request: F) -> Result<()>
+pub async fn fetch<F, Fut>(root: &StateRoot, backup: &Backup, request: F) -> Result<()>
 where
     F: FnMut(Part, u64) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,

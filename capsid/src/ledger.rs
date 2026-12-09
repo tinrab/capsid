@@ -12,7 +12,7 @@ use capsid_model::{
     api::route,
     ledger::{
         AppendRequest, Appended, CreateRequest, Ledger, Limits, Page, Snapshot, SnapshotRequest,
-        Spec,
+        Spec, Target,
     },
 };
 use clap::Subcommand;
@@ -44,14 +44,14 @@ pub(crate) enum Command {
     Inspect(TargetArgs),
 
     Rm {
-        target: String,
+        target: Target,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
     Append {
-        target: String,
+        target: Target,
 
         data: Option<String>,
 
@@ -63,7 +63,7 @@ pub(crate) enum Command {
     },
 
     Snapshot {
-        target: String,
+        target: Target,
 
         #[arg(long)]
         index: u64,
@@ -75,7 +75,7 @@ pub(crate) enum Command {
     },
 
     Read {
-        target: String,
+        target: Target,
 
         #[arg(long, default_value_t = 1)]
         from: u64,
@@ -95,9 +95,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => create(client, name, max_entries, max_bytes, request, output).await?,
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
-            let ledger: Ledger = client
-                .get(&route::ledger(route::ledger_target(args.target.as_str())?))
-                .await?;
+            let ledger: Ledger = client.get(&route::ledger(&args.target)).await?;
             output.describe(&ledger)?;
         }
         Command::Rm { target, request } => remove(client, target, request, output).await?,
@@ -124,7 +122,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
 async fn snapshot(
     client: &Client,
-    target: String,
+    target: Target,
     index: u64,
     data: Option<String>,
     request: RequestArgs,
@@ -137,7 +135,7 @@ async fn snapshot(
         lease: None,
     };
     request.encoded()?;
-    let path = route::ledger_snapshot(route::ledger_target(&target)?);
+    let path = route::ledger_snapshot(&target);
     let snapshot: Snapshot = client.post(&path, &request).await?;
     output.show(&snapshot, |out| writeln!(out, "{}", snapshot.index))?;
     Ok(())
@@ -145,7 +143,7 @@ async fn snapshot(
 
 async fn append(
     client: &Client,
-    target: String,
+    target: Target,
     data: Option<String>,
     expect_next: Option<u64>,
     request: RequestArgs,
@@ -158,7 +156,7 @@ async fn append(
         lease: None,
     };
     request.encoded()?;
-    let path = route::ledger_entries(route::ledger_target(&target)?);
+    let path = route::ledger_entries(&target);
     let appended: Appended = client.post(&path, &request).await?;
     output.show(&appended, |out| writeln!(out, "{}", appended.index))?;
     Ok(())
@@ -166,14 +164,14 @@ async fn append(
 
 async fn remove(
     client: &Client,
-    target: String,
+    target: Target,
     request: RequestArgs,
     output: Output,
 ) -> Result<()> {
     let request = IdempotentRequest {
         request_id: request.announce("ledger removal", output),
     };
-    let path = route::ledger_remove(route::ledger_target(&target)?);
+    let path = route::ledger_remove(&target);
     let ledger: Ledger = client.post(&path, &request).await?;
     output.show(&ledger, |out| writeln!(out, "{}", ledger.name))?;
     Ok(())
@@ -222,8 +220,8 @@ async fn create(
 }
 
 // Entries are printed as JSON lines whether or not --json is given.
-async fn read(client: &Client, target: &str, mut from: u64, follow: bool) -> Result<()> {
-    let base = route::ledger_entries(route::ledger_target(target)?);
+async fn read(client: &Client, target: &Target, mut from: u64, follow: bool) -> Result<()> {
+    let base = route::ledger_entries(target);
     let wait_ms = if follow { millis(FOLLOW_WAIT) } else { 0 };
     loop {
         let page: Page = client

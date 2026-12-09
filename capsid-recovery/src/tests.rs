@@ -6,7 +6,7 @@ use std::{
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, PreparationId,
     management::{Observation, State},
@@ -21,7 +21,7 @@ use super::*;
 #[test]
 fn test_absence_allows_startup_without_creating_state() -> Result {
     let root = tempfile::tempdir()?;
-    check(root.path())?;
+    check(&StateRoot::new(root.path()))?;
     assert_eq!(fs::read_dir(root.path())?.count(), 0);
     Ok(())
 }
@@ -29,34 +29,37 @@ fn test_absence_allows_startup_without_creating_state() -> Result {
 #[test]
 fn test_every_existing_fence_blocks_without_parsing_it() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().recovery_marker();
+    let state = StateRoot::new(root.path());
+    let path = state.recovery_marker();
     for bytes in [b"".as_slice(), b"partial", b"{\"schema_version\":999}"] {
         fs::write(&path, bytes)?;
-        assert!(check(root.path()).is_err());
+        assert!(check(&state).is_err());
         assert_eq!(fs::read(&path)?, bytes);
     }
     fs::remove_file(&path)?;
     fs::create_dir(&path)?;
-    assert!(check(root.path()).is_err());
+    assert!(check(&state).is_err());
     Ok(())
 }
 
 #[test]
 fn test_dangling_fence_cannot_bypass_recovery() -> Result {
     let root = tempfile::tempdir()?;
-    std::os::unix::fs::symlink("missing", root.path().recovery_marker())?;
-    assert!(check(root.path()).is_err());
+    let state = StateRoot::new(root.path());
+    std::os::unix::fs::symlink("missing", state.recovery_marker())?;
+    assert!(check(&state).is_err());
     Ok(())
 }
 
 pub(crate) fn node() -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
+    let state_root = StateRoot::new(root.path());
     // The state root of a real node is private; the daemon creates it that way.
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
-    fs::write(root.path().daemon_lock(), b"")?;
-    ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    capsid_worker_journal::WorkerJournal::open(&root.path().worker_db())?;
-    let images = Connection::open(root.path().images_db())?;
+    fs::write(state_root.daemon_lock(), b"")?;
+    ControllerStore::open(&Authority::isolated(&state_root.controller_db())?)?;
+    capsid_worker_journal::WorkerJournal::open(&state_root.worker_db())?;
+    let images = Connection::open(state_root.images_db())?;
     images
         .execute_batch("CREATE TABLE preparations (id TEXT PRIMARY KEY, record TEXT NOT NULL);")?;
     images.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
@@ -66,22 +69,24 @@ pub(crate) fn node() -> Result<tempfile::TempDir> {
 #[test]
 fn test_inventory_preserves_the_fence_and_rejects_an_active_daemon_lock() -> Result {
     let root = node()?;
-    fs::write(root.path().recovery_marker(), b"partial")?;
-    let report = inspect(root.path())?;
+    let state = StateRoot::new(root.path());
+    fs::write(state.recovery_marker(), b"partial")?;
+    let report = inspect(&state)?;
     assert!(report.quiescent && report.fenced);
-    assert_eq!(fs::read(root.path().recovery_marker())?, b"partial");
+    assert_eq!(fs::read(state.recovery_marker())?, b"partial");
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
-        .open(root.path().daemon_lock())?;
+        .open(state.daemon_lock())?;
     lock.try_lock()?;
-    assert!(inspect(root.path()).is_err());
+    assert!(inspect(&state).is_err());
     Ok(())
 }
 
 #[test]
 fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
     let root = node()?;
+    let state = StateRoot::new(root.path());
     let record = WorkerRecord {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
@@ -90,15 +95,15 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
         observed: capsid_model::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     };
-    let mut worker = capsid_worker_journal::WorkerJournal::open(&root.path().worker_db())?;
+    let mut worker = capsid_worker_journal::WorkerJournal::open(&state.worker_db())?;
     worker.put(&record)?;
-    let database_before = fs::read(root.path().worker_db())?;
+    let database_before = fs::read(state.worker_db())?;
     let wal_before = fs::read(root.path().join("worker.db-wal"))?;
-    assert!(check_worker_history(root.path()).is_err());
-    let report = inspect(root.path())?;
+    assert!(check_worker_history(&state).is_err());
+    let report = inspect(&state)?;
     assert!(!report.quiescent);
     assert!(report.blockers.iter().any(|blocker| matches!(blocker, Blocker::UnrecognizedAttempt { attempt, .. } if *attempt == record.attempt)));
-    assert_eq!(fs::read(root.path().worker_db())?, database_before);
+    assert_eq!(fs::read(state.worker_db())?, database_before);
     assert_eq!(fs::read(root.path().join("worker.db-wal"))?, wal_before);
     Ok(())
 }
@@ -106,10 +111,11 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
 #[test]
 fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> Result {
     let root = node()?;
+    let state = StateRoot::new(root.path());
     let mut worker = process::Command::new("sleep").arg("60").spawn()?;
     let result = (|| {
         let id = PreparationId::new();
-        let directory = root.path().preparation(id);
+        let directory = state.preparation(id);
         fs::create_dir_all(&directory)?;
         let mut dead_owner = capsid_host::process_identity(process::id())?;
         dead_owner.start_ticks += 1;
@@ -121,7 +127,7 @@ fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> Result {
                 "deadline":{"boot_id":capsid_host::boot_id()?,"ms":1},"outcome":null
             }),
         )?;
-        inspect(root.path())
+        inspect(&state)
     })();
     let alive = worker.try_wait();
     let _ = worker.kill();
@@ -144,21 +150,22 @@ fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> Result {
 #[test]
 fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> Result {
     let root = node()?;
-    let images = Connection::open(root.path().images_db())?;
+    let state = StateRoot::new(root.path());
+    let images = Connection::open(state.images_db())?;
     images.pragma_update(None, "user_version", 999)?;
-    assert!(inspect(root.path()).is_err());
+    assert!(inspect(&state).is_err());
     images.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
     fs::create_dir(root.path().join("disk-leases"))?;
     std::os::unix::fs::symlink("missing", root.path().join("disk-leases/fake.json"))?;
-    assert!(inspect(root.path()).is_err());
+    assert!(inspect(&state).is_err());
     Ok(())
 }
 
 #[test]
 fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
     let root = node()?;
-    let mut controller =
-        ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let state = StateRoot::new(root.path());
+    let mut controller = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let spec: capsid_model::InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"example","image":capsid_store::testing::image_id('0'),"argv":["/app"],"environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -166,7 +173,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
     let instance = controller
         .create_instance(NewInstance::new(capsid_model::RequestId::new(), spec))?
         .instance;
-    let mut worker = capsid_worker_journal::WorkerJournal::open(&root.path().worker_db())?;
+    let mut worker = capsid_worker_journal::WorkerJournal::open(&state.worker_db())?;
     worker.put(&WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
@@ -175,17 +182,18 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
         observed: capsid_model::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     })?;
-    assert!(inspect(root.path())?.quiescent);
-    check_worker_history(root.path())?;
+    assert!(inspect(&state)?.quiescent);
+    check_worker_history(&state)?;
     Ok(())
 }
 
 #[test]
 fn test_a_new_node_does_not_require_an_existing_worker_database() -> Result {
     let root = tempfile::tempdir()?;
-    ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    check_worker_history(root.path())?;
-    assert!(!root.path().worker_db().exists());
+    let state = StateRoot::new(root.path());
+    ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    check_worker_history(&state)?;
+    assert!(!state.worker_db().exists());
     Ok(())
 }
 
@@ -193,9 +201,9 @@ fn test_a_new_node_does_not_require_an_existing_worker_database() -> Result {
 fn test_offline_recovery_requires_management_release_after_vm_termination() -> Result {
     let mut f = Fixture::create()?;
     fs::set_permissions(f.root.path(), fs::Permissions::from_mode(0o700))?;
-    fs::write(f.root.path().daemon_lock(), b"")?;
-    capsid_image_catalog::ImageCatalog::open(f.root.path())?;
-    assert!(inspect(f.root.path())?.quiescent);
+    fs::write(StateRoot::new(f.root.path()).daemon_lock(), b"")?;
+    capsid_image_catalog::ImageCatalog::open(&StateRoot::new(f.root.path()))?;
+    assert!(inspect(&StateRoot::new(f.root.path()))?.quiescent);
     let (_, lease) = f.grant()?;
     for state in [
         State::Terminated {
@@ -207,7 +215,7 @@ fn test_offline_recovery_requires_management_release_after_vm_termination() -> R
             receipt: None,
         },
     ] {
-        let before = inspect(f.root.path())?;
+        let before = inspect(&StateRoot::new(f.root.path()))?;
         assert!(!before.quiescent);
         assert!(before.blockers.iter().any(|blocker| matches!(blocker,
             Blocker::RemoteManagement { attempt, .. } if *attempt == lease.intent.id)));
@@ -217,6 +225,6 @@ fn test_offline_recovery_requires_management_release_after_vm_termination() -> R
         })?;
         f.send_observation()?;
     }
-    assert!(inspect(f.root.path())?.quiescent);
+    assert!(inspect(&StateRoot::new(f.root.path()))?.quiescent);
     Ok(())
 }

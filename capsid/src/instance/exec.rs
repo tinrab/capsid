@@ -8,7 +8,7 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, Instance, InstanceId, RequestId,
+    AttemptId, Instance, InstanceId, RequestId, Selector,
     api::{ExecRequest, ExecSessionRequest, route},
     bundle,
 };
@@ -17,7 +17,7 @@ use clap::Args;
 use serde::Serialize;
 
 use crate::{
-    cli::{RequestArgs, Selector, parse},
+    cli::{RequestArgs, parse},
     exit,
     instance::terminal::{self, Terminal},
     output::{self, Output},

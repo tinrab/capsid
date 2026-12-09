@@ -1,9 +1,10 @@
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use capsid_attachment::{Broker, Operation, request_local};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, WorkspaceAttachmentId,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState, client_ready},
@@ -207,7 +208,7 @@ fn action(context: &mut Context<'_>, value: &Attachment) -> Result<Option<Action
     Ok(None)
 }
 
-async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<Observation> {
+async fn run(work: &Work, broker: Arc<Broker>, root: &StateRoot) -> Result<Observation> {
     let result = perform(work, broker).await?;
     let name = match work.action {
         Action::Mount => Some("workspace_mount_reply"),

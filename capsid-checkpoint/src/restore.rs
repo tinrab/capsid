@@ -8,7 +8,7 @@ use std::{
 use capsid_attempt::SupervisorConfig;
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     RuntimeMode,
     checkpoint::{Artifact, Manifest},
@@ -33,7 +33,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-pub fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
+pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()> {
     let vm = capsid_runtime::directory(root, &config.launch());
     let stage = vm.join(CHECKPOINT_STAGE);
     // Snapshot clones link restore-memory and restore-machine too.
@@ -61,7 +61,7 @@ pub fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
     Ok(())
 }
 
-pub fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Result<()> {
+pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result<()> {
     let restore = config
         .restore
         .as_ref()

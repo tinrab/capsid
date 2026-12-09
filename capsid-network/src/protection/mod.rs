@@ -2,14 +2,13 @@ use std::{
     collections::BTreeSet,
     fs,
     net::Ipv4Addr,
-    path::Path,
     time::{Duration, Instant},
 };
 
 use capsid_attempt::{ProcessState, Snapshot as Status, network::NetworkOptions};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, StateLayout};
+use capsid_host::{FileLock, StateRoot};
 use capsid_identity::private_read;
 use capsid_model::versions;
 use serde::{Deserialize, Serialize};
@@ -34,7 +33,7 @@ struct Snapshot {
     addresses: BTreeSet<Ipv4Addr>,
 }
 
-pub fn read(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
+pub fn read(root: &StateRoot) -> Result<BTreeSet<Ipv4Addr>> {
     let snapshot: Snapshot = private_read(&root.network_protection())?;
     if snapshot.schema_version != versions::STATE_RECORD || snapshot.addresses.len() > MAX_ADDRESSES
     {
@@ -43,11 +42,11 @@ pub fn read(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     Ok(snapshot.addresses)
 }
 
-pub(crate) fn read_optional(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
+pub(crate) fn read_optional(root: &StateRoot) -> Result<BTreeSet<Ipv4Addr>> {
     Ok(read(root).ignore_not_found()?.unwrap_or_default())
 }
 
-fn lock(root: &Path) -> Result<FileLock> {
+fn lock(root: &StateRoot) -> Result<FileLock> {
     let lock = capsid_host::try_lock_file(&root.network_protection_lock())?
         .ok_or_else(|| Error::busy("node protection is being updated"))?;
     if !lock.metadata()?.is_file() {
@@ -67,7 +66,7 @@ fn reject_upstream(addresses: &BTreeSet<Ipv4Addr>, upstream: Ipv4Addr) -> Result
 
 // A standalone network owner publishes its own snapshot, under the same
 // contract as Capsid's roles; otherwise its upstream must not be protected.
-pub(crate) fn check_upstream(root: &Path, options: &NetworkOptions) -> Result<()> {
+pub(crate) fn check_upstream(root: &StateRoot, options: &NetworkOptions) -> Result<()> {
     match read(root).ignore_not_found()? {
         Some(addresses) => reject_upstream(&addresses, options.dns_upstream),
         None => publish(
@@ -79,7 +78,7 @@ pub(crate) fn check_upstream(root: &Path, options: &NetworkOptions) -> Result<()
 }
 
 pub fn publish(
-    root: &Path,
+    root: &StateRoot,
     extra: impl IntoIterator<Item = Ipv4Addr>,
     dns: Option<Ipv4Addr>,
 ) -> Result<()> {
@@ -109,7 +108,7 @@ pub fn publish(
 }
 
 // Called by a supervisor after it installs its node table.
-pub(crate) fn refresh(root: &Path, lease: &LeaseRecord, node: Namespace<'_>) -> Result<()> {
+pub(crate) fn refresh(root: &StateRoot, lease: &LeaseRecord, node: Namespace<'_>) -> Result<()> {
     if !lease.uplink.exists() {
         return Ok(());
     }
@@ -129,7 +128,7 @@ enum Apply {
     Update,
 }
 
-fn apply_existing(root: &Path, addresses: &BTreeSet<Ipv4Addr>, apply: Apply) -> Result<()> {
+fn apply_existing(root: &StateRoot, addresses: &BTreeSet<Ipv4Addr>, apply: Apply) -> Result<()> {
     let deadline = Instant::now() + UPDATE_TIMEOUT;
     let Some(entries) = fs::read_dir(root.attempts()).ignore_not_found()? else {
         return Ok(());

@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
     Valid,
@@ -20,8 +20,9 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let mut store =
-            ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
+        let mut store = ControllerStore::open(&Authority::isolated(
+            &StateRoot::new(directory.path()).controller_db(),
+        )?)?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"source","image":image_id('a'),"argv":["/bin/sleep","infinity"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -294,7 +295,7 @@ fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result 
     let accepted = fixture
         .store
         .activate_pool_claim(reserved.request.request_id)?;
-    let path = fixture._directory.path().controller_db();
+    let path = StateRoot::new(fixture._directory.path()).controller_db();
     drop(fixture.store);
     let mut recovered = ControllerStore::open(&Authority::isolated(&path)?)?;
     recovered.recover_pool_waiters()?;
@@ -362,7 +363,7 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
     failed.retry_at = Some(capsid_host::boot_time()?.after(1000));
     failed.blocked = Some("replenishment stopped after five failures; resume to retry".into());
     store.observe_pool(&fixture.pool, &failed)?;
-    let path = fixture._directory.path().controller_db();
+    let path = StateRoot::new(fixture._directory.path()).controller_db();
     drop(store);
     let mut recovered = ControllerStore::open(&Authority::isolated(&path)?)?;
     let later = capsid_host::boot_time()?.after(60_000);

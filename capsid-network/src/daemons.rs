@@ -2,7 +2,7 @@ use std::{
     fs::File,
     net::{SocketAddr, TcpStream},
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, ExitStatus, Stdio},
     thread::JoinHandle,
     time::Duration,
@@ -10,7 +10,7 @@ use std::{
 
 use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, StateLayout};
+use capsid_host::{AttemptDir, StateRoot};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use capsid_protocol::network;
 use capsid_task::{Invocation, Task};
@@ -83,7 +83,7 @@ pub(crate) struct Daemon {
 
 impl Daemon {
     pub(crate) fn spawn(
-        root: &Path,
+        root: &StateRoot,
         directory: &AttemptDir,
         attempt: AttemptId,
         kind: Kind,
@@ -196,7 +196,7 @@ pub(crate) fn listening(address: &str) -> Result<bool> {
 
 // Loads the lease for a helper process and checks that the supervisor that
 // spawned it still owns it, from inside the supervisor's namespace.
-pub fn owned_lease(root: &Path, attempt: AttemptId) -> Result<LeaseRecord> {
+pub fn owned_lease(root: &StateRoot, attempt: AttemptId) -> Result<LeaseRecord> {
     let lease = LeaseRecord::read(&root.attempt(attempt))?
         .ok_or_else(|| Error::not_found("network lease is missing"))?;
     if lease.attempt != attempt

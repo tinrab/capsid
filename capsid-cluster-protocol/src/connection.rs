@@ -2,7 +2,7 @@ use std::{error::Error as StdError, path::Path, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::{ControlTransport, Info};
 use capsid_model::cluster::{Endpoint, Role};
 use capsid_p2p::{LocalReply, LocalRequest, PeerId, Tunnel};
@@ -32,7 +32,7 @@ impl From<HttpError> for Error {
 }
 
 pub async fn connect(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     target: Endpoint,
     traffic: Traffic,

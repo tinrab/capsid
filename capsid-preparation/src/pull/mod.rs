@@ -1,16 +1,12 @@
 mod acquire;
 mod controller;
 
-use std::{
-    fs::File,
-    io,
-    path::{Path, PathBuf},
-};
+use std::{fs::File, io, path::PathBuf};
 
 use capsid_artifact::Roots;
 use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
-use capsid_host::secret::Keyring;
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
@@ -88,7 +84,7 @@ pub fn find(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {
 }
 
 // Adds the plans, objects, archives, and images that unfinished pulls hold.
-pub(crate) fn protect(root: &Path, images: &Controller, roots: &mut Roots) -> Result<()> {
+pub(crate) fn protect(root: &StateRoot, images: &Controller, roots: &mut Roots) -> Result<()> {
     let Some(journal) = PullJournal::open_existing(root)? else {
         return Ok(());
     };

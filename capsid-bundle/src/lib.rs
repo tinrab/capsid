@@ -11,7 +11,7 @@ use std::{
 use capsid_core::{IgnoreNotFound, files, len_u64, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_file::{Snapshot, send_with_reply};
-use capsid_host::{Entries, STAGING_GRACE, StateLayout};
+use capsid_host::{Entries, STAGING_GRACE, StateRoot};
 use capsid_model::{
     AttemptId, RequestId,
     bundle::{Bundle, MAX_BYTES, MAX_ENTRIES, Mount},
@@ -28,7 +28,7 @@ pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 // The stored stream frames every entry, so it is longer than the content.
 pub const MAX_STREAM_BYTES: u64 = 2 * MAX_BYTES;
 
-pub fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<Bundle> {
+pub fn store(root: &StateRoot, id: &ContentDigest, input: &mut impl Read) -> Result<Bundle> {
     let directory = root.bundles();
     files::private_directory(&directory)?;
     let path = root.bundle(id);
@@ -62,7 +62,12 @@ pub fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<B
     describe(id, &path)
 }
 
-pub fn read_chunk(root: &Path, id: &ContentDigest, offset: u64, limit: usize) -> Result<Vec<u8>> {
+pub fn read_chunk(
+    root: &StateRoot,
+    id: &ContentDigest,
+    offset: u64,
+    limit: usize,
+) -> Result<Vec<u8>> {
     let mut file = File::open(root.bundle(id)).map_err(|error| missing(id, error))?;
     if offset > file.metadata()?.len() {
         return Err(Error::invalid("bundle offset exceeds its stream"));
@@ -77,7 +82,7 @@ pub fn read_chunk(root: &Path, id: &ContentDigest, offset: u64, limit: usize) ->
 // Removes stored bundles that nothing references and that are older than
 // STAGING_GRACE, and returns how many it removed. A pushed bundle is
 // unreferenced until the run that names it is created.
-pub fn sweep(root: &Path, referenced: &BTreeSet<ContentDigest>) -> Result<usize> {
+pub fn sweep(root: &StateRoot, referenced: &BTreeSet<ContentDigest>) -> Result<usize> {
     let mut removed = 0;
     for (id, path) in capsid_host::named_entries::<Hex>(&root.bundles(), Entries::Skip)? {
         if referenced.contains(&id.0) || !capsid_host::older_than(&path, STAGING_GRACE)? {
@@ -102,12 +107,12 @@ impl FromStr for Hex {
     }
 }
 
-pub fn remove(root: &Path, id: &ContentDigest) -> Result<()> {
+pub fn remove(root: &StateRoot, id: &ContentDigest) -> Result<()> {
     fs::remove_file(root.bundle(id)).ignore_not_found()?;
     Ok(())
 }
 
-pub fn check(root: &Path, mounts: &[Mount]) -> Result<()> {
+pub fn check(root: &StateRoot, mounts: &[Mount]) -> Result<()> {
     for mount in mounts {
         if !root.bundle(&mount.bundle).is_file() {
             return Err(missing(&mount.bundle, ErrorKind::NotFound.into()));
@@ -118,7 +123,12 @@ pub fn check(root: &Path, mounts: &[Mount]) -> Result<()> {
 
 // Uploads a stored bundle through the guest copy port. The stored file is the
 // snapshot stream the guest expects, verified when it was stored.
-pub fn deliver(channel: &Channel, attempt: AttemptId, root: &Path, mount: &Mount) -> Result<()> {
+pub fn deliver(
+    channel: &Channel,
+    attempt: AttemptId,
+    root: &StateRoot,
+    mount: &Mount,
+) -> Result<()> {
     let mut file =
         File::open(root.bundle(&mount.bundle)).map_err(|error| missing(&mount.bundle, error))?;
     let request = copy::Request {

@@ -4,7 +4,7 @@ use capsid_egress::{
     access::{BrokerRoute, Definition, Destination, Limits},
     grants::{Handle, Issue, Scope, Target},
 };
-use capsid_host::{StateLayout, secret::Keyring};
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
 use capsid_store::{
     NewInstance,
@@ -19,9 +19,10 @@ use super::*;
 #[test]
 fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let Fixture {
         mut store, grant, ..
-    } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
+    } = fixture(&Authority::isolated(&state.controller_db())?)?;
     let key = keyring(&mut store)?;
     let secret = store.put_secret(
         RequestId::new(),
@@ -80,7 +81,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
     // Routes are listed from the attempt's grant, which launch issues.
     assert!(
         execute(
-            root.path(),
+            &state,
             &mut store,
             &Keyring::default(),
             None,
@@ -111,7 +112,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
     };
     store.reserve_egress_operation(RequestId::new(), &handle, target, UnixMillis::from_ms(1000))?;
     let GuestReply::Brokers(routes) = execute(
-        root.path(),
+        &state,
         &mut store,
         &Keyring::default(),
         None,

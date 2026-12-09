@@ -1,5 +1,4 @@
 use std::{
-    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -10,7 +9,7 @@ use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::Route;
 use capsid_core::{ErrorReport, diagnostic::Repeated, throttle::Every};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::Membership;
 use capsid_membership::load_membership;
 use capsid_model::{
@@ -68,7 +67,7 @@ pub(crate) struct Delivery {
 }
 
 impl Delivery {
-    pub(crate) fn start(root: PathBuf) -> Result<Self> {
+    pub(crate) fn start(root: StateRoot) -> Result<Self> {
         ArtifactCache::create(&root, None)?;
         let error = Arc::new(Mutex::new(Repeated::default()));
         let work = Downloads {
@@ -100,7 +99,7 @@ impl Delivery {
 }
 
 struct Downloads {
-    root: PathBuf,
+    root: StateRoot,
     bundles_swept: Every,
     running: JoinSet<Result<()>>,
     active: Option<Work>,
@@ -302,7 +301,7 @@ impl SessionWork<Assignment> for Downloads {
 }
 
 async fn poll(
-    root: &Path,
+    root: &StateRoot,
     session: WorkerSession,
     image: ImageRequest,
     volumes: bool,
@@ -395,11 +394,14 @@ async fn poll(
     Ok(reply.image)
 }
 
-fn prepared(root: &Path, image: &ContentDigest) -> bool {
+fn prepared(root: &StateRoot, image: &ContentDigest) -> bool {
     root.image(image).manifest().is_file()
 }
 
-fn missing_application_image(root: &Path, journal: &WorkerJournal) -> Result<Option<InstanceId>> {
+fn missing_application_image(
+    root: &StateRoot,
+    journal: &WorkerJournal,
+) -> Result<Option<InstanceId>> {
     Ok(journal
         .list_execution_instances()?
         .into_iter()
@@ -409,7 +411,10 @@ fn missing_application_image(root: &Path, journal: &WorkerJournal) -> Result<Opt
         .map(|instance| instance.id))
 }
 
-fn missing_management_image(root: &Path, journal: &WorkerJournal) -> Result<Option<AttemptId>> {
+fn missing_management_image(
+    root: &StateRoot,
+    journal: &WorkerJournal,
+) -> Result<Option<AttemptId>> {
     for intent in journal.list_management_intents()? {
         if intent.desired == Desired::Open
             && intent
@@ -424,7 +429,7 @@ fn missing_management_image(root: &Path, journal: &WorkerJournal) -> Result<Opti
     Ok(None)
 }
 
-fn missing_bundle(root: &Path) -> Result<Option<(InstanceId, ContentDigest)>> {
+fn missing_bundle(root: &StateRoot) -> Result<Option<(InstanceId, ContentDigest)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
         .list_execution_instances()?
@@ -440,7 +445,7 @@ fn missing_bundle(root: &Path) -> Result<Option<(InstanceId, ContentDigest)>> {
         }))
 }
 
-fn missing_checkpoint(root: &Path) -> Result<Option<(InstanceId, CheckpointId)>> {
+fn missing_checkpoint(root: &StateRoot) -> Result<Option<(InstanceId, CheckpointId)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
         .list_restore_sources()?
@@ -458,7 +463,7 @@ fn missing_checkpoint(root: &Path) -> Result<Option<(InstanceId, CheckpointId)>>
 // A restore on another worker than the checkpoint's source waits here until
 // the controllers hold the export.
 async fn fetch_checkpoint(
-    root: &Path,
+    root: &StateRoot,
     session: WorkerSession,
     instance: InstanceId,
     id: CheckpointId,
@@ -481,7 +486,7 @@ async fn fetch_checkpoint(
 }
 
 async fn upload(
-    root: &Path,
+    root: &StateRoot,
     member: &Membership,
     session: WorkerSession,
     subject: Subject,
@@ -495,7 +500,7 @@ async fn upload(
     capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), &request).await
 }
 
-async fn export(root: &Path, session: WorkerSession, id: CheckpointId) -> Result<()> {
+async fn export(root: &StateRoot, session: WorkerSession, id: CheckpointId) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let subject = Subject::Checkpoint { id };
     checkpoints::upload(root, id, |step| {
@@ -504,7 +509,7 @@ async fn export(root: &Path, session: WorkerSession, id: CheckpointId) -> Result
     .await
 }
 
-async fn export_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
+async fn export_volume(root: &StateRoot, session: WorkerSession, volume: &Volume) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let subject = Subject::Volume { id: volume.id };
     volumes::upload(root, volume, |step| {
@@ -516,7 +521,7 @@ async fn export_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
 // Captures a consistent copy of a volume and sends it to the controllers. A
 // volume that a starting or stopping instance holds is retried; one that
 // cannot be captured fails the backup.
-async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
+async fn back_up_volume(root: &StateRoot, session: WorkerSession, volume: &Volume) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let backup = volume
         .backup
@@ -546,7 +551,7 @@ async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) ->
 // Copies the data of the volume a new allocation moves from. The controller
 // answers Busy until the old worker exported it; data that cannot match
 // fails the allocation.
-async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
+async fn import_volume(root: &StateRoot, session: WorkerSession, volume: &Volume) -> Result<()> {
     let imported = volumes::import(root, volume, |part, offset| {
         let request = Artifact::Volume(VolumeChunk {
             session,
@@ -568,7 +573,7 @@ async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
 }
 
 async fn fetch_bundle(
-    root: &Path,
+    root: &StateRoot,
     session: WorkerSession,
     instance: InstanceId,
     id: &ContentDigest,
@@ -585,7 +590,7 @@ async fn fetch_bundle(
     .await
 }
 
-async fn request_artifact(root: &Path, request: &Artifact) -> Result<Vec<u8>> {
+async fn request_artifact(root: &StateRoot, request: &Artifact) -> Result<Vec<u8>> {
     let member = load_membership(root, Role::Worker)?;
     capsid_cluster_protocol::request_bytes(
         root,
@@ -614,7 +619,7 @@ fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
     Ok(())
 }
 
-async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<()> {
+async fn install(root: &StateRoot, session: WorkerSession, image: &Image) -> Result<()> {
     artifacts::fetch_image(root, &image.id, &image.manifest, |object, offset| {
         let request = Artifact::Image(Asset {
             management: image.management,
@@ -663,14 +668,15 @@ mod tests {
     async fn test_cached_image_verification_allows_heartbeats_on_a_single_executor_worker() -> Result
     {
         let root = tempfile::tempdir()?;
+        let state = StateRoot::new(root.path());
         let image = tokio::task::block_in_place(|| -> Result<Image> {
-            ArtifactCache::create(root.path(), None)?;
-            std::fs::create_dir_all(root.path().artifacts())?;
-            std::fs::create_dir_all(root.path().images())?;
+            ArtifactCache::create(&state, None)?;
+            std::fs::create_dir_all(state.artifacts())?;
+            std::fs::create_dir_all(state.images())?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
             temporary.as_file().set_len(16 * 1024 * 1024)?;
             let digest = image::file_digest(temporary.path())?;
-            let artifact = root.path().artifact(&digest);
+            let artifact = state.artifact(&digest);
             std::fs::rename(temporary.path(), &artifact)?;
             let manifest = capsid_artifact::testing::manifest(
                 digest.hex(),
@@ -679,7 +685,7 @@ mod tests {
                 "/bin/true",
             )?;
             let id = ContentDigest::of(&manifest);
-            let directory = root.path().image(&id);
+            let directory = state.image(&id);
             std::fs::create_dir(&directory)?;
             std::fs::hard_link(artifact, directory.join(digest.hex()))?;
             std::fs::write(directory.manifest(), &manifest)?;
@@ -698,7 +704,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         });
-        let directory = root.path().to_owned();
+        let directory = StateRoot::new(root.path());
         let installation = tokio::spawn(async move {
             let before = ticks.load(Ordering::Relaxed);
             install(

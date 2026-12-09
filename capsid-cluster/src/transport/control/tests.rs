@@ -8,7 +8,7 @@ use capsid_cluster_protocol::BindRequest;
 use capsid_cluster_registry::Registry;
 use capsid_core::{Category, files, testing::Result};
 use capsid_error::Error;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
 use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use tokio::{
@@ -25,7 +25,7 @@ use crate::{
 
 fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     let root = tempfile::tempdir()?;
-    let directory = root.path().join("controller");
+    let directory = StateRoot::new(root.path().join("controller"));
     files::private_directory(&directory)?;
     let identity = authority()?;
     let controller = Authority::isolated(&directory.controller_db())?;

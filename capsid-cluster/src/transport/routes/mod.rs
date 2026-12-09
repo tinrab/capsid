@@ -1,7 +1,7 @@
 mod attachments;
 mod workspaces;
 
-use std::{num::NonZeroU64, path::Path, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use capsid_cluster_protocol::{
     Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, LEADER_HEADER, Renewal, Route,
@@ -14,7 +14,7 @@ use capsid_egress_authority::AuthorityRoute;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
-use capsid_host::{net, secret::Value};
+use capsid_host::{StateRoot, net, secret::Value};
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId,
@@ -341,7 +341,7 @@ async fn grant(
 }
 
 async fn grant_faults(
-    root: &Path,
+    root: &StateRoot,
     reply: &EgressReply,
     termination: Option<AttemptId>,
 ) -> Result<()> {

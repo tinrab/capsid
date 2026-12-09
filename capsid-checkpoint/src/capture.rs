@@ -9,7 +9,7 @@ use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_core::{files, units::mib};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     CheckpointId, RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
@@ -50,7 +50,7 @@ struct Sources {
 }
 
 pub fn capture(
-    root: &Path,
+    root: &StateRoot,
     config: &SupervisorConfig,
     vm: &Path,
     intent: &CaptureIntent,
@@ -109,7 +109,7 @@ pub fn capture(
     Ok(manifest)
 }
 
-fn reserve(root: &Path, config: &SupervisorConfig, private_bytes: u64) -> Result<()> {
+fn reserve(root: &StateRoot, config: &SupervisorConfig, private_bytes: u64) -> Result<()> {
     let memory_bytes = mib(u64::from(config.spec.resources.memory_mib));
     // Include snapshot staging, publication, and a later writable restore copy.
     let reserved = memory_bytes
@@ -119,7 +119,7 @@ fn reserve(root: &Path, config: &SupervisorConfig, private_bytes: u64) -> Result
     quota::reserve(root, reserved)
 }
 
-fn inspect_sources(root: &Path, config: &SupervisorConfig) -> Result<Sources> {
+fn inspect_sources(root: &StateRoot, config: &SupervisorConfig) -> Result<Sources> {
     let image = PreparedImage::open(root, &config.spec.image)?;
     Ok(Sources {
         compatibility: compatibility(&config.runtime.firecracker()?.firecracker)?,

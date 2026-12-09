@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_database::{AuthorityEpoch, Result, StoreError, schema, sql::Transactions};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_raft::{BasicNode, LogStore, MemberId, Request, Response, Transport, applied_index};
 use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
@@ -64,7 +64,7 @@ impl Authority {
 
     pub fn ephemeral() -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().controller_db();
+        let path = StateRoot::new(directory.path()).controller_db();
         Ok(Self(Arc::new(start(&path, Some(directory), Isolated)?)))
     }
 

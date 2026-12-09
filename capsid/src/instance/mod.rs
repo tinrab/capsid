@@ -13,7 +13,7 @@ use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Attempt, AttemptId, Instance, Isolation, NodeId, ObservedState, Operation, OperationKind,
-    OperationState, RequestId, StartupStage,
+    OperationState, RequestId, Selector, StartupStage,
     api::{InstanceRequest, route},
     issuer::Credential,
     relocation::{MoveRequest, Relocation, State, VolumeMove},
@@ -23,7 +23,7 @@ use capsid_model::{
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs},
+    cli::{RequestArgs, TargetArgs},
     output::{self, Output, Table},
     wait,
 };

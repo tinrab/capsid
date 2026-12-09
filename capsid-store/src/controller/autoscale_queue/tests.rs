@@ -1,5 +1,5 @@
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ObserverId, ReporterId,
     RequestId, Valid,
@@ -20,7 +20,7 @@ fn time(millis: u64) -> BootTime {
 fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
+        &StateRoot::new(root.path()).controller_db(),
     )?)?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
@@ -141,7 +141,7 @@ fn test_report_retry_does_not_refresh_and_replacement_fences_old_epoch() -> Resu
     );
     drop(store);
     let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
+        &StateRoot::new(root.path()).controller_db(),
     )?)?;
     assert_eq!(
         store.put_autoscale_queue("workers", &replacement, &time(6004))?,
@@ -222,7 +222,7 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
     );
     drop(store);
     let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
+        &StateRoot::new(root.path()).controller_db(),
     )?)?;
     assert_eq!(
         store

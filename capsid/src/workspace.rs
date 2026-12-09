@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, IdempotentRequest, WorkspaceAttachmentId,
+    AttemptId, IdempotentRequest, Selector, WorkspaceAttachmentId,
     api::route,
     workspace::{
         Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
@@ -15,7 +15,7 @@ use capsid_protocol::workspace::validate_target;
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, Selector, TargetArgs},
+    cli::{RequestArgs, TargetArgs},
     output::Output,
 };
 

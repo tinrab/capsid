@@ -1,12 +1,10 @@
-use std::path::Path;
-
 use capsid_artifact::{
     ArtifactCache, ManifestSpec, WriterKind,
     image::{self, PreparedImage},
 };
 use capsid_core::{ErrorReport, diagnostic, len_u64};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::TransferId;
 use capsid_protocol::ContentDigest;
 use capsid_runtime::ManagementRuntime;
@@ -34,7 +32,7 @@ impl Drop for Prepared {
 }
 
 pub fn prepare(
-    root: &Path,
+    root: &StateRoot,
     original: &ContentDigest,
     runtime: Option<ManagementRuntime>,
 ) -> Result<Prepared> {

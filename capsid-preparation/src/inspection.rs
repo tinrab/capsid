@@ -2,7 +2,7 @@ use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
 use capsid_artifact::{charged, image};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     RegistryReference,
     image::{
@@ -44,7 +44,7 @@ impl Files {
     }
 }
 
-pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
+pub(crate) fn inspect(root: &StateRoot, entry: CatalogEntry) -> ImageInspection {
     let job = &entry.preparation;
     let source_reference = [&entry.name, &job.request.name]
         .into_iter()
@@ -82,7 +82,7 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
     }
 }
 
-fn prepared(root: &Path, id: &ContentDigest, files: &mut Files) -> CachedPreparation {
+fn prepared(root: &StateRoot, id: &ContentDigest, files: &mut Files) -> CachedPreparation {
     let directory = root.image(id);
     match fs::symlink_metadata(&directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return CachedPreparation::Missing,

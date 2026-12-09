@@ -1,7 +1,5 @@
-use std::path::Path;
-
 use capsid_core::{procfs, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_image_catalog::ImageCatalog;
 use capsid_model::{InstanceSpec, PreparationId, ProjectId, Runtime};
 use capsid_placement::reservation::Reservations;
@@ -11,7 +9,7 @@ use capsid_worker::reserved_memory_mib;
 
 use super::*;
 
-fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {
+fn prepared_metadata(root: &StateRoot, id: &ContentDigest) -> std::io::Result<()> {
     std::fs::create_dir_all(root.image(id))?;
     std::fs::write(
         root.image(id).manifest(),
@@ -30,7 +28,7 @@ fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {
 fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Result {
     let temporary = tempfile::tempdir()?;
     let state = temporary.path().join("node");
-    let root = state.as_path();
+    let root = &StateRoot::new(state.as_path());
     let mut core = capsid_controller::testing::core(root)?;
     let image = capsid_store::testing::image_id('a');
     prepared_metadata(root, &image)?;
@@ -159,7 +157,7 @@ fn test_queued_image_run_for_an_offline_target_stays_pending() -> Result {
 #[test]
 fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
+    let root = StateRoot::new(temporary.path().join("node"));
     let mut core = capsid_controller::testing::core(&root)?;
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"member", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/sh"], "environment":{},

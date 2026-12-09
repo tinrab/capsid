@@ -1,6 +1,7 @@
 use std::{fs, mem, num::NonZeroU64};
 
 use capsid_core::{len_u64, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
@@ -30,7 +31,7 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let worker = testing::worker(&root.path().join("worker"))?;
+        let worker = testing::worker(&StateRoot::new(root.path().join("worker")))?;
         let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
         let node = session.node;
         let mut source = open_store(&root.path().join("source.db"))?;

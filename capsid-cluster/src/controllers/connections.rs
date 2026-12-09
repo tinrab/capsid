@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -10,6 +9,7 @@ use capsid_cluster_protocol::{
     CLUSTER_HOST, CONTROLLER_BODY_LIMIT, HttpError, Route, Traffic, connect_tls,
 };
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_identity::{Identity, SigningRequest};
 use capsid_model::{cluster::Role, time::UnixMillis};
 use capsid_raft::{BasicNode, MemberId, Request as RaftRequest, Response as RaftResponse};
@@ -57,15 +57,15 @@ impl capsid_raft::Transport for RaftPeers {
 }
 
 pub struct ControllerConnections {
-    root: PathBuf,
+    root: StateRoot,
     credentials: Mutex<Option<Cached>>,
     idle: Mutex<BTreeMap<SocketAddr, Sender>>,
 }
 
 impl ControllerConnections {
-    pub fn new(root: &Path) -> Self {
+    pub fn new(root: &StateRoot) -> Self {
         Self {
-            root: root.to_owned(),
+            root: root.clone(),
             credentials: Mutex::default(),
             idle: Mutex::default(),
         }

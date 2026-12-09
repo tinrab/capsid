@@ -9,7 +9,7 @@ use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Registry;
 use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, present};
+use capsid_host::{StateRoot, present};
 use capsid_identity::{ControlTransport, Identity, Info, private_read};
 use capsid_model::{
     NodeId,
@@ -69,7 +69,7 @@ pub fn check_removed(authority: &Authority, identity: &Arc<Identity>, node: Node
     Ok(())
 }
 
-pub fn remove(root: &Path, store: &ControllerStore, member: u64) -> Result<()> {
+pub fn remove(root: &StateRoot, store: &ControllerStore, member: u64) -> Result<()> {
     store.remove_controller(member)?;
     Registry::load(root, store)?.remove_controller(member)
 }
@@ -121,7 +121,7 @@ pub fn join(
 }
 
 pub async fn join_controller(
-    root: &Path,
+    root: &StateRoot,
     enrollment_file: &Path,
     address: SocketAddr,
     api: Option<SocketAddr>,
@@ -133,7 +133,7 @@ pub async fn join_controller(
 }
 
 async fn join_cluster(
-    root: &Path,
+    root: &StateRoot,
     grant: &capsid_cluster_protocol::Grant,
     node: NodeId,
     address: SocketAddr,
@@ -143,7 +143,7 @@ async fn join_cluster(
         return Err(Error::invalid("joining requires a controller credential"));
     }
 
-    if present(&root.cluster_identity())? {
+    if present(&root.cluster().identity())? {
         return Err(Error::conflict("this node already belongs to a cluster"));
     }
 
@@ -169,7 +169,7 @@ async fn join_cluster(
 
     files::private_directory(&root.cluster())?;
     prepare_join(&root.controller_db(), reply.member, &reply.epoch.parse()?)?;
-    capsid_host::atomic_json(&root.cluster_identity(), &reply.identity)?;
+    capsid_host::atomic_json(&root.cluster().identity(), &reply.identity)?;
     Ok(reply.member)
 }
 

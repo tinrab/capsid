@@ -1,12 +1,12 @@
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{self, Child, Command},
 };
 
 use capsid_attempt::{ProcessState, spawn_recorded};
 use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, StateLayout};
+use capsid_host::{FileLock, StateRoot};
 use capsid_model::{AttemptId, volume::Ownership};
 
 use crate::record::{
@@ -21,7 +21,7 @@ pub struct DiskLease {
 }
 
 impl DiskLease {
-    pub fn ownership(root: &Path, disk: Disk) -> Result<Ownership> {
+    pub fn ownership(root: &StateRoot, disk: Disk) -> Result<Ownership> {
         let Some(record) = read_record(root, disk)? else {
             return Ok(Ownership::Available);
         };
@@ -70,7 +70,7 @@ impl DiskLease {
         })
     }
 
-    pub fn owner_terminated(root: &Path, disk: Disk, attempt: AttemptId) -> Result<bool> {
+    pub fn owner_terminated(root: &StateRoot, disk: Disk, attempt: AttemptId) -> Result<bool> {
         let Some(record) = read_record(root, disk)? else {
             return Ok(false);
         };
@@ -89,13 +89,13 @@ impl DiskLease {
     }
 
     // Who holds the disk while this lease's lock is held.
-    pub fn holder(&self, root: &Path) -> Result<Holder> {
+    pub fn holder(&self, root: &StateRoot) -> Result<Holder> {
         self.record.holder(root)
     }
 
     // The holder of a disk whose lock another process has, such as the
     // supervisor of a running VM, read from its record.
-    pub fn observe(root: &Path, disk: Disk) -> Result<Holder> {
+    pub fn observe(root: &StateRoot, disk: Disk) -> Result<Holder> {
         let Some(record) = read_record(root, disk)? else {
             return Ok(Holder::Changing);
         };
@@ -106,7 +106,7 @@ impl DiskLease {
         })
     }
 
-    pub fn locked(root: &Path, disk: Disk) -> Result<Self> {
+    pub fn locked(root: &StateRoot, disk: Disk) -> Result<Self> {
         files::private_directory(&root.disk_leases())?;
         let lock = capsid_host::try_lock_file(&lock_path(root, disk))?.ok_or_else(|| {
             Error::busy(format!(
@@ -123,7 +123,7 @@ impl DiskLease {
         })
     }
 
-    pub fn acquire(root: &Path, disk: Disk, attempt: AttemptId) -> Result<Self> {
+    pub fn acquire(root: &StateRoot, disk: Disk, attempt: AttemptId) -> Result<Self> {
         let mut lease = Self::locked(root, disk)?;
         if matches!(lease.record.state, State::Removed) {
             return Err(Error::not_found(
@@ -188,7 +188,7 @@ impl DiskLease {
         self.save(State::Available)
     }
 
-    pub fn begin_removal(root: &Path, disk: Disk) -> Result<Self> {
+    pub fn begin_removal(root: &StateRoot, disk: Disk) -> Result<Self> {
         let mut lease = Self::locked(root, disk)?;
         if !matches!(lease.record.state, State::Removed) {
             if !lease

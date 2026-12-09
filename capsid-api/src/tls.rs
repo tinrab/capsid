@@ -1,7 +1,6 @@
 use std::{
     io,
     net::SocketAddr,
-    path::Path,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -11,6 +10,7 @@ use std::{
 use axum::{Extension, Router, extract::ConnectInfo};
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_identity::Identity;
 use capsid_model::time::UnixMillis;
 use hyper::server::conn::http1;
@@ -176,7 +176,7 @@ pub(crate) async fn serve(mut listener: Listener, app: Router, stop: Cancellatio
 
 // Waits until this node holds the controller identity that signs the API
 // certificate, which happens when it initializes or joins a cluster.
-pub(crate) async fn identity(root: &Path) -> Identity {
+pub(crate) async fn identity(root: &StateRoot) -> Identity {
     loop {
         match Identity::load_if_present(root) {
             Ok(Some(identity)) => return identity,

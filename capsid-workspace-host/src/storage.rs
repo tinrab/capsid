@@ -1,9 +1,9 @@
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use capsid_attachment::workspace::check_instance;
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{Instance, ProcessIdentity};
 use capsid_protocol::{
     VERSION,
@@ -14,12 +14,15 @@ use capsid_runtime::Channel;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub fn endpoint(root: &Path, instance: &Instance) -> Result<Channel> {
+pub fn endpoint(root: &StateRoot, instance: &Instance) -> Result<Channel> {
     check_instance(instance)?;
     execution_endpoint(root, instance).map(|(channel, _)| channel)
 }
 
-pub fn execution_endpoint(root: &Path, instance: &Instance) -> Result<(Channel, ProcessIdentity)> {
+pub fn execution_endpoint(
+    root: &StateRoot,
+    instance: &Instance,
+) -> Result<(Channel, ProcessIdentity)> {
     let directory = root.attempt(instance.attempt);
     let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
     let snapshot: Snapshot = capsid_host::read_json(&directory.status())?;

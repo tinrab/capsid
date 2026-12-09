@@ -1,5 +1,5 @@
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
     RunSpec, Runtime,
@@ -93,7 +93,7 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
 #[test]
 fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically() -> Result {
     let temporary = tempfile::tempdir()?;
-    let path = temporary.path().controller_db();
+    let path = StateRoot::new(temporary.path()).controller_db();
     let request = RequestId::new();
     let run = input("pending");
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;

@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     ProcessIdentity, Valid,
     autoscale::{ConnectionDemand, Demand},
@@ -38,7 +38,7 @@ fn demand() -> Demand {
 #[test]
 fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fenced() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let original =
         store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;

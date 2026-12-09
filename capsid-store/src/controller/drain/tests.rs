@@ -2,7 +2,7 @@ use std::fs;
 
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
-use capsid_host::{StateLayout, boot_time};
+use capsid_host::{StateRoot, boot_time};
 use capsid_model::{
     DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
     job::{Outcome, RetryRequest},
@@ -21,7 +21,7 @@ use crate::{
 #[test]
 fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let first = drain::DrainRequest {

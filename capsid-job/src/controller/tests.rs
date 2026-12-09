@@ -1,6 +1,6 @@
 #[cfg(feature = "fault-injection")]
 use std::fs;
-use std::{path::PathBuf, slice};
+use std::slice;
 
 use capsid_authority::Authority;
 use capsid_controller::Core;
@@ -9,7 +9,7 @@ use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     grants::{Handle, Issue, Scope, Target},
 };
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 #[cfg(feature = "fault-injection")]
 use capsid_model::PendingReason;
 use capsid_model::{
@@ -23,7 +23,7 @@ use super::*;
 
 struct Fixture {
     _root: tempfile::TempDir,
-    state: PathBuf,
+    state: StateRoot,
     core: Core,
     workload: Workload,
     instance: Instance,
@@ -43,7 +43,7 @@ impl Fixture {
 
     fn on(node: Option<NodeId>) -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let state = root.path().join("node");
+        let state = StateRoot::new(root.path().join("node"));
         let mut core = capsid_controller::testing::core(&state)?;
         let store = &mut core.store;
         let policy = store.put_egress(

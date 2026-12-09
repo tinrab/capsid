@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     os::fd::{AsFd, OwnedFd},
-    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -16,7 +15,7 @@ use capsid_client::Stream;
 use capsid_cluster::Service;
 use capsid_controller::{self as controller, Request};
 use capsid_error::{Error, Result};
-use capsid_host::{net, secret::Keyring};
+use capsid_host::{StateRoot, net, secret::Keyring};
 use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
 use tokio::sync::Semaphore;
 
@@ -51,7 +50,7 @@ impl
 pub(crate) struct ApiState {
     pub(crate) keyring: Keyring,
     pub(crate) cluster: Arc<Service>,
-    pub(crate) root: Arc<PathBuf>,
+    pub(crate) root: Arc<StateRoot>,
     pub(crate) controller: controller::Channel,
     pub(crate) uploads: Arc<Semaphore>,
     pub(crate) sessions: Arc<Semaphore>,

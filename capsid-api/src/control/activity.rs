@@ -54,6 +54,7 @@ impl Request for List {
 mod tests {
     use capsid_controller::{Core, execute};
     use capsid_core::testing::Result;
+    use capsid_host::StateRoot;
     use capsid_model::{
         ProjectId, RequestId,
         access::{ADMIN, MEMBER, Principal},
@@ -104,7 +105,8 @@ mod tests {
     #[test]
     fn test_activity_shows_readers_everything_and_others_their_own() -> Result {
         let root_directory = tempfile::tempdir()?;
-        let mut core = capsid_controller::testing::core(&root_directory.path().join("node"))?;
+        let mut core =
+            capsid_controller::testing::core(&StateRoot::new(root_directory.path().join("node")))?;
         let team = core
             .store
             .create_project(

@@ -6,7 +6,7 @@ use std::{
 use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, present, remove_synced};
+use capsid_host::{StateRoot, present, remove_synced};
 use capsid_identity::{Certificate, Info, MemberInfo, Membership, SigningRequest, private_read};
 use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
 use capsid_p2p::{Config, Identity, PeerId};
@@ -30,7 +30,7 @@ struct Pending {
     csr: Vec<u8>,
 }
 
-pub(crate) fn pending_authority(root: &Path) -> Result<Option<(Info, Role)>> {
+pub(crate) fn pending_authority(root: &StateRoot) -> Result<Option<(Info, Role)>> {
     let Some(pending) = private_read::<Pending>(&root.enrollment_pending()).ignore_not_found()?
     else {
         return Ok(None);
@@ -40,7 +40,7 @@ pub(crate) fn pending_authority(root: &Path) -> Result<Option<(Info, Role)>> {
 }
 
 pub async fn join(
-    root: &Path,
+    root: &StateRoot,
     grant_file: &Path,
     profile: Option<&Config>,
     role: Role,
@@ -54,7 +54,7 @@ pub async fn join(
     }
 
     let _lock = lock(root)?;
-    let root = fs::canonicalize(root)?;
+    let root = StateRoot::new(fs::canonicalize(root)?);
     prepare_enrollment(&root, &grant, profile, role)?;
     let network = Network::client(&root, &grant.cluster).await?;
     let result = join_locked(root, grant, role).await;
@@ -62,7 +62,7 @@ pub async fn join(
 }
 
 fn prepare_enrollment(
-    root: &Path,
+    root: &StateRoot,
     grant: &Grant,
     supplied: Option<&Config>,
     role: Role,
@@ -91,7 +91,12 @@ fn prepare_enrollment(
     }
 }
 
-fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: Role) -> Result<()> {
+fn check_enrolled(
+    root: &StateRoot,
+    grant: &Grant,
+    supplied: Option<&Config>,
+    role: Role,
+) -> Result<()> {
     let membership = load_membership(root, role)?;
     if !membership.cluster.same_authority(&grant.cluster) {
         return Err(Error::conflict(
@@ -102,7 +107,7 @@ fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: R
     match grant.cluster.libp2p {
         Some(_) => {
             let identity = Identity::load(&root.peer())?;
-            let retained: Config = private_read(&root.peer_config())?;
+            let retained: Config = private_read(&root.peer().config())?;
             let retained = p2p::prepare_profile(
                 &retained,
                 &grant.cluster,
@@ -128,7 +133,7 @@ fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: R
 
 // A node joins from fresh state; only files the node writes before enrollment
 // may already exist.
-fn check_empty_state(root: &Path, grant: &Grant) -> Result<()> {
+fn check_empty_state(root: &StateRoot, grant: &Grant) -> Result<()> {
     let worker_db = root.worker_db();
     let mut allowed = vec![
         root.daemon_lock(),
@@ -140,7 +145,7 @@ fn check_empty_state(root: &Path, grant: &Grant) -> Result<()> {
         worker_db,
     ];
     if grant.cluster.libp2p.is_some() {
-        allowed.push(root.peer());
+        allowed.push(root.peer().into());
     }
 
     for entry in fs::read_dir(root)? {
@@ -159,7 +164,7 @@ fn sidecar(database: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-fn check_pending(root: &Path, grant: &Grant) -> Result<()> {
+fn check_pending(root: &StateRoot, grant: &Grant) -> Result<()> {
     let Some(pending) = private_read::<Pending>(&root.enrollment_pending()).ignore_not_found()?
     else {
         if grant.expires_at <= UnixMillis::now() {
@@ -180,12 +185,12 @@ fn check_pending(root: &Path, grant: &Grant) -> Result<()> {
 }
 
 fn install_enrolled_profile(
-    root: &Path,
+    root: &StateRoot,
     grant: &Grant,
     supplied: Option<&Config>,
     controller: PeerId,
 ) -> Result<()> {
-    let identity = if present(&root.peer_identity())? {
+    let identity = if present(&root.peer().identity())? {
         Identity::load(&root.peer())?
     } else {
         Identity::generate()
@@ -198,7 +203,7 @@ fn install_enrolled_profile(
 
     let profile = match supplied {
         Some(profile) => profile.clone(),
-        None => private_read(&root.peer_config()).map_err(|error| {
+        None => private_read(&root.peer().config()).map_err(|error| {
             let error = Error::from(error);
             Error::failure(error.category(), "libp2p enrollment requires --peer-config")
                 .with_source(error)
@@ -213,7 +218,7 @@ fn install_enrolled_profile(
     p2p::install_prepared(root, &identity, &prepared)
 }
 
-async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberInfo> {
+async fn join_locked(root: StateRoot, grant: Grant, role: Role) -> Result<MemberInfo> {
     if present(&root.membership())? {
         return resume_enrolled(&root, &grant, role).await;
     }
@@ -263,7 +268,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
     Ok(result)
 }
 
-async fn resume_enrolled(root: &Path, grant: &Grant, role: Role) -> Result<MemberInfo> {
+async fn resume_enrolled(root: &StateRoot, grant: &Grant, role: Role) -> Result<MemberInfo> {
     let member = load_membership(root, role)?;
     if !member.cluster.same_authority(&grant.cluster) {
         return Err(Error::conflict(
@@ -280,7 +285,7 @@ async fn resume_enrolled(root: &Path, grant: &Grant, role: Role) -> Result<Membe
     Ok(result)
 }
 
-fn pending_enrollment(root: &Path, grant: Grant, node: NodeId) -> Result<Pending> {
+fn pending_enrollment(root: &StateRoot, grant: Grant, node: NodeId) -> Result<Pending> {
     let path = root.enrollment_pending();
     if let Some(pending) = private_read::<Pending>(&path).ignore_not_found()? {
         if pending.node != node

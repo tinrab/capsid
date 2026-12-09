@@ -9,6 +9,7 @@ use std::{
 
 use capsid_authority::Commits;
 use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, RequestId, Valid,
     event::{Kind, Query},
@@ -75,7 +76,7 @@ fn test_a_guest_reads_only_its_projects_events_of_the_kinds_it_declares() -> Res
             operation: GuestOperation::Events(query),
         };
         Ok(execute(
-            root.path(),
+            &StateRoot::new(root.path()),
             &mut store,
             &key,
             None,
