@@ -547,7 +547,7 @@ async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) ->
     let captured = if volume_backup::captured(root, backup) {
         Ok(())
     } else {
-        volume_backup::capture(root, volume, backup).await
+        tokio::task::block_in_place(|| volume_backup::capture(root, volume, backup))
     };
     match captured {
         Ok(()) => {

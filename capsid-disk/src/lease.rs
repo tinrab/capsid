@@ -3,10 +3,11 @@ use std::{
     process::{self, Child, Command},
 };
 
+use capsid_attempt::{ProcessState, spawn_recorded};
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateLayout};
-use capsid_model::{AttemptId, ProcessIdentity, volume::Ownership};
+use capsid_model::{AttemptId, volume::Ownership};
 
 use crate::record::{
     Disk, GroupPhase, Holder, Owner, Record, State, lock_path, read_group, read_record, record_path,
@@ -50,23 +51,15 @@ impl DiskLease {
         if available {
             return Ok(Ownership::Available);
         }
+        let supervisor_live = owner.live(&boot)?;
         Ok(match phase {
-            GroupPhase::Reserved if capsid_host::process_is_live(&owner.supervisor)? => {
+            GroupPhase::Reserved | GroupPhase::Formatting { .. } if supervisor_live => {
                 Ownership::Reserved { attempt }
             }
-            GroupPhase::Starting => {
-                if capsid_host::process_is_live(&owner.supervisor)? {
-                    Ownership::Starting { attempt }
-                } else {
-                    Ownership::Uncertain { attempt }
-                }
-            }
-            GroupPhase::FormattingStarting if capsid_host::process_is_live(&owner.supervisor)? => {
+            GroupPhase::Starting | GroupPhase::FormattingStarting if supervisor_live => {
                 Ownership::Starting { attempt }
             }
-            GroupPhase::Formatting { .. } if capsid_host::process_is_live(&owner.supervisor)? => {
-                Ownership::Reserved { attempt }
-            }
+            GroupPhase::Starting => Ownership::Uncertain { attempt },
             GroupPhase::Reserved
             | GroupPhase::FormattingStarting
             | GroupPhase::Formatting { .. } => Ownership::Uncertain { attempt },
@@ -169,17 +162,17 @@ impl DiskLease {
         let owner = owner.clone();
         spawn_recorded(command, |launch| {
             self.save(match launch {
-                Launch::Starting => State::Starting {
+                ProcessState::Starting => State::Starting {
                     owner: owner.clone(),
                 },
-                Launch::NotStarted => State::Reserved {
+                ProcessState::NotStarted => State::Reserved {
                     owner: owner.clone(),
                 },
-                Launch::Running(process) => State::Running {
+                ProcessState::Running { process } => State::Running {
                     owner: owner.clone(),
                     process,
                 },
-                Launch::Ended => State::Available,
+                ProcessState::Exited { .. } => State::Available,
             })
         })
     }
@@ -217,46 +210,4 @@ pub(crate) fn busy(disk: Disk) -> Error {
         "writable disk {} is owned by another VM or an uncertain launch",
         disk.stem()
     ))
-}
-
-// The phases a recorded launch passes through; a lease and a disk group each
-// record them in their own form.
-pub(crate) enum Launch {
-    Starting,
-    NotStarted,
-    Running(ProcessIdentity),
-    Ended,
-}
-
-// Records `Starting` before the spawn and the child's identity after it, so a
-// crash at any point leaves a record that still fences the disks.
-pub(crate) fn spawn_recorded(
-    command: &mut Command,
-    mut save: impl FnMut(Launch) -> Result<()>,
-) -> Result<Child> {
-    save(Launch::Starting)?;
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            save(Launch::NotStarted)?;
-            return Err(error.into());
-        }
-    };
-    let result = capsid_host::process_identity(child.id())
-        .map_err(Error::from)
-        .and_then(|process| save(Launch::Running(process)));
-    if let Err(error) = result {
-        // A dead short-lived child can disappear before /proc inspection.
-        // Waiting, rather than an inspection failure, proves termination.
-        if child.try_wait()?.is_some() {
-            save(Launch::Ended)?;
-            return Ok(child);
-        }
-
-        child.kill()?;
-        child.wait()?;
-        save(Launch::Ended)?;
-        return Err(error);
-    }
-    Ok(child)
 }

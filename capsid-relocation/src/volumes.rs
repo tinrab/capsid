@@ -42,7 +42,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     // take theirs in their delivery task.
     for backup in context.store.list_local_backups()? {
         let volume = context.store.find_volume(backup.volume)?;
-        let captured = volume_backup::capture_blocking(context.root, &volume, backup.id)
+        let captured = volume_backup::capture(context.root, &volume, backup.id)
             .and_then(|()| volume_backup::publish_capture(context.root, &volume, backup.id));
         match captured {
             Ok(()) => context.store.finish_backup(backup.id, context.wall)?,

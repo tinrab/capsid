@@ -30,7 +30,6 @@ use capsid_runtime::{
     firecracker::{self, VmmFiles},
 };
 use capsid_task::{Invocation, Task};
-use capsid_volume as volume;
 
 use crate::{files as management, host, monitor::Monitor, snapshot, startup};
 
@@ -160,7 +159,7 @@ fn volume_backings(state: &Path, config: &SupervisorConfig) -> Vec<PathBuf> {
         .spec
         .mounts
         .iter()
-        .map(|mount| volume::data_file(state, mount.volume))
+        .map(|mount| state.volume(mount.volume).data())
         .collect()
 }
 

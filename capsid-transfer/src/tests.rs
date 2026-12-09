@@ -9,9 +9,10 @@ use capsid_model::checkpoint::Artifact;
 use capsid_protocol::ContentDigest;
 
 use crate::{
-    EXTENT_BYTES, Staging,
+    EXTENT_BYTES,
     extent::{DATA, HOLE},
     read_extent,
+    staging::Staging,
 };
 
 fn sparse(path: &Path, size: u64, writes: &[(u64, &[u8])]) -> Result<Artifact> {

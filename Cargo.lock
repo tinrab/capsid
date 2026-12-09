@@ -1788,7 +1788,6 @@ dependencies = [
  "capsid-store",
  "capsid-task",
  "capsid-transfer",
- "capsid-volume",
  "rustix 1.1.5",
  "serde",
  "serde_json",

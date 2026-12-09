@@ -1,5 +1,5 @@
 use std::{
-    fmt::Display,
+    ffi::OsString,
     fs::{self, OpenOptions},
     future::Future,
     io::Write,
@@ -33,20 +33,23 @@ named_enum! {
     }
 }
 
-// The hidden staging directory beside the published copy of id in parent.
-pub fn staging_path(parent: &Path, id: impl Display, purpose: StagingPurpose) -> PathBuf {
-    parent.join(format!(".{id}.{purpose}"))
+// The hidden staging directory beside the published folder `target`.
+pub fn staging_path(target: &Path, purpose: StagingPurpose) -> PathBuf {
+    let mut name = OsString::from(".");
+    name.push(target.file_name().unwrap_or_default());
+    name.push(format!(".{purpose}"));
+    target.with_file_name(name)
 }
 
 // Files received into a staging directory, published under their final name
 // only once each matches its expected size and digest.
-pub struct Staging {
+pub(crate) struct Staging {
     directory: PathBuf,
     files: Vec<(String, Artifact)>,
 }
 
 impl Staging {
-    pub fn create(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
+    pub(crate) fn create(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
         if let Some(parent) = directory.parent() {
             files::private_directory(parent)?;
         }
@@ -65,7 +68,7 @@ impl Staging {
     }
 
     // Continues a transfer whose steps arrive as separate requests.
-    pub fn open(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
+    pub(crate) fn open(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
         if !directory.is_dir() {
             return Err(Error::conflict(
                 "transfer staging is missing; begin the transfer again",
@@ -74,12 +77,12 @@ impl Staging {
         Ok(Self { directory, files })
     }
 
-    pub fn files(&self) -> &[(String, Artifact)] {
+    pub(crate) fn files(&self) -> &[(String, Artifact)] {
         &self.files
     }
 
     // Applies one reply from read_extent and returns the next offset.
-    pub fn write(&self, name: &str, offset: u64, reply: &[u8]) -> Result<u64> {
+    pub(crate) fn write(&self, name: &str, offset: u64, reply: &[u8]) -> Result<u64> {
         let size = self
             .files
             .iter()
@@ -96,7 +99,7 @@ impl Staging {
         Ok(next)
     }
 
-    pub fn publish(self, target: &Path, extras: &[(&str, &[u8])]) -> Result<()> {
+    pub(crate) fn publish(self, target: &Path, extras: &[(&str, &[u8])]) -> Result<()> {
         for (name, artifact) in &self.files {
             let path = self.directory.join(name);
             OpenOptions::new().write(true).open(&path)?.sync_all()?;
@@ -121,7 +124,7 @@ impl Staging {
 }
 
 // Fetches every file of the staging in order, one extent per request.
-pub async fn pull<F, Fut>(staging: &Staging, mut fetch: F) -> Result<()>
+pub(crate) async fn pull<F, Fut>(staging: &Staging, mut fetch: F) -> Result<()>
 where
     F: FnMut(Part, u64) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,

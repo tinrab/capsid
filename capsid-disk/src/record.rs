@@ -39,6 +39,13 @@ pub(crate) struct Owner {
     pub(crate) supervisor: ProcessIdentity,
 }
 
+impl Owner {
+    // Whether the supervisor that owns the disks still runs on this boot.
+    pub(crate) fn live(&self, boot: &BootId) -> Result<bool> {
+        Ok(self.host_boot_id == *boot && capsid_host::process_is_live(&self.supervisor)?)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum State {
@@ -69,7 +76,7 @@ impl State {
                     return Ok(true);
                 }
 
-                if capsid_host::process_is_live(&owner.supervisor)? {
+                if owner.live(boot)? {
                     return Ok(false);
                 }
 
@@ -159,11 +166,12 @@ pub(crate) fn lock_path(root: &Path, disk: Disk) -> PathBuf {
 // Reads a disk's record and checks that it is the current version and names
 // the disk it is stored under.
 pub(crate) fn read_record(root: &Path, disk: Disk) -> Result<Option<Record>> {
-    let Some(record) = capsid_host::read_json_optional::<Record>(&record_path(root, disk))? else {
+    let Some(record) = capsid_host::read_record_optional::<Record>(&record_path(root, disk))?
+    else {
         return Ok(None);
     };
-    if record.schema_version != versions::DISK_RECORD || record.disk != disk {
-        return Err(Error::internal("disk lease identity or version mismatch"));
+    if record.disk != disk {
+        return Err(Error::corrupt("disk lease names another disk"));
     }
     Ok(Some(record))
 }
@@ -182,21 +190,19 @@ pub(crate) enum GroupPhase {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GroupRecord {
-    pub(crate) version: u32,
+    pub(crate) schema_version: u32,
     pub(crate) owner: Owner,
     pub(crate) disks: Vec<Disk>,
     pub(crate) phase: GroupPhase,
 }
 
+capsid_host::versioned!(Record => versions::DISK_RECORD, GroupRecord => versions::STATE_RECORD);
+
 impl GroupRecord {
-    // Checks that the group is the current version, belongs to `owner`, and
-    // holds `disk`.
+    // Checks that the group belongs to `owner` and holds `disk`.
     pub(crate) fn check(&self, owner: &Owner, disk: Disk) -> Result<()> {
-        if self.version != versions::STATE_RECORD
-            || self.owner != *owner
-            || !self.disks.contains(&disk)
-        {
-            return Err(Error::internal("disk group ownership identity mismatch"));
+        if self.owner != *owner || !self.disks.contains(&disk) {
+            return Err(Error::corrupt("disk group names another owner or disk"));
         }
         Ok(())
     }
@@ -216,10 +222,7 @@ impl GroupRecord {
         // The dead sole writer cannot publish another phase. Never decide from
         // a receipt read before proving its death.
         let final_record = read_group(root, &self.owner)?;
-        if final_record.version != versions::STATE_RECORD
-            || final_record.owner != self.owner
-            || final_record.disks != self.disks
-        {
+        if final_record.owner != self.owner || final_record.disks != self.disks {
             return Err(Error::internal(
                 "disk ownership changed during termination inspection",
             ));
@@ -246,5 +249,5 @@ pub(crate) fn group_path(root: &Path, owner: &Owner) -> PathBuf {
 }
 
 pub(crate) fn read_group(root: &Path, owner: &Owner) -> Result<GroupRecord> {
-    Ok(capsid_host::read_json(&group_path(root, owner))?)
+    Ok(capsid_host::read_record(&group_path(root, owner))?)
 }

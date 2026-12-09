@@ -4,19 +4,38 @@ use std::{
     io::{self, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    str,
+    str::{self, FromStr},
+    time::{Duration, SystemTime},
 };
 
 use capsid_core::{IgnoreNotFound, files};
 use capsid_protocol::read_bounded;
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::error::{Error, Result};
+use crate::{
+    copy::create_private,
+    error::{Error, Result},
+};
 
 const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
 
 // The jailer runs the VMM, and the files it opens, as the unprivileged nobody user.
 pub const NOBODY: u32 = 65534;
+
+// Staging that a failed transfer, capture, or push left behind, and a pushed
+// file that nothing names yet, are removed only once this long has passed
+// since they were last written.
+pub const STAGING_GRACE: Duration = Duration::from_secs(10 * 60);
+
+// What a directory scan does with an entry whose name does not parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entries {
+    // The directory holds only named entries; another one is corrupt state.
+    Strict,
+
+    // Other entries, such as staging and temporary files, are passed over.
+    Skip,
+}
 
 pub fn chown_nobody(path: &Path) -> io::Result<()> {
     rustix::fs::chown(
@@ -175,6 +194,101 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
 
 pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     read_json(path).ignore_not_found()
+}
+
+// A stored record that carries the schema version it was written with.
+pub trait Versioned: DeserializeOwned {
+    const SCHEMA_VERSION: u32;
+
+    fn schema_version(&self) -> u32;
+}
+
+// Implements `Versioned` for records whose `schema_version` field holds the
+// given version.
+#[macro_export]
+macro_rules! versioned {
+    ($($record:ty => $version:expr),+ $(,)?) => {$(
+        impl $crate::Versioned for $record {
+            const SCHEMA_VERSION: u32 = $version;
+
+            fn schema_version(&self) -> u32 {
+                self.schema_version
+            }
+        }
+    )+};
+}
+
+// Reads a record and refuses one written with another schema version.
+pub fn read_record<T: Versioned>(path: &Path) -> Result<T> {
+    let record: T = read_json(path)?;
+    if record.schema_version() != T::SCHEMA_VERSION {
+        return Err(Error::corrupt(format!(
+            "{} has schema version {}, expected {}",
+            path.display(),
+            record.schema_version(),
+            T::SCHEMA_VERSION
+        )));
+    }
+    Ok(record)
+}
+
+pub fn read_record_optional<T: Versioned>(path: &Path) -> Result<Option<T>> {
+    read_record(path).ignore_not_found()
+}
+
+// The entries of a directory whose names parse as `T`, sorted by path; a
+// missing directory has none.
+pub fn named_entries<T: FromStr>(path: &Path, entries: Entries) -> Result<Vec<(T, PathBuf)>> {
+    let mut named = Vec::new();
+    for path in sorted_entries(path)? {
+        let parsed = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse::<T>().ok());
+        match (parsed, entries) {
+            (Some(id), _) => named.push((id, path)),
+            (None, Entries::Skip) => {}
+            (None, Entries::Strict) => {
+                return Err(Error::corrupt(format!(
+                    "unexpected state entry {}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(named)
+}
+
+// Whether the path was last modified at least `age` ago; a time in the future
+// counts as new.
+pub fn older_than(path: &Path, age: Duration) -> io::Result<bool> {
+    let modified = fs::symlink_metadata(path)?.modified()?;
+    Ok(SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|elapsed| elapsed >= age))
+}
+
+// Shares the extents of the regular file at `source` with a new private file
+// at `target`, and returns the target open for writing. With `expected_len`,
+// a source of another length fails, which guards a clone against a file
+// replaced since it was checked.
+pub fn clone_private(source: &Path, target: &Path, expected_len: Option<u64>) -> Result<File> {
+    let input = File::from(rustix::fs::open(
+        source,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?);
+    let metadata = input.metadata()?;
+    if !metadata.is_file() || expected_len.is_some_and(|expected| metadata.len() != expected) {
+        return Err(Error::invalid(format!(
+            "{} changed before it was cloned",
+            source.display()
+        )));
+    }
+
+    let output = create_private(target)?;
+    clone_file(&input, &output)?;
+    Ok(output)
 }
 
 // The first executable regular file named `name` on PATH.

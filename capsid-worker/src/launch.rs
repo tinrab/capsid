@@ -91,7 +91,7 @@ impl Worker {
                 continue;
             }
 
-            let backing = volume::data_file(&self.root, mount.volume);
+            let backing = self.root.volume(mount.volume).data();
             volume::check_backend(&backing)?;
             if !fs::symlink_metadata(backing)?.is_file() {
                 return Err(Error::internal(

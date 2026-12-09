@@ -4,12 +4,22 @@ use std::{
 };
 
 use capsid_model::{
-    AttemptId, CheckpointId, DiskStagingId, InstanceId, PreparationId, VolumeId, WorkloadId,
-    image::ConversionKey, logs::LogStream,
+    AttemptId, BackupId, CheckpointId, DiskStagingId, InstanceId, PreparationId, VolumeId,
+    WorkloadId, image::ConversionKey, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
 pub const IMAGE_MANIFEST: &str = "prepared.json";
+
+// The manifest that names the files of a transferred folder.
+pub const MANIFEST: &str = "manifest.json";
+
+// Marks a folder that a worker fetched from its controller, which only the
+// worker's sweep may remove.
+pub const FETCHED: &str = "fetched";
+
+// A volume's backing file, in its own directory and in a transferred copy.
+const VOLUME_DATA: &str = "data.ext4";
 
 pub trait StateLayout {
     fn daemon_lock(&self) -> PathBuf;
@@ -80,17 +90,21 @@ pub trait StateLayout {
 
     fn volumes(&self) -> PathBuf;
 
-    fn volume(&self, id: VolumeId) -> PathBuf;
+    fn volume(&self, id: VolumeId) -> VolumeDir;
 
     fn volume_exports(&self) -> PathBuf;
 
+    fn volume_export(&self, id: VolumeId) -> VolumeExportDir;
+
     fn volume_backups(&self) -> PathBuf;
+
+    fn volume_backup(&self, id: BackupId) -> VolumeExportDir;
 
     fn checkpoints(&self) -> PathBuf;
 
     fn checkpoint_lock(&self) -> PathBuf;
 
-    fn checkpoint(&self, id: CheckpointId) -> PathBuf;
+    fn checkpoint(&self, id: CheckpointId) -> CheckpointDir;
 
     fn snapshots(&self) -> PathBuf;
 
@@ -310,16 +324,24 @@ impl StateLayout for Path {
         self.join("volumes")
     }
 
-    fn volume(&self, id: VolumeId) -> PathBuf {
-        self.volumes().join(id.to_string())
+    fn volume(&self, id: VolumeId) -> VolumeDir {
+        VolumeDir(self.volumes().join(id.to_string()))
     }
 
     fn volume_exports(&self) -> PathBuf {
         self.join("volume-exports")
     }
 
+    fn volume_export(&self, id: VolumeId) -> VolumeExportDir {
+        VolumeExportDir(self.volume_exports().join(id.to_string()))
+    }
+
     fn volume_backups(&self) -> PathBuf {
         self.join("volume-backups")
+    }
+
+    fn volume_backup(&self, id: BackupId) -> VolumeExportDir {
+        VolumeExportDir(self.volume_backups().join(id.to_string()))
     }
 
     fn checkpoints(&self) -> PathBuf {
@@ -330,8 +352,8 @@ impl StateLayout for Path {
         self.join("checkpoints.lock")
     }
 
-    fn checkpoint(&self, id: CheckpointId) -> PathBuf {
-        self.checkpoints().join(id.to_string())
+    fn checkpoint(&self, id: CheckpointId) -> CheckpointDir {
+        CheckpointDir(self.checkpoints().join(id.to_string()))
     }
 
     fn snapshots(&self) -> PathBuf {
@@ -524,7 +546,10 @@ directory!(
     InstanceDir,
     ImageDir,
     PreparationDir,
-    PublisherDir
+    PublisherDir,
+    VolumeDir,
+    VolumeExportDir,
+    CheckpointDir,
 );
 
 impl AttemptDir {
@@ -709,5 +734,67 @@ impl PublisherDir {
 
     pub fn ingress_route(&self, attempt: AttemptId) -> PathBuf {
         self.ingress().join(format!("{attempt}.json"))
+    }
+}
+
+impl VolumeDir {
+    pub fn config(&self) -> PathBuf {
+        self.0.join("config.json")
+    }
+
+    pub fn data(&self) -> PathBuf {
+        self.0.join(VOLUME_DATA)
+    }
+
+    pub fn failed(&self) -> PathBuf {
+        self.0.join("failed.json")
+    }
+
+    pub fn prepared(&self) -> PathBuf {
+        self.0.join("prepared.json")
+    }
+
+    pub fn ready(&self) -> PathBuf {
+        self.0.join("ready.json")
+    }
+
+    // Where the provisioner formats a new backing file.
+    pub fn staging(&self) -> PathBuf {
+        self.0.join("staging.ext4")
+    }
+
+    // Where a backup's data is cloned before it becomes the backing file.
+    pub fn restore_staging(&self) -> PathBuf {
+        self.0.join("restore.ext4")
+    }
+
+    // Where imported data is published before it becomes the backing file.
+    pub fn import(&self) -> PathBuf {
+        self.0.join("import")
+    }
+
+    pub fn worker(&self) -> PathBuf {
+        self.0.join("worker.json")
+    }
+}
+
+// A transferred copy of a volume's data: a move's export or a backup.
+impl VolumeExportDir {
+    pub fn manifest(&self) -> PathBuf {
+        self.0.join(MANIFEST)
+    }
+
+    pub fn data(&self) -> PathBuf {
+        self.0.join(VOLUME_DATA)
+    }
+}
+
+impl CheckpointDir {
+    pub fn manifest(&self) -> PathBuf {
+        self.0.join(MANIFEST)
+    }
+
+    pub fn fetched(&self) -> PathBuf {
+        self.0.join(FETCHED)
     }
 }

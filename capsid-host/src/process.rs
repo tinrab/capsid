@@ -1,4 +1,9 @@
-use std::{fs, io};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    process::{Child, ExitStatus},
+    time::Duration,
+};
 
 use capsid_core::{IgnoreNotFound, procfs};
 use capsid_model::{
@@ -8,6 +13,12 @@ use capsid_model::{
 use rustix::process::{Resource, Rlimit};
 
 use crate::error::{Error, Result};
+
+// A helper waits for this byte on its stdin before it acts, so that its parent
+// can record the helper's identity first.
+const START_TOKEN: [u8; 1] = *b"G";
+
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 pub fn boot_id() -> io::Result<BootId> {
     Ok(BootId::new(procfs::boot_id()?.to_string()))
@@ -54,6 +65,53 @@ pub fn terminate_process(identity: &ProcessIdentity) -> Result<()> {
         rustix::process::pidfd_send_signal(&fd, rustix::process::Signal::KILL)?;
     }
     Ok(())
+}
+
+// Kills the process and answers whether it is gone within `timeout`; a zero
+// timeout checks once.
+pub fn terminate_and_confirm(identity: &ProcessIdentity, timeout: Duration) -> Result<bool> {
+    terminate_process(identity)?;
+    Ok(capsid_core::poll_until(timeout, POLL_INTERVAL, || {
+        Ok::<_, Error>((!process_is_live(identity)?).then_some(()))
+    })?
+    .is_some())
+}
+
+// Waits up to `timeout` for the child to exit; a child still running then is
+// killed and reaped, and None answers that it timed out.
+pub fn wait_bounded(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+    let status = capsid_core::poll_until(timeout, POLL_INTERVAL, || child.try_wait())?;
+    if status.is_none() {
+        reap(child)?;
+    }
+    Ok(status)
+}
+
+// Kills the child if it still runs and waits for its exit.
+pub fn reap(child: &mut Child) -> io::Result<ExitStatus> {
+    if child.try_wait()?.is_none() {
+        child.kill()?;
+    }
+    child.wait()
+}
+
+// Makes this process die with its parent, and answers whether that parent is
+// still the live process `owner`.
+pub fn bind_to_owner(owner: &ProcessIdentity) -> Result<bool> {
+    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
+    let parent = rustix::process::getppid().map(|pid| pid.as_raw_pid().unsigned_abs());
+    Ok(parent == Some(owner.pid) && process_is_live(owner)?)
+}
+
+pub fn send_start_token(writer: &mut impl Write) -> io::Result<()> {
+    writer.write_all(&START_TOKEN)
+}
+
+// Waits for the parent's start token and answers whether it was the token.
+pub fn receive_start_token(reader: &mut impl Read) -> io::Result<bool> {
+    let mut token = [0];
+    reader.read_exact(&mut token)?;
+    Ok(token == START_TOKEN)
 }
 
 pub fn boot_time() -> Result<BootTime> {

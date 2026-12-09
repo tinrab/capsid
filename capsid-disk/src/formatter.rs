@@ -1,16 +1,10 @@
-use std::{
-    io::{self, Read},
-    os::unix::process::CommandExt,
-    path::Path,
-    process,
-};
+use std::{io, os::unix::process::CommandExt, path::Path, process};
 
 use capsid_attempt::{DiskClaimState, Snapshot};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity};
-use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 
 use crate::{
     backing::Ext4,
@@ -35,9 +29,8 @@ pub(crate) fn preparation_group(
 }
 
 pub fn recover_formatter(root: &Path, instance: InstanceId, snapshot: &Snapshot) -> Result<()> {
-    if snapshot.host_boot_id != capsid_host::boot_id()?
-        || capsid_host::process_is_live(&snapshot.supervisor)?
-    {
+    let boot = capsid_host::boot_id()?;
+    if snapshot.host_boot_id != boot || snapshot.live(&boot)? {
         return Ok(());
     }
 
@@ -97,18 +90,13 @@ pub fn run_formatter(
     staging: DiskStagingId,
     owner: ProcessIdentity,
 ) -> Result<()> {
-    set_parent_process_death_signal(Some(Signal::KILL))?;
-    if getppid().map(|pid| pid.as_raw_pid() as u32) != Some(owner.pid)
-        || !capsid_host::process_is_live(&owner)?
-    {
+    if !capsid_host::bind_to_owner(&owner)? {
         return Err(Error::internal(
             "formatter supervisor changed before authorization",
         ));
     }
 
-    let mut token = [0];
-    io::stdin().read_exact(&mut token)?;
-    if token != *b"G" {
+    if !capsid_host::receive_start_token(&mut io::stdin())? {
         return Err(Error::internal("invalid formatter authorization"));
     }
 

@@ -23,7 +23,7 @@ use capsid_task::{Invocation, Task};
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
-    CONFIG, DATA, FAILED, READY, STAGING, WORKER, backup, check_backend,
+    backup, check_backend,
     provision::{self, Config, Publication},
 };
 
@@ -97,7 +97,7 @@ pub fn reservation(root: &Path, volume: &Volume) -> Result<Reservations> {
     }
 
     let path = root.volume(volume.id);
-    let allocated = allocated_bytes(&[path.join(DATA), path.join(STAGING)])?;
+    let allocated = allocated_bytes(&[path.data(), path.staging()])?;
     Ok(Reservations {
         memory_mib: VOLUME_PROVISIONING_MEMORY_MIB,
         disk_bytes: mib(volume.spec.size_mib).saturating_sub(allocated),
@@ -183,9 +183,9 @@ impl Controller {
     ) -> Result<()> {
         let path = self.root.volume(volume.id);
         files::private_directory(&path)?;
-        if !path.join(CONFIG).try_exists()? {
+        if !path.config().try_exists()? {
             capsid_host::atomic_json(
-                &path.join(CONFIG),
+                &path.config(),
                 &Config {
                     id: volume.id,
                     attempt: volume.attempt,
@@ -209,7 +209,7 @@ impl Controller {
             && self.outcome(volume)?.is_none()
             && let Err(error) = backup::restore_local(&self.root, volume, id)
         {
-            capsid_host::atomic_json(&path.join(FAILED), &reason::of(&error))?;
+            capsid_host::atomic_json(&path.failed(), &reason::of(&error))?;
         }
 
         if volume.source.is_some() {
@@ -225,7 +225,7 @@ impl Controller {
             return Ok(());
         }
 
-        if path.join(WORKER).try_exists()?
+        if path.worker().try_exists()?
             && !DiskLease::owner_terminated(&self.root, Disk::Volume(volume.id), volume.attempt)?
         {
             return Ok(());
@@ -253,9 +253,7 @@ impl Controller {
 
     fn outcome(&self, volume: &Volume) -> Result<Option<State>> {
         let path = self.root.volume(volume.id);
-        if let Some(publication) =
-            capsid_host::read_json_optional::<Publication>(&path.join(READY))?
-        {
+        if let Some(publication) = capsid_host::read_json_optional::<Publication>(&path.ready())? {
             let verified = provision::verify_publication(
                 &self.root,
                 volume.id,
@@ -271,7 +269,7 @@ impl Controller {
             }));
         }
 
-        let failure: Option<String> = capsid_host::read_json_optional(&path.join(FAILED))?;
+        let failure: Option<String> = capsid_host::read_json_optional(&path.failed())?;
         Ok(failure.map(|reason| State::Failed {
             reason: reason::truncate(&reason),
         }))
@@ -321,7 +319,7 @@ mod tests {
     use capsid_store::{ControllerStore, testing::valid_name};
 
     use crate::{
-        STAGING, WORKER, check_backend,
+        check_backend,
         controller::{Catalog, reservations, reserves_resources},
         provision::{self, WorkerStatus},
     };
@@ -345,12 +343,12 @@ mod tests {
         // A conflicting local path must be ignored, rather than inspected or removed.
         let path = root.path().volume(volume.id);
         fs::create_dir_all(&path)?;
-        fs::create_dir(path.join(STAGING))?;
+        fs::create_dir(path.staging())?;
         let reserved = reservations(root.path(), &store)?;
         assert_eq!(reserved.memory_mib, 0);
         assert_eq!(reserved.disk_bytes, 0);
         assert!(store.volumes()?.is_empty());
-        assert!(path.join(STAGING).is_dir());
+        assert!(path.staging().is_dir());
         Ok(())
     }
 
@@ -392,11 +390,11 @@ mod tests {
         let path = root.path().volume(volume.id);
         files::private_directory(&path)?;
         capsid_host::atomic_json(
-            &path.join(WORKER),
+            &path.worker(),
             &WorkerStatus {
                 id: volume.id,
                 attempt: volume.attempt,
-                boot: capsid_host::boot_id()?,
+                host_boot_id: capsid_host::boot_id()?,
                 // A mismatched start time represents a terminated worker even
                 // while its separately tracked formatter still runs.
                 process: ProcessIdentity {

@@ -33,7 +33,7 @@ fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_dea
     let owner = departed_owner()?;
     let disks = vec![Disk::Instance(InstanceId::new())];
     let stale = GroupRecord {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         owner: owner.clone(),
         disks: disks.clone(),
         phase: GroupPhase::Reserved,
@@ -46,7 +46,7 @@ fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_dea
     capsid_host::atomic_json(
         &path,
         &GroupRecord {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             owner,
             disks,
             phase: GroupPhase::Formatting {
@@ -272,7 +272,7 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
             .ok_or_else(|| io::Error::other("no parent"))?,
     )?;
     let old = GroupRecord {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         owner: owner.clone(),
         disks: vec![disk],
         phase: GroupPhase::Reserved,
@@ -286,7 +286,7 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
     // Simulate a replacement dying after publishing its new receipt but
     // before changing the member disk's reference to the preceding parent.
     let next = GroupRecord {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         owner: Owner {
             attempt,
             host_boot_id: capsid_host::boot_id()?,

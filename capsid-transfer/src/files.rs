@@ -1,12 +1,11 @@
 use std::{fs::File, io::Read, path::Path};
 
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
+use capsid_host::MANIFEST;
 use capsid_model::checkpoint::Artifact;
 use capsid_protocol::Hasher;
 use rustix::fs::{Mode, OFlags, open};
-
-// The manifest that names the files of a transferred folder.
-pub const MANIFEST: &str = "manifest.json";
 
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 
@@ -29,7 +28,7 @@ pub fn read_manifest(folder: &Path, max_bytes: u64) -> Result<Vec<u8>> {
     open_file(&folder.join(MANIFEST))?
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
+    if len_u64(bytes.len()) > max_bytes {
         return Err(Error::invalid(format!(
             "transfer manifest exceeds {max_bytes} bytes"
         )));
@@ -52,7 +51,7 @@ fn inspect_file(mut file: File) -> Result<Artifact> {
             break;
         }
 
-        read += count as u64;
+        read += len_u64(count);
         if read > size_bytes {
             return Err(Error::invalid("file grew during verification"));
         }
