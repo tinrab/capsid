@@ -28,13 +28,10 @@ const PENDING: &str = "
         IN ('quiescing', 'idle', 'cancelling', 'retiring')
     ORDER BY workload";
 
+const AUTOSCALE_QUEUE_BY_WORKLOAD: &str = "SELECT record FROM autoscale_queues WHERE workload = ?1";
+
 fn state(connection: &Connection, id: WorkloadId) -> Result<State> {
-    Ok(records::get(
-        connection,
-        "SELECT record FROM autoscale_queues WHERE workload = ?1",
-        [id],
-    )?
-    .unwrap_or_default())
+    Ok(records::get(connection, AUTOSCALE_QUEUE_BY_WORKLOAD, [id])?.unwrap_or_default())
 }
 
 fn put(connection: &Connection, id: WorkloadId, state: &State) -> Result<()> {

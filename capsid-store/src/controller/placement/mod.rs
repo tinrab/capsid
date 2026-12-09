@@ -49,6 +49,8 @@ const RELEASE: &str = "DELETE FROM placement_holds WHERE request = ?1 OR expires
 
 const WORKLOAD_ID: &str = "SELECT id FROM workloads WHERE project = ?1 AND name = ?2";
 
+const LIST_INSTANCES: &str = "SELECT record FROM instances";
+
 // Room on a worker kept for the instance that preempted others there, so that
 // no other placement takes it while the victims stop.
 #[derive(Debug, Serialize, Deserialize)]
@@ -499,7 +501,7 @@ fn gather<'a>(
         })
         .collect::<Result<Vec<_>>>()?;
     let on_candidate = |worker: NodeId| nodes.iter().any(|node| node.candidate.node == worker);
-    let mut statement = connection.prepare("SELECT record FROM instances")?;
+    let mut statement = connection.prepare(LIST_INSTANCES)?;
     let instances = statement
         .query_map([], |row| row.get::<_, String>(0))?
         .map(|record| Ok(serde_json::from_str::<Instance>(&record?)?))

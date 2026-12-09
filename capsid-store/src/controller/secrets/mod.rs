@@ -24,14 +24,18 @@ use crate::{
         workloads::restart_for_secret,
     },
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
-const REVISION_ENVELOPE: &str = "
+const REVISION_ENVELOPE: &str = concat!(
+    "
     SELECT s.project, r.generation, r.envelope FROM managed_secret_revisions r
     JOIN managed_secrets s ON s.id = r.secret
     WHERE r.secret = ?1 AND r.revision = ?2
-        AND (?3 IS NULL OR s.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
+        AND (",
+    in_scope!("s.project", "?3"),
+    ")"
+);
 
 const PUT_SECRET: &str = "
     INSERT INTO managed_secrets (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
@@ -39,9 +43,13 @@ const PUT_SECRET: &str = "
 
 const METADATA: &str = "SELECT id, revision FROM managed_secrets WHERE name = ?1 AND project = ?2";
 
-const LIST: &str = "
+const LIST: &str = concat!(
+    "
     SELECT project, name, id, revision FROM managed_secrets
-    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY name";
+    WHERE ",
+    in_scope!("?1"),
+    " ORDER BY name"
+);
 
 // Whether a record binds the secret named ?2: a binding is the name, or the
 // name followed by `@` or `:`, under a `secrets` map or its `environment` and

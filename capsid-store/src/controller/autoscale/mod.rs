@@ -23,12 +23,14 @@ const ACTIVE: &str = "
     WHERE w.state = 'active'
     ORDER BY p.workload";
 
+const AUTOSCALE_POLICY_BY_WORKLOAD: &str =
+    "SELECT record FROM autoscale_policies WHERE workload = ?1";
+
+const DELETE_AUTOSCALE_POLICY_BY_WORKLOAD: &str =
+    "DELETE FROM autoscale_policies WHERE workload = ?1";
+
 pub(crate) fn get(connection: &Connection, id: WorkloadId) -> Result<Option<Control>> {
-    records::get(
-        connection,
-        "SELECT record FROM autoscale_policies WHERE workload = ?1",
-        [id],
-    )
+    records::get(connection, AUTOSCALE_POLICY_BY_WORKLOAD, [id])
 }
 
 pub(crate) fn put(connection: &Connection, control: &Control) -> Result<()> {
@@ -75,7 +77,7 @@ pub(crate) fn configure(
             autoscale_queue::supersede(connection, workload.id, "policy removed")?;
             records::execute(
                 connection,
-                "DELETE FROM autoscale_policies WHERE workload = ?1",
+                DELETE_AUTOSCALE_POLICY_BY_WORKLOAD,
                 [workload.id],
             )?;
             return Ok(true);

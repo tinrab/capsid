@@ -22,17 +22,21 @@ use crate::{
         retention, workloads, workspaces,
     },
     named::{self, Named},
-    scope::Scope,
+    scope::{Scope, in_projects, in_scope},
 };
 
 pub(crate) const INSTANCE_BY_CREATION: &str =
     "SELECT record FROM instances WHERE creation_request = ?1";
 
-const LIVE_INSTANCES: &str = "
+const LIVE_INSTANCES: &str = concat!(
+    "
     SELECT record FROM instances
     WHERE name IS NOT NULL
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
 const OPERATION_BY_ID: &str = "SELECT record FROM operations WHERE id = ?1";
 
@@ -64,20 +68,62 @@ const TRIM_COMPLETION_LOGS: &str = "
         SELECT rowid FROM completion_logs ORDER BY rowid DESC LIMIT ?1
     )";
 
+const INSERT_COMPLETION_LOG: &str =
+    "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)";
+
+const RUN_INTENT_BY_REQUEST: &str = "SELECT record FROM run_intents WHERE request = ?1";
+
+const OPERATION_BY_ID_2: &str = concat!(
+    "SELECT record FROM operations WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
+                SELECT 1 FROM instances WHERE instances.id = operations.instance
+                AND ",
+    in_projects!("instances.project", "?2"),
+    "))"
+);
+
+const ATTEMPT_HISTORY_BY_INSTANCE: &str =
+    "SELECT record FROM attempt_history WHERE instance = ?1 ORDER BY rowid";
+
+const APPLICATION_LOG: &str = "SELECT application FROM completion_logs WHERE instance = ?1";
+
+const SERIAL_LOG: &str = "SELECT serial FROM completion_logs WHERE instance = ?1";
+
+const DELETE_ATTEMPT_HISTORY_BY_INSTANCE: &str = "DELETE FROM attempt_history WHERE instance = ?1";
+
+const INSERT_ATTEMPT_HISTORY: &str =
+    "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)";
+
+const COPY_REQUEST_BY_REQUEST: &str =
+    "SELECT instance, action FROM copy_requests WHERE request = ?1";
+
+const COUNT_COPY_REQUESTS_BY_INSTANCE: &str =
+    "SELECT COUNT(*) FROM copy_requests WHERE instance = ?1";
+
+const INSERT_COPY_REQUEST: &str =
+    "INSERT INTO copy_requests (request, instance, action) VALUES (?1, ?2, ?3)";
+
 impl Named for Instance {
     type Id = InstanceId;
 
     const RESOURCE: Resource = Resource::Instance;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM instances
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM instances
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn live_name(instance: &Instance) -> Option<&str> {
@@ -173,7 +219,7 @@ fn save_completion(
     });
     records::execute(
         connection,
-        "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)",
+        INSERT_COMPLETION_LOG,
         params![instance.id, &application.bytes, &serial.bytes],
     )?;
     records::execute(connection, TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION])?;
@@ -254,11 +300,7 @@ fn reused_creation() -> StoreError {
 }
 
 pub(crate) fn get_intent(connection: &Connection, request: RequestId) -> Result<Option<RunIntent>> {
-    records::get(
-        connection,
-        "SELECT record FROM run_intents WHERE request = ?1",
-        [request],
-    )
+    records::get(connection, RUN_INTENT_BY_REQUEST, [request])
 }
 
 pub(crate) fn find_instance(connection: &Connection, id: InstanceId) -> Result<Instance> {
@@ -317,9 +359,7 @@ impl ControllerStore {
     pub fn find_operation(&self, id: OperationId) -> Result<Operation> {
         records::find(
             &self.connection,
-            "SELECT record FROM operations WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
-                SELECT 1 FROM instances WHERE instances.id = operations.instance
-                AND instances.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))",
+            OPERATION_BY_ID_2,
             params![id, self.scope.glob()],
             Resource::Operation,
             id,
@@ -375,11 +415,8 @@ impl ControllerStore {
     pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         let tx = self.connection.snapshot()?;
         let instance = find_instance(&tx, id)?;
-        let mut history: Vec<Attempt> = records::list(
-            &tx,
-            "SELECT record FROM attempt_history WHERE instance = ?1 ORDER BY rowid",
-            [instance.id],
-        )?;
+        let mut history: Vec<Attempt> =
+            records::list(&tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
         history.push(Attempt {
             id: instance.attempt,
             instance: instance.id,
@@ -479,14 +516,8 @@ impl ControllerStore {
             return Ok(None);
         };
         let (end, query) = match stream {
-            LogStream::Application => (
-                completion.application_end,
-                "SELECT application FROM completion_logs WHERE instance = ?1",
-            ),
-            LogStream::Serial => (
-                completion.serial_end,
-                "SELECT serial FROM completion_logs WHERE instance = ?1",
-            ),
+            LogStream::Application => (completion.application_end, APPLICATION_LOG),
+            LogStream::Serial => (completion.serial_end, SERIAL_LOG),
         };
         let bytes = records::value::<Vec<u8>>(&self.connection, query, [id])?.unwrap_or_default();
         let start = end
@@ -531,7 +562,7 @@ impl ControllerStore {
         instance.observed = observed;
         let tx = self.connection.write()?;
         if observation == ObservedState::Removed {
-            records::execute(&tx, "DELETE FROM attempt_history WHERE instance = ?1", [id])?;
+            records::execute(&tx, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
         }
 
         update_instance(&tx, &instance)?;
@@ -894,7 +925,7 @@ fn begin_attempt(
 
     records::execute(
         tx,
-        "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
+        INSERT_ATTEMPT_HISTORY,
         params![previous.id, id, records::encode(&previous)?],
     )?;
     if !capsid_model::restart::unallocated_admission(instance) {
@@ -958,11 +989,9 @@ pub(crate) fn bind_copy_in(
     action: &capsid_protocol::copy::Action,
 ) -> Result<()> {
     let old: Option<(InstanceId, String)> = connection
-        .query_row(
-            "SELECT instance, action FROM copy_requests WHERE request = ?1",
-            [request],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .query_row(COPY_REQUEST_BY_REQUEST, [request], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .optional()?;
     if let Some((target, original)) = old {
         if target != instance {
@@ -982,7 +1011,7 @@ pub(crate) fn bind_copy_in(
 
     records::ensure_capacity(
         connection,
-        "SELECT COUNT(*) FROM copy_requests WHERE instance = ?1",
+        COUNT_COPY_REQUESTS_BY_INSTANCE,
         [instance],
         len_u64(capsid_protocol::copy::MAX_HISTORY),
         || {
@@ -993,7 +1022,7 @@ pub(crate) fn bind_copy_in(
     )?;
     records::execute(
         connection,
-        "INSERT INTO copy_requests (request, instance, action) VALUES (?1, ?2, ?3)",
+        INSERT_COPY_REQUEST,
         params![request, instance, records::encode(action)?],
     )?;
 

@@ -32,6 +32,12 @@ const UPDATE_RUN: &str =
 
 const RUN: &str = "SELECT record FROM job_runs WHERE id = ?1";
 
+const INSERT_JOB_RUN: &str = "
+    INSERT INTO job_runs (id, workload, state, record)
+    VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)";
+
+const JOB_RUNS_BY_WORKLOAD: &str = "SELECT record FROM job_runs WHERE workload = ?1 ORDER BY rowid";
+
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run> {
     records::find(connection, RUN, [id], Resource::JobRun, id)
 }
@@ -55,8 +61,7 @@ pub(crate) fn update_run(connection: &Connection, run: &Run) -> Result<()> {
 fn insert(connection: &Connection, run: &Run) -> Result<()> {
     records::execute(
         connection,
-        "INSERT INTO job_runs (id, workload, state, record)
-        VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)",
+        INSERT_JOB_RUN,
         params![run.id, run.workload, records::encode(run)?],
     )?;
     events::job_run(connection, None, run, UnixMillis::now())
@@ -335,11 +340,7 @@ impl ControllerStore {
             ));
         }
 
-        records::list(
-            &self.connection,
-            "SELECT record FROM job_runs WHERE workload = ?1 ORDER BY rowid",
-            [workload.id],
-        )
+        records::list(&self.connection, JOB_RUNS_BY_WORKLOAD, [workload.id])
     }
 
     pub fn get_job_submission(&self, id: RequestId) -> Result<Option<JobRunId>> {

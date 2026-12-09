@@ -18,13 +18,14 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::events,
     named::{self, Named},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const PENDING_RECORDS_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
 
-const INSERT_VOLUME: &str = "INSERT INTO volumes (id, name, worker, state, record, project)
+const INSERT_VOLUME: &str = "
+    INSERT INTO volumes (id, name, worker, state, record, project)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
 
 const UPDATE_VOLUME: &str = "UPDATE volumes SET name = ?2, state = json_extract(?3, '$.state.kind'), record = ?3 WHERE id = ?1";
@@ -34,15 +35,23 @@ impl Named for Volume {
 
     const RESOURCE: Resource = Resource::Volume;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM volumes
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM volumes
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 pub(crate) fn find_volume(

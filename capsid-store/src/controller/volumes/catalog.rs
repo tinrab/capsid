@@ -17,8 +17,23 @@ use crate::{
         workloads::claims,
     },
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
+
+const VOLUME_NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1 AND project = ?2)";
+
+const LIST_VOLUMES: &str = concat!(
+    "SELECT record FROM volumes
+            WHERE name IS NOT NULL
+                AND (",
+    in_scope!("?1"),
+    ")
+            ORDER BY name"
+);
+
+const LIST_VOLUMES_2: &str =
+    "SELECT record FROM volumes WHERE worker IS NULL AND state != 'removed' ORDER BY rowid";
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -90,11 +105,7 @@ pub(crate) fn insert_new(
     source: Option<Source>,
     created_by: Option<Principal>,
 ) -> Result<Volume> {
-    if records::exists(
-        tx,
-        "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1 AND project = ?2)",
-        params![&spec.name, project],
-    )? {
+    if records::exists(tx, VOLUME_NAME_TAKEN, params![&spec.name, project])? {
         return Err(StoreError::conflict("volume name is already in use"));
     }
 
@@ -156,24 +167,13 @@ impl ControllerStore {
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM volumes
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-            ORDER BY name",
-            [self.scope.glob()],
-        )
+        records::list(&self.connection, LIST_VOLUMES, [self.scope.glob()])
     }
 
     // Allocations on the controller's own host, including unnamed old ones
     // that a move or restore deletes.
     pub fn list_local_volumes(&self) -> Result<Vec<Volume>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM volumes WHERE worker IS NULL AND state != 'removed' ORDER BY rowid",
-            [],
-        )
+        records::list(&self.connection, LIST_VOLUMES_2, [])
     }
 
     pub fn replay_create_volume(

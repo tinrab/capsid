@@ -13,7 +13,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{ControllerStore, access, profiles, tokens},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_projects},
 };
 
 const BY_ID: &str = "SELECT record FROM projects WHERE id = ?1";
@@ -36,10 +36,14 @@ const COUNT: &str = "SELECT COUNT(*) FROM projects";
 
 const SUBTREE: &str = "SELECT record FROM projects WHERE ancestry GLOB ?1 ORDER BY path";
 
-const RUNNING: &str = "
+const RUNNING: &str = concat!(
+    "
     SELECT record FROM instances
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) AND state <> 'removed'
-        AND json_extract(record, '$.desired') = 'running'";
+    WHERE ",
+    in_projects!("?1"),
+    " AND state <> 'removed'
+        AND json_extract(record, '$.desired') = 'running'"
+);
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.

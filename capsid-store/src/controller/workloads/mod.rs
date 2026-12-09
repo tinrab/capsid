@@ -33,7 +33,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 pub use self::actions::ActionRun;
@@ -83,20 +83,45 @@ const IMAGES: &str = "
     JOIN workloads w ON w.id = l.workload
     WHERE w.name IS NOT NULL";
 
+const WORKLOAD_REVISION_BY_ID: &str = "SELECT record FROM workload_revisions WHERE id = ?1";
+
+const WORKLOAD_REVISIONS_BY_WORKLOAD: &str =
+    "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY number";
+
+const WORKLOAD_LAUNCH_EXISTS_BY_REQUEST: &str =
+    "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)";
+
+const LIST_WORKLOADS: &str = concat!(
+    "SELECT record FROM workloads
+            WHERE name IS NOT NULL
+                AND (",
+    in_scope!("?1"),
+    ")
+            ORDER BY rowid"
+);
+
 impl Named for Workload {
     type Id = WorkloadId;
 
     const RESOURCE: Resource = Resource::Workload;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM workloads
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM workloads
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 #[derive(Serialize, Deserialize)]
@@ -163,7 +188,7 @@ pub(crate) fn find_by_id(connection: &Connection, id: WorkloadId) -> Result<Work
 pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revision> {
     records::find(
         connection,
-        "SELECT record FROM workload_revisions WHERE id = ?1",
+        WORKLOAD_REVISION_BY_ID,
         [id],
         Resource::Revision,
         id,
@@ -312,7 +337,7 @@ impl ControllerStore {
         let workload = find(&self.connection, self.scope, &target)?;
         records::list(
             &self.connection,
-            "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY number",
+            WORKLOAD_REVISIONS_BY_WORKLOAD,
             [workload.id],
         )
     }
@@ -337,11 +362,7 @@ impl ControllerStore {
     }
 
     pub fn workload_launch(&self, id: RequestId) -> Result<bool> {
-        records::exists(
-            &self.connection,
-            "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)",
-            [id],
-        )
+        records::exists(&self.connection, WORKLOAD_LAUNCH_EXISTS_BY_REQUEST, [id])
     }
 
     pub fn find_workload(&self, target: impl Into<Target<WorkloadId>>) -> Result<Workload> {
@@ -353,14 +374,7 @@ impl ControllerStore {
     }
 
     pub fn list_workloads(&self) -> Result<Vec<Workload>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM workloads
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-            ORDER BY rowid",
-            [self.scope.glob()],
-        )
+        records::list(&self.connection, LIST_WORKLOADS, [self.scope.glob()])
     }
 
     pub fn list_volume_workloads(&self, volume: VolumeId) -> Result<Vec<WorkloadId>> {

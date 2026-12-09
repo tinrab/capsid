@@ -24,7 +24,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const INSERT_SCRIPT: &str =
@@ -32,11 +32,15 @@ const INSERT_SCRIPT: &str =
 
 const UPDATE_SCRIPT: &str = "UPDATE scripts SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
-const SCRIPTS: &str = "
+const SCRIPTS: &str = concat!(
+    "
     SELECT record FROM scripts
     WHERE state <> 'removed'
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
 const INSERT_VERSION: &str = "
     INSERT INTO script_versions (script, id, number, state, record, modules)
@@ -88,15 +92,23 @@ impl Named for Script {
 
     const RESOURCE: Resource = Resource::Script;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM scripts
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM scripts
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn save(connection: &Connection, script: &Script) -> Result<()> {

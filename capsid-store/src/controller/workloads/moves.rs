@@ -17,6 +17,9 @@ use crate::controller::{
     },
 };
 
+const WORKLOAD_LAUNCH_EXISTS_BY_REQUEST: &str =
+    "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)";
+
 // Whether a service's replica can move with its volumes: a stateful
 // service's, or a single-replica service's with named volumes, placed on the
 // cluster, with no rollout in progress, whose replica runs, or whose worker
@@ -158,7 +161,7 @@ impl ControllerStore {
 fn records_launch(connection: &Connection, record: &Relocation) -> Result<bool> {
     records::exists(
         connection,
-        "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)",
+        WORKLOAD_LAUNCH_EXISTS_BY_REQUEST,
         [record.replacement_request],
     )
 }

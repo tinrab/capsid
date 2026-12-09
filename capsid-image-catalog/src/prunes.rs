@@ -11,9 +11,10 @@ const SCHEMA: &str = "
 
 const SELECT: &str = "SELECT record FROM prunes WHERE request=?1";
 
-const PUT: &str = "INSERT INTO prunes(request,record,plan) VALUES(?1,?2,?3) ON
-    CONFLICT(request) DO UPDATE SET
-    record=excluded.record,plan=COALESCE(excluded.plan,prunes.plan)";
+const PUT: &str = "
+    INSERT INTO prunes(request,record,plan) VALUES(?1,?2,?3) ON
+        CONFLICT(request) DO UPDATE SET
+        record=excluded.record,plan=COALESCE(excluded.plan,prunes.plan)";
 
 const RUNNING: &str =
     "SELECT record,plan FROM prunes WHERE json_extract(record,'$.state.kind')='running'";

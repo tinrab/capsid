@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{ControllerStore, projects::quota},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 // How often the leader adds to the buckets.
@@ -55,16 +55,24 @@ const BACKUPS: &str = "SELECT record FROM volume_backups";
 
 const CHECKPOINTS: &str = "SELECT record FROM checkpoints";
 
-const BUCKETS: &str = "
+const BUCKETS: &str = concat!(
+    "
     SELECT hour, project, meter, resource, name, milli FROM usage_buckets
-    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+    WHERE (",
+    in_scope!("?1"),
+    ")
         AND hour >= ?2 AND hour < ?3
-    ORDER BY hour, project, meter, resource";
+    ORDER BY hour, project, meter, resource"
+);
 
-const SINCE: &str = "
+const SINCE: &str = concat!(
+    "
     SELECT COALESCE(SUM(milli), 0) FROM usage_buckets
-    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-        AND meter = ?2 AND hour >= ?3";
+    WHERE (",
+    in_scope!("?1"),
+    ")
+        AND meter = ?2 AND hour >= ?3"
+);
 
 // What one resource holds of one meter while the sample lasts.
 struct Reading {

@@ -42,9 +42,10 @@ const PREPARATION: &str = "SELECT record FROM preparations WHERE id=?1";
 
 const PREPARATIONS: &str = "SELECT record FROM preparations ORDER BY rowid";
 
-const REUSABLE: &str = "SELECT record FROM preparations WHERE cache_key=?1 AND
-    json_extract(record,'$.state.kind')!='failed' AND
-    COALESCE(json_extract(record,'$.availability'),'available')='available'
+const REUSABLE: &str = "
+    SELECT record FROM preparations WHERE cache_key=?1 AND
+        json_extract(record,'$.state.kind')!='failed' AND
+        COALESCE(json_extract(record,'$.availability'),'available')='available'
     ORDER BY rowid LIMIT 1";
 
 const INSERT_PREPARATION: &str = "INSERT INTO preparations(id,cache_key,record) VALUES(?1,?2,?3)";
@@ -55,11 +56,13 @@ const IMPORT: &str = "SELECT spec,preparation FROM imports WHERE request=?1";
 
 const INSERT_IMPORT: &str = "INSERT INTO imports(request,spec,preparation) VALUES(?1,?2,?3)";
 
-const PUT_NAME: &str = "INSERT INTO image_names(project,name,runtime,preparation)
+const PUT_NAME: &str = "
+    INSERT INTO image_names(project,name,runtime,preparation)
     VALUES(?1,?2,?3,?4) ON CONFLICT(project,name,runtime)
     DO UPDATE SET preparation=excluded.preparation";
 
-const NAME_OWNER: &str = "SELECT preparation FROM image_names
+const NAME_OWNER: &str = "
+    SELECT preparation FROM image_names
     WHERE project=?1 AND name=?2 AND runtime=?3";
 
 const REMOVE_NAMES: &str = "DELETE FROM image_names WHERE preparation=?1";
@@ -84,7 +87,8 @@ macro_rules! with_seen {
 }
 
 // Every project's names, for a caller across every project.
-const CATALOG_ALL: &str = "SELECT image_names.project,image_names.name,0,preparations.record
+const CATALOG_ALL: &str = "
+    SELECT image_names.project,image_names.name,0,preparations.record
     FROM image_names JOIN preparations ON preparations.id=image_names.preparation
     ORDER BY image_names.name, image_names.runtime";
 

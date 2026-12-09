@@ -13,7 +13,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{ControllerStore, events, projects},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const BY_NAME: &str = "SELECT record FROM admission_hooks WHERE project = ?1 AND name = ?2";
@@ -22,10 +22,14 @@ const BY_ID: &str = "SELECT record FROM admission_hooks WHERE id = ?1";
 
 const OF_PROJECT: &str = "SELECT record FROM admission_hooks WHERE project = ?1 ORDER BY name";
 
-const LIST: &str = "
+const LIST: &str = concat!(
+    "
     SELECT record FROM admission_hooks
-    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
-    ORDER BY name";
+    WHERE ",
+    in_scope!("?1"),
+    "
+    ORDER BY name"
+);
 
 const COUNT: &str = "SELECT COUNT(*) FROM admission_hooks WHERE project = ?1";
 

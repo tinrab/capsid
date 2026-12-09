@@ -16,7 +16,11 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::{controller::ControllerStore, conversion::to_u64, scope::Scope};
+use crate::{
+    controller::ControllerStore,
+    conversion::to_u64,
+    scope::{Scope, in_scope},
+};
 
 const REMOVED: &str = "removed";
 
@@ -31,14 +35,18 @@ const JOB_WORKLOAD: &str =
 
 const BOUNDS: &str = "SELECT MIN(sequence), MAX(sequence) FROM events";
 
-const PAGE: &str = "
+const PAGE: &str = concat!(
+    "
     SELECT events.sequence, events.record, projects.path FROM events
     LEFT JOIN projects ON projects.id = events.project
     WHERE events.sequence > ?1 AND events.sequence <= ?2
-        AND (?3 IS NULL OR events.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))
+        AND (",
+    in_scope!("events.project", "?3"),
+    ")
         AND events.kind IN (SELECT value FROM json_each(?4))
         AND (?5 IS NULL OR events.name = ?5)
-    ORDER BY events.sequence LIMIT ?6";
+    ORDER BY events.sequence LIMIT ?6"
+);
 
 // Which events a reader sees; the API narrows the kinds to those the
 // caller may read.

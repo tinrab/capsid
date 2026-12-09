@@ -14,9 +14,9 @@ const ATTEMPT_HISTORY: &str = "SELECT id,record FROM attempt_history";
 
 const INSTANCES: &str = "SELECT id,record FROM instances";
 
-const REMOTE_INSTANCES: &str =
-    "SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS
-    NOT NULL ORDER BY id";
+const REMOTE_INSTANCES: &str = "
+    SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS
+        NOT NULL ORDER BY id";
 
 const VOLUMES: &str = "SELECT id,record FROM volumes";
 
@@ -26,9 +26,10 @@ const WORKER_ATTEMPTS: &str = "SELECT id,record FROM attempts";
 
 const PREPARATIONS: &str = "SELECT id,record FROM preparations";
 
-const OWNED_LAUNCH: &str = "SELECT i.record FROM workload_launches l JOIN instances i ON
-    i.creation_request=l.request WHERE l.workload=?1 AND l.revision=?2 AND
-    i.id=?3 AND json_extract(i.record,'$.attempt')=?4";
+const OWNED_LAUNCH: &str = "
+    SELECT i.record FROM workload_launches l JOIN instances i ON
+        i.creation_request=l.request WHERE l.workload=?1 AND l.revision=?2 AND
+        i.id=?3 AND json_extract(i.record,'$.attempt')=?4";
 
 pub struct OfflineDatabase {
     connection: Connection,

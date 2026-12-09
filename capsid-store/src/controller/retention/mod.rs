@@ -62,12 +62,15 @@ const PRUNABLE_OPERATIONS: &str = "
         AND json_extract(record, '$.attempt') = ?2
         AND json_extract(record, '$.source') IN ('restart', 'job')";
 
+const COUNT_ATTEMPT_HISTORY_BY_INSTANCE: &str =
+    "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1";
+
+const DELETE_ATTEMPT_HISTORY: &str = "DELETE FROM attempt_history WHERE id = ?1 AND instance = ?2";
+
+const DELETE_OPERATION: &str = "DELETE FROM operations WHERE id = ?1";
+
 pub(crate) fn history_count(connection: &rusqlite::Connection, id: InstanceId) -> Result<u64> {
-    records::count(
-        connection,
-        "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1",
-        [id],
-    )
+    records::count(connection, COUNT_ATTEMPT_HISTORY_BY_INSTANCE, [id])
 }
 
 pub(crate) fn remote_candidates(
@@ -127,7 +130,7 @@ impl ControllerStore {
 
         let removed = records::execute(
             &tx,
-            "DELETE FROM attempt_history WHERE id = ?1 AND instance = ?2",
+            DELETE_ATTEMPT_HISTORY,
             params![attempt.id, attempt.instance],
         )?;
         if removed != 0 {
@@ -140,7 +143,7 @@ impl ControllerStore {
                 // An operator's operation is the receipt of its request ID, so
                 // it stays until the reaper ends the receipt window.
                 if operation.request.is_internal() {
-                    records::execute(&tx, "DELETE FROM operations WHERE id = ?1", [operation.id])?;
+                    records::execute(&tx, DELETE_OPERATION, [operation.id])?;
                 }
             }
 

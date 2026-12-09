@@ -28,6 +28,9 @@ use crate::controller::{
     },
 };
 
+const INSERT_WORKLOAD_LAUNCH: &str =
+    "INSERT INTO workload_launches (request, workload, revision) VALUES (?1, ?2, ?3)";
+
 pub(crate) fn insert_launch(
     connection: &Connection,
     workload: WorkloadId,
@@ -35,7 +38,7 @@ pub(crate) fn insert_launch(
 ) -> Result<()> {
     records::execute(
         connection,
-        "INSERT INTO workload_launches (request, workload, revision) VALUES (?1, ?2, ?3)",
+        INSERT_WORKLOAD_LAUNCH,
         params![selected.run_request, workload, selected.revision],
     )?;
     Ok(())

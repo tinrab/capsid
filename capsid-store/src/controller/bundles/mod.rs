@@ -11,9 +11,28 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
-use crate::{controller::ControllerStore, scope::Scope};
+use crate::{
+    controller::ControllerStore,
+    scope::{Scope, in_scope},
+};
 
 const HELD: &str = "SELECT EXISTS(SELECT 1 FROM bundles WHERE project = ?1 AND id = ?2)";
+
+const INSERT_BUNDLE: &str = "
+    INSERT INTO bundles (project, id, record) VALUES (?1, ?2, ?3)
+    ON CONFLICT(project, id) DO NOTHING";
+
+const DELETE_BUNDLE: &str = "DELETE FROM bundles WHERE project = ?1 AND id = ?2";
+
+const BUNDLE_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM bundles WHERE id = ?1)";
+
+const LIST_BUNDLES: &str = concat!(
+    "SELECT record FROM bundles
+            WHERE ",
+    in_scope!("?1"),
+    "
+            GROUP BY id ORDER BY id"
+);
 
 // A spec mounts only bundles its project pushed; bundle content is shared
 // between projects, but references are not.
@@ -48,8 +67,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         records::execute(
             &tx,
-            "INSERT INTO bundles (project, id, record) VALUES (?1, ?2, ?3)
-            ON CONFLICT(project, id) DO NOTHING",
+            INSERT_BUNDLE,
             params![project, bundle.id, encode(bundle)?],
         )?;
         tx.commit()?;
@@ -61,32 +79,18 @@ impl ControllerStore {
     pub fn remove_bundle(&mut self, id: &ContentDigest) -> Result<bool> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let removed = records::execute(
-            &tx,
-            "DELETE FROM bundles WHERE project = ?1 AND id = ?2",
-            params![project, id],
-        )?;
+        let removed = records::execute(&tx, DELETE_BUNDLE, params![project, id])?;
         if removed == 0 {
             return Err(StoreError::missing(Resource::Bundle, id.to_string()));
         }
 
-        let held = records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM bundles WHERE id = ?1)",
-            [id],
-        )?;
+        let held = records::exists(&tx, BUNDLE_EXISTS, [id])?;
         tx.commit()?;
         Ok(held)
     }
 
     pub fn list_bundles(&self) -> Result<Vec<Bundle>> {
-        list(
-            &self.connection,
-            "SELECT record FROM bundles
-            WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
-            GROUP BY id ORDER BY id",
-            [self.scope.glob()],
-        )
+        list(&self.connection, LIST_BUNDLES, [self.scope.glob()])
     }
 
     // Every bundle a recorded bundle, instance, pending run, or workload

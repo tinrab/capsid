@@ -16,10 +16,32 @@ use crate::{
     controller::{ControllerStore, dispatch::terminated, events, jobs, workloads},
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 pub use self::dispatch::Observation;
+
+const MEMBERSHIP_BY_WORKLOAD: &str =
+    "SELECT group_id, slot_run FROM job_group_members WHERE workload = ?1";
+
+const COUNT_JOB_RUNS_BY_WORKLOAD: &str = "SELECT COUNT(*) FROM job_runs WHERE workload = ?1";
+
+const UPDATE_JOB_GROUP_MEMBER_SLOT_RUN: &str =
+    "UPDATE job_group_members SET slot_run = ?1 WHERE workload = ?2";
+
+const UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER: &str =
+    "UPDATE job_group_members SET queue_order = ?1 WHERE workload = ?2";
+
+const LAST_QUEUE_ORDER: &str = "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members";
+
+const LIST_JOB_GROUPS: &str = concat!(
+    "SELECT record FROM job_groups
+            WHERE name IS NOT NULL
+                AND (",
+    in_scope!("?1"),
+    ")
+            ORDER BY rowid"
+);
 
 #[derive(Debug, Clone)]
 pub struct Membership {
@@ -122,15 +144,23 @@ impl Named for Group {
 
     const RESOURCE: Resource = Resource::JobGroup;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM job_groups
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM job_groups
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn insert_receipt(
@@ -237,11 +267,9 @@ pub(crate) fn membership(
 
 pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<bool> {
     let row: Option<(JobGroupId, Option<JobRunId>)> = connection
-        .query_row(
-            "SELECT group_id, slot_run FROM job_group_members WHERE workload = ?1",
-            [workload],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .query_row(MEMBERSHIP_BY_WORKLOAD, [workload], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .optional()?;
     let Some((group, slot)) = row else {
         return Ok(true);
@@ -305,11 +333,7 @@ pub(crate) fn retry_member(
 
     // The caller has inserted the new run in this transaction. Rejecting here
     // rolls it back together with the selection and retry receipt.
-    let retained = records::count(
-        connection,
-        "SELECT COUNT(*) FROM job_runs WHERE workload = ?1",
-        [workload],
-    )?;
+    let retained = records::count(connection, COUNT_JOB_RUNS_BY_WORKLOAD, [workload])?;
     if retained > group::MAX_RETAINED_RUNS {
         return Err(StoreError::quota_exceeded(
             "group member retained-run limit reached; submit a new member",
@@ -319,14 +343,14 @@ pub(crate) fn retry_member(
     if member.slot.is_some() {
         records::execute(
             connection,
-            "UPDATE job_group_members SET slot_run = ?1 WHERE workload = ?2",
+            UPDATE_JOB_GROUP_MEMBER_SLOT_RUN,
             params![run, workload],
         )?;
     } else {
         let order = next_order(connection)?;
         records::execute(
             connection,
-            "UPDATE job_group_members SET queue_order = ?1 WHERE workload = ?2",
+            UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER,
             params![order, workload],
         )?;
     }
@@ -352,11 +376,7 @@ pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId
 }
 
 fn next_order(connection: &Connection) -> Result<u64> {
-    let last: u64 = connection.query_row(
-        "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members",
-        [],
-        |row| row.get(0),
-    )?;
+    let last: u64 = connection.query_row(LAST_QUEUE_ORDER, [], |row| row.get(0))?;
     records::next_sequence(last, "job-group queue order")
 }
 
@@ -378,14 +398,7 @@ impl ControllerStore {
     }
 
     pub fn list_job_groups(&self) -> Result<Vec<Group>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM job_groups
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-            ORDER BY rowid",
-            [self.scope.glob()],
-        )
+        records::list(&self.connection, LIST_JOB_GROUPS, [self.scope.glob()])
     }
 }
 

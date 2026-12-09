@@ -5,12 +5,26 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::{
     controller::{ControllerStore, secrets::metadata},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const PUT_LOGIN: &str = "
     INSERT INTO registry_logins (registry, username, secret, project) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(project, registry) DO UPDATE SET username = excluded.username, secret = excluded.secret";
+
+const DELETE_REGISTRY_LOGIN: &str =
+    "DELETE FROM registry_logins WHERE registry = ?1 AND project = ?2";
+
+const LIST_REGISTRY_LOGINS: &str = concat!(
+    "SELECT registry, username, secret FROM registry_logins
+                 WHERE ",
+    in_scope!("?1"),
+    "
+                 ORDER BY registry"
+);
+
+const REGISTRY_LOGIN_BY_REGISTRY: &str =
+    "SELECT username, secret FROM registry_logins WHERE registry = ?1 AND project = ?2";
 
 impl ControllerStore {
     pub fn put_registry_login(&mut self, login: &RegistryLogin) -> Result<()> {
@@ -42,21 +56,13 @@ impl ControllerStore {
     pub fn remove_registry_login(&mut self, registry: &str) -> Result<bool> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let removed = records::execute(
-            &tx,
-            "DELETE FROM registry_logins WHERE registry = ?1 AND project = ?2",
-            params![registry, project],
-        )?;
+        let removed = records::execute(&tx, DELETE_REGISTRY_LOGIN, params![registry, project])?;
         tx.commit()?;
         Ok(removed > 0)
     }
 
     pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>> {
-        let mut statement = self.connection.prepare(
-            "SELECT registry, username, secret FROM registry_logins
-                 WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
-                 ORDER BY registry",
-        )?;
+        let mut statement = self.connection.prepare(LIST_REGISTRY_LOGINS)?;
         let rows = statement.query_map([self.scope.glob()], |row| {
             Ok(RegistryLogin {
                 registry: row.get(0)?,
@@ -76,7 +82,7 @@ impl ControllerStore {
         let login = self
             .connection
             .query_row(
-                "SELECT username, secret FROM registry_logins WHERE registry = ?1 AND project = ?2",
+                REGISTRY_LOGIN_BY_REGISTRY,
                 params![registry, project],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )

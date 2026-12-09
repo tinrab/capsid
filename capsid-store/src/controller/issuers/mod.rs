@@ -27,6 +27,7 @@ use crate::controller::{
     projects,
     secrets::{self, open_secret},
 };
+use crate::scope::in_scope;
 
 // When a failed database operation is tried again.
 const BACKOFF: Backoff = Backoff {
@@ -41,10 +42,14 @@ const BY_NAME: &str = "SELECT record FROM issuers WHERE project = ?1 AND name = 
 
 const BY_ID: &str = "SELECT record FROM issuers WHERE id = ?1";
 
-const LIST: &str = "
+const LIST: &str = concat!(
+    "
     SELECT record FROM issuers
-    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
-    ORDER BY name";
+    WHERE ",
+    in_scope!("?1"),
+    "
+    ORDER BY name"
+);
 
 const COUNT: &str = "SELECT COUNT(*) FROM issuers WHERE project = ?1";
 

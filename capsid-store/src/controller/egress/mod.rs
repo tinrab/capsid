@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     controller::ControllerStore,
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const CURRENT: &str = "
@@ -21,13 +21,17 @@ const CURRENT: &str = "
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
     WHERE c.name = ?1 AND c.project = ?2";
 
-const ENTRIES: &str = "
+const ENTRIES: &str = concat!(
+    "
     SELECT r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
     WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1)
-        AND (?2 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
+        AND (",
+    in_scope!("c.project", "?2"),
+    ")
     ORDER BY c.name
-    LIMIT 64";
+    LIMIT 64"
+);
 
 const SECRET_REVISION_EXISTS: &str = "
     SELECT EXISTS(
@@ -39,10 +43,14 @@ const PUT_CATALOG: &str = "
     INSERT INTO egress_catalog (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
-const REVISION: &str = "
+const REVISION: &str = concat!(
+    "
     SELECT r.record FROM egress_revisions r JOIN egress_catalog c ON c.id = r.id
     WHERE r.id = ?1 AND r.revision = ?2
-        AND (?3 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
+        AND (",
+    in_scope!("c.project", "?3"),
+    ")"
+);
 
 const INSERT_REVISION: &str = "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)";
 

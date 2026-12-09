@@ -25,19 +25,24 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::{Requester, Scope},
+    scope::{Requester, Scope, in_scope},
 };
 
-const INSERT_BACKUP: &str = "INSERT INTO volume_backups (id, name, volume, state, record, project)
+const INSERT_BACKUP: &str = "
+    INSERT INTO volume_backups (id, name, volume, state, record, project)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
 
 const UPDATE_BACKUP: &str =
     "UPDATE volume_backups SET state = json_extract(?2, '$.state.kind'), record = ?2 WHERE id = ?1";
 
-const BACKUPS: &str = "
+const BACKUPS: &str = concat!(
+    "
     SELECT record FROM volume_backups
-    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
-    ORDER BY rowid";
+    WHERE ",
+    in_scope!("?1"),
+    "
+    ORDER BY rowid"
+);
 
 const VOLUME_BACKUPS: &str = "SELECT record FROM volume_backups WHERE volume = ?1 ORDER BY rowid";
 
@@ -54,20 +59,41 @@ const SCHEDULED_VOLUMES: &str = "
     SELECT record FROM volumes
     WHERE json_extract(record, '$.backups') IS NOT NULL AND state = 'ready' ORDER BY rowid";
 
+const DELETE_VOLUME_BACKUP: &str = "DELETE FROM volume_backups WHERE id = ?1";
+
+const VOLUME_BACKUP_NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM volume_backups WHERE name = ?1 AND project = ?2)";
+
+const RESTORING_FROM_BACKUP: &str = "
+    SELECT EXISTS(SELECT 1 FROM volumes WHERE state = 'creating'
+        AND json_extract(record, '$.source.kind') = 'backup'
+        AND json_extract(record, '$.source.id') = ?1)";
+
+const UPDATE_VOLUME_BACKUP_VOLUME: &str =
+    "UPDATE volume_backups SET volume = ?2, record = ?3 WHERE id = ?1";
+
 impl Named for Backup {
     type Id = BackupId;
 
     const RESOURCE: Resource = Resource::Backup;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM volume_backups
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM volume_backups
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn find_backup(
@@ -90,11 +116,7 @@ fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
 
 // Drops a backup's record; each controller then discards its copy.
 fn delete_backup(connection: &Connection, backup: &Backup) -> Result<()> {
-    records::execute(
-        connection,
-        "DELETE FROM volume_backups WHERE id = ?1",
-        [backup.id],
-    )?;
+    records::execute(connection, DELETE_VOLUME_BACKUP, [backup.id])?;
     let mut volume = find_volume(connection, Scope::All, backup.volume)?;
     if volume.backup == Some(backup.id) {
         volume.backup = None;
@@ -154,7 +176,7 @@ fn insert_backup(
         capsid_model::NAME.validate(name)?;
         if records::exists(
             connection,
-            "SELECT EXISTS(SELECT 1 FROM volume_backups WHERE name = ?1 AND project = ?2)",
+            VOLUME_BACKUP_NAME_TAKEN,
             params![name, volume.project],
         )? {
             return Err(StoreError::conflict("backup name is already in use"));
@@ -280,13 +302,7 @@ impl ControllerStore {
         }
 
         let backup = find_backup(&tx, self.scope, &target)?;
-        if records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM volumes WHERE state = 'creating'
-                AND json_extract(record, '$.source.kind') = 'backup'
-                AND json_extract(record, '$.source.id') = ?1)",
-            [backup.id],
-        )? {
+        if restoring(&tx, backup.id)? {
             return Err(StoreError::busy(
                 "a volume is being filled from this backup",
             ));
@@ -723,7 +739,7 @@ pub(crate) fn reassign_backups(
         backup.volume = new;
         records::execute(
             connection,
-            "UPDATE volume_backups SET volume = ?2, record = ?3 WHERE id = ?1",
+            UPDATE_VOLUME_BACKUP_VOLUME,
             params![backup.id, new, records::encode(&backup)?],
         )?;
     }
@@ -731,11 +747,5 @@ pub(crate) fn reassign_backups(
 }
 
 fn restoring(connection: &Connection, backup: BackupId) -> Result<bool> {
-    records::exists(
-        connection,
-        "SELECT EXISTS(SELECT 1 FROM volumes WHERE state = 'creating'
-            AND json_extract(record, '$.source.kind') = 'backup'
-            AND json_extract(record, '$.source.id') = ?1)",
-        [backup],
-    )
+    records::exists(connection, RESTORING_FROM_BACKUP, [backup])
 }

@@ -20,6 +20,10 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
+const NODE_POLICY_BY_NODE: &str = "SELECT record FROM node_policies WHERE node = ?1";
+
+const LIST_NODE_POLICIES: &str = "SELECT record FROM node_policies ORDER BY node";
+
 struct Drain {
     node: NodeId,
     request: RequestId,
@@ -47,11 +51,7 @@ const LAUNCH_OWNER: &str = "
     WHERE i.id = ?1";
 
 pub(crate) fn policy(connection: &Connection, node: NodeId) -> Result<Option<Policy>> {
-    records::get(
-        connection,
-        "SELECT record FROM node_policies WHERE node = ?1",
-        [node],
-    )
+    records::get(connection, NODE_POLICY_BY_NODE, [node])
 }
 
 pub(crate) fn draining(connection: &Connection, node: NodeId) -> Result<Option<Migration>> {
@@ -159,11 +159,7 @@ impl ControllerStore {
     }
 
     pub fn list_node_policies(&self) -> Result<Vec<Policy>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM node_policies ORDER BY node",
-            [],
-        )
+        records::list(&self.connection, LIST_NODE_POLICIES, [])
     }
 
     pub fn node_drain(&self, node: NodeId, now: UnixMillis) -> Result<drain::Inspection> {

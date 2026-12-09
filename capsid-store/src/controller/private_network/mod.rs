@@ -22,7 +22,7 @@ use crate::{
     controller::{ControllerStore, projects::quota},
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const WORKLOAD_OWNER: &str = "
@@ -50,11 +50,15 @@ const WORKLOAD_DECLARATIONS: &str = "
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)";
 
-const LIST: &str = "
+const LIST: &str = concat!(
+    "
     SELECT record FROM private_networks
     WHERE name IS NOT NULL
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
 const INSERT: &str = "
     INSERT INTO private_networks (id, name, record, project)
@@ -83,15 +87,23 @@ impl Named for Network {
 
     const RESOURCE: Resource = Resource::PrivateNetwork;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM private_networks
         WHERE name IS NOT NULL AND id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM private_networks
         WHERE name IS NOT NULL AND name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 #[derive(Clone, Default)]

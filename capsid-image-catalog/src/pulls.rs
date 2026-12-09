@@ -17,14 +17,16 @@ const SCHEMA: &str = "
 
 const SELECT: &str = "SELECT record FROM pulls WHERE request=?1";
 
-const PENDING: &str = "SELECT record FROM pulls WHERE json_extract(record,'$.state.kind') NOT
-    IN ('ready','failed') ORDER BY rowid";
+const PENDING: &str = "
+    SELECT record FROM pulls WHERE json_extract(record,'$.state.kind') NOT
+        IN ('ready','failed') ORDER BY rowid";
 
 const UPDATE: &str = "UPDATE pulls SET record=?1 WHERE request=?2";
 
 const INSERT: &str = "INSERT INTO pulls(request,record) VALUES(?1,?2)";
 
-const CLAIM_NAME: &str = "INSERT INTO registry_names(project,name,request) VALUES(?1,?2,?3)
+const CLAIM_NAME: &str = "
+    INSERT INTO registry_names(project,name,request) VALUES(?1,?2,?3)
     ON CONFLICT(project,name) DO UPDATE SET request=excluded.request";
 
 const NAME_OWNER: &str = "SELECT request FROM registry_names WHERE project=?1 AND name=?2";

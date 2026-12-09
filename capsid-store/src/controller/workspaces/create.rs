@@ -27,6 +27,17 @@ const RESERVE_UIDS: &str = "
     INSERT OR IGNORE INTO workspace_storage_uids (volume, storage, next_uid)
     VALUES (?1, ?2, ?3)";
 
+const WORKSPACE_NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1 AND project = ?2)";
+
+const STORAGE_BY_VOLUME: &str = "SELECT storage FROM workspace_storage_uids WHERE volume = ?1";
+
+const UPDATE_STORAGE: &str = "UPDATE workspace_storage_uids SET storage = ?1 WHERE volume = ?2";
+
+const NEXT_UID_BY_VOLUME: &str = "SELECT next_uid FROM workspace_storage_uids WHERE volume = ?1";
+
+const UPDATE_NEXT_UID: &str = "UPDATE workspace_storage_uids SET next_uid = ?1 WHERE volume = ?2";
+
 const WORKSPACE_INODE_OVERHEAD: u64 = 16;
 
 impl ControllerStore {
@@ -101,11 +112,7 @@ fn check_catalogue(
     name: &str,
 ) -> Result<()> {
     quota::admit_record(connection, home, project, Limit::Workspaces)?;
-    if records::exists(
-        connection,
-        "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1 AND project = ?2)",
-        params![name, project],
-    )? {
+    if records::exists(connection, WORKSPACE_NAME_TAKEN, params![name, project])? {
         return Err(StoreError::conflict("workspace name is already in use"));
     }
     Ok(())
@@ -166,11 +173,7 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
         RESERVE_UIDS,
         params![volume.id, storage.id, MIN_STORAGE_UID],
     )?;
-    let owner: String = connection.query_row(
-        "SELECT storage FROM workspace_storage_uids WHERE volume = ?1",
-        [volume.id],
-        |row| row.get(0),
-    )?;
+    let owner: String = connection.query_row(STORAGE_BY_VOLUME, [volume.id], |row| row.get(0))?;
     if owner != storage.id.to_string() {
         if records::exists(connection, VOLUME_RETAINED, [volume.id])? {
             return Err(StoreError::conflict(
@@ -178,18 +181,10 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
             ));
         }
 
-        records::execute(
-            connection,
-            "UPDATE workspace_storage_uids SET storage = ?1 WHERE volume = ?2",
-            params![storage.id, volume.id],
-        )?;
+        records::execute(connection, UPDATE_STORAGE, params![storage.id, volume.id])?;
     }
 
-    let uid: u32 = connection.query_row(
-        "SELECT next_uid FROM workspace_storage_uids WHERE volume = ?1",
-        [volume.id],
-        |row| row.get(0),
-    )?;
+    let uid: u32 = connection.query_row(NEXT_UID_BY_VOLUME, [volume.id], |row| row.get(0))?;
     if !is_storage_uid(uid) {
         return Err(StoreError::quota_exceeded(
             "workspace storage identities are exhausted",
@@ -197,10 +192,6 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
     }
 
     let next = uid + 1;
-    records::execute(
-        connection,
-        "UPDATE workspace_storage_uids SET next_uid = ?1 WHERE volume = ?2",
-        params![next, volume.id],
-    )?;
+    records::execute(connection, UPDATE_NEXT_UID, params![next, volume.id])?;
     Ok(uid)
 }

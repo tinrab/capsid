@@ -23,7 +23,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const INSERT_CLASS: &str = "
@@ -33,11 +33,15 @@ const INSERT_CLASS: &str = "
 const UPDATE_CLASS: &str =
     "UPDATE durable_classes SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
-const CLASSES: &str = "
+const CLASSES: &str = concat!(
+    "
     SELECT record FROM durable_classes
     WHERE state <> 'removed'
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM durable_classes WHERE name = ?1 AND project = ?2)";
@@ -104,15 +108,23 @@ impl Named for DurableClass {
 
     const RESOURCE: Resource = Resource::Durable;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM durable_classes
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM durable_classes
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn save_class(connection: &Connection, class: &DurableClass) -> Result<()> {

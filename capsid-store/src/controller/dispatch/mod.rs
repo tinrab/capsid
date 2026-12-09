@@ -54,6 +54,24 @@ const SAVE_CHANNEL: &str = "
     INSERT INTO execution_channels VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
+const EXECUTION_ASSIGNMENT_BY_INSTANCE: &str =
+    "SELECT record FROM execution_assignments WHERE instance = ?1";
+
+const EXECUTION_CHANNEL_BY_NODE: &str = "SELECT record FROM execution_channels WHERE node = ?1";
+
+const UPDATE_EXECUTION_ASSIGNMENT: &str =
+    "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2";
+
+const DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE: &str =
+    "DELETE FROM execution_assignments WHERE instance = ?1";
+
+const DELETE_ATTEMPT_HISTORY_BY_INSTANCE: &str = "DELETE FROM attempt_history WHERE instance = ?1";
+
+const ATTEMPT_HISTORY_BY_INSTANCE: &str = "SELECT record FROM attempt_history WHERE instance = ?1";
+
+const ATTEMPT_HISTORY_BY_ID: &str =
+    "SELECT record FROM attempt_history WHERE id = ?1 AND instance = ?2";
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Channel {
@@ -159,11 +177,7 @@ fn fingerprint(
 }
 
 fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignment>> {
-    records::get(
-        connection,
-        "SELECT record FROM execution_assignments WHERE instance = ?1",
-        [id],
-    )
+    records::get(connection, EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])
 }
 
 // Takes a worker's accepted sequence as the base of its assignments and
@@ -185,11 +199,7 @@ fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<
 }
 
 fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>> {
-    records::get(
-        connection,
-        "SELECT record FROM execution_channels WHERE node = ?1",
-        [node],
-    )
+    records::get(connection, EXECUTION_CHANNEL_BY_NODE, [node])
 }
 
 pub(crate) fn recovery_ownership(
@@ -442,7 +452,7 @@ impl ControllerStore {
         checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
         records::execute(
             &tx,
-            "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2",
+            UPDATE_EXECUTION_ASSIGNMENT,
             params![records::encode(&assigned)?, id],
         )?;
         tx.commit()?;
@@ -555,16 +565,8 @@ impl ControllerStore {
 // their disks stayed on the lost worker, so the new attempt starts fresh.
 pub(crate) fn rehome(connection: &Connection, id: InstanceId, node: NodeId) -> Result<()> {
     let mut instance = find_instance(connection, id)?;
-    records::execute(
-        connection,
-        "DELETE FROM execution_assignments WHERE instance = ?1",
-        [id],
-    )?;
-    records::execute(
-        connection,
-        "DELETE FROM attempt_history WHERE instance = ?1",
-        [id],
-    )?;
+    records::execute(connection, DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])?;
+    records::execute(connection, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
     instance.worker = Some(node);
     instance.previous_attempt = None;
     update_instance(connection, &instance)?;
@@ -596,11 +598,7 @@ fn next_command(
     instance: Instance,
 ) -> Result<Option<Command>> {
     let old = assignment(tx, instance.id)?;
-    let mut attempts: Vec<Attempt> = records::list(
-        tx,
-        "SELECT record FROM attempt_history WHERE instance = ?1",
-        [instance.id],
-    )?;
+    let mut attempts: Vec<Attempt> = records::list(tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
     attempts.push(Attempt {
         id: instance.attempt,
         instance: instance.id,
@@ -740,7 +738,7 @@ fn collected_attempts(
 
         let history: Option<Attempt> = records::get(
             connection,
-            "SELECT record FROM attempt_history WHERE id = ?1 AND instance = ?2",
+            ATTEMPT_HISTORY_BY_ID,
             params![proof.attempt, id],
         )?;
         if !granted {

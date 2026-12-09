@@ -17,7 +17,7 @@ use crate::{
         projects::{self, owner_column},
     },
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 // The relationships the cluster holds, across every project.
@@ -35,11 +35,15 @@ const ON_OBJECT: &str = "
     WHERE object_kind = ?1 AND object_id = ?2 AND (expires_at IS NULL OR expires_at > ?3)
     ORDER BY role, subject_id";
 
-const IN_PROJECT: &str = "
+const IN_PROJECT: &str = concat!(
+    "
     SELECT record FROM relationships
-    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+    WHERE (",
+    in_scope!("?1"),
+    ")
         AND (expires_at IS NULL OR expires_at > ?2)
-    ORDER BY object_kind, object_id, role, subject_id";
+    ORDER BY object_kind, object_id, role, subject_id"
+);
 
 const COUNT: &str = "SELECT COUNT(*) FROM relationships";
 
@@ -109,24 +113,40 @@ const DELETE_ROLE: &str = "DELETE FROM roles WHERE owner = ?1 AND name = ?2";
 const DELETE_OWNED_ROLES: &str = "DELETE FROM roles WHERE owner = ?1";
 
 // Grants of a role owned by a project can only be in its subtree.
-const ROLE_IN_USE: &str = "
+const ROLE_IN_USE: &str = concat!(
+    "
     SELECT EXISTS(SELECT 1 FROM relationships WHERE role = ?1
-        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))";
+        AND (",
+    in_scope!("?2"),
+    "))"
+);
 
-const TOKEN_BY_ID: &str = "
+const TOKEN_BY_ID: &str = concat!(
+    "
     SELECT id, name FROM api_tokens
     WHERE id = ?1
-        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+        AND (",
+    in_scope!("?2"),
+    ")"
+);
 
-const TOKEN_BY_NAME: &str = "
+const TOKEN_BY_NAME: &str = concat!(
+    "
     SELECT id, name FROM api_tokens
     WHERE name = ?1
-        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+        AND (",
+    in_scope!("?2"),
+    ")"
+);
 
-const CLAIM: &str = "
+const CLAIM: &str = concat!(
+    "
     SELECT p.id, p.project, p.name FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
     WHERE (c.id = ?1 OR c.request = ?1)
-        AND (?2 IS NULL OR p.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+        AND (",
+    in_scope!("p.project", "?2"),
+    ")"
+);
 
 // The query that finds a record of `kind` by ID or name, with its ID, project,
 // and name. An ID finds a record in any state, so that a client can follow a
@@ -136,82 +156,134 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
     Some(match kind {
         ObjectKind::Instance => (
             Resource::Instance,
-            "SELECT id, project, name FROM instances
+            concat!(
+                "SELECT id, project, name FROM instances
             WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Workload => (
             Resource::Workload,
-            "SELECT id, project, name FROM workloads
+            concat!(
+                "SELECT id, project, name FROM workloads
             WHERE (id = ?1 OR name = ?1)
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::JobGroup => (
             Resource::JobGroup,
-            "SELECT id, project, name FROM job_groups
+            concat!(
+                "SELECT id, project, name FROM job_groups
             WHERE (id = ?1 OR name = ?1)
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Pool => (
             Resource::Pool,
-            "SELECT id, project, name FROM sandbox_pools
+            concat!(
+                "SELECT id, project, name FROM sandbox_pools
             WHERE (id = ?1 OR name = ?1)
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Durable => (
             Resource::Durable,
-            "SELECT id, project, name FROM durable_classes
+            concat!(
+                "SELECT id, project, name FROM durable_classes
             WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Script => (
             Resource::Script,
-            "SELECT id, project, name FROM scripts
+            concat!(
+                "SELECT id, project, name FROM scripts
             WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Volume => (
             Resource::Volume,
-            "SELECT id, project, name FROM volumes
+            concat!(
+                "SELECT id, project, name FROM volumes
             WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Backup => (
             Resource::Backup,
-            "SELECT id, project, name FROM volume_backups
+            concat!(
+                "SELECT id, project, name FROM volume_backups
             WHERE (id = ?1 OR name = ?1)
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Checkpoint => (
             Resource::Checkpoint,
-            "SELECT id, project, name FROM checkpoints
+            concat!(
+                "SELECT id, project, name FROM checkpoints
             WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted'))
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Network => (
             Resource::PrivateNetwork,
-            "SELECT id, project, name FROM private_networks
+            concat!(
+                "SELECT id, project, name FROM private_networks
             WHERE (id = ?1 OR name = ?1)
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Ledger => (
             Resource::Ledger,
-            "SELECT id, project, name FROM ledgers
+            concat!(
+                "SELECT id, project, name FROM ledgers
             WHERE (id = ?1 OR name = ?1)
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         ObjectKind::Workspace => (
             Resource::Workspace,
-            "SELECT id, project, name FROM workspaces
+            concat!(
+                "SELECT id, project, name FROM workspaces
             WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         // A secret is named, not numbered, within its project.
         ObjectKind::Secret => (
             Resource::Secret,
-            "SELECT name, project, name FROM managed_secrets
+            concat!(
+                "SELECT name, project, name FROM managed_secrets
             WHERE name = ?1
-                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
         ),
         _ => return None,
     })

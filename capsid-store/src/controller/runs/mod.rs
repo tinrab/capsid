@@ -27,15 +27,34 @@ use crate::{
         volumes::{resolve_mounts, validate_placed_mounts},
         workloads, workspaces,
     },
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const MAX_PENDING_RUNS: u64 = 128;
 
-const PENDING_RUNS: &str = "
+const PENDING_RUNS: &str = concat!(
+    "
     SELECT COUNT(*) FROM run_intents
     WHERE name IS NOT NULL
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
+        AND (",
+    in_scope!("?1"),
+    ")"
+);
+
+const INSERT_RUN_INTENT: &str =
+    "INSERT INTO run_intents (request, project, name, record) VALUES (?1, ?2, ?3, ?4)";
+
+const LIST_RUN_INTENTS: &str = concat!(
+    "SELECT record FROM run_intents
+            WHERE name IS NOT NULL
+                AND (",
+    in_scope!("?1"),
+    ")
+             ORDER BY rowid"
+);
+
+const INSTANCE_NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1 AND project = ?2)";
 
 pub struct NewInstance<'a> {
     pub request: RequestId,
@@ -136,10 +155,12 @@ impl Placement<'_> {
 
 const RUN_PROJECT: &str = "SELECT project FROM run_intents WHERE request = ?1";
 
-const LAUNCH_PROJECT: &str = "SELECT w.project FROM workload_launches l
+const LAUNCH_PROJECT: &str = "
+    SELECT w.project FROM workload_launches l
     JOIN workloads w ON w.id = l.workload WHERE l.request = ?1";
 
-const POOL_PROJECT: &str = "SELECT p.project FROM pool_members m
+const POOL_PROJECT: &str = "
+    SELECT p.project FROM pool_members m
     JOIN sandbox_pools p ON p.id = m.pool WHERE m.request = ?1";
 
 const RUN_NAME_OWNER: &str = "SELECT request FROM run_intents WHERE name = ?1 AND project = ?2";
@@ -277,7 +298,7 @@ impl ControllerStore {
         };
         records::execute(
             &tx,
-            "INSERT INTO run_intents (request, project, name, record) VALUES (?1, ?2, ?3, ?4)",
+            INSERT_RUN_INTENT,
             params![request, project, intent.run.name, records::encode(&intent)?],
         )?;
         events::run(&tx, None, &intent, UnixMillis::now())?;
@@ -286,14 +307,7 @@ impl ControllerStore {
     }
 
     pub fn list_pending_runs(&self) -> Result<Vec<RunIntent>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM run_intents
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-             ORDER BY rowid",
-            [self.scope.glob()],
-        )
+        records::list(&self.connection, LIST_RUN_INTENTS, [self.scope.glob()])
     }
 
     pub fn advance_run(
@@ -610,11 +624,7 @@ fn admit_creation(
     let name_owner: Option<RequestId> =
         records::value(tx, RUN_NAME_OWNER, params![&spec.name, project])?;
     if name_owner.is_some_and(|owner| owner != request)
-        || records::exists(
-            tx,
-            "SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1 AND project = ?2)",
-            params![&spec.name, project],
-        )?
+        || records::exists(tx, INSTANCE_NAME_TAKEN, params![&spec.name, project])?
     {
         return Err(StoreError::conflict(format!(
             "instance name is already in use: {}",

@@ -53,6 +53,10 @@ const REQUEST_LEASES: &str = "
     WHERE instance = ?1 AND request = ?2
     ORDER BY rowid DESC";
 
+const INSTANCE_LEASE: &str = "SELECT record FROM remote_management WHERE id = ?1 AND instance = ?2";
+
+const LEASE_BY_ID: &str = "SELECT record FROM remote_management WHERE id = ?1";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagementLease {
     pub node: NodeId,
@@ -130,7 +134,7 @@ pub(crate) fn observed_leases(
 
         let mut lease: ManagementLease = records::get(
             connection,
-            "SELECT record FROM remote_management WHERE id = ?1 AND instance = ?2",
+            INSTANCE_LEASE,
             params![observation.id, instance],
         )?
         .ok_or_else(|| StoreError::conflict("management proof has no controller grant"))?;
@@ -275,13 +279,7 @@ fn admit(connection: &Connection, parent: &Instance, report: &Report, bytes: u64
 
 impl ControllerStore {
     pub fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease> {
-        records::find(
-            &self.connection,
-            "SELECT record FROM remote_management WHERE id = ?1",
-            [id],
-            Resource::Instance,
-            id,
-        )
+        records::find(&self.connection, LEASE_BY_ID, [id], Resource::Instance, id)
     }
 
     pub fn begin_management(
@@ -350,12 +348,8 @@ impl ControllerStore {
 
     pub fn close_management(&mut self, id: AttemptId) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut lease: ManagementLease = records::get(
-            &tx,
-            "SELECT record FROM remote_management WHERE id = ?1",
-            [id],
-        )?
-        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let mut lease: ManagementLease =
+            records::get(&tx, LEASE_BY_ID, [id])?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         lease.intent.desired = Desired::Closed;
         put_lease(&tx, &lease)?;
         tx.commit()?;
