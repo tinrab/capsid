@@ -8,11 +8,11 @@ import {
   DocsPage,
   DocsTitle,
   MarkdownCopyButton,
-  ViewOptionsPopover,
 } from 'fumadocs-ui/layouts/docs/page';
 import { Suspense, use } from 'react';
 
 import { useMDXComponents } from '@/components/mdx';
+import { OpenMenu } from '@/components/open-menu';
 import { baseOptions } from '@/lib/layout.shared';
 import { getPageImageUrl, gitConfig } from '@/lib/shared';
 import { docs, source } from '@/lib/source';
@@ -71,7 +71,7 @@ function Content({ path, markdownUrl }: { path: string; markdownUrl: string }) {
       <DocsDescription>{page.description}</DocsDescription>
       <div className="-mt-4 flex flex-row items-center gap-2 border-b pb-6">
         <MarkdownCopyButton markdownUrl={markdownUrl} />
-        <ViewOptionsPopover
+        <OpenMenu
           markdownUrl={markdownUrl}
           githubUrl={`https://github.com/${gitConfig.user}/${gitConfig.repo}/blob/${gitConfig.branch}/${gitConfig.contentDir}/${encodeURI(path)}`}
         />

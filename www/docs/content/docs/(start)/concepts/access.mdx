@@ -36,6 +36,8 @@ capsid access grant viewer --on project/shop --to token/support
 capsid access grant member --on instance/web --to token/ci --ttl 7d
 ```
 
+To take it back: `capsid access revoke viewer --on project/shop --from token/support`.
+
 If none of these fit, make your own role from single permissions.
 The [role reference](/docs/reference/roles) lists them.
 

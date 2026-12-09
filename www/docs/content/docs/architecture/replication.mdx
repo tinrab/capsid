@@ -15,15 +15,15 @@ One controller is the leader, and only the leader makes changes.
 
 ```mermaid
 sequenceDiagram
-  participant Loop as Control loop
+  participant Daemon as Control loop
   participant Leader as Leader's log
   participant Others as Other controllers
-  Loop->>Loop: run the SQL, record what changed, undo it
-  Loop->>Leader: propose the changes
+  Daemon->>Daemon: run the SQL, record what changed, undo it
+  Daemon->>Leader: propose the changes
   Leader->>Others: copy to the log
   Others-->>Leader: saved
   Note over Leader,Others: a majority has it, so it counts
-  Leader->>Loop: applied to the database
+  Leader->>Daemon: applied to the database
 ```
 
 The trick is in the first step.

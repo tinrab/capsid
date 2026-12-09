@@ -60,6 +60,7 @@ This runs only on workers with an SSD, divides the replicas between the zones, p
 A **taint** does the opposite.
 It keeps everything off a worker, except what tolerates it.
 Use one to reserve expensive hosts.
+It only affects new instances, so what's already on the worker stays.
 A project's profile decides which taints its workloads may tolerate.
 
 If there's no suitable worker, the replica waits, and `capsid workload inspect` says why.

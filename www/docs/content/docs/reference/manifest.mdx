@@ -267,6 +267,15 @@ Two fields outside the table decide who gives way when the cluster is full:
 
 Set one of `min_ready` and `max_unavailable`.
 Drains, preemption, and updates that stop a replica first wait until they can keep to it.
+Changing only this table doesn't start an update.
+
+### System workloads
+
+With `kind = "system"`, `[placement]` takes only `mode = "cluster"`, `labels`, and `tolerate`.
+These aren't allowed: `replicas`, `[autoscale]`, `[volumes]`, `[http]`, and published ports.
+
+If no worker matches, the workload's state is `no-workers`, and it starts when one does.
+A worker that matches but is full gets its replica when there's room.
 
 ## Updates
 
