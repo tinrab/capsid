@@ -9,7 +9,7 @@ use capsid_artifact::{ArtifactCache, Writer, WriterKind, dedup_objects};
 use capsid_core::{IgnoreNotFound, len_u64, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_image::{BLOBS_DIR, blob_path, layout_files, pack_layout};
 use capsid_model::{
     TransferId,
@@ -49,7 +49,7 @@ fn source_objects(image: &ResolvedImage) -> Result<Vec<ObjectSpec>> {
     Ok(objects)
 }
 
-fn cas(root: &Path, object: &ObjectSpec) -> PathBuf {
+fn cas(root: &StateRoot, object: &ObjectSpec) -> PathBuf {
     root.artifact(&object.digest)
 }
 
@@ -64,7 +64,7 @@ fn verified(path: &Path, object: &ObjectSpec) -> Result<bool> {
 }
 
 pub(crate) async fn acquire(
-    root: &Path,
+    root: &StateRoot,
     client: &RegistryClient,
     job: &PullOperation,
     credentials: Option<&Credentials>,
@@ -93,7 +93,7 @@ pub(crate) async fn acquire(
 // Reloads a resolution accepted by an earlier attempt instead of resolving
 // its tag again.
 fn pinned(
-    root: &Path,
+    root: &StateRoot,
     cache: &ArtifactCache,
     job: &PullOperation,
     selection: &Pinned,
@@ -163,7 +163,7 @@ async fn resolve(
 }
 
 async fn fetch(
-    root: &Path,
+    root: &StateRoot,
     session: &mut RegistrySession,
     image: &ResolvedImage,
     writer: &Writer,
@@ -192,7 +192,7 @@ async fn fetch(
 // The transport archive is an internal derivative, not a new public format.
 // Only opaque metadata/blobs are packaged; layers are unpacked in the builder.
 fn pack(
-    root: &Path,
+    root: &StateRoot,
     cache: &ArtifactCache,
     image: &ResolvedImage,
     selection: &Pinned,

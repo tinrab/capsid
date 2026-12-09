@@ -14,7 +14,7 @@ use capsid_egress::{
     grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
 };
 use capsid_error::Error;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, Valid, api::route,
     time::UnixMillis,
@@ -53,9 +53,10 @@ struct NetworkConfig {
 fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
     let config: NetworkConfig = serde_json::from_slice(&std::fs::read(path)?)?;
     let attempt = config.context.handle.scope.attempt;
-    std::fs::create_dir_all(config.root.attempt(attempt))?;
+    let root = StateRoot::new(config.root);
+    std::fs::create_dir_all(root.attempt(attempt))?;
     let mut lease = NetworkLease::start(
-        &config.root,
+        &root,
         attempt,
         NetworkPlan {
             options: config.network,
@@ -166,9 +167,10 @@ fn print(grant: &Grant, event: &str) -> io::Result<()> {
 
 async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     let config: Config = serde_json::from_slice(&std::fs::read(path)?)?;
-    std::fs::create_dir_all(&config.root)?;
-    let replica = capsid_authority::Authority::isolated(&config.root.controller_db())
-        .map_err(io::Error::other)?;
+    let root = StateRoot::new(config.root);
+    std::fs::create_dir_all(&root)?;
+    let replica =
+        capsid_authority::Authority::isolated(&root.controller_db()).map_err(io::Error::other)?;
     let mut store = ControllerStore::open(&replica).map_err(io::Error::other)?;
     let mut permissions = Vec::new();
     for (authority, operation) in [

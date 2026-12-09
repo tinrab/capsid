@@ -1,8 +1,6 @@
-use std::path::PathBuf;
-
 use capsid_error::{Error, Result};
 use capsid_host::{
-    ServiceTask,
+    ServiceTask, StateRoot,
     net::{self, ErrorLog},
 };
 use capsid_membership::p2p::{Network, with_authority};
@@ -23,7 +21,7 @@ pub(crate) struct PeerIngress {
 
 impl PeerIngress {
     pub(crate) fn start(
-        root: PathBuf,
+        root: StateRoot,
         mut network: Network,
         direct: Option<Context>,
         private: bool,
@@ -79,7 +77,7 @@ impl PeerIngress {
 }
 
 struct Streams {
-    root: PathBuf,
+    root: StateRoot,
     direct: Option<Context>,
     private: bool,
     data_streams: usize,

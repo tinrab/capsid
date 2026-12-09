@@ -12,7 +12,7 @@ use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_authority::Authority;
 use capsid_core::{files, testing::Result};
 use capsid_error::{self as error, Error};
-use capsid_host::{StateLayout, find_executable};
+use capsid_host::{StateRoot, find_executable};
 use capsid_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
     RuntimeMode,
@@ -35,14 +35,14 @@ use super::{
 use crate::enrolled::Enrolled;
 
 struct Owned {
-    root: PathBuf,
+    root: StateRoot,
     processes: Vec<ProcessIdentity>,
     checks: Vec<&'static str>,
     success: bool,
 }
 
 impl Owned {
-    fn record(&mut self, worker: &Path, id: AttemptId) -> Result<Snapshot> {
+    fn record(&mut self, worker: &StateRoot, id: AttemptId) -> Result<Snapshot> {
         let snapshot: Snapshot = capsid_host::read_json(&worker.attempt(id).status())?;
         self.processes.push(snapshot.supervisor.clone());
         if let ProcessState::Running { process } = &snapshot.runtime {
@@ -90,7 +90,7 @@ impl Drop for Owned {
             .all(|process| matches!(capsid_host::process_is_live(process), Ok(false)));
         let removed = self.success && ended && fs::remove_dir_all(&self.root).is_ok();
         let report = serde_json::json!({"result":if self.success && removed {"pass"}else{"failed"},"checks":self.checks,
-            "state_root":self.root,"state_removed":removed,"processes":self.processes,"all_owned_processes_ended":ended,
+            "state_root":self.root.as_ref(),"state_removed":removed,"processes":self.processes,"all_owned_processes_ended":ended,
             "capsid_sha256":std::env::var_os("CAPSID_NATIVE_CAPSID").and_then(|path|image::file_digest(Path::new(&path)).ok().map(|digest| digest.hex().to_owned())),
             "state_versions":{"controller":versions::STATE_RECORD,"worker":versions::STATE_RECORD},
             "scope":"one Linux kernel; actual worker runtime, management guests and staged transfer; no controller-worker HTTP copy endpoint"});
@@ -147,7 +147,7 @@ fn sync(
     Err("command/observation synchronization did not converge".into())
 }
 
-fn install(root: &Path, prepared: &PreparedImage) -> Result<ContentDigest> {
+fn install(root: &StateRoot, prepared: &PreparedImage) -> Result<ContentDigest> {
     let manifest = prepared.transfer_manifest()?;
     let id = ContentDigest::of(&manifest);
     let directory = root.image(&id);
@@ -162,7 +162,7 @@ fn install(root: &Path, prepared: &PreparedImage) -> Result<ContentDigest> {
     Ok(id)
 }
 
-fn variant(root: &Path, original: &PreparedImage, assets: &Path) -> Result<ContentDigest> {
+fn variant(root: &StateRoot, original: &PreparedImage, assets: &Path) -> Result<ContentDigest> {
     let bundle: serde_json::Value = capsid_host::read_json(assets)?;
     let mut manifest: serde_json::Value = serde_json::from_slice(&original.transfer_manifest()?)?;
     let directory = root.join("variant-input");
@@ -255,10 +255,10 @@ fn native_drivers() -> Result<Drivers> {
     })
 }
 
-fn start_runtime(worker_root: &Path, drivers: &Drivers) -> error::Result<Enrolled> {
+fn start_runtime(worker_root: &StateRoot, drivers: &Drivers) -> error::Result<Enrolled> {
     Enrolled::start(
         Worker::open(WorkerConfig::new(Host::new(
-            worker_root.to_owned(),
+            worker_root.clone(),
             RuntimeMode::DiagnosticUnjailed,
             drivers.clone(),
         )))?,
@@ -352,12 +352,12 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         .tempdir_in("/var/tmp")?
         .keep();
     let mut owned = Owned {
-        root: root.clone(),
+        root: StateRoot::new(root.clone()),
         processes: Vec::new(),
         checks: Vec::new(),
         success: false,
     };
-    let worker_root = root.join("w");
+    let worker_root = StateRoot::new(root.join("w"));
     files::private_directory(&worker_root)?;
     let assets = PathBuf::from(
         std::env::var_os("CAPSID_NATIVE_ASSETS").ok_or("CAPSID_NATIVE_ASSETS is required")?,

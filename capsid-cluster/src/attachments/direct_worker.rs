@@ -1,6 +1,5 @@
 use std::{
     os::fd::{AsFd, OwnedFd},
-    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -10,6 +9,7 @@ use capsid_attachment::{
 };
 use capsid_client::Stream;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_host::net::{self, read_frame};
 use capsid_identity::{PeerDigest, grant_live};
 use capsid_membership::load_membership;
@@ -39,7 +39,7 @@ pub struct Context {
     pub management: ManagementHandle,
 }
 
-async fn control(root: &Path, request: &DirectRequest) -> Result<Reply> {
+async fn control(root: &StateRoot, request: &DirectRequest) -> Result<Reply> {
     let member = load_membership(root, Role::Worker)?;
     capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), request)
         .await
@@ -55,7 +55,7 @@ struct Admitted {
 // Checks the caller's grant certificate against this worker and reads the
 // ticket it signs.
 async fn admit<T: Stream>(
-    root: &Path,
+    root: &StateRoot,
     stream: &mut tokio_rustls::server::TlsStream<T>,
     context: &mut Context,
     origin: Option<&capsid_membership::p2p::Origin>,
@@ -101,7 +101,7 @@ async fn admit<T: Stream>(
 }
 
 // Claims the ticket from the controller, retrying until it is ready.
-async fn claim(root: &Path, request: &DirectRequest) -> Result<()> {
+async fn claim(root: &StateRoot, request: &DirectRequest) -> Result<()> {
     let claiming = async {
         loop {
             if control(root, request).await?.ready {
@@ -120,7 +120,7 @@ async fn caller_left(socket: &impl AsFd) -> Result<()> {
 }
 
 pub async fn serve<T>(
-    root: PathBuf,
+    root: StateRoot,
     mut stream: tokio_rustls::server::TlsStream<T>,
     mut context: Context,
     origin: Option<capsid_membership::p2p::Origin>,

@@ -1,11 +1,11 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint::{CaptureFailure, CaptureIntent, verify_manifest};
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, StateLayout};
+use capsid_host::{AttemptDir, StateRoot};
 use capsid_model::{
     ObservedState,
     checkpoint::{Checkpoint, Manifest, State},
@@ -79,7 +79,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 }
 
 // A worker's share of `poll` for the checkpoints of instances it runs.
-pub fn poll_worker(root: &Path, journal: &mut WorkerJournal) -> Result<()> {
+pub fn poll_worker(root: &StateRoot, journal: &mut WorkerJournal) -> Result<()> {
     for record in journal.list_checkpoint_work()? {
         let mut next = record.clone();
         match &record.state {
@@ -94,7 +94,7 @@ pub fn poll_worker(root: &Path, journal: &mut WorkerJournal) -> Result<()> {
     Ok(())
 }
 
-fn capture_or_explain(root: &Path, record: &mut Checkpoint) {
+fn capture_or_explain(root: &StateRoot, record: &mut Checkpoint) {
     if let Err(error) = capture(root, record) {
         // Missing or unreadable observations cannot release ownership.
         // Preserve the accepted operation and expose why it is pending.
@@ -105,7 +105,7 @@ fn capture_or_explain(root: &Path, record: &mut Checkpoint) {
     }
 }
 
-fn delete(root: &Path, record: &mut Checkpoint) -> Result<()> {
+fn delete(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
     fs::remove_dir_all(root.checkpoint(record.id)).ignore_not_found()?;
     if root.checkpoints().try_exists()? {
         capsid_host::sync_directory(root.checkpoints())?;
@@ -116,7 +116,7 @@ fn delete(root: &Path, record: &mut Checkpoint) -> Result<()> {
     Ok(())
 }
 
-fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
+fn capture(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
     let attempt = root.attempt(record.source_attempt);
     let failure = capsid_host::read_json_optional::<CaptureFailure>(&attempt.checkpoint_failure())?
         .filter(|failure| failure.checkpoint == record.id);
@@ -193,7 +193,11 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
     Ok(())
 }
 
-fn verified_manifest(root: &Path, record: &Checkpoint, attempt: &AttemptDir) -> Result<Manifest> {
+fn verified_manifest(
+    root: &StateRoot,
+    record: &Checkpoint,
+    attempt: &AttemptDir,
+) -> Result<Manifest> {
     let manifest: Manifest = capsid_host::read_json(&root.checkpoint(record.id).join(MANIFEST))?;
     if manifest.id != record.id
         || manifest.instance != record.instance

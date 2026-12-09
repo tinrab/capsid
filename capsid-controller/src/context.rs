@@ -1,11 +1,8 @@
-use std::{
-    path::{Path, PathBuf},
-    time::Instant,
-};
+use std::time::Instant;
 
 use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};
-use capsid_host::secret::Keyring;
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     Instance, InstanceSpec, PullPolicy, RequestId, RunSpec,
     time::{BootTime, UnixMillis},
@@ -26,7 +23,7 @@ use crate::PoolClaimWaiters;
 
 // What the control actor owns and lends to requests and controllers as a `Context`.
 pub struct Core {
-    pub root: PathBuf,
+    pub root: StateRoot,
     pub store: ControllerStore,
     pub worker: Worker,
     pub images: preparation::Controller,
@@ -57,7 +54,7 @@ impl Core {
 }
 
 pub struct Context<'a> {
-    pub root: &'a Path,
+    pub root: &'a StateRoot,
     pub store: &'a mut ControllerStore,
     pub worker: &'a mut Worker,
     pub images: &'a mut preparation::Controller,

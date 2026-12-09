@@ -6,7 +6,7 @@ use capsid_cluster_protocol::{
 };
 use capsid_core::{Category, files, testing::Result};
 use capsid_error::{self as error, Error};
-use capsid_host::{StateLayout, net, testing::free_address};
+use capsid_host::{StateRoot, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo};
 use capsid_membership::p2p::{PeerTraffic, install_peer_profile};
 use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis, versions};
@@ -55,8 +55,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
 -> Result {
     for control in [ControlTransport::Libp2p, ControlTransport::Tcp] {
         let temporary = tempfile::tempdir()?;
-        let controller = temporary.path().join("controller");
-        let worker = temporary.path().join("worker");
+        let controller = StateRoot::new(temporary.path().join("controller"));
+        let worker = StateRoot::new(temporary.path().join("worker"));
         files::private_directory(&controller)?;
         files::private_directory(&worker)?;
         let worker_identity = Identity::create(&worker.peer())?;
@@ -118,7 +118,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             assert!(tokio::net::TcpStream::connect(endpoint).await.is_ok());
         }
 
-        let retained = controller.cluster_identity();
+        let retained = controller.cluster().identity();
         let bytes = fs::read(&retained)?;
         let other = match control {
             ControlTransport::Tcp => ControlTransport::Libp2p,
@@ -276,8 +276,8 @@ fn test_unknown_management_protocol_fails_before_creating_identity_or_profile() 
         .ok_or("missing management")?
         .protocols
         .insert("unknown-management-v1".into());
-    assert!(install_peer_profile(root.path(), &config).is_err());
-    assert!(!root.path().peer().exists());
+    assert!(install_peer_profile(&StateRoot::new(root.path()), &config).is_err());
+    assert!(!StateRoot::new(root.path()).peer().exists());
     Ok(())
 }
 
@@ -297,8 +297,8 @@ fn test_oversized_peer_profile_fails_before_identity_creation() -> Result {
         })
         .collect();
     config.validate()?;
-    assert!(install_peer_profile(root.path(), &config).is_err());
-    assert!(!root.path().peer().exists());
+    assert!(install_peer_profile(&StateRoot::new(root.path()), &config).is_err());
+    assert!(!StateRoot::new(root.path()).peer().exists());
     Ok(())
 }
 
@@ -306,7 +306,7 @@ fn test_oversized_peer_profile_fails_before_identity_creation() -> Result {
 fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
-    let worker = root.path().join("worker");
+    let worker = StateRoot::new(root.path().join("worker"));
     files::private_directory(&worker)?;
     let mut permission = permission(controller, vec![]);
     permission.protocols.remove(DATA_PROTOCOL);
@@ -327,13 +327,13 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
 fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> Result {
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
-    let worker = root.path().join("worker");
+    let worker = StateRoot::new(root.path().join("worker"));
     files::private_directory(&worker)?;
     install_peer_profile(
         &worker,
         &profile(address()?, vec![permission(controller, vec![])]),
     )?;
-    let path = worker.peer_config();
+    let path = worker.peer().config();
     let mut config: Config = capsid_identity::private_read(&path)?;
     config
         .management
@@ -358,7 +358,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
 #[tokio::test]
 async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_profile() -> Result {
     let temporary = tempfile::tempdir()?;
-    let node = temporary.path().join("worker");
+    let node = StateRoot::new(temporary.path().join("worker"));
     let controller = Identity::create(&temporary.path().join("controller-peer"))?.peer_id();
     let endpoint = free_address()?.try_into()?;
     let mut authority = crate::testing::bootstrap(NodeId::new(), endpoint)?;
@@ -384,13 +384,13 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
 
     let mut invalid = initial.clone();
     invalid.peers[0].protocols.remove(CONTROL_PROTOCOL);
-    let retained = fs::read(node.peer_config())?;
+    let retained = fs::read(node.peer().config())?;
     assert!(
         capsid_membership::join(&node, &file, Some(&invalid), Role::Worker)
             .await
             .is_err()
     );
-    assert_eq!(fs::read(node.peer_config())?, retained);
+    assert_eq!(fs::read(node.peer().config())?, retained);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
     assert_eq!(fs::read(node.enrollment_pending())?, pending);
 
@@ -402,7 +402,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
             .is_err()
     );
     let expected = capsid_membership::p2p::normalize_peer_profile(&corrected)?;
-    let actual: Config = capsid_identity::private_read(&node.peer_config())?;
+    let actual: Config = capsid_identity::private_read(&node.peer().config())?;
     assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
     assert_eq!(fs::read(node.enrollment_pending())?, pending);
@@ -412,7 +412,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
 #[tokio::test]
 async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() -> Result {
     let temporary = tempfile::tempdir()?;
-    let node = temporary.path().join("worker");
+    let node = StateRoot::new(temporary.path().join("worker"));
     let controller = Identity::create(&temporary.path().join("controller-peer"))?.peer_id();
     let mut authority = crate::testing::authority()?;
     authority.info.libp2p = Some(controller);
@@ -431,7 +431,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
             .is_err()
     );
     assert!(!node.join("peer/identity.json").exists());
-    assert!(!node.peer_config().exists());
+    assert!(!node.peer().config().exists());
     assert!(!node.worker_db().exists());
     assert!(!node.enrollment_pending().exists());
     Ok(())
@@ -443,8 +443,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
     use capsid_membership::peers::{self, Activation};
     for role in [Role::Worker, Role::Proxy] {
         let temporary = tempfile::tempdir()?;
-        let controller = temporary.path().join("controller");
-        let node = temporary.path().join("node");
+        let controller = StateRoot::new(temporary.path().join("controller"));
+        let node = StateRoot::new(temporary.path().join("node"));
         files::private_directory(&controller)?;
         files::private_directory(&node)?;
         let old = Identity::create(&node.peer())?.peer_id();
@@ -494,7 +494,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             Some(peers::RuntimeInspection::Unavailable { .. })
         ));
         let membership = fs::read(node.membership())?;
-        let profile = fs::read(node.peer_config())?;
+        let profile = fs::read(node.peer().config())?;
         let original: Config = serde_json::from_slice(&profile)?;
         assert!(peers::activate(&node, PeerId::random(), &replacement, role).is_err());
         assert!(!node.join("peer-activation.json").exists());
@@ -523,12 +523,12 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             capsid_membership::p2p::peer_memory_reservation(&node)?,
             Some(reservation)
         );
-        let valid = fs::read(node.peer_config())?;
+        let valid = fs::read(node.peer().config())?;
         updated.peers[0].protocols.remove(CONTROL_PROTOCOL);
         assert!(peers::configure_profile(&node, &updated).is_err());
-        assert_eq!(fs::read(node.peer_config())?, valid);
+        assert_eq!(fs::read(node.peer().config())?, valid);
         peers::configure_profile(&node, &original)?;
-        assert_eq!(fs::read(node.peer_config())?, profile);
+        assert_eq!(fs::read(node.peer().config())?, profile);
         let intent = Activation {
             version: versions::STATE_RECORD,
             cluster: enrolled.cluster,
@@ -548,7 +548,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
         assert_eq!(Identity::load(&node.peer())?.peer_id(), new);
         assert_eq!(fs::read(node.membership())?, membership);
-        assert_eq!(fs::read(node.peer_config())?, profile);
+        assert_eq!(fs::read(node.peer().config())?, profile);
         // An installed local key has no authority until an administrator accepts it.
         assert!(peers::bind(&node, role).await.is_err());
         assert!(!node.join("peer/peer.sock").exists());
@@ -561,11 +561,11 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(bound.certificate_sha256, enrolled.certificate_sha256);
         assert!(peers::activate(&node, PeerId::random(), &replacement, role).is_err());
         assert_eq!(fs::read(node.membership())?, membership);
-        assert_eq!(fs::read(node.peer_config())?, profile);
+        assert_eq!(fs::read(node.peer().config())?, profile);
         assert!(!node.join("peer/peer.sock").exists());
         service.shutdown().await;
         let mut controller_profile: Config =
-            capsid_identity::private_read(&controller.peer_config())?;
+            capsid_identity::private_read(&controller.peer().config())?;
         controller_profile.limits.connections += 1;
         peers::configure_profile(&controller, &controller_profile)?;
         let restarted = Service::new(controller.clone(), service.authority().clone());
@@ -592,9 +592,9 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     use tokio::io::AsyncReadExt as _;
 
     let temporary = tempfile::tempdir()?;
-    let controller = temporary.path().join("controller");
-    let source = temporary.path().join("source");
-    let destination = temporary.path().join("destination");
+    let controller = StateRoot::new(temporary.path().join("controller"));
+    let source = StateRoot::new(temporary.path().join("source"));
+    let destination = StateRoot::new(temporary.path().join("destination"));
     for root in [&controller, &source, &destination] {
         files::private_directory(root)?;
     }
@@ -754,8 +754,8 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
 async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_certificate() -> Result
 {
     let temporary = tempfile::tempdir()?;
-    let controller = temporary.path().join("controller");
-    let node = temporary.path().join("worker");
+    let controller = StateRoot::new(temporary.path().join("controller"));
+    let node = StateRoot::new(temporary.path().join("worker"));
     let replacement = temporary.path().join("replacement");
     files::private_directory(&controller)?;
     files::private_directory(&node)?;

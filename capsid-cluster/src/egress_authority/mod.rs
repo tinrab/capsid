@@ -1,9 +1,10 @@
-use std::{num::NonZeroU64, path::Path};
+use std::num::NonZeroU64;
 
 use capsid_cluster_registry::{Worker, placement::require_online_worker};
 use capsid_egress::grants::{self, Handle, Scope};
 use capsid_egress_authority::{Action, AuthorityRequest, AuthorityRoute, Termination};
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_host::secret::{Keyring, Value};
 use capsid_model::{
     AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, time::UnixMillis, versions,
@@ -39,7 +40,7 @@ impl AsRef<[u8]> for SecretBody {
 }
 
 pub fn require(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     node: NodeId,
     policy: EgressPolicy,

@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{Instance, InstanceSpec, NodeId, restart::Policy};
 
 use crate::{
@@ -51,7 +51,7 @@ fn complete_capture(
 #[test]
 fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let instance = running(&mut store, "session")?;
     let create = CreateRequest {

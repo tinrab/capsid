@@ -1,5 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, EgressPolicy, InstanceId, InstanceSpec, RuntimeMode, time::UnixMillis,
 };
@@ -65,7 +66,7 @@ pub struct LaunchSpec<'a> {
     pub disk: DiskSource,
 }
 
-pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
+pub fn directory(state: &StateRoot, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.runtime {
         RuntimeConfig::Firecracker(_) => firecracker::directory(state, launch),
         RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {

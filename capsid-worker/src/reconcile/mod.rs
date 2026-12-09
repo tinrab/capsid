@@ -13,7 +13,7 @@ use capsid_disk as disk;
 use capsid_egress::grants::Scope;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{AttemptDir, StateLayout, systemd};
+use capsid_host::{AttemptDir, systemd};
 use capsid_model::{
     DesiredState, Instance, ObservedState, PendingReason, RuntimeMode, StartupStage, Validate,
     logs::{LogStream, RetainedLog},

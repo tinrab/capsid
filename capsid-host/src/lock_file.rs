@@ -9,7 +9,7 @@ use std::{
 use capsid_core::files::private_directory;
 use rustix::fs::OFlags;
 
-use crate::{error::Result, layout::StateLayout};
+use crate::{error::Result, layout::StateRoot};
 
 // Holds an advisory lock on a file until it drops. A concurrent fork can keep a
 // copy of the descriptor until exec, so drop unlocks explicitly instead of
@@ -57,7 +57,7 @@ pub fn lock_file(path: &Path) -> io::Result<FileLock> {
 }
 
 // One process owns a node's state directory: the daemon, enrollment, or recovery.
-pub fn lock_state(root: &Path) -> Result<Option<FileLock>> {
+pub fn lock_state(root: &StateRoot) -> Result<Option<FileLock>> {
     private_directory(root)?;
     Ok(try_lock_file(&root.daemon_lock())?)
 }

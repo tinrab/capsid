@@ -4,6 +4,7 @@ use std::{ffi::OsString, fmt, path::PathBuf, process::ExitCode, str::FromStr};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{RequestId, SELECTOR};
 use clap::{Args, Parser, Subcommand};
 
@@ -349,7 +350,7 @@ impl RequestArgs {
 #[derive(Args)]
 pub(crate) struct StateDirArgs {
     #[arg(long)]
-    pub(crate) state_dir: PathBuf,
+    pub(crate) state_dir: StateRoot,
 }
 
 // A record named on the command line by its name or ID.

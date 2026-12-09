@@ -1,6 +1,7 @@
 use std::fs::File;
 
 use capsid_core::files;
+use capsid_host::StateRoot;
 use capsid_protocol::ContentDigest;
 
 use super::*;
@@ -34,15 +35,15 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
     let node = NodeId::new();
     let address = endpoint()?;
     let first = initialize(
-        root.path(),
-        &Authority::isolated(&root.path().controller_db())?,
+        &StateRoot::new(root.path()),
+        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
         node,
         address,
         ControlTransport::Tcp,
     )?;
     let second = initialize(
-        root.path(),
-        &Authority::isolated(&root.path().controller_db())?,
+        &StateRoot::new(root.path()),
+        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
         node,
         address,
         ControlTransport::Tcp,
@@ -54,8 +55,8 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
     );
     assert!(
         initialize(
-            root.path(),
-            &Authority::isolated(&root.path().controller_db())?,
+            &StateRoot::new(root.path()),
+            &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
             NodeId::new(),
             address,
             ControlTransport::Tcp
@@ -64,8 +65,8 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
     );
     assert!(
         initialize(
-            root.path(),
-            &Authority::isolated(&root.path().controller_db())?,
+            &StateRoot::new(root.path()),
+            &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
             node,
             endpoint()?,
             ControlTransport::Tcp
@@ -78,8 +79,8 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
         let _ = fs::remove_file(root.path().join(format!("controller.db.registry{suffix}")));
     }
     let rebuilt = initialize(
-        root.path(),
-        &Authority::isolated(&root.path().controller_db())?,
+        &StateRoot::new(root.path()),
+        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
         node,
         address,
         ControlTransport::Tcp,
@@ -91,14 +92,14 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
 #[test]
 fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
     let root = tempfile::tempdir()?;
-    let directory = root.path().cluster();
+    let directory = StateRoot::new(root.path()).cluster();
     files::private_directory(&directory)?;
     let initial = bootstrap(NodeId::new(), endpoint()?)?;
-    capsid_host::atomic_json(&root.path().cluster_bootstrap(), &initial)?;
+    capsid_host::atomic_json(&StateRoot::new(root.path()).cluster().bootstrap(), &initial)?;
     File::create(directory.join("registry.db"))?;
     let resumed = initialize(
-        root.path(),
-        &Authority::isolated(&root.path().controller_db())?,
+        &StateRoot::new(root.path()),
+        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
         initial.node,
         initial.endpoint,
         ControlTransport::Tcp,
@@ -108,9 +109,9 @@ fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Resul
         ContentDigest::of(resumed.ca_key.as_bytes()),
         ContentDigest::of(initial.ca_key.as_bytes())
     );
-    assert!(!root.path().cluster_bootstrap().exists());
+    assert!(!StateRoot::new(root.path()).cluster().bootstrap().exists());
     Registry::open(
-        &Authority::isolated(&root.path().controller_db())?,
+        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
         resumed.clone(),
     )?;
     Ok(())
@@ -120,8 +121,8 @@ fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Resul
 fn test_libp2p_control_without_a_profile_rejects_before_bootstrap_persistence() -> Result {
     let root = tempfile::tempdir()?;
     let result = initialize(
-        root.path(),
-        &Authority::isolated(&root.path().controller_db())?,
+        &StateRoot::new(root.path()),
+        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
         NodeId::new(),
         endpoint()?,
         ControlTransport::Libp2p,

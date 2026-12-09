@@ -4,7 +4,7 @@ use capsid_authority::Authority;
 use capsid_cluster_protocol::{AsNode, Enrollment, IdentityQuery, Renewal};
 use capsid_cluster_registry::Registry;
 use capsid_core::{Category, encoding, files, testing::Result};
-use capsid_host::{StateLayout, testing::free_address};
+use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{
     Certificate, ControlTransport, Credentials, Identity, SigningRequest, SubjectName, private_read,
 };
@@ -27,8 +27,8 @@ fn endpoint() -> Result<Endpoint> {
 async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -> Result {
     let root = tempfile::tempdir()?;
     let service = Service::new(
-        root.path().to_owned(),
-        Authority::isolated(&root.path().controller_db())?,
+        StateRoot::new(root.path()),
+        Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
     );
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
@@ -36,8 +36,8 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     let grant = service.token(Role::Proxy, 900).await?;
     let file = root.path().join("proxy-grant.json");
     capsid_host::atomic_json(&file, &grant)?;
-    let state = root.path().join("proxy");
-    let wrong = root.path().join("wrong");
+    let state = StateRoot::new(root.path().join("proxy"));
+    let wrong = StateRoot::new(root.path().join("wrong"));
     assert!(
         capsid_membership::join(&wrong, &file, None, Role::Worker)
             .await
@@ -78,7 +78,7 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
         ]
     );
     let denied = capsid_cluster_protocol::call(
-        root.path(),
+        &StateRoot::new(root.path()),
         &info,
         Some(before.credentials()),
         &AsNode {
@@ -113,8 +113,8 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
 -> Result {
     let root = tempfile::tempdir()?;
     let service = Service::new(
-        root.path().to_owned(),
-        Authority::isolated(&root.path().controller_db())?,
+        StateRoot::new(root.path()),
+        Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
     );
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
@@ -122,7 +122,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     let grant = service.token(Role::Proxy, 900).await?;
     let file = root.path().join("grant.json");
     capsid_host::atomic_json(&file, &grant)?;
-    let state = root.path().join("proxy");
+    let state = StateRoot::new(root.path().join("proxy"));
     files::private_directory(&state)?;
     let mut journal = WorkerJournal::open(&state.worker_db())?;
     let node = journal.node_id()?;
@@ -151,7 +151,8 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         csr,
     };
     let accepted: Certificate =
-        capsid_cluster_protocol::call(root.path(), &info, None, &enrollment).await?;
+        capsid_cluster_protocol::call(&StateRoot::new(root.path()), &info, None, &enrollment)
+            .await?;
     assert!(!state.membership().exists());
     assert_eq!(
         capsid_membership::join(&state, &file, None, Role::Proxy)
@@ -169,7 +170,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         &serde_json::json!({"request":renewal,"key":new_key.key}),
     )?;
     let accepted: Certificate = capsid_cluster_protocol::call(
-        root.path(),
+        &StateRoot::new(root.path()),
         &info,
         Some(Credentials {
             certificate: &accepted.certificate,
@@ -200,8 +201,8 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
 -> Result {
     let root = tempfile::tempdir()?;
     let service = Service::new(
-        root.path().to_owned(),
-        Authority::isolated(&root.path().controller_db())?,
+        StateRoot::new(root.path()),
+        Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
     );
     service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
@@ -212,7 +213,7 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     let worker_file = root.path().join("worker.json");
     capsid_host::atomic_json(&proxy_file, &proxy_grant)?;
     capsid_host::atomic_json(&worker_file, &worker_grant)?;
-    let state = root.path().join("proxy");
+    let state = StateRoot::new(root.path().join("proxy"));
     let first = capsid_membership::join(&state, &proxy_file, None, Role::Proxy).await?;
     let mut member: serde_json::Value = private_read(&state.membership())?;
     member["certificate"]["member"]["role"] = serde_json::json!("worker");
@@ -229,13 +230,18 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
             .is_err()
     );
     assert!(
-        capsid_membership::join(&root.path().join("wrong"), &worker_file, None, Role::Proxy)
-            .await
-            .is_err()
+        capsid_membership::join(
+            &StateRoot::new(root.path().join("wrong")),
+            &worker_file,
+            None,
+            Role::Proxy
+        )
+        .await
+        .is_err()
     );
     assert!(!root.path().join("wrong").exists());
     let worker_member = capsid_membership::join(
-        &root.path().join("worker"),
+        &StateRoot::new(root.path().join("worker")),
         &worker_file,
         None,
         Role::Worker,
@@ -243,7 +249,7 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     .await?;
     assert_ne!(worker_member.node, first.node);
     assert_eq!(worker_member.role, Role::Worker);
-    let identity = Identity::load(root.path())?;
+    let identity = Identity::load(&StateRoot::new(root.path()))?;
     assert_eq!(
         Registry::open(service.authority(), identity.clone())?
             .authorize(

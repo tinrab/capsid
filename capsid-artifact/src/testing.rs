@@ -1,7 +1,5 @@
-use std::path::Path;
-
 use capsid_core::{files, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::ContentDigest;
 use capsid_runtime::Artifact;
@@ -30,7 +28,7 @@ pub fn manifest(
 }
 
 // Creates the image and artifact directories, then configures the cache in them.
-pub fn configure(root: &Path, limit_bytes: Option<u64>) -> Result<ArtifactCache> {
+pub fn configure(root: &StateRoot, limit_bytes: Option<u64>) -> Result<ArtifactCache> {
     for directory in [root.artifacts(), root.images()] {
         files::private_directory(&directory)?;
     }
@@ -40,7 +38,7 @@ pub fn configure(root: &Path, limit_bytes: Option<u64>) -> Result<ArtifactCache>
 // Publishes a prepared image whose one artifact holds `content` and releases
 // the transfer, as a finished import leaves it.
 pub fn publish_image(
-    root: &Path,
+    root: &StateRoot,
     cache: &ArtifactCache,
     content: &[u8],
     argv: &str,

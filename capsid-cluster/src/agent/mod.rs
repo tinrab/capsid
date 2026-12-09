@@ -1,16 +1,11 @@
-use std::{
-    fs,
-    num::NonZeroU64,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, num::NonZeroU64, time::Duration};
 
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
-use capsid_host::{ServiceTask, StateLayout};
+use capsid_host::{ServiceTask, StateRoot};
 use capsid_identity::{Connectivity, Membership, PeerDigest, private_read};
 use capsid_membership::{
     self as membership, Renewer,
@@ -100,7 +95,7 @@ pub struct AgentStatus {
     pub connectivity: Connectivity,
 }
 
-pub fn status(root: &Path) -> Result<AgentStatus> {
+pub fn status(root: &StateRoot) -> Result<AgentStatus> {
     let record: Record = private_read(&root.agent_status())?;
     let process_live = record.host_boot_id == capsid_host::boot_id()?
         && capsid_host::process_is_live(&record.process)?;
@@ -119,7 +114,7 @@ struct ClientState {
 }
 
 impl ClientState {
-    fn open(root: &Path) -> Result<Self> {
+    fn open(root: &StateRoot) -> Result<Self> {
         Ok(Self {
             renewer: Renewer::load(root, Role::Worker)?,
             heartbeats: Heartbeats::open(root)?,
@@ -143,7 +138,7 @@ impl ClientState {
 }
 
 struct Heartbeats {
-    root: PathBuf,
+    root: StateRoot,
     journal: WorkerJournal,
     tag: AgentTag,
     last_epoch: u64,
@@ -153,7 +148,7 @@ struct Heartbeats {
 }
 
 impl Heartbeats {
-    fn open(root: &Path) -> Result<Self> {
+    fn open(root: &StateRoot) -> Result<Self> {
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_agent()?;
         Ok(Self {
@@ -322,7 +317,7 @@ pub async fn serve(
     } = host;
     network_options.validate()?;
     let _lock = membership::lock_node(&root)?;
-    let root = fs::canonicalize(root)?;
+    let root = StateRoot::new(fs::canonicalize(root)?);
     recovery::check(&root)?;
     capsid_host::atomic_json(&root.worker_connectivity(), &connectivity)?;
     protection::publish(
@@ -363,7 +358,7 @@ pub async fn serve(
 }
 
 struct Agent {
-    root: PathBuf,
+    root: StateRoot,
     connectivity: Connectivity,
     labels: Labels,
     taints: Labels,
@@ -373,7 +368,7 @@ struct Agent {
 
 impl Agent {
     fn start(
-        root: &Path,
+        root: &StateRoot,
         connectivity: Connectivity,
         labels: Labels,
         taints: Labels,
@@ -523,7 +518,7 @@ struct Services {
 
 impl Services {
     async fn start(
-        root: &Path,
+        root: &StateRoot,
         mode: RuntimeMode,
         drivers: Drivers,
         network_options: NetworkOptions,

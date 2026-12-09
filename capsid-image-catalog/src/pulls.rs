@@ -1,7 +1,5 @@
-use std::path::Path;
-
 use capsid_database::{Result, records, schema, sql::Transactions};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{ProjectId, RequestId};
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -30,13 +28,13 @@ pub struct PullJournal {
 }
 
 impl PullJournal {
-    pub fn open(root: &Path) -> Result<Self> {
+    pub fn open(root: &StateRoot) -> Result<Self> {
         Ok(Self {
             connection: schema::open(&root.pulls_db(), SCHEMA)?,
         })
     }
 
-    pub fn open_existing(root: &Path) -> Result<Option<Self>> {
+    pub fn open_existing(root: &StateRoot) -> Result<Option<Self>> {
         Ok(schema::open_read_only(&root.pulls_db())?.map(|connection| Self { connection }))
     }
 
@@ -80,6 +78,7 @@ impl PullJournal {
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
+    use capsid_host::StateRoot;
     use capsid_model::{ProjectId, RequestId};
 
     use crate::PullJournal;
@@ -87,7 +86,7 @@ mod tests {
     #[test]
     fn test_a_registry_name_belongs_to_the_project_that_pulled_it() -> Result {
         let root = tempfile::tempdir()?;
-        let mut journal = PullJournal::open(root.path())?;
+        let mut journal = PullJournal::open(&StateRoot::new(root.path()))?;
         let (team, other) = (ProjectId::new(), ProjectId::new());
         let first = RequestId::new();
         journal.insert(first, team, "registry.example/app:1", &"first")?;

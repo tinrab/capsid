@@ -11,7 +11,7 @@ use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent};
 use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateLayout, secret::LaunchEnvironment};
+use capsid_host::secret::LaunchEnvironment;
 use capsid_model::{
     ObservedState, StartupStage,
     logs::{LogStream, RetainedLog},

@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::{len_u64, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{Valid, time::UnixMillis, workload::Kind};
 
 use crate::{
@@ -224,7 +224,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
 #[test]
 fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let create = RequestId::new();
     let group = store.create_job_group(create, Valid::create(spec("batch")?)?)?;

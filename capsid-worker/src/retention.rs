@@ -1,11 +1,11 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use capsid_attempt::Snapshot;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, units::MIB};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     Attempt, versions,
     worker::{CleanupState, WorkerRecord},
@@ -17,7 +17,7 @@ use crate::Worker;
 
 pub(crate) const METADATA_HEADROOM: u64 = 16 * MIB;
 
-pub fn admit_metadata(root: &Path) -> Result<()> {
+pub fn admit_metadata(root: &StateRoot) -> Result<()> {
     for path in [root.controller_db(), root.worker_db()] {
         let space = rustix::fs::statvfs(path.as_path())?;
         if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
@@ -151,7 +151,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let state = directory.path().join("state");
         files::private_directory(&state)?;
-        let root = state.as_path();
+        let root = StateRoot::new(state.as_path());
         let mut store = open_store(&root.controller_db())?;
         let mut worker = Worker::open(WorkerConfig::new(Host::new(
             root.to_owned(),

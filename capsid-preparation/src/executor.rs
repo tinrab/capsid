@@ -17,7 +17,7 @@ use capsid_core::{
 use capsid_disk::{self as disk, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{PreparationDir, StateLayout};
+use capsid_host::{PreparationDir, StateRoot};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
     AttemptId, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
@@ -147,14 +147,14 @@ struct Negotiated {
     cached: Option<PreparedRecord>,
 }
 
-pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
+pub(crate) fn runtime_dir(root: &StateRoot, config: &Config) -> PathBuf {
     match config.mode {
         RuntimeMode::DiagnosticUnjailed => root.preparation(config.id).vm(),
         RuntimeMode::Jailed => root.jail(config.attempt).join(JAIL_ROOT),
     }
 }
 
-pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
+pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
     let authorized_attempt = guard::authorize_worker(root, id, &owner)?;
     let directory = root.preparation(id);
     let config: Config = capsid_host::read_json(&directory.config())?;
@@ -229,7 +229,7 @@ pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> R
 }
 
 fn execute(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -273,7 +273,7 @@ fn execute(
 }
 
 fn stage_vm(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -365,7 +365,7 @@ pub(crate) fn pipeline_timeout(archive_bytes: u64) -> Duration {
     2 * FORMAT_TIMEOUT + preparation_timeout(mib(Disks::for_archive(archive_bytes).input_mib))
 }
 
-fn builder_command(root: &Path, config: &Config, vm: &Path) -> Result<Command> {
+fn builder_command(root: &StateRoot, config: &Config, vm: &Path) -> Result<Command> {
     let firecracker = config.firecracker.as_ref().ok_or_else(|| {
         Error::unsupported("this worker is not configured for the firecracker runtime")
     })?;
@@ -384,7 +384,7 @@ fn builder_command(root: &Path, config: &Config, vm: &Path) -> Result<Command> {
 // Runs the builder VM to exit and returns its status with the source
 // resolution it negotiated.
 fn run_builder(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -493,7 +493,7 @@ fn builder_report(
 }
 
 fn publish_output(
-    root: &Path,
+    root: &StateRoot,
     config: &Config,
     vm: &Path,
     output_bytes: u64,
@@ -561,7 +561,7 @@ fn publish_output(
 }
 
 fn prepare_container(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -608,7 +608,7 @@ fn prepare_container(
 }
 
 fn negotiate(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -722,7 +722,7 @@ fn connect_builder(
 // Another builder may hold the conversion for the same source; wait while it
 // works and this builder is still alive.
 fn claim_conversion(
-    root: &Path,
+    root: &StateRoot,
     key: &ConversionKey,
     child: &mut Child,
     deadline: Instant,
@@ -785,7 +785,7 @@ impl Disks {
 }
 
 fn format_disk(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,

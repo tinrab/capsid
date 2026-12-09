@@ -5,6 +5,7 @@ use capsid_attempt::network::NetworkOptions;
 use capsid_cluster as cluster;
 use capsid_core::diagnostic;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_identity::Connectivity;
 use capsid_model::{Isolation, RuntimeMode, cluster::Labels};
 use capsid_preparation as preparation;
@@ -39,7 +40,7 @@ pub(crate) struct Runtime {
 }
 
 impl RuntimeOptions {
-    pub(crate) fn resolve(self, root: PathBuf) -> Result<Runtime> {
+    pub(crate) fn resolve(self, root: StateRoot) -> Result<Runtime> {
         if self.diagnostic_unjailed {
             diagnostic::warning!(
                 "DIAGNOSTIC ONLY: trusted fixtures run without jailer or host cgroup containment"
@@ -95,7 +96,7 @@ impl RuntimeOptions {
 
 // What an enrolled worker starts from.
 pub struct WorkerConfig {
-    pub state_dir: PathBuf,
+    pub state_dir: StateRoot,
 
     pub runtime: RuntimeOptions,
 

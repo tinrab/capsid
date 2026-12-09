@@ -5,7 +5,6 @@ mod service;
 
 use std::{
     num::NonZeroU64,
-    path::PathBuf,
     sync::{Arc, OnceLock},
 };
 
@@ -15,7 +14,7 @@ use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Registry;
 use capsid_controller::{ExecutionHandle, Request};
 use capsid_error::{Error, Result};
-use capsid_host::{net, secret::Keyring};
+use capsid_host::{StateRoot, net, secret::Keyring};
 use capsid_identity::{Identity, PeerDigest};
 use capsid_model::time::UnixMillis;
 use tokio::sync::Semaphore;
@@ -65,7 +64,7 @@ impl Operations {
 // the listener knew about leadership and the peer when it accepted it.
 #[derive(Clone)]
 struct Connection {
-    root: Arc<PathBuf>,
+    root: Arc<StateRoot>,
     authority: Authority,
     identity: Arc<Identity>,
     operations: Operations,

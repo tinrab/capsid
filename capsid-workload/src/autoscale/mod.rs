@@ -1,15 +1,13 @@
 mod http;
 mod queue;
 
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_database::StoreError;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, ObserverId,
     autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
@@ -96,7 +94,7 @@ impl Controller {
 
     fn scale(
         &self,
-        root: &Path,
+        root: &StateRoot,
         store: &mut ControllerStore,
         mut control: Control,
         wall: UnixMillis,
@@ -165,7 +163,7 @@ impl Default for Controller {
 }
 
 fn connection_demand(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     workload: &Workload,
     floor: &BootTime,

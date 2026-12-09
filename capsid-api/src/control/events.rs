@@ -54,6 +54,7 @@ fn object_kind(kind: Kind) -> ObjectKind {
 mod tests {
     use capsid_controller::execute;
     use capsid_core::testing::Result;
+    use capsid_host::StateRoot;
     use capsid_model::{
         RequestId, Valid,
         access::{OPERATOR, VIEWER},
@@ -70,7 +71,8 @@ mod tests {
     #[test]
     fn test_a_reader_sees_only_the_kinds_its_role_may_read() -> Result {
         let directory = tempfile::tempdir()?;
-        let mut core = capsid_controller::testing::core(&directory.path().join("node"))?;
+        let mut core =
+            capsid_controller::testing::core(&StateRoot::new(directory.path().join("node")))?;
         let team = core
             .store
             .create_project(

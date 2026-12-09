@@ -24,7 +24,7 @@ use capsid_egress::access::{
     Permission as EgressPermission, Policy, RemoveRequest,
 };
 use capsid_error::Error;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     IdempotentRequest, Instance, JobRunId, Launch, Name, ObservedState, OperationKind, ReporterId,
     RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
@@ -265,7 +265,7 @@ struct World {
 impl World {
     fn create() -> Result<Self> {
         let temporary = tempfile::tempdir()?;
-        let root = temporary.path().join("node");
+        let root = StateRoot::new(temporary.path().join("node"));
         let mut core = capsid_controller::testing::core(&root)?;
         let assets = guest_assets(&temporary.path().join("assets"))?;
         core.images = preparation::Controller::open(

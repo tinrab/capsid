@@ -2,7 +2,7 @@ mod authority;
 mod volumes;
 
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     Launch, NamedCreation, NodeId, ObservedState, OperationKind, PreparationId, RequestId, RunSpec,
     VolumeMount, VolumeMountRequest,

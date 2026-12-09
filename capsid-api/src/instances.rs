@@ -17,7 +17,6 @@ use capsid_bundle as bundle;
 use capsid_controller::reject_internal;
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
 use capsid_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
     access::ObjectKind,

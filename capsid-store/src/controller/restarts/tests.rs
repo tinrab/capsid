@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, ObservedState, RequestId, Runtime,
     restart::{Policy, delay_ms},
@@ -52,7 +52,7 @@ fn schedule(store: &mut ControllerStore, instance: &Instance) -> capsid_database
 #[test]
 fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attempt() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first = instance(&mut store, Policy::OnFailure)?;
     store.observe_instance(
@@ -89,7 +89,7 @@ fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attemp
 fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_later_manual_start()
 -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first = instance(&mut store, Policy::UnlessStopped)?;
     store.observe_instance(

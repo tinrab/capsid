@@ -4,7 +4,7 @@ use capsid_authority::Authority;
 use capsid_cluster_protocol::{BindRequest, Renewal};
 use capsid_cluster_registry::Registry;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::SigningRequest;
 use capsid_model::{RequestId, cluster::Role, time::UnixMillis};
 use capsid_p2p::Identity as PeerIdentity;
@@ -14,7 +14,7 @@ use crate::testing::{authority, enroll};
 #[test]
 fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> Result {
     let temporary = tempfile::tempdir()?;
-    let directory = temporary.path().to_owned();
+    let directory = StateRoot::new(temporary.path().to_owned());
     let authority = authority()?;
     let controller = Authority::isolated(&directory.controller_db())?;
     Registry::initialize(&controller, &authority)?;
@@ -22,7 +22,7 @@ fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> R
     let current = UnixMillis::now();
     let first = enroll(&mut registry, Role::Worker, current)?;
     let second = enroll(&mut registry, Role::Worker, current)?;
-    let identity = PeerIdentity::create(&temporary.path().peer())?;
+    let identity = PeerIdentity::create(&StateRoot::new(temporary.path()).peer())?;
     let request = BindRequest::sign(&identity, &first.member, RequestId::new())?;
     assert!(
         registry
@@ -76,14 +76,14 @@ fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> R
 #[test]
 fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocation() -> Result {
     let temporary = tempfile::tempdir()?;
-    let directory = temporary.path().to_owned();
+    let directory = StateRoot::new(temporary.path().to_owned());
     let authority = authority()?;
     let controller = Authority::isolated(&directory.controller_db())?;
     Registry::initialize(&controller, &authority)?;
     let mut registry = Registry::open(&controller, authority.clone())?;
     let current = UnixMillis::now();
     let member = enroll(&mut registry, Role::Worker, current)?;
-    let identity = PeerIdentity::create(&temporary.path().peer())?;
+    let identity = PeerIdentity::create(&StateRoot::new(temporary.path()).peer())?;
     let request = BindRequest::sign(&identity, &member.member, RequestId::new())?;
     registry.bind_peer(
         &member.member.certificate_sha256,
@@ -144,7 +144,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
 #[test]
 fn test_peer_key_replacement_requires_explicit_expected_identity_and_retires_old_key() -> Result {
     let temporary = tempfile::tempdir()?;
-    let directory = temporary.path().to_owned();
+    let directory = StateRoot::new(temporary.path().to_owned());
     let authority = authority()?;
     let controller = Authority::isolated(&directory.controller_db())?;
     Registry::initialize(&controller, &authority)?;

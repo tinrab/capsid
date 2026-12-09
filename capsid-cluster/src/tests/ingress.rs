@@ -2,7 +2,7 @@ use std::{fs, net::TcpListener, slice, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::{ControlTransport, Identity, ScopedGrant, SigningRequest, private_read};
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId,
@@ -21,8 +21,7 @@ fn test_withdrawn_targets_release_private_credentials_while_current_routes_remai
 {
     let (root, config) = fixture()?;
     let mut next = config.target.clone();
-    let abandoned = root
-        .path()
+    let abandoned = StateRoot::new(root.path())
         .publisher(config.workload)
         .ingress_route(config.target.attempt)
         .parent()
@@ -32,33 +31,34 @@ fn test_withdrawn_targets_release_private_credentials_while_current_routes_remai
     next.attempt = AttemptId::new();
     next.instance = InstanceId::new();
     prepare(
-        root.path(),
+        &StateRoot::new(root.path()),
         config.workload,
         &next,
         config.node,
         config.ingress,
         &["127.0.0.1:18080:8080".parse()?],
     )?;
-    retain(root.path(), config.workload, slice::from_ref(&next))?;
+    retain(
+        &StateRoot::new(root.path()),
+        config.workload,
+        slice::from_ref(&next),
+    )?;
     assert!(!abandoned.exists());
     assert!(
-        !root
-            .path()
+        !StateRoot::new(root.path())
             .publisher(config.workload)
             .ingress_route(config.target.attempt)
             .exists()
     );
     let current: Configuration = private_read(
-        &root
-            .path()
+        &StateRoot::new(root.path())
             .publisher(config.workload)
             .ingress_route(next.attempt),
     )?;
     current.validate()?;
-    retain(root.path(), config.workload, &[])?;
+    retain(&StateRoot::new(root.path()), config.workload, &[])?;
     assert!(
-        !root
-            .path()
+        !StateRoot::new(root.path())
             .publisher(config.workload)
             .ingress_route(next.attempt)
             .exists()
@@ -71,8 +71,8 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint: Endpoint = listener.local_addr()?.try_into()?;
     let identity = initialize(
-        root.path(),
-        &Authority::isolated(&root.path().controller_db())?,
+        &StateRoot::new(root.path()),
+        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
         NodeId::new(),
         endpoint,
         ControlTransport::Tcp,
@@ -85,7 +85,7 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
     };
     let ports = vec!["127.0.0.1:18080:8080".parse()?];
     prepare(
-        root.path(),
+        &StateRoot::new(root.path()),
         workload,
         &target,
         NodeId::new(),
@@ -96,8 +96,7 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
         &ports,
     )?;
     let config: Configuration = private_read(
-        &root
-            .path()
+        &StateRoot::new(root.path())
             .publisher(workload)
             .ingress_route(target.attempt),
     )?;
@@ -111,14 +110,13 @@ fn test_prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_
     use std::os::unix::fs::PermissionsExt;
     let (root, config) = fixture()?;
     config.validate()?;
-    let file = root
-        .path()
+    let file = StateRoot::new(root.path())
         .publisher(config.workload)
         .ingress_route(config.target.attempt);
     let bytes = fs::read(&file)?;
     assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
     prepare(
-        root.path(),
+        &StateRoot::new(root.path()),
         config.workload,
         &config.target,
         config.node,
@@ -165,7 +163,7 @@ fn test_changing_any_cached_route_identity_cannot_reuse_a_certificate_for_a_diff
 fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped_certificates_are_not_servers()
 -> Result {
     let (root, config) = fixture()?;
-    let identity: Identity = private_read(&root.path().cluster_identity())?;
+    let identity: Identity = private_read(&StateRoot::new(root.path()).cluster().identity())?;
     let key = SigningRequest::generate()?;
     let ordinary = capsid_identity::sign(
         &identity,

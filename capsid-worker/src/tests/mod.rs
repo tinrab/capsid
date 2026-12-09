@@ -9,7 +9,7 @@ use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_authority::Authority;
 use capsid_core::{Category, files, procfs::meminfo, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId, NetworkId,
     ObservedState, OperationKind, OperationState, PendingReason, ProcessIdentity, RequestId,
@@ -41,7 +41,7 @@ fn uncreated_attempt(
     egress: EgressPolicy,
 ) -> Result<(tempfile::TempDir, Worker, Instance, Snapshot)> {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("owned");
+    let root = StateRoot::new(temporary.path().join("owned"));
     let worker = testing::worker(&root)?;
     let mut store = open_store(&root.controller_db())?;
     let instance = store

@@ -1,6 +1,6 @@
 pub mod fencing;
 
-use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_cluster_protocol::{Call, Route as ClusterRoute};
 use capsid_cluster_registry::{
@@ -9,7 +9,7 @@ use capsid_cluster_registry::{
 };
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::{Certificate, PeerDigest};
 use capsid_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
@@ -133,7 +133,7 @@ fn records(registry: &Registry, workload: WorkloadId) -> Result<Vec<Record>> {
 }
 
 pub fn merge(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     workload: WorkloadId,
     publication: &mut Publication,
@@ -181,7 +181,7 @@ pub fn merge(
     Ok(())
 }
 
-pub fn stopped(root: &Path, store: &ControllerStore, workload: WorkloadId) -> Result<bool> {
+pub fn stopped(root: &StateRoot, store: &ControllerStore, workload: WorkloadId) -> Result<bool> {
     let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(true);
     };
@@ -362,7 +362,7 @@ fn check_first(
     poll::first_sequence(request.sequence, "proxy")
 }
 
-fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route> {
+fn current_route(root: &StateRoot, workload: WorkloadId, stop: bool) -> Result<Route> {
     let route = if stop {
         Route {
             version: versions::STATE_RECORD,
@@ -382,7 +382,7 @@ fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route>
 }
 
 fn ingress(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     workload: WorkloadId,
     route: &Route,

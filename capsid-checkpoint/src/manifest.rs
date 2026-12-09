@@ -3,7 +3,7 @@ use std::{env::consts::ARCH, fs, path::Path};
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
     checkpoint::{Compatibility, Manifest},
@@ -52,7 +52,7 @@ pub struct CaptureIntent {
     pub in_place: bool,
 }
 
-pub fn verify_manifest(manifest: &Manifest, root: &Path, firecracker: &Path) -> Result<()> {
+pub fn verify_manifest(manifest: &Manifest, root: &StateRoot, firecracker: &Path) -> Result<()> {
     if manifest.version != versions::STATE_RECORD
         || manifest.compatibility != compatibility(firecracker)?
     {

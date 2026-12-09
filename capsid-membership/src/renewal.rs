@@ -1,12 +1,9 @@
-use std::{
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use capsid_cluster_protocol::{AsNode, Renewal, node_role};
 use capsid_core::{Category, IgnoreNotFound};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, present, remove_synced};
+use capsid_host::{StateRoot, present, remove_synced};
 use capsid_identity::{Certificate, MemberInfo, Membership, SigningRequest, private_read};
 use capsid_model::{
     RequestId,
@@ -32,7 +29,7 @@ struct PendingRenewal {
 // or sooner when an earlier renewal is still pending. An expired certificate or
 // a rejected renewal is fatal; other failures are kept in `error` and retried.
 pub struct Renewer {
-    root: PathBuf,
+    root: StateRoot,
     role: Role,
     membership: Membership,
     retry_at: Instant,
@@ -40,7 +37,7 @@ pub struct Renewer {
 }
 
 impl Renewer {
-    pub fn load(root: &Path, role: Role) -> Result<Self> {
+    pub fn load(root: &StateRoot, role: Role) -> Result<Self> {
         Ok(Self {
             root: root.to_owned(),
             role,
@@ -102,7 +99,7 @@ impl Renewer {
     }
 }
 
-pub async fn renew(root: &Path, role: Role) -> Result<MemberInfo> {
+pub async fn renew(root: &StateRoot, role: Role) -> Result<MemberInfo> {
     let _lock = lock(root)?;
     let membership = load_membership(root, role)?;
     let network = Network::client(root, &membership.cluster).await?;
@@ -110,7 +107,7 @@ pub async fn renew(root: &Path, role: Role) -> Result<MemberInfo> {
     Network::finish(network, result).await
 }
 
-pub async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> {
+pub async fn renew_locked(root: &StateRoot, role: Role) -> Result<MemberInfo> {
     if present(&root.recovery_pending())? {
         return Err(Error::conflict(
             "finish pending credential recovery before renewing",

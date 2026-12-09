@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{self, Child, Command, Stdio},
     time::Duration,
 };
@@ -9,7 +9,7 @@ use capsid_attempt::{ProcessState, run_recorded, spawn_recorded};
 use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{AttemptId, versions, volume::Ownership};
 
 use crate::{
@@ -28,7 +28,7 @@ pub struct DiskClaims {
 }
 
 impl DiskClaims {
-    pub fn format(&mut self, root: &Path, command: &mut Command) -> Result<()> {
+    pub fn format(&mut self, root: &StateRoot, command: &mut Command) -> Result<()> {
         if !matches!(self.record.phase, GroupPhase::Reserved) {
             return Err(Error::internal("disk group is not reserved for formatting"));
         }
@@ -68,7 +68,7 @@ impl DiskClaims {
         Ok(())
     }
 
-    pub fn acquire(root: &Path, mut disks: Vec<Disk>, attempt: AttemptId) -> Result<Self> {
+    pub fn acquire(root: &StateRoot, mut disks: Vec<Disk>, attempt: AttemptId) -> Result<Self> {
         if disks.is_empty() {
             return Err(Error::internal("a disk claim requires at least one disk"));
         }
@@ -186,7 +186,7 @@ impl DiskClaims {
     }
 }
 
-pub fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
+pub fn collect_attempt(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     let directory = root.disk_lease_owners();
     let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
         return Ok(());
@@ -242,7 +242,7 @@ pub struct RecoveryInventory {
     pub unresolved_groups: Vec<AttemptId>,
 }
 
-pub fn recovery_inventory(root: &Path) -> Result<RecoveryInventory> {
+pub fn recovery_inventory(root: &StateRoot) -> Result<RecoveryInventory> {
     let mut disks = Vec::new();
     let mut groups = Vec::new();
     for path in capsid_host::sorted_entries(&root.disk_leases())? {

@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, net::SocketAddr};
 use capsid_cluster_protocol::{AsNode, Enrollment, Renewal, sessions::Availability};
 use capsid_cluster_registry::{Registry, placement::require_worker};
 use capsid_core::{Category, files, testing::Result};
-use capsid_host::{StateLayout, testing::free_address};
+use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, Membership, SigningRequest};
 use capsid_membership::{RENEW_BEFORE, load_membership};
 use capsid_model::{
@@ -18,18 +18,18 @@ use capsid_store::ControllerStore;
 use super::*;
 use crate::Service;
 
-async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, Report)> {
+async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot, Report)> {
     let root = tempfile::tempdir()?;
     let endpoint = free_address()?.try_into()?;
     let service = Service::new(
-        root.path().to_owned(),
-        capsid_authority::Authority::isolated(&root.path().controller_db())?,
+        StateRoot::new(root.path()),
+        capsid_authority::Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
     );
     let info = service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
-    let identity = Identity::load(root.path())?;
-    let worker = root.path().join("worker");
+    let identity = Identity::load(&StateRoot::new(root.path()))?;
+    let worker = StateRoot::new(root.path().join("worker"));
     files::private_directory(&worker)?;
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(
@@ -100,10 +100,23 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
     let mut client = ClientState::open(&worker)?;
     client.tick(report.clone()).await?;
     let store = ControllerStore::open(service.authority())?;
-    require_worker(root.path(), &store, report.id, &[Capability::Execution])?;
+    require_worker(
+        &StateRoot::new(root.path()),
+        &store,
+        report.id,
+        &[Capability::Execution],
+    )?;
     report.capabilities.remove(&Capability::Execution);
     client.tick(report.clone()).await?;
-    assert!(require_worker(root.path(), &store, report.id, &[Capability::Execution]).is_err());
+    assert!(
+        require_worker(
+            &StateRoot::new(root.path()),
+            &store,
+            report.id,
+            &[Capability::Execution]
+        )
+        .is_err()
+    );
     service.shutdown().await;
     Ok(())
 }
@@ -111,7 +124,7 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enrollment() -> Result {
     let (root, service, worker, report) = fixture(Duration::from_secs(1800)).await?;
-    let identity = Identity::load(root.path())?;
+    let identity = Identity::load(&StateRoot::new(root.path()))?;
     let joined: SocketAddr = "127.0.0.1:9".parse()?;
     {
         let mut registry = Registry::open(service.authority(), identity.clone())?;
@@ -148,8 +161,10 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     assert!(!worker.renewal_pending().exists());
     assert_eq!(service.nodes().await?[0].availability, Availability::Online);
     service.shutdown().await;
-    let restarted = Service::new(root.path().to_owned(), service.authority().clone());
-    restarted.resume(Identity::load(root.path())?.node).await?;
+    let restarted = Service::new(StateRoot::new(root.path()), service.authority().clone());
+    restarted
+        .resume(Identity::load(&StateRoot::new(root.path()))?.node)
+        .await?;
     assert!(client.tick(report.clone()).await.is_err());
     let second = client.tick(report.clone()).await?;
     assert!(second.session.controller_epoch > first.session.controller_epoch);
@@ -220,7 +235,10 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
         accepted.member.certificate_sha256
     );
     assert!(!worker.renewal_pending().exists());
-    let registry = Registry::open(service.authority(), Identity::load(root.path())?)?;
+    let registry = Registry::open(
+        service.authority(),
+        Identity::load(&StateRoot::new(root.path()))?,
+    )?;
     assert_eq!(
         registry
             .connection

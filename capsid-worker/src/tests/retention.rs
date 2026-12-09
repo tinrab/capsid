@@ -1,10 +1,12 @@
+use capsid_host::StateRoot;
+
 use super::*;
 
 #[test]
 fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_checks() -> Result
 {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("owned");
+    let root = StateRoot::new(temporary.path().join("owned"));
     let mut worker = testing::worker(&root)?;
     let mut store = open_store(&root.controller_db())?;
     let spec: InstanceSpec = serde_json::from_value(

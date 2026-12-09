@@ -3,7 +3,6 @@ use std::{
     future,
     net::SocketAddr,
     num::NonZeroU64,
-    path::PathBuf,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -19,7 +18,7 @@ use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, StateLayout, secret::Keyring};
+use capsid_host::{ServiceTask, StateRoot, secret::Keyring};
 use capsid_identity::{ControlTransport, Identity, PeerDigest};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
@@ -63,7 +62,7 @@ struct Accepting {
 
 impl Listener {
     pub(crate) async fn start(
-        root: PathBuf,
+        root: StateRoot,
         authority: Authority,
         identity: Arc<Identity>,
         operations: Operations,

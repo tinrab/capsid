@@ -2,7 +2,7 @@ use std::{fs, slice};
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     OperationKind, RequestId,
     execution::Command,
@@ -125,12 +125,12 @@ fn test_source_reconstruction_and_worker_reopen_preserve_close_and_unproven_owne
     f.source.close_management(lease.intent.id)?;
     f.deliver()?;
     f.send_observation()?;
-    let controller = f.root.path().controller_db();
+    let controller = StateRoot::new(f.root.path()).controller_db();
     drop(f.source);
     fs::remove_file(&controller)?;
     f.source = ControllerStore::open(&Authority::isolated(&controller)?)?;
     drop(f.worker);
-    f.worker = WorkerJournal::open(&f.root.path().worker_db())?;
+    f.worker = WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db())?;
     assert_eq!(
         f.source
             .find_management_lease(lease.intent.id)?
@@ -338,7 +338,7 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
         .connection
         .execute("DROP TABLE execution_management", [])?;
     drop(f.worker);
-    assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
+    assert!(WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db()).is_err());
     Ok(())
 }
 
@@ -592,8 +592,8 @@ fn test_missing_current_launch_marker_is_refused_without_silently_repairing_owne
         [],
     )?;
     drop(f.worker);
-    assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
-    let raw = Connection::open(f.root.path().worker_db())?;
+    assert!(WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db()).is_err());
+    let raw = Connection::open(StateRoot::new(f.root.path()).worker_db())?;
     assert!(raw.query_row(
         "SELECT json_type(record, '$.started') IS NULL FROM execution_management",
         [],

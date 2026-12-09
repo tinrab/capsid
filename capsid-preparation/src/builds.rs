@@ -1,6 +1,5 @@
 use std::{
     fs,
-    path::Path,
     str::FromStr,
     time::{Duration, Instant},
 };
@@ -11,7 +10,7 @@ use capsid_core::{
     units::mib,
 };
 use capsid_error::{Error, Result};
-use capsid_host::{PreparationDir, StateLayout, systemd};
+use capsid_host::{PreparationDir, StateRoot, systemd};
 use capsid_model::{
     AttemptId, PreparationId, RuntimeMode,
     image::{Preparation, Stage, State},
@@ -302,7 +301,7 @@ fn terminal_state(snapshot: Option<&Snapshot>) -> State {
 // The images that finished builders recorded, which a prune must keep even
 // before the catalog has observed them.
 pub(crate) fn snapshot_images(
-    root: &Path,
+    root: &StateRoot,
     jobs: &[(PreparationId, AttemptId)],
 ) -> Result<Vec<ContentDigest>> {
     let mut images = Vec::new();
@@ -322,7 +321,7 @@ pub(crate) fn snapshot_images(
 }
 
 fn admitted(
-    root: &Path,
+    root: &StateRoot,
     shared: Reservations,
     builders: Reservations,
     config: &Config,
@@ -341,7 +340,7 @@ fn admitted(
     )
 }
 
-fn disk_reservation(root: &Path, config: &Config) -> Result<u64> {
+fn disk_reservation(root: &StateRoot, config: &Config) -> Result<u64> {
     let archive = root.artifact(&config.request.archive).metadata()?.len();
     let input_disk = mib(archive
         .div_ceil(mib(1))

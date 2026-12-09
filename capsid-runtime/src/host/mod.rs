@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_core::{IgnoreNotFound, files};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 pub use capsid_image::remove_root;
 use capsid_image::{ImageLimits, VerifiedImage, apply_layer, unpack_transport};
 use capsid_model::InstanceId;
@@ -92,7 +92,7 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    pub fn of(state: &Path, instance: InstanceId, hostname: &str, host: &Host) -> Self {
+    pub fn of(state: &StateRoot, instance: InstanceId, hostname: &str, host: &Host) -> Self {
         let directory = state.instance(instance);
         Self {
             root: directory.host_root(),
@@ -105,7 +105,7 @@ impl Sandbox {
 }
 
 // Writes the agent's boot file. The root itself is unpacked beforehand.
-pub fn prepare(state: &Path, launch: &LaunchSpec<'_>) -> Result<()> {
+pub fn prepare(state: &StateRoot, launch: &LaunchSpec<'_>) -> Result<()> {
     let channel = reset_channel(state, launch.instance)?;
     files::private_directory(&state.instance(launch.instance).host_data())?;
     capsid_host::atomic_json(

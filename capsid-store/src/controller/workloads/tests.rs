@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::{Category, len_u64, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
     OperationKind, PreparationId, ReplicaId, Valid,
@@ -83,7 +83,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
 #[test]
 fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let mut workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
@@ -386,7 +386,7 @@ fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop(
 #[test]
 fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_launch() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first_request = RequestId::new();
     let first = store.deploy_workload(first_request, Valid::create(spec()?)?, UnixMillis::now())?;
@@ -613,7 +613,7 @@ fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Resul
 #[test]
 fn test_equivalent_reapply_and_lost_response_survive_reopen_without_new_revision() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let id = RequestId::new();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first = store.deploy_workload(id, Valid::create(spec()?)?, UnixMillis::now())?;
@@ -741,7 +741,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
 #[test]
 fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;

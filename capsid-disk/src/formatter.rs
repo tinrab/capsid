@@ -1,9 +1,9 @@
-use std::{io, os::unix::process::CommandExt, path::Path, process};
+use std::{io, os::unix::process::CommandExt, process};
 
 use capsid_attempt::{DiskClaimState, Snapshot};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity};
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub(crate) fn preparation_group(
-    root: &Path,
+    root: &StateRoot,
     instance: InstanceId,
     snapshot: &Snapshot,
 ) -> Result<Option<GroupRecord>> {
@@ -28,7 +28,11 @@ pub(crate) fn preparation_group(
     Ok(Some(group))
 }
 
-pub fn recover_formatter(root: &Path, instance: InstanceId, snapshot: &Snapshot) -> Result<()> {
+pub fn recover_formatter(
+    root: &StateRoot,
+    instance: InstanceId,
+    snapshot: &Snapshot,
+) -> Result<()> {
     let boot = capsid_host::boot_id()?;
     if snapshot.host_boot_id != boot || snapshot.live(&boot)? {
         return Ok(());
@@ -43,7 +47,7 @@ pub fn recover_formatter(root: &Path, instance: InstanceId, snapshot: &Snapshot)
 }
 
 pub fn preparation_terminated(
-    root: &Path,
+    root: &StateRoot,
     instance: InstanceId,
     snapshot: &Snapshot,
 ) -> Result<bool> {
@@ -62,7 +66,7 @@ pub fn preparation_terminated(
 }
 
 fn authorize_formatter(
-    root: &Path,
+    root: &StateRoot,
     instance: InstanceId,
     attempt: AttemptId,
     supervisor: &ProcessIdentity,
@@ -84,7 +88,7 @@ fn authorize_formatter(
 }
 
 pub fn run_formatter(
-    root: &Path,
+    root: &StateRoot,
     instance: InstanceId,
     attempt: AttemptId,
     staging: DiskStagingId,

@@ -1,8 +1,7 @@
-use std::path::Path;
-
 use capsid_attempt::SupervisorConfig;
 use capsid_bundle as bundle;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_protocol::{GuestAction, GuestResult, GuestState, volume::Mount};
 use capsid_runtime::{Channel, RuntimeConfig, label};
 
@@ -12,7 +11,7 @@ use crate::conversion::to_u8;
 pub(crate) fn stage_bundles(
     channel: &Channel,
     config: &SupervisorConfig,
-    state: &Path,
+    state: &StateRoot,
 ) -> Result<()> {
     if config.spec.bundles.is_empty() {
         return Ok(());

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, RequestId, Runtime, Valid, VolumeMount,
     volume::{self, Filesystem},
@@ -15,7 +15,9 @@ use super::*;
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let volume = store.create_volume(
         RequestId::new(),
         Valid::create(volume::Spec {

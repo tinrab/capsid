@@ -1,5 +1,4 @@
 use std::{
-    path::PathBuf,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -16,7 +15,7 @@ use capsid_cluster_registry::{Moment, Registry, relay};
 use capsid_controller::ExecutionHandle;
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateLayout,
+    StateRoot,
     net::{self, ErrorLog},
     present,
     secret::Keyring,
@@ -53,7 +52,7 @@ const PEER_RUNTIME_TIMEOUT: Duration = Duration::from_secs(3);
 static PEER_ERRORS: ErrorLog = ErrorLog::new("peer attachment");
 
 pub struct Service {
-    root: PathBuf,
+    root: StateRoot,
     authority: Authority,
     identity: OnceLock<Arc<Identity>>,
     pub attachments: Arc<Broker>,
@@ -66,7 +65,7 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn new(root: PathBuf, authority: Authority) -> Self {
+    pub fn new(root: StateRoot, authority: Authority) -> Self {
         Self {
             root,
             authority,
@@ -242,7 +241,10 @@ impl Service {
     }
 
     pub async fn resume(&self, node: NodeId) -> Result<()> {
-        for path in [self.root.cluster_identity(), self.root.cluster_bootstrap()] {
+        for path in [
+            self.root.cluster().identity(),
+            self.root.cluster().bootstrap(),
+        ] {
             if present(&path)? {
                 let identity: Identity = private_read(&path)?;
                 self.initialize(node, identity.endpoint, identity.info.control_transport)
@@ -395,13 +397,13 @@ mod tests {
         let root = tempfile::tempdir()?;
         let endpoint = Endpoint::try_from(free_address()?)?;
         let service = Arc::new(Service::new(
-            root.path().to_owned(),
-            Authority::isolated(&root.path().controller_db())?,
+            StateRoot::new(root.path()),
+            Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
         ));
         service
             .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
             .await?;
-        let path = registry_path(&root.path().controller_db());
+        let path = registry_path(&StateRoot::new(root.path()).controller_db());
         let connection = rusqlite::Connection::open(&path)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;
         let issuing = Arc::clone(&service);

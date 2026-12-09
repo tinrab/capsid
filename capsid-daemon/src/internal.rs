@@ -14,7 +14,7 @@ use crate::helper_process;
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
     let Invocation { state_dir, task } = Invocation::parse(args)
         .map_err(|error| Error::invalid("invalid internal task").with_source(error))?;
-    let state = state_dir.as_path();
+    let state = &state_dir;
     match task {
         Task::PrepareImage { id } => preparation::run_guard(state, id),
         Task::PrepareImageWorker { id, owner } => preparation::run_executor(state, id, owner),

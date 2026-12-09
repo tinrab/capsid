@@ -1,7 +1,6 @@
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
-    path::Path,
 };
 
 use capsid_artifact::{
@@ -12,13 +11,13 @@ use capsid_bundle as bundle;
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::TransferId;
 use capsid_protocol::ContentDigest;
 
 // One chunk of an object of a prepared image this host holds.
 pub(crate) fn read_object_chunk(
-    root: &Path,
+    root: &StateRoot,
     image: &ContentDigest,
     object: &ContentDigest,
     offset: u64,
@@ -51,7 +50,7 @@ pub(crate) fn read_object_chunk(
 // lacks a chunk at a time with `chunk(object, offset)`. Callers run it on a
 // multi-thread runtime, since the cache work blocks in place.
 pub(crate) async fn fetch_image<F, R>(
-    root: &Path,
+    root: &StateRoot,
     image: &ContentDigest,
     manifest: &[u8],
     mut chunk: F,
@@ -121,7 +120,11 @@ where
 
 // Copies a code bundle into this host's store, reading its stream a chunk at
 // a time with `chunk(offset)`.
-pub(crate) async fn fetch_bundle<F, R>(root: &Path, id: &ContentDigest, mut chunk: F) -> Result<()>
+pub(crate) async fn fetch_bundle<F, R>(
+    root: &StateRoot,
+    id: &ContentDigest,
+    mut chunk: F,
+) -> Result<()>
 where
     F: FnMut(u64) -> R,
     R: Future<Output = Result<Vec<u8>>>,

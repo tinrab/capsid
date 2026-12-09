@@ -3,7 +3,6 @@ use capsid_checkpoint::{quota, verify_manifest};
 use capsid_cluster_registry::placement::{require_worker, restore_candidates};
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, IdempotentRequest, ObservedState, OperationKind, RequestId,
     api::Creation,

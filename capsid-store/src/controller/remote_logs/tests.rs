@@ -2,7 +2,7 @@ use std::{fs, num::NonZeroU64};
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     NodeId, ObservedState, OperationKind, RequestId,
     execution::Observation,
@@ -29,7 +29,7 @@ fn completion(text: &str) -> Result<Completion> {
 fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_replace_new_output()
 -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let first = store

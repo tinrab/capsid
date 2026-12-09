@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     thread,
 };
@@ -9,7 +8,7 @@ use capsid_artifact::{ArtifactCache, Writer};
 use capsid_core::{len_u64, thread::JoinExt as _};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::secret::Keyring;
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
     Instance, PendingReason, PreparationId, ProjectId, RequestId,
@@ -81,16 +80,16 @@ struct Work {
 }
 
 pub struct Puller {
-    root: PathBuf,
+    root: StateRoot,
     journal: PullJournal,
     client: RegistryClient,
     work: HashMap<RequestId, Work>,
 }
 
 impl Puller {
-    pub fn open(root: &Path, options: RegistryOptions) -> Result<Self> {
+    pub fn open(root: &StateRoot, options: RegistryOptions) -> Result<Self> {
         Ok(Self {
-            root: root.to_owned(),
+            root: root.clone(),
             journal: PullJournal::open(root)?,
             client: RegistryClient::create(options)?,
             work: HashMap::new(),
@@ -481,7 +480,7 @@ fn import_request(job: &PullOperation, archive: &ObjectSpec) -> ImportRequest {
 }
 
 fn acquire_until_cancelled(
-    root: &Path,
+    root: &StateRoot,
     client: &RegistryClient,
     job: &PullOperation,
     credentials: Option<Credentials>,
@@ -519,7 +518,7 @@ mod tests {
     #[test]
     fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> Result {
         let root = tempfile::tempdir()?;
-        let mut jobs = Puller::open(root.path(), RegistryOptions::default())?;
+        let mut jobs = Puller::open(&StateRoot::new(root.path()), RegistryOptions::default())?;
         let digest = ContentDigest::read(b"plan".as_slice())?;
         let selection = Pinned {
             plan: ObjectSpec {

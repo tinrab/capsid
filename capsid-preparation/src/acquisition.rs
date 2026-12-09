@@ -1,8 +1,7 @@
-use std::path::Path;
-
 use capsid_artifact::Roots;
 use capsid_core::{Category, IgnoreNotFound};
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
     PreparationId, ProjectId, PullPolicy, RequestId, Runtime,
@@ -143,7 +142,7 @@ fn failed(category: FailureCategory, stage: &str, reason: &str) -> Error {
 // Keeps the preparations and images that pending runs and acquiring workload
 // revisions wait for out of pruning.
 pub(crate) fn protect(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     images: &Controller,
     roots: &mut Roots,

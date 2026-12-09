@@ -1,11 +1,11 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_cluster_registry::Worker;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, DesiredState, InstanceId, NodeId, VolumeId,
     checkpoint::{Export, State},
@@ -187,7 +187,7 @@ fn source_worker(store: &ControllerStore, instance: InstanceId, node: NodeId) ->
 }
 
 fn receive_checkpoint(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     node: NodeId,
     id: CheckpointId,
@@ -217,7 +217,7 @@ fn receive_checkpoint(
 }
 
 fn receive_volume(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     node: NodeId,
     id: VolumeId,
@@ -250,7 +250,7 @@ fn receive_volume(
 }
 
 fn receive_backup(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     node: NodeId,
     id: BackupId,
@@ -282,12 +282,12 @@ fn receive_backup(
     }
 }
 
-fn prepared_manifest(root: &Path, id: &ContentDigest) -> Result<Vec<u8>> {
+fn prepared_manifest(root: &StateRoot, id: &ContentDigest) -> Result<Vec<u8>> {
     Ok(fs::read(root.image(id).manifest())?)
 }
 
 pub(crate) fn management_image(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     node: NodeId,
     report: &Report,
@@ -312,7 +312,7 @@ pub(crate) fn management_image(
 }
 
 pub(crate) fn instance_image(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     node: NodeId,
     id: InstanceId,

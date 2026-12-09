@@ -12,7 +12,7 @@ use capsid_core::{IgnoreNotFound, thread::JoinExt as _, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateLayout, VolumeDir};
+use capsid_host::{StateRoot, VolumeDir};
 use capsid_model::{
     AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId,
     time::BootId,
@@ -62,7 +62,7 @@ pub(crate) struct Publication {
     bytes: u64,
 }
 
-pub(crate) fn dead(root: &Path, volume: &Volume) -> Result<bool> {
+pub(crate) fn dead(root: &StateRoot, volume: &Volume) -> Result<bool> {
     let Some(status): Option<WorkerStatus> =
         capsid_host::read_json_optional(&root.volume(volume.id).worker())?
     else {
@@ -76,7 +76,7 @@ pub(crate) fn dead(root: &Path, volume: &Volume) -> Result<bool> {
 }
 
 pub(crate) fn verify_publication(
-    root: &Path,
+    root: &StateRoot,
     id: VolumeId,
     attempt: AttemptId,
     size_mib: u64,
@@ -101,7 +101,7 @@ pub(crate) fn verify_publication(
 
 // Publishes a volume whose data.ext4 a worker imported from another worker.
 // The import may be sparse; the publication requires every block allocated.
-pub(crate) fn publish_import(root: &Path, volume: &Volume) -> Result<()> {
+pub(crate) fn publish_import(root: &StateRoot, volume: &Volume) -> Result<()> {
     let path = root.volume(volume.id);
     let Some(config): Option<Config> = capsid_host::read_json_optional(&path.config())? else {
         return Err(Error::busy("the imported volume has no configuration yet"));
@@ -134,7 +134,7 @@ pub(crate) fn publish_import(root: &Path, volume: &Volume) -> Result<()> {
     Ok(())
 }
 
-pub fn run_provisioner(root: &Path, id: VolumeId) -> Result<()> {
+pub fn run_provisioner(root: &StateRoot, id: VolumeId) -> Result<()> {
     capsid_host::limit_resources(&[
         (Resource::As, mib(PROVISIONER_MEMORY_MIB)),
         (Resource::Nofile, MAX_OPEN_FILES),
@@ -178,7 +178,7 @@ fn finished(path: &VolumeDir) -> Result<bool> {
     Ok(path.ready().try_exists()? || path.failed().try_exists()?)
 }
 
-fn prepare(root: &Path, config: &Config, claims: &mut DiskClaims) -> Result<()> {
+fn prepare(root: &StateRoot, config: &Config, claims: &mut DiskClaims) -> Result<()> {
     let path = root.volume(config.id);
     let stage = path.staging();
     let data = path.data();
@@ -219,7 +219,7 @@ fn prepare(root: &Path, config: &Config, claims: &mut DiskClaims) -> Result<()> 
 }
 
 fn format(
-    root: &Path,
+    root: &StateRoot,
     config: &Config,
     claims: &mut DiskClaims,
     stage: &Path,

@@ -1,11 +1,10 @@
-use std::path::Path;
-
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_cluster_registry::placement::{placement_candidates, worker_inventory};
 use capsid_controller::Context;
 use capsid_core::Category;
 use capsid_error::Result;
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{
     Instance, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
@@ -25,7 +24,11 @@ use crate::{
     updates,
 };
 
-pub fn inspect(root: &Path, store: &ControllerStore, workload: Workload) -> Result<Inspection> {
+pub fn inspect(
+    root: &StateRoot,
+    store: &ControllerStore,
+    workload: Workload,
+) -> Result<Inspection> {
     let revision = store.find_workload_revision(workload.revision)?;
     let replicas = workload
         .replicas

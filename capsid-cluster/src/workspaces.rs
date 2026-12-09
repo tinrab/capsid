@@ -1,13 +1,11 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use capsid_attachment::workspace::Source;
 use capsid_client::Attachment;
 use capsid_cluster_protocol::{Route, any_controller, connect_tls};
 use capsid_cluster_registry::Worker;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_membership::load_membership;
 use capsid_model::cluster::{Role, WorkerSession};
 use capsid_placement::node::Capability;
@@ -42,14 +40,14 @@ pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data
     data::select(root, store, request.source, Some(request.session.node))
 }
 
-pub fn connector(root: PathBuf) -> Connector {
+pub fn connector(root: StateRoot) -> Connector {
     Arc::new(move |session, source| {
         let root = root.clone();
         Box::pin(async move { connect(&root, session, source).await })
     })
 }
 
-async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<Attachment> {
+async fn connect(root: &StateRoot, session: WorkerSession, source: Source) -> Result<Attachment> {
     let member = load_membership(root, Role::Worker)?;
     // Only the leader serves workspace data; try each controller in turn.
     let (info, credentials) = (&member.cluster, member.credentials());

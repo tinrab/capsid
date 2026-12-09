@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, ProcessIdentity, WorkloadId,
     publication::{HttpInspection, PublicationTarget, SAMPLE_MAX_AGE_MS},
@@ -21,7 +21,7 @@ pub struct ConnectionSample {
 }
 
 pub fn connection_sample(
-    root: &Path,
+    root: &StateRoot,
     id: WorkloadId,
     minimum: &BootTime,
     boot: &BootTime,

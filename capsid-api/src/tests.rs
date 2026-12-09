@@ -10,7 +10,7 @@ use capsid_egress::{
     },
 };
 use capsid_error::Error;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState, OperationKind,
     RequestId, RunSpec, Valid,
@@ -49,7 +49,7 @@ fn remove(core: &mut Core, created: &Creation) -> Result<(), Error> {
 #[test]
 fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
+    let root = StateRoot::new(temporary.path().join("node"));
     let mut core = capsid_controller::testing::core(&root)?;
     let request_id = RequestId::new();
     let spec = InstanceSpec {
@@ -97,7 +97,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
 #[test]
 fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
+    let root = StateRoot::new(temporary.path().join("node"));
     let mut core = capsid_controller::testing::core(&root)?;
     let spec = InstanceSpec {
         image: capsid_store::testing::image_id('a'),
@@ -143,7 +143,7 @@ fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -
 #[test]
 fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
+    let root = StateRoot::new(temporary.path().join("node"));
     let mut core = capsid_controller::testing::core(&root)?;
     let request_id = RequestId::new();
     let run = RunSpec {
@@ -218,7 +218,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
 #[test]
 fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
+    let root = StateRoot::new(temporary.path().join("node"));
     let mut core = capsid_controller::testing::core(&root)?;
     let node = WorkerJournal::open(&root.worker_db())?.node_id()?;
     let definition: Definition = serde_json::from_value(json!({

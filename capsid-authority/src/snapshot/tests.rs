@@ -1,5 +1,5 @@
 use capsid_core::{Category, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{ClusterId, NodeId, time::UnixMillis};
 
 use super::*;
@@ -15,7 +15,7 @@ struct Saved {
 
 fn save(schema: u32) -> Result<Saved> {
     let root_dir = tempfile::tempdir()?;
-    let path = root_dir.path().controller_db();
+    let path = StateRoot::new(root_dir.path()).controller_db();
     let authority = Authority::isolated(&path)?;
     let mut controller = ReplicatedConnection::open_controller(&authority)?;
     let mut registry = ReplicatedConnection::open_registry(&authority)?;
@@ -63,7 +63,7 @@ fn test_a_restored_controller_is_the_only_voter_in_a_new_era() -> Result {
     assert_eq!(header.authority, saved.epoch.uuid());
 
     let target = tempfile::tempdir()?;
-    let path = target.path().controller_db();
+    let path = StateRoot::new(target.path()).controller_db();
     let mut written = Vec::new();
     restore_snapshot(
         &mut saved.bytes.as_slice(),

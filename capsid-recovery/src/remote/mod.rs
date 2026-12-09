@@ -1,7 +1,5 @@
-use std::path::Path;
-
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, NodeId, VolumeId, volume::State, worker::CleanupState,
 };
@@ -32,7 +30,10 @@ pub struct RemoteVolume {
     pub state: State,
 }
 
-pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteInstance>> {
+pub(crate) fn inspect(
+    root: &StateRoot,
+    blockers: &mut Vec<Blocker>,
+) -> Result<Vec<RemoteInstance>> {
     let path = root.controller_db();
     let database = OfflineDatabase::open(&path)?;
     capsid_authority::check_recovery_projection(database.connection(), &path)?;

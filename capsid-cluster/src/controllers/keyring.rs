@@ -1,13 +1,10 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::Route;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_host::secret::{Keyring, SealingKey};
 use capsid_identity::Identity;
 use capsid_store::ControllerStore;
@@ -26,7 +23,7 @@ pub fn serve(keyring: &Keyring) -> Result<Vec<u8>> {
 // While this controller is sealed, asks the others for the root key and keeps
 // the first that opens the keyring.
 pub async fn run(
-    root: PathBuf,
+    root: StateRoot,
     authority: Authority,
     connections: Arc<ControllerConnections>,
     keyring: Keyring,
@@ -50,7 +47,7 @@ pub async fn run(
 }
 
 async fn unseal(
-    root: &Path,
+    root: &StateRoot,
     authority: &Authority,
     connections: &ControllerConnections,
     keyring: &Keyring,

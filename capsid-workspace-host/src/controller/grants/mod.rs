@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -9,6 +8,7 @@ use capsid_attachment::Broker;
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState, client_ready},
@@ -330,7 +330,7 @@ fn observe_terminations(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageResult> {
+async fn run(work: &Work, broker: Arc<Broker>, root: &StateRoot) -> Result<StorageResult> {
     let result = perform(work, broker).await?;
     let name = match work.action {
         Action::Grant => Some("workspace_grant_reply"),

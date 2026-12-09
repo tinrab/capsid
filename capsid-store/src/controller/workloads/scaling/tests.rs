@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Name, NamedCreation, ObservedState, OperationKind, Valid,
     time::UnixMillis,
@@ -58,7 +58,7 @@ fn bind(
 #[test]
 fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_intent() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let deploy = RequestId::new();
     let first = store.deploy_workload(deploy, Valid::create(spec(1)?)?, UnixMillis::now())?;

@@ -1,9 +1,7 @@
-use std::path::Path;
-
 use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, remove_synced};
+use capsid_host::{StateRoot, remove_synced};
 use capsid_identity::{MemberInfo, SigningRequest, private_read};
 use capsid_model::{RequestId, cluster::Role};
 use serde::{Deserialize, Serialize};
@@ -24,7 +22,7 @@ pub enum PendingRequest {
 }
 
 pub fn recovery_request(
-    root: &Path,
+    root: &StateRoot,
     replace: PendingRequest,
     role: Role,
 ) -> Result<RecoveryRequest> {
@@ -61,7 +59,11 @@ pub fn recovery_request(
     Ok(pending.request)
 }
 
-pub async fn recover(root: &Path, response: RecoveryCertificate, role: Role) -> Result<MemberInfo> {
+pub async fn recover(
+    root: &StateRoot,
+    response: RecoveryCertificate,
+    role: Role,
+) -> Result<MemberInfo> {
     let _lock = lock(root)?;
     let mut membership = load_membership(root, role)?;
     let member = &response.certificate.member;

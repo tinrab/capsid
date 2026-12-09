@@ -1,4 +1,5 @@
 use capsid_core::{files, testing::Result};
+use capsid_host::StateRoot;
 
 use super::*;
 use crate::testing::configure;
@@ -6,7 +7,7 @@ use crate::testing::configure;
 #[test]
 fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> Result {
     let root = tempfile::tempdir()?;
-    let cache = configure(root.path(), Some(8192))?;
+    let cache = configure(&StateRoot::new(root.path()), Some(8192))?;
     let object = ObjectSpec {
         digest: ContentDigest::read(b"content".as_slice())?,
         bytes: 7,
@@ -33,7 +34,7 @@ fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> Result {
 #[test]
 fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result {
     let temporary = tempfile::tempdir()?;
-    let cache = configure(temporary.path(), Some(2 * 1024 * 1024))?;
+    let cache = configure(&StateRoot::new(temporary.path()), Some(2 * 1024 * 1024))?;
     let objects = (0..386)
         .map(|index| {
             let bytes = format!("source-object-{index}");
@@ -99,7 +100,7 @@ fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result
 fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_builders() -> Result
 {
     let root = tempfile::tempdir()?;
-    let cache = configure(root.path(), Some(8192))?;
+    let cache = configure(&StateRoot::new(root.path()), Some(8192))?;
     let object = ObjectSpec {
         digest: ContentDigest::read(b"one".as_slice())?,
         bytes: 3,
@@ -140,7 +141,10 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
         expires_at: UnixMillis::from_ms(0),
     };
     capsid_host::atomic_json(&directory.join(LEASE_RECORD), &lease)?;
-    let orphan = root.path().cache_leases().join(Uuid::new_v4().to_string());
+    let orphan = StateRoot::new(root.path())
+        .cache()
+        .leases()
+        .join(Uuid::new_v4().to_string());
     files::private_directory(&orphan)?;
     guard.reap()?;
     assert!(!directory.exists() && !orphan.exists());
@@ -153,7 +157,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
 fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing_inodes() -> Result
 {
     let root = tempfile::tempdir()?;
-    let cache = configure(root.path(), Some(16 * 1024))?;
+    let cache = configure(&StateRoot::new(root.path()), Some(16 * 1024))?;
     let transfer = TransferId::new();
     let object = ObjectSpec {
         digest: ContentDigest::read(b"one".as_slice())?,
@@ -177,7 +181,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     let source = root.path().join("source");
     fs::write(&source, b"one")?;
     first.publish(&object, &source)?;
-    let target = root.path().artifact(&object.digest);
+    let target = StateRoot::new(root.path()).artifact(&object.digest);
     let inode = target.metadata()?.ino();
     first.finish()?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);
@@ -191,7 +195,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     second.publish(&object, &source)?;
     assert_eq!(target.metadata()?.ino(), inode);
     second.finish()?;
-    let linked = root.path().images().join("a".repeat(64));
+    let linked = StateRoot::new(root.path()).images().join("a".repeat(64));
     files::private_directory(&linked)?;
     fs::hard_link(target, linked.join(object.digest.hex()))?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);
@@ -203,7 +207,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
 #[test]
 fn test_only_the_transfer_that_uploaded_an_object_holds_it() -> Result {
     let root = tempfile::tempdir()?;
-    let cache = configure(root.path(), Some(8192))?;
+    let cache = configure(&StateRoot::new(root.path()), Some(8192))?;
     let object = ObjectSpec {
         digest: ContentDigest::read(b"content".as_slice())?,
         bytes: 7,

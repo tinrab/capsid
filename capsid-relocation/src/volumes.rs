@@ -1,9 +1,8 @@
-use std::path::Path;
-
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::Context;
 use capsid_core::Category;
 use capsid_error::Result;
+use capsid_host::StateRoot;
 use capsid_model::{NodeId, RequestId, relocation::MoveRequest, volume::Volume};
 use capsid_placement::node::Capability;
 use capsid_protocol::reason;
@@ -56,7 +55,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
 // An online worker other than the volume's, not draining, that stores
 // volumes and has room for this one.
 pub fn volume_target(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     volume: &Volume,
 ) -> Result<Option<NodeId>> {

@@ -10,7 +10,6 @@ use axum::{
 };
 use capsid_artifact::{Upload, WriterKind, image};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, blob_path, published, unpack_transport};
 use capsid_model::{
     PreparationId, ProjectId, RequestId, TransferId,

@@ -1,4 +1,4 @@
-use std::{future::Future, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
+use std::{future::Future, os::unix::net::UnixStream, sync::Arc, time::Duration};
 
 use capsid_attachment::{
     Broker, Operation, Target,
@@ -7,6 +7,7 @@ use capsid_attachment::{
 use capsid_client::Attachment;
 use capsid_cluster_registry::placement::require_online_worker;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_host::net::{self, Upgrade, hop, relay_until_eof};
 use capsid_model::NodeId;
 use capsid_placement::node::Capability;
@@ -57,7 +58,7 @@ pub struct Plan {
 }
 
 pub fn select(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     source: Source,
     node: Option<NodeId>,

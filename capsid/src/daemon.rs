@@ -10,6 +10,7 @@ use capsid_daemon::{
     host::{self, DEFAULT_DNS_UPSTREAM, RuntimeOptions, WorkerConfig},
 };
 use capsid_error::Result;
+use capsid_host::StateRoot;
 use capsid_identity::Connectivity;
 use capsid_model::{
     Isolation,
@@ -71,7 +72,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
 #[derive(Args)]
 pub(crate) struct DaemonArgs {
     #[arg(long, default_value = "/var/lib/capsid")]
-    state_dir: PathBuf,
+    state_dir: StateRoot,
 
     #[arg(long)]
     seal_file: Option<PathBuf>,
@@ -101,7 +102,7 @@ pub(crate) struct DaemonArgs {
 #[derive(Args)]
 pub(crate) struct WorkerArgs {
     #[arg(long)]
-    state_dir: PathBuf,
+    state_dir: StateRoot,
 
     #[arg(long = "label", value_parser = parse::label)]
     labels: Vec<(String, String)>,

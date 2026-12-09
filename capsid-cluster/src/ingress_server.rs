@@ -1,14 +1,13 @@
 use std::{
     net::SocketAddr,
     os::{fd::AsFd, unix::net::UnixStream},
-    path::{Path, PathBuf},
     sync::Arc,
 };
 
 use capsid_attachment::direct;
 use capsid_client::Stream;
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, net};
+use capsid_host::{ServiceTask, StateRoot, net};
 use capsid_identity::{PeerDigest, ScopedGrant, grant_live};
 use capsid_membership::{load_membership, p2p::Origin};
 use capsid_model::{
@@ -28,7 +27,7 @@ use crate::{attachments::direct_worker, private_services};
 
 const MAX_CONNECTIONS: usize = 16;
 
-pub fn server_capable(root: &Path) -> Result<bool> {
+pub fn server_capable(root: &StateRoot) -> Result<bool> {
     let membership = load_membership(root, Role::Worker)?;
     Ok(capsid_identity::serves_worker_name(
         &membership.certificate.certificate,
@@ -37,7 +36,7 @@ pub fn server_capable(root: &Path) -> Result<bool> {
 }
 
 pub async fn listen(
-    root: PathBuf,
+    root: StateRoot,
     endpoint: Endpoint,
     direct: Option<direct_worker::Context>,
     private: bool,
@@ -65,7 +64,7 @@ pub async fn listen(
 }
 
 pub async fn serve<T>(
-    root: PathBuf,
+    root: StateRoot,
     socket: T,
     direct: Option<direct_worker::Context>,
     private: bool,
@@ -153,7 +152,7 @@ where
     Ok(net::relay(&mut stream, &mut guest).await?)
 }
 
-fn guest(root: &Path, grant: &IngressGrant) -> Result<UnixStream> {
+fn guest(root: &StateRoot, grant: &IngressGrant) -> Result<UnixStream> {
     let backend = Backend {
         node: grant.node,
         instance: grant.instance,

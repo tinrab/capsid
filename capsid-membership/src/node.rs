@@ -1,9 +1,7 @@
-use std::path::Path;
-
 use capsid_cluster_protocol::{AsNode, IdentityQuery, node_role};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, StateLayout, present};
+use capsid_host::{FileLock, StateRoot, present};
 use capsid_identity::{MemberInfo, Membership, private_read};
 use capsid_model::cluster::{Endpoint, Role};
 use capsid_protocol::ContentDigest;
@@ -13,7 +11,7 @@ use crate::{
     peers, renew_locked,
 };
 
-pub fn save_controllers(root: &Path, controllers: &[Endpoint]) -> Result<()> {
+pub fn save_controllers(root: &StateRoot, controllers: &[Endpoint]) -> Result<()> {
     let path = root.controller_endpoints();
     if private_read::<Vec<Endpoint>>(&path)
         .ignore_not_found()?
@@ -25,7 +23,7 @@ pub fn save_controllers(root: &Path, controllers: &[Endpoint]) -> Result<()> {
     Ok(capsid_host::atomic_json(&path, &controllers)?)
 }
 
-pub fn load_membership(root: &Path, role: Role) -> Result<Membership> {
+pub fn load_membership(root: &StateRoot, role: Role) -> Result<Membership> {
     let member = read_membership(root)?;
     if member.certificate.member.role != role {
         return Err(Error::invalid("node credentials have a different role"));
@@ -36,13 +34,13 @@ pub fn load_membership(root: &Path, role: Role) -> Result<Membership> {
 }
 
 // The node's membership under the role its certificate names.
-pub(crate) fn load_enrolled(root: &Path) -> Result<Membership> {
+pub(crate) fn load_enrolled(root: &StateRoot) -> Result<Membership> {
     let member = read_membership(root)?;
     check_journal(root, &member)?;
     Ok(member)
 }
 
-fn read_membership(root: &Path) -> Result<Membership> {
+fn read_membership(root: &StateRoot) -> Result<Membership> {
     let mut member: Membership = private_read(&root.membership())?;
     if let Some(controllers) = private_read::<Vec<Endpoint>>(&root.controller_endpoints())
         .ignore_not_found()?
@@ -55,7 +53,7 @@ fn read_membership(root: &Path) -> Result<Membership> {
     Ok(member)
 }
 
-fn check_journal(root: &Path, member: &Membership) -> Result<()> {
+fn check_journal(root: &StateRoot, member: &Membership) -> Result<()> {
     capsid_worker_journal::check_worker_cluster(
         root,
         member.certificate.member.node,
@@ -66,14 +64,14 @@ fn check_journal(root: &Path, member: &Membership) -> Result<()> {
     Ok(())
 }
 
-pub fn lock(root: &Path) -> Result<FileLock> {
+pub fn lock(root: &StateRoot) -> Result<FileLock> {
     capsid_host::lock_state(root)?
         .ok_or_else(|| Error::busy("stop the daemon before changing node enrollment credentials"))
 }
 
 // One process owns a node's enrollment, and a node starts only after any
 // credential recovery has finished.
-pub fn lock_node(root: &Path) -> Result<FileLock> {
+pub fn lock_node(root: &StateRoot) -> Result<FileLock> {
     let lock = lock(root)?;
     if present(&root.recovery_pending())? {
         return Err(Error::conflict(
@@ -85,7 +83,11 @@ pub fn lock_node(root: &Path) -> Result<FileLock> {
 
 // Starts the node's peer runtime and brings its credentials and peer binding up
 // to date. The runtime is stopped again if that fails.
-pub async fn start_peer(root: &Path, role: Role, traffic: PeerTraffic) -> Result<Option<Network>> {
+pub async fn start_peer(
+    root: &StateRoot,
+    role: Role,
+    traffic: PeerTraffic,
+) -> Result<Option<Network>> {
     let member = load_membership(root, role)?;
     let network = Network::start(root, &member.cluster, traffic)?;
     let current = async {
@@ -105,7 +107,7 @@ pub async fn start_peer(root: &Path, role: Role, traffic: PeerTraffic) -> Result
     }
 }
 
-pub async fn verify(root: &Path, membership: &Membership, role: Role) -> Result<MemberInfo> {
+pub async fn verify(root: &StateRoot, membership: &Membership, role: Role) -> Result<MemberInfo> {
     let actual: MemberInfo = capsid_cluster_protocol::call(
         root,
         &membership.cluster,
@@ -131,7 +133,7 @@ pub async fn verify(root: &Path, membership: &Membership, role: Role) -> Result<
 
 // A libp2p node binds its peer key with the new credentials before the
 // identity check, which travels over that binding.
-pub(crate) async fn publish(root: &Path, membership: &Membership, role: Role) -> Result<()> {
+pub(crate) async fn publish(root: &StateRoot, membership: &Membership, role: Role) -> Result<()> {
     if membership.cluster.libp2p.is_some() {
         capsid_host::atomic_json(&root.membership(), membership)?;
         peers::bind_locked(root, role).await?;
@@ -139,7 +141,7 @@ pub(crate) async fn publish(root: &Path, membership: &Membership, role: Role) ->
     Ok(())
 }
 
-pub async fn probe(root: &Path, role: Role) -> Result<MemberInfo> {
+pub async fn probe(root: &StateRoot, role: Role) -> Result<MemberInfo> {
     let membership = load_membership(root, role)?;
     let network = Network::client(root, &membership.cluster).await?;
     let result = async {
@@ -156,13 +158,14 @@ pub async fn probe(root: &Path, role: Role) -> Result<MemberInfo> {
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
+    use capsid_host::StateRoot;
 
     use crate::lock;
 
     #[test]
     fn test_releasing_enrollment_lock_releases_inherited_descriptor_ownership() -> Result {
         let root = tempfile::tempdir()?;
-        let directory = root.path().join("worker");
+        let directory = StateRoot::new(root.path().join("worker"));
         let owner = lock(&directory)?;
         assert!(lock(&directory).is_err());
         let inherited = owner.try_clone()?;

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::{Connectivity, private_read};
 use capsid_model::{ClusterId, NodeId, cluster::Role, versions};
 use capsid_p2p::{Config, Identity, IdentityStore, MemoryReservation, PeerId};
@@ -14,7 +14,7 @@ use crate::{
     pending_authority,
 };
 
-pub fn configure_profile(root: &Path, profile: &Config) -> Result<MemoryReservation> {
+pub fn configure_profile(root: &StateRoot, profile: &Config) -> Result<MemoryReservation> {
     let _node = lock(root)?;
     let directory = root.peer();
     let _store = IdentityStore::open(&directory)?;
@@ -30,11 +30,11 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<MemoryReservat
     };
     check_activation(root, cluster.id, peer)?;
     let prepared = p2p::prepare_profile(profile, &cluster, peer, traffic)?;
-    capsid_host::atomic_json(&root.peer_config(), &prepared.config)?;
+    capsid_host::atomic_json(&root.peer().config(), &prepared.config)?;
     Ok(prepared.memory)
 }
 
-fn peer_traffic(root: &Path, role: Role) -> Result<PeerTraffic> {
+fn peer_traffic(root: &StateRoot, role: Role) -> Result<PeerTraffic> {
     if role == Role::Worker && matches!(Connectivity::load(root)?, Connectivity::Libp2p) {
         Ok(PeerTraffic::Data)
     } else {
@@ -59,7 +59,7 @@ pub struct Activation {
 }
 
 pub fn activate(
-    root: &Path,
+    root: &StateRoot,
     expected: PeerId,
     identity_directory: &Path,
     role: Role,
@@ -77,7 +77,7 @@ pub fn activate(
         ));
     }
 
-    let mut config: Config = private_read(&root.peer_config())?;
+    let mut config: Config = private_read(&root.peer().config())?;
     p2p::resolve_peer_profile(&mut config, &membership.cluster, peer, PeerTraffic::Control)?;
     config.memory_reservation()?;
     let desired = Activation {
@@ -126,7 +126,7 @@ pub fn activate(
     Ok(desired)
 }
 
-pub(crate) fn check_activation(root: &Path, cluster: ClusterId, peer: PeerId) -> Result<()> {
+pub(crate) fn check_activation(root: &StateRoot, cluster: ClusterId, peer: PeerId) -> Result<()> {
     let retained = private_read::<Activation>(&root.peer_activation()).ignore_not_found()?;
     if let Some(activation) = retained
         && (activation.version != versions::STATE_RECORD

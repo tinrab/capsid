@@ -10,7 +10,7 @@ use axum::{
 use capsid_authority::MAX_READ_WAIT;
 use capsid_core::{files, millis};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, net};
+use capsid_host::net;
 use capsid_model::{
     AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources, Validate,
     event::{Page as EventPage, Query as EventQuery},

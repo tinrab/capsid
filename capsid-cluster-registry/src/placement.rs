@@ -1,7 +1,6 @@
-use std::path::Path;
-
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{NodeId, checkpoint::Manifest, cluster::Role};
 use capsid_placement::{
     Candidate,
@@ -15,7 +14,7 @@ use crate::{Registry, accepted_epoch};
 // unrevoked worker whose last report advertises every required capability.
 // It may be offline.
 pub fn require_worker(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     node: NodeId,
     required: &[Capability],
@@ -37,7 +36,7 @@ pub fn require_worker(
 
 // Like `require_worker`, for work that needs the worker online now.
 pub fn require_online_worker(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     node: NodeId,
     required: &[Capability],
@@ -54,7 +53,10 @@ pub fn require_online_worker(
         .ok_or_else(|| Error::busy("worker has not reported its capabilities"))
 }
 
-pub fn worker_inventory(root: &Path, store: &ControllerStore) -> Result<Option<(u64, Vec<Node>)>> {
+pub fn worker_inventory(
+    root: &StateRoot,
+    store: &ControllerStore,
+) -> Result<Option<(u64, Vec<Node>)>> {
     let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(None);
     };
@@ -63,7 +65,7 @@ pub fn worker_inventory(root: &Path, store: &ControllerStore) -> Result<Option<(
     Ok(Some((epoch.get(), nodes)))
 }
 
-pub fn placement_candidates(root: &Path, store: &ControllerStore) -> Result<Vec<Candidate>> {
+pub fn placement_candidates(root: &StateRoot, store: &ControllerStore) -> Result<Vec<Candidate>> {
     let (_, nodes) = worker_inventory(root, store)?.ok_or_else(|| {
         Error::busy("cluster placement requires capsid cluster init and an enrolled online worker")
     })?;
@@ -84,7 +86,7 @@ pub fn placement_candidates(root: &Path, store: &ControllerStore) -> Result<Vec<
 
 // The placement candidates that can restore a checkpoint with this manifest.
 pub fn restore_candidates(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     manifest: &Manifest,
 ) -> Result<Vec<Candidate>> {
@@ -97,7 +99,11 @@ pub fn restore_candidates(
         .collect())
 }
 
-pub fn require_private_worker(root: &Path, store: &ControllerStore, node: NodeId) -> Result<()> {
+pub fn require_private_worker(
+    root: &StateRoot,
+    store: &ControllerStore,
+    node: NodeId,
+) -> Result<()> {
     let denied = || {
         Error::denied(
             "private worker requires online private-service capability and direct ingress",

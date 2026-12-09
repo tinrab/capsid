@@ -9,7 +9,7 @@ use std::{
 
 use capsid_core::{Category, IgnoreNotFound, files, units::MINUTE_MS};
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, IMAGE_MANIFEST, StateLayout};
+use capsid_host::{FileLock, IMAGE_MANIFEST, StateRoot};
 use capsid_model::{
     AttemptId, PreparationId, ProcessIdentity, TransferId,
     image::ObjectSpec,
@@ -183,7 +183,7 @@ pub struct Usage {
 
 #[derive(Debug, Clone)]
 pub struct ArtifactCache {
-    root: PathBuf,
+    root: StateRoot,
 }
 
 pub struct CacheLock {
@@ -192,14 +192,14 @@ pub struct CacheLock {
 }
 
 impl ArtifactCache {
-    pub fn create(root: &Path, limit_bytes: Option<u64>) -> Result<Self> {
+    pub fn create(root: &StateRoot, limit_bytes: Option<u64>) -> Result<Self> {
         let cache = Self {
             root: root.to_owned(),
         };
         files::private_directory(&root.cache())?;
-        files::private_directory(&root.cache_leases())?;
+        files::private_directory(&root.cache().leases())?;
         let guard = cache.lock()?;
-        let path = root.cache_config();
+        let path = root.cache().config();
         let existing = capsid_host::read_record_optional::<Config>(&path)?;
 
         let limit = limit_bytes
@@ -222,14 +222,14 @@ impl ArtifactCache {
         Ok(cache)
     }
 
-    pub fn open(root: &Path) -> Self {
+    pub fn open(root: &StateRoot) -> Self {
         Self {
             root: root.to_owned(),
         }
     }
 
     pub fn lock(&self) -> Result<CacheLock> {
-        let file = capsid_host::lock_file(&self.root.cache_lock())?;
+        let file = capsid_host::lock_file(&self.root.cache().lock())?;
         Ok(CacheLock {
             cache: self.clone(),
             _file: file,
@@ -239,7 +239,7 @@ impl ArtifactCache {
     // `None` while another process holds the cache accounting lock.
     pub fn lock_if_free(&self) -> Result<Option<CacheLock>> {
         Ok(
-            capsid_host::try_lock_file(&self.root.cache_lock())?.map(|file| CacheLock {
+            capsid_host::try_lock_file(&self.root.cache().lock())?.map(|file| CacheLock {
                 cache: self.clone(),
                 _file: file,
             }),
@@ -363,7 +363,7 @@ impl CacheLock {
             ));
         }
 
-        let leases = self.cache.root.cache_leases();
+        let leases = self.cache.root.cache().leases();
         let directory = leases.join(Uuid::new_v4().to_string());
         files::private_directory(&directory)?;
         capsid_host::atomic_json(&directory.join(LEASE_RECORD), &lease)?;
@@ -389,7 +389,7 @@ impl CacheLock {
 
     fn leases(&self) -> Result<Vec<(PathBuf, CacheLease)>> {
         let mut leases = Vec::new();
-        for entry in fs::read_dir(self.cache.root.cache_leases())? {
+        for entry in fs::read_dir(self.cache.root.cache().leases())? {
             let entry = entry?;
             if !entry
                 .file_name()
@@ -446,7 +446,7 @@ impl CacheLock {
 
     pub fn usage(&self) -> Result<Usage> {
         let root = &self.cache.root;
-        let config: Config = capsid_host::read_record(&root.cache_config())?;
+        let config: Config = capsid_host::read_record(&root.cache().config())?;
         let mut inodes = HashSet::new();
         let mut used = 0u64;
         for (parent, nested) in [(root.artifacts(), false), (root.images(), true)] {

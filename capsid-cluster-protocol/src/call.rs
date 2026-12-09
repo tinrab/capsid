@@ -1,6 +1,5 @@
-use std::path::Path;
-
 use capsid_error::Result;
+use capsid_host::StateRoot;
 use capsid_identity::{Certificate, Credentials, Info, MemberInfo};
 use capsid_model::cluster::Role;
 use serde::{Serialize, Serializer, de::DeserializeOwned};
@@ -54,7 +53,7 @@ impl<T: NodeCall> Call for AsNode<'_, T> {
 pub struct IdentityQuery;
 
 pub async fn call<C: Call>(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     credentials: Option<Credentials<'_>>,
     call: &C,

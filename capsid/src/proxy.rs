@@ -1,7 +1,8 @@
-use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
+use std::{net::SocketAddr, process::ExitCode};
 
 use capsid_cluster_protocol::RelayConnectivity;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{PublishedPort, cluster::Role};
 use capsid_proxy::{self as proxy, relay};
 use clap::Subcommand;
@@ -13,7 +14,7 @@ use crate::{cli::StateDirArgs, membership, output::Output};
 pub(crate) enum Command {
     Relay {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(
             long,
@@ -36,7 +37,7 @@ pub(crate) enum Command {
 
     Serve {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         service: String,

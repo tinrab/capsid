@@ -8,7 +8,7 @@ use std::{
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result, thread::JoinExt as _};
 use capsid_database::StoreError;
-use capsid_host::{StateLayout, testing::free_address};
+use capsid_host::{StateRoot, testing::free_address};
 use capsid_model::{
     InstanceSpec, LeaseToken, RequestId, Valid,
     ledger::{AppendRequest, LeaseRequest, Query, Spec, Writer},
@@ -39,13 +39,13 @@ struct Controller {
 
 impl Controller {
     fn start(root: tempfile::TempDir) -> Result<Self> {
-        let connections = Arc::new(ControllerConnections::new(root.path()));
+        let connections = Arc::new(ControllerConnections::new(&StateRoot::new(root.path())));
         let authority = Authority::start(
-            &root.path().controller_db(),
+            &StateRoot::new(root.path()).controller_db(),
             RaftPeers(Arc::clone(&connections)),
         )?;
         let running = Running {
-            service: Service::new(root.path().to_owned(), authority.clone()),
+            service: Service::new(StateRoot::new(root.path()), authority.clone()),
             store: ControllerStore::open(&authority)?,
             connections,
         };
@@ -95,7 +95,7 @@ async fn join(leader: &Controller) -> Result<Controller> {
     let grant = leader.service()?.token(Role::Controller, 600).await?;
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
-    join_cluster(root.path(), &grant, node, address()?, None).await?;
+    join_cluster(&StateRoot::new(root.path()), &grant, node, address()?, None).await?;
     let controller = Controller::start(root)?;
     controller.service()?.resume(node).await?;
     Ok(controller)
@@ -225,7 +225,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     // The old leader restarts from its own state and rejoins as a follower.
     let mut a = Controller::start(a.root)?;
     let node = Identity::clone(&private_read::<Identity>(
-        &a.root.path().cluster_identity(),
+        &StateRoot::new(a.root.path()).cluster().identity(),
     )?)
     .node;
     a.service()?.resume(node).await?;
@@ -247,7 +247,9 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
 }
 
 fn identity(controller: &Controller) -> Result<Identity> {
-    Ok(private_read(&controller.root.path().cluster_identity())?)
+    Ok(private_read(
+        &StateRoot::new(controller.root.path()).cluster().identity(),
+    )?)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -270,9 +272,9 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
         3
     );
 
-    remove(a.root.path(), a.store()?, 3)?;
+    remove(&StateRoot::new(a.root.path()), a.store()?, 3)?;
     // Repeating an interrupted removal completes it without error.
-    remove(a.root.path(), a.store()?, 3)?;
+    remove(&StateRoot::new(a.root.path()), a.store()?, 3)?;
     assert_eq!(a.store()?.controllers().voters, [1, 2]);
     assert_eq!(
         Registry::open(&authority, Arc::clone(&leader))?

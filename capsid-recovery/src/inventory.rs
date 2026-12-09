@@ -13,7 +13,7 @@ use capsid_authority::Authority;
 use capsid_core::{IgnoreNotFound, units::MIB};
 use capsid_disk::{self as disk, Disk, RecoveryInventory};
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, StateLayout};
+use capsid_host::{FileLock, StateRoot};
 use capsid_image_catalog::offline_preparations;
 use capsid_model::{
     AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
@@ -157,8 +157,8 @@ pub struct Inventory {
     pub blockers: Vec<Blocker>,
 }
 
-pub fn inspect(root: &Path) -> Result<Inventory> {
-    let root = fs::canonicalize(root)?;
+pub fn inspect(root: &StateRoot) -> Result<Inventory> {
+    let root = StateRoot::new(fs::canonicalize(root)?);
     let _lock = lock_existing_state(&root)?;
     let mut blockers = Vec::new();
     let remote_instances = remote::inspect(&root, &mut blockers)?;
@@ -182,7 +182,7 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
         .is_some();
     Ok(Inventory {
         schema_version: versions::STORE_SCHEMA,
-        state_dir: root,
+        state_dir: root.into(),
         host_boot_id: capsid_host::boot_id()?,
         fenced,
         quiescent: blockers.is_empty(),
@@ -193,7 +193,7 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
     })
 }
 
-fn lock_existing_state(root: &Path) -> Result<FileLock> {
+fn lock_existing_state(root: &StateRoot) -> Result<FileLock> {
     // Recovery inspects a node that exists; it never creates the lock.
     if fs::symlink_metadata(root.daemon_lock())
         .ignore_not_found()?
@@ -206,7 +206,7 @@ fn lock_existing_state(root: &Path) -> Result<FileLock> {
         .ok_or_else(|| Error::internal("another daemon or recovery operation owns this node"))
 }
 
-fn attempt_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
+fn attempt_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<()> {
     let (workers, attempts) = worker_attempts(root)?;
     let boot = capsid_host::boot_id()?;
     for worker in workers {
@@ -232,7 +232,7 @@ fn attempt_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
     Ok(())
 }
 
-fn disk_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<usize> {
+fn disk_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<usize> {
     let RecoveryInventory {
         disks,
         unresolved_groups,
@@ -252,7 +252,7 @@ fn disk_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<usize> {
     Ok(count)
 }
 
-fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
+fn preparation_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<()> {
     blockers.extend(
         preparation::recovery_blockers(root)?
             .into_iter()
@@ -271,7 +271,7 @@ fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> 
     Ok(())
 }
 
-fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
+fn publisher_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<()> {
     let mut store = None;
     for directory in capsid_host::sorted_entries(&root.publishers())? {
         let workload: WorkloadId = entry_id(&directory, "invalid publisher directory")?;
@@ -282,7 +282,7 @@ fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
 
         // Cluster proxies may still serve the workload; their routes are in the
         // controller registry, which is opened only when one has to be checked.
-        if !root.cluster_identity().try_exists()? {
+        if !root.cluster().identity().try_exists()? {
             continue;
         }
 
@@ -299,7 +299,7 @@ fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
     Ok(())
 }
 
-fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteVolume>> {
+fn volume_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteVolume>> {
     let volumes = OfflineDatabase::open(&root.controller_db())?.volumes()?;
     let local: HashSet<_> = volumes
         .iter()
@@ -344,7 +344,7 @@ fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Remot
     Ok(remote_volumes)
 }
 
-fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
+fn processes(root: &StateRoot) -> Result<Vec<ProcessIdentity>> {
     let mut processes = Vec::new();
     let uid = rustix::process::getuid().as_raw();
     for entry in fs::read_dir("/proc")? {

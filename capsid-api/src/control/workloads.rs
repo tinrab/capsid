@@ -1,8 +1,7 @@
-use std::path::Path;
-
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     InstanceId, JobRunId, Name, RequestId, Valid,
     autoscale::{self, queue},
@@ -23,7 +22,7 @@ use crate::control::secrets::require_no_restart;
 
 // The inspection a mutation answers with, carrying what its request selected.
 fn submission(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     workload: Workload,
     request: RequestId,

@@ -23,7 +23,7 @@ impl Fixture {
         let (sender, jobs) = mpsc::channel(4);
         Self {
             source: Source {
-                root: PathBuf::from("/unused"),
+                root: StateRoot::new("/unused"),
                 sender,
                 shared: Arc::new(Mutex::new(State {
                     session: Some(WorkerSession {

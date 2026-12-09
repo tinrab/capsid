@@ -2,7 +2,7 @@ use std::{fs, future::Future, os::unix::fs::PermissionsExt, path::Path};
 
 use capsid_core::{IgnoreNotFound, files, units::mib};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, VolumeExportDir};
+use capsid_host::{StateRoot, VolumeExportDir};
 use capsid_model::{
     AttemptId, VolumeId,
     checkpoint::Artifact,
@@ -93,7 +93,7 @@ pub(crate) fn read_from(folder: &VolumeExportDir, part: &Part, offset: u64) -> R
 
 // Sends a volume this worker holds to its controller for a move. Nothing
 // mounts the volume while it moves.
-pub async fn upload<F, Fut>(root: &Path, volume: &Volume, upload: F) -> Result<()>
+pub async fn upload<F, Fut>(root: &StateRoot, volume: &Volume, upload: F) -> Result<()>
 where
     F: FnMut(Step) -> Fut,
     Fut: Future<Output = Result<bool>>,
@@ -103,7 +103,7 @@ where
 
 // Applies one upload step on the controller and answers whether the
 // volume's data is now published there.
-pub fn receive(root: &Path, volume: &Volume, step: Step) -> Result<bool> {
+pub fn receive(root: &StateRoot, volume: &Volume, step: Step) -> Result<bool> {
     capsid_transfer::receive(&root.volume_export(volume.id), step, |bytes| {
         let manifest = accept(Some(volume.id), volume.spec.size_mib, bytes)?;
         if manifest.attempt != volume.attempt {
@@ -116,18 +116,18 @@ pub fn receive(root: &Path, volume: &Volume, step: Step) -> Result<bool> {
 }
 
 // Answers one transfer request for a moving volume's data on a controller.
-pub fn read(root: &Path, id: VolumeId, part: &Part, offset: u64) -> Result<Vec<u8>> {
+pub fn read(root: &StateRoot, id: VolumeId, part: &Part, offset: u64) -> Result<Vec<u8>> {
     read_from(&root.volume_export(id), part, offset)
 }
 
 // Removes a controller's copy of a volume whose move finished.
-pub fn discard(root: &Path, id: VolumeId) -> Result<()> {
+pub fn discard(root: &StateRoot, id: VolumeId) -> Result<()> {
     capsid_transfer::discard(&root.volume_export(id))
 }
 
 // Copies the data of the volume this one moves from, or of the backup it is
 // filled from, then publishes it as this worker's allocation.
-pub async fn import<F, Fut>(root: &Path, volume: &Volume, request: F) -> Result<()>
+pub async fn import<F, Fut>(root: &StateRoot, volume: &Volume, request: F) -> Result<()>
 where
     F: FnMut(Part, u64) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,
@@ -167,7 +167,7 @@ where
 }
 
 // Fails the allocation of a volume whose imported data cannot match.
-pub fn fail_import(root: &Path, id: VolumeId, error: &Error) -> Result<()> {
+pub fn fail_import(root: &StateRoot, id: VolumeId, error: &Error) -> Result<()> {
     Ok(capsid_host::atomic_json(
         &root.volume(id).failed(),
         &reason::of(error),

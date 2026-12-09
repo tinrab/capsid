@@ -1,9 +1,8 @@
-use std::path::Path;
-
 use capsid_cluster_registry::placement::{placement_candidates, restore_candidates};
 use capsid_controller::Context;
 use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, OperationKind, RequestId,
     checkpoint::{self, Checkpoint},
@@ -235,7 +234,7 @@ fn reverting(
 // Creates the instance that restores the checkpoint on another worker under
 // the source's name; a retried step finds it by its creation request.
 fn replace(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     record: &Relocation,
     checkpoint: &Checkpoint,
@@ -361,7 +360,7 @@ fn remove_replacement(store: &mut ControllerStore, record: &Relocation) -> Resul
 // instances and has room for every volume the sandbox mounts; the
 // requested worker if the move names one.
 fn cold_target(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     record: &Relocation,
     source: &Instance,
@@ -425,7 +424,7 @@ fn restore_lost(
 // volumes under the source's name; a retried step finds it by its creation
 // request.
 fn start(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     record: &Relocation,
     source: &Instance,

@@ -13,7 +13,7 @@ use capsid_core::files;
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateLayout, secret::LaunchEnvironment};
+use capsid_host::secret::LaunchEnvironment;
 use capsid_model::{
     AttemptId, EgressPolicy, Instance, InstanceSpec, Isolation, Runtime, RuntimeMode, Validate,
     private_network::Network,

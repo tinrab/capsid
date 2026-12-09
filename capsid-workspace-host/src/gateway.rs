@@ -4,7 +4,7 @@ use capsid_attachment::{MAX_DATA_STREAMS, workspace::Source};
 use capsid_client::Attachment;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, net, with_deadline};
+use capsid_host::{ServiceTask, StateRoot, net, with_deadline};
 use capsid_model::{RuntimeMode, api::route, cluster::WorkerSession};
 use capsid_protocol::{
     VERSION,
@@ -49,7 +49,7 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(root: PathBuf, mode: RuntimeMode, endpoint: Endpoint) -> Self {
+    pub fn start(root: StateRoot, mode: RuntimeMode, endpoint: Endpoint) -> Self {
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
             root: root.clone(),
@@ -80,7 +80,7 @@ impl Service {
 }
 
 struct Gateway {
-    root: PathBuf,
+    root: StateRoot,
     endpoint: Endpoint,
     session: watch::Receiver<Option<WorkerSession>>,
 }

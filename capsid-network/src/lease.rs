@@ -4,7 +4,6 @@ use std::{
     io,
     net::Ipv4Addr,
     os::unix::{fs::MetadataExt, net::UnixListener},
-    path::{Path, PathBuf},
     process,
     time::Duration,
 };
@@ -13,7 +12,7 @@ use capsid_attempt::{network::NetworkOptions, private_network};
 use capsid_core::IgnoreNotFound;
 use capsid_egress::gateway;
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, StateLayout};
+use capsid_host::{AttemptDir, StateRoot};
 use capsid_identity::private_read;
 use capsid_model::{AttemptId, ProcessIdentity, time::BootId, versions};
 use capsid_protocol::{boot::Network, network};
@@ -201,7 +200,7 @@ impl LeaseRecord {
 }
 
 pub struct NetworkLease {
-    root: PathBuf,
+    root: StateRoot,
     directory: AttemptDir,
     record: LeaseRecord,
     parent: File,
@@ -213,7 +212,7 @@ pub struct NetworkLease {
 }
 
 impl NetworkLease {
-    pub fn start(root: &Path, attempt: AttemptId, plan: NetworkPlan) -> Result<Self> {
+    pub fn start(root: &StateRoot, attempt: AttemptId, plan: NetworkPlan) -> Result<Self> {
         plan.verify(attempt)?;
         plan.options.validate()?;
         protection::check_upstream(root, &plan.options)?;
@@ -245,7 +244,7 @@ impl NetworkLease {
         let directory = root.attempt(attempt);
         record.write(&directory)?;
         let mut network = Self {
-            root: root.to_path_buf(),
+            root: root.clone(),
             directory,
             record,
             parent,

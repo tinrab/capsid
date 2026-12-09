@@ -4,7 +4,7 @@ use std::fs;
 
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::workspace::{
     Access, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota,
 };
@@ -218,7 +218,7 @@ fn test_create_and_remove_replay_survive_reopen_and_name_reuse() -> Result {
     let replacement = f.store.create_workspace(replacement)?;
     assert_ne!(replacement.id, f.workspace.id);
     assert_ne!(replacement.uid, f.workspace.uid);
-    let path = f.root.path().controller_db();
+    let path = StateRoot::new(f.root.path()).controller_db();
     drop(f.store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.create_workspace(input)?.id, f.workspace.id);
@@ -361,7 +361,7 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
 fn test_authority_recovers_workspace_and_writer_ownership_after_database_loss() -> Result {
     let mut f = Fixture::create()?;
     let binding = f.mount()?;
-    let path = f.root.path().controller_db();
+    let path = StateRoot::new(f.root.path()).controller_db();
     drop(f.store);
     fs::remove_file(&path)?;
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;

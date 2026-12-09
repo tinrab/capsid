@@ -2,7 +2,6 @@ use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, ObservedState,
     pool::{

@@ -2,12 +2,11 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{Seek, SeekFrom, Write},
-    path::Path,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, Runtime, RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
@@ -59,7 +58,7 @@ fn artifact(bytes: &[u8]) -> Artifact {
 }
 
 // Writes a captured checkpoint whose memory file is mostly a hole.
-fn captured(root: &Path) -> Result<Manifest> {
+fn captured(root: &StateRoot) -> Result<Manifest> {
     let id = CheckpointId::new();
     let folder = root.checkpoint(id);
     fs::create_dir_all(&folder)?;
@@ -94,7 +93,7 @@ fn captured(root: &Path) -> Result<Manifest> {
     Ok(manifest)
 }
 
-fn same_files(left: &Path, right: &Path, id: CheckpointId) -> Result<bool> {
+fn same_files(left: &StateRoot, right: &StateRoot, id: CheckpointId) -> Result<bool> {
     for name in FILES.into_iter().chain([MANIFEST]) {
         if fs::read(left.checkpoint(id).join(name))? != fs::read(right.checkpoint(id).join(name))? {
             return Ok(false);
@@ -110,63 +109,83 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
         tempfile::tempdir()?,
         tempfile::tempdir()?,
     );
-    let manifest = captured(worker.path())?;
+    let manifest = captured(&StateRoot::new(worker.path()))?;
     let id = manifest.id;
     let steps = AtomicUsize::new(0);
-    upload(worker.path(), id, |step| {
+    upload(&StateRoot::new(worker.path()), id, |step| {
         steps.fetch_add(1, Ordering::Relaxed);
-        let result = receive(controller.path(), &manifest, step);
+        let result = receive(&StateRoot::new(controller.path()), &manifest, step);
         async move { result }
     })
     .await?;
-    assert!(present(controller.path(), id));
-    assert!(same_files(worker.path(), controller.path(), id)?);
+    assert!(present(&StateRoot::new(controller.path()), id));
+    assert!(same_files(
+        &StateRoot::new(worker.path()),
+        &StateRoot::new(controller.path()),
+        id
+    )?);
     // Begin, a hole, the data, and a hole of the memory file, one extent for
     // each small file, and finish.
     assert_eq!(steps.load(Ordering::Relaxed), 7);
     // Another upload of a published checkpoint stops at its first step.
-    upload(worker.path(), id, |step| {
-        let result = receive(controller.path(), &manifest, step);
+    upload(&StateRoot::new(worker.path()), id, |step| {
+        let result = receive(&StateRoot::new(controller.path()), &manifest, step);
         async move { result }
     })
     .await?;
 
     fetch(
-        other.path(),
+        &StateRoot::new(other.path()),
         id,
         Some(&manifest),
         Retention::Sweep,
         |part, offset| {
-            let result = read(controller.path(), id, &part, offset);
+            let result = read(&StateRoot::new(controller.path()), id, &part, offset);
             async move { result }
         },
     )
     .await?;
-    assert!(same_files(controller.path(), other.path(), id)?);
-    assert_eq!(sweep(other.path(), &BTreeSet::new())?, 0);
-    assert!(other.path().checkpoint(id).join(FETCHED).is_file());
+    assert!(same_files(
+        &StateRoot::new(controller.path()),
+        &StateRoot::new(other.path()),
+        id
+    )?);
+    assert_eq!(sweep(&StateRoot::new(other.path()), &BTreeSet::new())?, 0);
+    assert!(
+        StateRoot::new(other.path())
+            .checkpoint(id)
+            .join(FETCHED)
+            .is_file()
+    );
 
-    discard(controller.path(), id)?;
-    assert!(!present(controller.path(), id));
+    discard(&StateRoot::new(controller.path()), id)?;
+    assert!(!present(&StateRoot::new(controller.path()), id));
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_an_upload_that_skips_its_beginning_or_differs_from_the_record_is_refused() -> Result {
     let (worker, controller) = (tempfile::tempdir()?, tempfile::tempdir()?);
-    let manifest = captured(worker.path())?;
-    assert!(receive(controller.path(), &manifest, Step::Finish).is_err());
+    let manifest = captured(&StateRoot::new(worker.path()))?;
+    assert!(receive(&StateRoot::new(controller.path()), &manifest, Step::Finish).is_err());
     let mut other = manifest.clone();
     other.private_disk = artifact(b"another filesystem");
     let bytes = serde_json::to_vec(&manifest)?;
-    assert!(receive(controller.path(), &other, Step::Begin { manifest: bytes }).is_err());
+    assert!(
+        receive(
+            &StateRoot::new(controller.path()),
+            &other,
+            Step::Begin { manifest: bytes }
+        )
+        .is_err()
+    );
     // A copy whose files differ from the record's manifest is not published.
-    let failed = upload(worker.path(), manifest.id, |step| {
-        let result = receive(controller.path(), &other, step);
+    let failed = upload(&StateRoot::new(worker.path()), manifest.id, |step| {
+        let result = receive(&StateRoot::new(controller.path()), &other, step);
         async move { result }
     })
     .await;
     assert!(failed.is_err());
-    assert!(!present(controller.path(), manifest.id));
+    assert!(!present(&StateRoot::new(controller.path()), manifest.id));
     Ok(())
 }

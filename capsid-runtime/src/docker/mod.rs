@@ -24,7 +24,7 @@ use bollard::{
     },
 };
 use capsid_core::{Category, ErrorReport, IgnoreNotFound, files, units::mib};
-use capsid_host::{IMAGE_MANIFEST, StateLayout};
+use capsid_host::{IMAGE_MANIFEST, StateRoot};
 use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId};
 use capsid_protocol::{
     ContentDigest,
@@ -96,7 +96,7 @@ pub struct ContainerImage {
     pub archive: PathBuf,
 }
 
-pub(crate) fn channel_directory(state: &Path, instance: InstanceId) -> PathBuf {
+pub(crate) fn channel_directory(state: &StateRoot, instance: InstanceId) -> PathBuf {
     state.instance(instance).channel()
 }
 
@@ -152,7 +152,7 @@ impl Engine {
 
     pub fn prepare(
         &self,
-        state: &Path,
+        state: &StateRoot,
         launch: &LaunchSpec<'_>,
         docker: &Docker,
         image: &ContainerImage,
@@ -308,7 +308,7 @@ impl Engine {
         })
     }
 
-    pub fn instances(&self, state: &Path) -> Result<Vec<InstanceId>> {
+    pub fn instances(&self, state: &StateRoot) -> Result<Vec<InstanceId>> {
         let owner = format!("{ROOT_LABEL}={}", state.to_string_lossy());
         self.call(move |client| async move {
             let containers = client
@@ -393,7 +393,7 @@ impl Engine {
         })
     }
 
-    pub fn collect_images(&self, state: &Path) -> Result<()> {
+    pub fn collect_images(&self, state: &StateRoot) -> Result<()> {
         let directory = state.docker_images();
         let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
             return Ok(());
@@ -423,7 +423,7 @@ impl Engine {
         Ok(())
     }
 
-    pub fn create_volume(&self, state: &Path, id: VolumeId) -> Result<()> {
+    pub fn create_volume(&self, state: &StateRoot, id: VolumeId) -> Result<()> {
         let options = VolumeCreateRequest {
             name: Some(volume_name(id)),
             labels: Some(HashMap::from([
@@ -496,7 +496,7 @@ async fn create_holder(client: &Client, name: String, body: ContainerCreateBody)
     Ok(())
 }
 
-pub(crate) fn reset_channel(state: &Path, instance: InstanceId) -> Result<PathBuf> {
+pub(crate) fn reset_channel(state: &StateRoot, instance: InstanceId) -> Result<PathBuf> {
     let channel = channel_directory(state, instance);
     files::private_directory(&channel)?;
     for entry in fs::read_dir(&channel)? {
@@ -537,7 +537,7 @@ async fn assign_gpus(
 }
 
 pub(crate) fn spec(
-    state: &Path,
+    state: &StateRoot,
     launch: &LaunchSpec<'_>,
     docker: &Docker,
     image: &str,
@@ -633,7 +633,7 @@ fn container_runtime(launch: &LaunchSpec<'_>, docker: &Docker) -> Result<Option<
 // The holder's image is the instance's, which is already loaded; it runs only
 // the bind-mounted agent, with no capabilities and a read-only root.
 fn holder_spec(
-    state: &Path,
+    state: &StateRoot,
     launch: &LaunchSpec<'_>,
     docker: &Docker,
     image: &str,
@@ -750,7 +750,7 @@ fn driver_version(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub fn forget_image(state: &Path, id: &ContentDigest, manifest: &ContentDigest) -> Result<()> {
+pub fn forget_image(state: &StateRoot, id: &ContentDigest, manifest: &ContentDigest) -> Result<()> {
     let directory = state.docker_images();
     files::private_directory(&directory)?;
     let manifest = manifest.to_string();

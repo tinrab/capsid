@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::{len_u64, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
 
 use crate::{
@@ -49,7 +49,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories() -> Resul
 fn test_collection_bounds_history_and_internal_receipts_without_forgetting_operator_replay()
 -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"history", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},

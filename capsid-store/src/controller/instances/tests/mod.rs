@@ -2,7 +2,7 @@ mod creation;
 mod lifecycle;
 
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, Launch, NamedCreation, ObservedState, OperationKind,
     OperationState, RequestId, RunSpec, StartupStage,

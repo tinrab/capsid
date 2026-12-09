@@ -1,10 +1,7 @@
-use std::{
-    num::NonZeroU16,
-    path::{Path, PathBuf},
-};
+use std::{num::NonZeroU16, path::PathBuf};
 
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, ServiceId, StartupStage,
     private_network::{Attachment, ConnectRequest, HttpRule, Identity, Network},
@@ -39,7 +36,11 @@ pub enum GatewayKind {
     WorkerRelay,
 }
 
-pub fn verify_source(root: &Path, instance: &Instance, request: &ConnectRequest) -> Result<()> {
+pub fn verify_source(
+    root: &StateRoot,
+    instance: &Instance,
+    request: &ConnectRequest,
+) -> Result<()> {
     let directory = root.attempt(request.attempt);
     let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
     let status: Snapshot = capsid_host::read_json(&directory.status())?;

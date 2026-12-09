@@ -1,6 +1,7 @@
-use std::{cmp::Ordering, path::Path};
+use std::cmp::Ordering;
 
 use capsid_error::Error;
+use capsid_host::StateRoot;
 use capsid_model::{
     autoscale::{Control, Demand, Direction, HttpDemand, Policy, Progress, Source},
     publication::SAMPLE_MAX_AGE_MS,
@@ -13,7 +14,7 @@ use capsid_store::ControllerStore;
 use crate::autoscale::{Blocked, ready_targets, step, waiting};
 
 pub(crate) fn observe(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     workload: &Workload,
     control: &mut Control,
@@ -123,7 +124,7 @@ fn settled(needed: u64, policy: &Policy) -> Progress {
 mod tests {
     use capsid_authority::Authority;
     use capsid_core::{files, testing::Result};
-    use capsid_host::StateLayout;
+    use capsid_host::StateRoot;
     use capsid_model::{RequestId, Valid, WorkloadId, time::UnixMillis, versions, workload::Spec};
 
     use super::*;
@@ -133,7 +134,9 @@ mod tests {
     fn test_http_activation_requires_current_fresh_policy_samples_and_reuses_pending_launch()
     -> Result {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+        let mut store = ControllerStore::open(&Authority::isolated(
+            &StateRoot::new(root.path()).controller_db(),
+        )?)?;
         let spec: Spec = serde_json::from_value(
             serde_json::json!({"name":"api","kind":"service","image":"fixture","replicas":0,
             "http":{},"published_ports":["8080:80"],"egress":"none",
@@ -145,7 +148,7 @@ mod tests {
         let policy = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         let runtime = Controller::new();
         let boot = capsid_host::boot_time()?;
-        let directory = root.path().publisher(workload.id);
+        let directory = StateRoot::new(root.path()).publisher(workload.id);
         files::private_directory(&directory)?;
         capsid_host::atomic_json(
             &directory.route(),
@@ -157,7 +160,7 @@ mod tests {
             "http":{"limits":capsid_model::publication::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
         runtime.scale(
-            root.path(),
+            &StateRoot::new(root.path()),
             &mut store,
             policy.clone(),
             UnixMillis::now(),
@@ -172,7 +175,7 @@ mod tests {
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             runtime.scale(
-                root.path(),
+                &StateRoot::new(root.path()),
                 &mut store,
                 current,
                 UnixMillis::now(),
@@ -184,7 +187,7 @@ mod tests {
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
         let current = store_policy(&store, workload.id)?;
         runtime.scale(
-            root.path(),
+            &StateRoot::new(root.path()),
             &mut store,
             current,
             UnixMillis::now(),
@@ -198,14 +201,16 @@ mod tests {
             .ok_or("missing decision")?;
         assert_eq!(decision.reason, "HTTP activation from zero");
         drop(store);
-        let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+        let mut store = ControllerStore::open(&Authority::isolated(
+            &StateRoot::new(root.path()).controller_db(),
+        )?)?;
         let restarted = Controller::new();
         for elapsed in [2002, 3002, 4002] {
             snapshot["metrics"]["collected_at"] = serde_json::to_value(boot.after(elapsed))?;
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             restarted.scale(
-                root.path(),
+                &StateRoot::new(root.path()),
                 &mut store,
                 current,
                 UnixMillis::now(),

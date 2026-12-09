@@ -2,7 +2,7 @@ mod zero;
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     Name, ObservedState, ProcessIdentity, Valid, WorkloadId, autoscale::Policy, time::UnixMillis,
 };
@@ -129,7 +129,9 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     };
 
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let specification: Spec = serde_json::from_value(serde_json::json!({
         "name":"workers","kind":"service","image":"fixture","egress":"none","replicas":2,
         "autoscale":{"scale_up_window_ms":1000,"scale_down_window_ms":4000,"cooldown_ms":1000,
@@ -184,7 +186,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     let observe = |runtime: &Controller, store: &mut ControllerStore, millis| -> Result {
         let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         runtime.scale(
-            root.path(),
+            &StateRoot::new(root.path()),
             store,
             control,
             UnixMillis::now(),

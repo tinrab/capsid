@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
 
 use capsid_artifact::testing::{configure, publish_image};
 use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_protocol::image::ImageDefaults;
 
 use super::*;
@@ -29,21 +30,26 @@ fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() ->
 fn test_conversion_ownership_is_exclusive_and_released_with_the_guard() -> Result {
     let root = tempfile::tempdir()?;
     let key = ConversionKey::create(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
-    let first = Conversion::claim(root.path(), &key)?;
-    assert!(Conversion::claim(root.path(), &key).is_err());
+    let first = Conversion::claim(&StateRoot::new(root.path()), &key)?;
+    assert!(Conversion::claim(&StateRoot::new(root.path()), &key).is_err());
     drop(first);
-    Conversion::claim(root.path(), &key)?;
+    Conversion::claim(&StateRoot::new(root.path()), &key)?;
     Ok(())
 }
 
 #[test]
 fn test_cached_prepared_manifest_bytes_must_match_their_content_identity() -> Result {
     let root = tempfile::tempdir()?;
-    let cache = configure(root.path(), None)?;
-    let (id, _) = publish_image(root.path(), &cache, b"test artifact", "/echo")?;
+    let cache = configure(&StateRoot::new(root.path()), None)?;
+    let (id, _) = publish_image(
+        &StateRoot::new(root.path()),
+        &cache,
+        b"test artifact",
+        "/echo",
+    )?;
     let manifest = ContentDigest::read(b"source manifest".as_slice())?;
     let key = ConversionKey::create(&manifest, "assets")?;
-    let conversion = Conversion::claim(root.path(), &key)?;
+    let conversion = Conversion::claim(&StateRoot::new(root.path()), &key)?;
     conversion.publish(&PreparedRecord {
         id: id.clone(),
         manifest,
@@ -58,12 +64,16 @@ fn test_cached_prepared_manifest_bytes_must_match_their_content_identity() -> Re
             stop_signal: "SIGTERM".to_owned(),
         },
     })?;
-    assert!(conversion.load(root.path(), &key)?.is_some());
-    let path = root.path().image(&id).manifest();
+    assert!(
+        conversion
+            .load(&StateRoot::new(root.path()), &key)?
+            .is_some()
+    );
+    let path = StateRoot::new(root.path()).image(&id).manifest();
     let mut changed = fs::read(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     changed.push(b'\n');
     fs::write(path, changed)?;
-    assert!(conversion.load(root.path(), &key).is_err());
+    assert!(conversion.load(&StateRoot::new(root.path()), &key).is_err());
     Ok(())
 }

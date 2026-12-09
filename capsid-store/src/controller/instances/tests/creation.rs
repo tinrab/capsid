@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let request = RequestId::new();
     let input = named("original")?;
@@ -62,7 +62,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> R
 #[test]
 fn test_creation_retry_survives_database_reopen_without_allocating_another_attempt() -> Result {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().controller_db();
+    let path = StateRoot::new(dir.path()).controller_db();
     let request = RequestId::new();
     let first = ControllerStore::open(&Authority::isolated(&path)?)?
         .create_instance(NewInstance::new(request, spec("hello")))?;

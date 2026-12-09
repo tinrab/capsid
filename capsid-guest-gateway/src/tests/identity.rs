@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::{StateLayout, secret::Keyring};
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::identity::{CertificateRequest, TokenRequest};
 use capsid_store::{
@@ -15,7 +15,9 @@ const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
 #[test]
 fn test_only_the_current_running_attempt_gets_credentials() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let sealed = Keyring::default();
     let unsealed = keyring(&mut store)?;
     let instance = store
@@ -31,11 +33,25 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
     };
 
     // Sealed, the controller cannot open its signing keys.
-    let refused = execute(root.path(), &mut store, &sealed, None, &call, NOW);
+    let refused = execute(
+        &StateRoot::new(root.path()),
+        &mut store,
+        &sealed,
+        None,
+        &call,
+        NOW,
+    );
     assert!(matches!(refused, Err(error) if error.is_busy()));
 
     store.maintain_identity(&unsealed.root()?, NOW)?;
-    let GuestReply::Token(token) = execute(root.path(), &mut store, &unsealed, None, &call, NOW)?
+    let GuestReply::Token(token) = execute(
+        &StateRoot::new(root.path()),
+        &mut store,
+        &unsealed,
+        None,
+        &call,
+        NOW,
+    )?
     else {
         unreachable!()
     };
@@ -45,8 +61,14 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
         operation: GuestOperation::Certificate(CertificateRequest::default()),
         ..call.clone()
     };
-    let GuestReply::Certificate(issued) =
-        execute(root.path(), &mut store, &unsealed, None, &certificate, NOW)?
+    let GuestReply::Certificate(issued) = execute(
+        &StateRoot::new(root.path()),
+        &mut store,
+        &unsealed,
+        None,
+        &certificate,
+        NOW,
+    )?
     else {
         unreachable!()
     };
@@ -56,11 +78,41 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
         attempt: AttemptId::new(),
         ..call.clone()
     };
-    assert!(execute(root.path(), &mut store, &unsealed, None, &replaced, NOW).is_err());
+    assert!(
+        execute(
+            &StateRoot::new(root.path()),
+            &mut store,
+            &unsealed,
+            None,
+            &replaced,
+            NOW
+        )
+        .is_err()
+    );
     let elsewhere = Some(NodeId::new());
-    assert!(execute(root.path(), &mut store, &unsealed, elsewhere, &call, NOW).is_err());
+    assert!(
+        execute(
+            &StateRoot::new(root.path()),
+            &mut store,
+            &unsealed,
+            elsewhere,
+            &call,
+            NOW
+        )
+        .is_err()
+    );
 
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(execute(root.path(), &mut store, &unsealed, None, &call, NOW).is_err());
+    assert!(
+        execute(
+            &StateRoot::new(root.path()),
+            &mut store,
+            &unsealed,
+            None,
+            &call,
+            NOW
+        )
+        .is_err()
+    );
     Ok(())
 }

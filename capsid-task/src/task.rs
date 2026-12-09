@@ -8,6 +8,7 @@ use std::{
 };
 
 use capsid_core::named_enum;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DiskStagingId, InstanceId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
 };
@@ -58,7 +59,7 @@ named_enum! {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
-    pub state_dir: PathBuf,
+    pub state_dir: StateRoot,
 
     pub task: Task,
 }
@@ -231,9 +232,9 @@ impl Task {
 }
 
 impl Invocation {
-    pub fn new(state_dir: impl Into<PathBuf>, task: Task) -> Self {
+    pub fn new(state_dir: &StateRoot, task: Task) -> Self {
         Self {
-            state_dir: state_dir.into(),
+            state_dir: state_dir.clone(),
             task,
         }
     }
@@ -243,7 +244,7 @@ impl Invocation {
             OsString::from(SUBCOMMAND),
             OsString::from(self.task.kind().as_str()),
             OsString::from(format!("--{STATE_DIR}")),
-            self.state_dir.clone().into_os_string(),
+            self.state_dir.as_os_str().to_owned(),
         ];
         for (flag, value) in self.task.flags() {
             args.push(OsString::from(format!("--{flag}")));
@@ -268,7 +269,7 @@ impl Invocation {
             .next()
             .ok_or(Error::invalid("missing internal command name"))?;
         let mut flags = Flags::parse(args)?;
-        let state_dir = PathBuf::from(flags.take_raw(STATE_DIR)?);
+        let state_dir = StateRoot::new(flags.take_raw(STATE_DIR)?);
         let task = Task::parse(&name, &mut flags)?;
         if let Some(flag) = flags.values.into_keys().next() {
             return Err(unexpected(&OsString::from(format!("--{flag}"))));
@@ -371,7 +372,7 @@ mod tests {
             Task::HostLaunch { attempt },
             Task::HostInit { attempt },
         ] {
-            let invocation = Invocation::new("/var/lib/capsid", task);
+            let invocation = Invocation::new(&StateRoot::new("/var/lib/capsid"), task);
             let args = invocation.args();
             assert_eq!(args[0], SUBCOMMAND);
             assert_eq!(Invocation::parse(args.into_iter().skip(1))?, invocation);

@@ -10,7 +10,7 @@ use capsid_client::Client;
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateLayout,
+    StateRoot,
     secret::{self, Context, SealingKey, Share},
 };
 use capsid_model::{api::route, snapshot::SnapshotHeader, time::UnixMillis};
@@ -38,7 +38,7 @@ pub(crate) enum Command {
         file: PathBuf,
 
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         seal_file: Option<PathBuf>,
@@ -118,9 +118,14 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
     writeln!(out, "opens with\t{seal}")
 }
 
-fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, output: Output) -> Result<()> {
+fn restore(
+    file: &Path,
+    state_dir: &StateRoot,
+    seal_file: Option<&Path>,
+    output: Output,
+) -> Result<()> {
     files::private_directory(state_dir)?;
-    if state_dir.controller_db().exists() || state_dir.cluster_identity().exists() {
+    if state_dir.controller_db().exists() || state_dir.cluster().identity().exists() {
         return Err(Error::conflict(
             "the state directory already holds a controller; restore into an empty one",
         ));
@@ -141,7 +146,7 @@ fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, output: Outp
 
     // The files appear in the state directory only once all of them are
     // written, so a failed restore can run again.
-    let staging = state_dir.join(STAGING);
+    let staging = StateRoot::new(state_dir.join(STAGING));
     if staging.exists() {
         fs::remove_dir_all(&staging)?;
     }
@@ -153,7 +158,7 @@ fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, output: Outp
         &root,
         |bytes| {
             files::private_directory(&staging.cluster()).map_err(io::Error::other)?;
-            files::atomic_write(&staging.cluster_identity(), |out| out.write_all(bytes))
+            files::atomic_write(&staging.cluster().identity(), |out| out.write_all(bytes))
         },
     )
     .map_err(Error::from)
@@ -176,7 +181,7 @@ fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, output: Outp
 
 // Moves the restored files from the staging directory into the state
 // directory, whose `cluster/` may already hold other files.
-fn place(staging: &Path, state_dir: &Path) -> Result<()> {
+fn place(staging: &StateRoot, state_dir: &StateRoot) -> Result<()> {
     for entry in fs::read_dir(staging)? {
         let entry = entry?;
         if entry.file_name() == "cluster" {
@@ -195,7 +200,7 @@ fn place(staging: &Path, state_dir: &Path) -> Result<()> {
     }
 
     files::private_directory(&state_dir.cluster())?;
-    fs::rename(staging.cluster_identity(), state_dir.cluster_identity())?;
+    fs::rename(staging.cluster().identity(), state_dir.cluster().identity())?;
     Ok(())
 }
 

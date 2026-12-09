@@ -12,7 +12,7 @@ use capsid_egress::{
     grants::{Handle, Scope},
 };
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_membership::load_membership;
 use capsid_model::{
     AttemptId, Instance, InstanceId, PendingReason,
@@ -103,7 +103,7 @@ pub(crate) struct Job {
 
 #[derive(Clone)]
 pub struct Source {
-    pub(crate) root: PathBuf,
+    pub(crate) root: StateRoot,
     shared: Arc<Mutex<State>>,
     sender: mpsc::Sender<Job>,
 }
@@ -113,7 +113,7 @@ pub(crate) fn unavailable() -> Error {
 }
 
 impl Source {
-    pub(crate) fn new(root: PathBuf, sender: mpsc::Sender<Job>) -> Self {
+    pub(crate) fn new(root: StateRoot, sender: mpsc::Sender<Job>) -> Self {
         Self {
             root,
             shared: Arc::new(Mutex::new(State {

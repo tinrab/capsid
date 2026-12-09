@@ -1,6 +1,6 @@
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_core::{files::private_directory, testing::Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, Runtime, RuntimeMode, time::UnixMillis,
 };
@@ -13,7 +13,7 @@ use crate::run;
 fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
     let temporary = tempfile::tempdir()?;
     let attempt = AttemptId::new();
-    let directory = temporary.path().attempt(attempt);
+    let directory = StateRoot::new(temporary.path()).attempt(attempt);
     private_directory(&directory)?;
     let config = SupervisorConfig {
         restricted_context: None,
@@ -69,13 +69,13 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             grace_ms: 0,
         },
     )?;
-    run(temporary.path(), attempt)?;
+    run(&StateRoot::new(temporary.path()), attempt)?;
     let snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
     assert!(matches!(
         snapshot.runtime,
         ProcessState::Exited { code: None }
     ));
     assert_eq!(snapshot.observed, ObservedState::Stopped { outcome: None });
-    assert!(run(temporary.path(), attempt).is_err());
+    assert!(run(&StateRoot::new(temporary.path()), attempt).is_err());
     Ok(())
 }

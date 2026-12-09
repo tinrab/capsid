@@ -1,15 +1,9 @@
-use std::{
-    collections::HashMap,
-    io,
-    path::{Path, PathBuf},
-    process::Child,
-    time::Instant,
-};
+use std::{collections::HashMap, io, path::Path, process::Child, time::Instant};
 
 use capsid_artifact::Roots;
 use capsid_core::{files, units::MIB};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
@@ -41,7 +35,7 @@ const MAX_QUEUED_BUILDS: u64 = 64;
 
 // The image catalog and the builders that fill it; the builder lifecycle is in `builds`.
 pub struct Controller {
-    pub(crate) root: PathBuf,
+    pub(crate) root: StateRoot,
     pub(crate) catalog: ImageCatalog,
     pub(crate) assets: Option<Assets>,
     pub(crate) drivers: Drivers,
@@ -61,7 +55,7 @@ impl Controller {
     }
 
     pub fn open(
-        root: &Path,
+        root: &StateRoot,
         mode: RuntimeMode,
         drivers: Drivers,
         assets: Option<&Path>,

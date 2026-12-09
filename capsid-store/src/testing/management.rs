@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, ObservedState, OperationKind, RequestId, Runtime,
     execution::{Command, Delivery},
@@ -29,9 +29,10 @@ pub struct Fixture {
 impl Fixture {
     pub fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut source =
-            ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-        let (mut worker, session) = enrolled_journal(&root.path().worker_db())?;
+        let mut source = ControllerStore::open(&Authority::isolated(
+            &StateRoot::new(root.path()).controller_db(),
+        )?)?;
+        let (mut worker, session) = enrolled_journal(&StateRoot::new(root.path()).worker_db())?;
         let node = session.node;
         let spec = InstanceSpec {
             argv: vec!["/bin/application".to_owned()],

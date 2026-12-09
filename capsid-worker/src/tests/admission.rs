@@ -6,7 +6,7 @@ use super::*;
 fn test_transient_admission_preserves_attempt_without_allocation_and_allows_cancellation() -> Result
 {
     let (root, mut worker, spec, _) = admission_fixture()?;
-    let mut store = open_store(&root.path().controller_db())?;
+    let mut store = open_store(&StateRoot::new(root.path()).controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -55,7 +55,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
 #[test]
 fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Result {
     let (root, mut worker, spec, path) = admission_fixture()?;
-    let mut store = open_store(&root.path().controller_db())?;
+    let mut store = open_store(&StateRoot::new(root.path()).controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -85,7 +85,7 @@ fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Resu
 #[test]
 fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen() -> Result {
     let (root, mut worker, spec, _) = admission_fixture()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = open_store(&path)?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -154,7 +154,7 @@ fn test_startup_rejection_category_survives_operation_completion_and_controller_
 #[test]
 fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reopen() -> Result {
     let (root, mut worker, mut spec, _) = admission_fixture()?;
-    let mut store = open_store(&root.path().controller_db())?;
+    let mut store = open_store(&StateRoot::new(root.path()).controller_db())?;
     spec.name = valid_name("queued-first");
     let first = store
         .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
@@ -405,12 +405,12 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     assert!(!worker.root.peer().exists());
     worker.configure_peer_profile(&config, &all)?;
     let expected = capsid_membership::p2p::normalize_peer_profile(&config)?.memory_reservation()?;
-    let retained = fs::read(worker.root.peer_config())?;
+    let retained = fs::read(worker.root.peer().config())?;
     worker.configure_peer_profile(&config, &all)?;
     config.limits.connections += 1;
     assert!(worker.configure_peer_profile(&config, &all).is_err());
     assert_eq!(worker.admission.peer_network, Some(expected));
-    assert_eq!(fs::read(worker.root.peer_config())?, retained);
+    assert_eq!(fs::read(worker.root.peer().config())?, retained);
     let root = worker.root.clone();
     drop(worker);
     let reopened = testing::worker(&root)?;
