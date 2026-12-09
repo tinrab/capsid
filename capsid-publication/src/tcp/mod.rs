@@ -44,9 +44,10 @@ impl TcpPorts {
         let endpoint = Endpoint {
             upstream: Upstream::Local(channel),
             attempt,
+            revision: None,
             ports: self.bindings.clone(),
         };
-        self.start_routed(Routing::new(Backends::create(vec![endpoint])?))
+        self.start_routed(Routing::new(Backends::create(vec![endpoint], None)?))
     }
 
     pub fn start_routed(&mut self, routing: Routing) -> Result<()> {
@@ -140,7 +141,7 @@ fn select(
     connections: &Connections,
 ) -> Option<(Endpoint, NonZeroU16, ConnectionCount)> {
     let backends = routing.read();
-    let (endpoint, port) = backends.select(binding, cursor)?;
+    let (endpoint, port) = backends.candidates(binding, cursor).into_iter().next()?;
     Some((endpoint.clone(), port, connections.open(endpoint.attempt)))
 }
 

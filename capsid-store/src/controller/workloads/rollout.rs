@@ -374,6 +374,22 @@ impl ControllerStore {
         Ok(workload)
     }
 
+    pub fn set_workload_traffic(
+        &mut self,
+        target: impl Into<Target<WorkloadId>>,
+        percent: u8,
+        wall: UnixMillis,
+    ) -> Result<Workload> {
+        let target = target.into();
+        let tx = self.connection.write()?;
+        let mut workload = find(&tx, self.scope, &target)?;
+        progress::track(&tx, &mut workload, wall)?;
+        progress::set_traffic(&mut workload, percent)?;
+        update_workload(&tx, &workload, wall)?;
+        tx.commit()?;
+        Ok(workload)
+    }
+
     pub fn advance_rollout(
         &mut self,
         id: WorkloadId,

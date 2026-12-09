@@ -1,6 +1,7 @@
 use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
+    publication::SPLIT_PERCENT,
     time::UnixMillis,
     workload::{
         Lifecycle, Replica, Revert, State, UpdatePhase, UpdateSettings, UpdateState, UpdateStatus,
@@ -114,6 +115,7 @@ pub(crate) fn track(tx: &Transaction<'_>, workload: &mut Workload, wall: UnixMil
     {
         let mut status = UpdateStatus::new(workload.template_generation, workload.revision, wall);
         status.deadline = deadline(&workload.update, wall);
+        status.traffic = workload.update.canary_traffic;
         workload.update_status = Some(status);
     }
 
@@ -180,6 +182,23 @@ pub(crate) fn promote(workload: &mut Workload, wall: UnixMillis) -> Result<()> {
             Ok(())
         }
         Some(status) if status.promoted && status.state == UpdateState::Progressing => Ok(()),
+        _ => Err(StoreError::conflict(
+            "the workload has no canary update waiting for promotion",
+        )),
+    }
+}
+
+// Sets the canaries' share of traffic while the update waits for promotion.
+pub(crate) fn set_traffic(workload: &mut Workload, percent: u8) -> Result<()> {
+    if !SPLIT_PERCENT.contains(&percent) {
+        return Err(StoreError::invalid("traffic must be 1..99 percent"));
+    }
+
+    match workload.update_status.as_mut() {
+        Some(status) if status.state == UpdateState::Paused => {
+            status.traffic = Some(percent);
+            Ok(())
+        }
         _ => Err(StoreError::conflict(
             "the workload has no canary update waiting for promotion",
         )),

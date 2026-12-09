@@ -29,6 +29,7 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
         version: versions::STATE_RECORD,
         generation: old.map_or(0, |old| old.generation + 1),
         targets,
+        split: None,
     };
     Ok(PublisherState::new(root, id).mirror(&route)?)
 }

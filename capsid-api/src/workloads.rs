@@ -16,7 +16,7 @@ use capsid_model::{
     workload::{
         ActionRequest, ActionStarted, ActionStatusQuery, DeployPlan, DeployRequest, Inspection,
         PlanRequest, PromoteRequest, RemoveRequest, RevisionInspection, RollbackRequest,
-        ScaleRequest, Workload,
+        ScaleRequest, TrafficRequest, Workload,
     },
 };
 use capsid_protocol::GuestAction;
@@ -106,6 +106,17 @@ pub(crate) async fn promote(
 ) -> Result<Json<Inspection>> {
     state
         .call(control::Promote { target, request })
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn traffic(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<TrafficRequest>,
+) -> Result<Json<Inspection>> {
+    state
+        .call(control::Traffic { target, request })
         .await
         .map(Json)
 }
@@ -233,6 +244,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::WORKLOAD_RETRY, post(retry))
         .route(route::WORKLOAD_ROLLBACK, post(rollback))
         .route(route::WORKLOAD_PROMOTE, post(promote))
+        .route(route::WORKLOAD_TRAFFIC, post(traffic))
         .route(route::WORKLOAD_SCALE, post(scale))
         .route(route::WORKLOAD_AUTOSCALE, post(autoscale))
         .route(route::WORKLOAD_QUEUE, get(queue).post(queue_mutate))

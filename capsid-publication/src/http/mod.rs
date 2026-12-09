@@ -12,7 +12,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{lock, net};
 use capsid_model::{
     AttemptId, PublishedPort,
-    publication::{Failure, Http, HttpInspection, MAX_ROUTED_ATTEMPTS},
+    publication::{Failure, Http, HttpInspection},
 };
 use capsid_protocol::forwarding;
 use hyper::{StatusCode, server::conn::http1, service::service_fn};
@@ -126,19 +126,15 @@ impl Admission {
             return Ok(None);
         }
 
-        let mut selected = None;
-        for _ in 0..MAX_ROUTED_ATTEMPTS {
-            let Some((endpoint, port)) = routing.select(binding, cursor) else {
-                break;
-            };
-            if counts.active.get(&endpoint.attempt).copied().unwrap_or(0)
-                < forwarding::MAX_CONNECTIONS as u32
-            {
-                selected = Some((endpoint, port));
-                break;
-            }
-        }
-
+        // The first candidate with room; the split's other revision follows
+        // the chosen one, so a busy canary falls through to it.
+        let selected = routing
+            .candidates(binding, cursor)
+            .into_iter()
+            .find(|(endpoint, _)| {
+                counts.active.get(&endpoint.attempt).copied().unwrap_or(0)
+                    < forwarding::MAX_CONNECTIONS as u32
+            });
         let Some((endpoint, port)) = selected else {
             return Ok(None);
         };

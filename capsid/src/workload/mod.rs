@@ -14,7 +14,7 @@ use capsid_model::{
     workload::{
         ActionRequest, ActionStarted, DeployPlan, DeployRequest, Expectation, Inspection,
         MAX_REPLICAS, PlanRequest, PromoteRequest, RemoveRequest, RevisionInspection,
-        RollbackRequest, ScaleRequest, Spec, State, UpdateState, Workload,
+        RollbackRequest, ScaleRequest, Spec, State, TrafficRequest, UpdateState, Workload,
     },
 };
 use clap::{Args, Subcommand};
@@ -161,6 +161,18 @@ pub(crate) enum WorkloadCommand {
 
         #[arg(long, short = 'd')]
         detach: bool,
+    },
+
+    // Sets the percentage of traffic the canaries take while the update waits
+    // for promotion.
+    Traffic {
+        target: String,
+
+        #[arg(value_parser = clap::value_parser!(u8).range(1..=99))]
+        percent: u8,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     // Runs one of the actions the workload's manifest declares.
@@ -411,6 +423,19 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
             let path = route::workload_promote(route::selector(&target)?);
             let inspection: Inspection = client.post(&path, &request).await?;
             return settle(client, inspection, detach, json).await;
+        }
+        WorkloadCommand::Traffic {
+            target,
+            percent,
+            request,
+        } => {
+            let request = TrafficRequest {
+                request_id: request.announce("traffic", json),
+                percent,
+            };
+            let path = route::workload_traffic(route::selector(&target)?);
+            let inspection: Inspection = client.post(&path, &request).await?;
+            output::describe(json, &inspection)?;
         }
         WorkloadCommand::Ls => {
             let workloads: Vec<Workload> = client.get(route::WORKLOADS).await?;

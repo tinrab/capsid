@@ -12,7 +12,7 @@ use capsid_host::diagnostic;
 use capsid_model::{
     InstanceId, WorkloadId,
     publication::{Publication, PublicationTarget},
-    workload::{Lifecycle, Placement, Replica, Revision, State, Workload},
+    workload::{Lifecycle, Placement, Replica, Revision, State, UpdateStatus, Workload},
 };
 use capsid_protocol::ErrorReport;
 use capsid_proxy::routes;
@@ -98,7 +98,11 @@ impl Publishers {
 
         let ready = self.ready_targets(store, workload, revision)?;
         self.ensure_publisher(workload.id)?;
-        let route = store.publish_route(workload.id, ready.clone())?;
+        let split = workload
+            .update_status
+            .as_ref()
+            .and_then(UpdateStatus::split);
+        let route = store.publish_route(workload.id, ready.clone(), split)?;
         PublisherState::new(&self.root, workload.id).mirror(&route)?;
         capsid_proxy::ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
@@ -273,6 +277,7 @@ mod tests {
             version: versions::STATE_RECORD,
             generation: old.map_or(0, |old| old.generation + 1),
             targets,
+            split: None,
         };
         Ok(state.mirror(&route)?)
     }

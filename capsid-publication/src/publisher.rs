@@ -225,7 +225,7 @@ impl Publisher<'_> {
             .iter()
             .map(|target| self.endpoint(target))
             .collect::<Result<Vec<_>>>()
-            .and_then(Backends::create)
+            .and_then(|endpoints| Backends::create(endpoints, desired.split))
     }
 
     fn endpoint(&self, target: &PublicationTarget) -> Result<Endpoint> {
@@ -242,6 +242,7 @@ impl Publisher<'_> {
             return Ok(Endpoint {
                 upstream: Upstream::Remote(self.remotes.open(&self.root, id, target, node)?),
                 attempt: target.attempt,
+                revision: Some(target.revision),
                 ports: instance.spec.published_ports,
             });
         }
@@ -262,6 +263,7 @@ impl Publisher<'_> {
         Ok(Endpoint {
             upstream: Upstream::Local(Channel::of(&self.root, &backend.launch())),
             attempt: target.attempt,
+            revision: Some(target.revision),
             ports: backend.spec.published_ports,
         })
     }

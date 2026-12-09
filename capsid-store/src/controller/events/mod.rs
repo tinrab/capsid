@@ -11,7 +11,7 @@ use capsid_model::{
     run::{self, RunIntent},
     time::UnixMillis,
     volume::Volume,
-    workload::{Replica, State, UpdatePhase, UpdateState, Workload},
+    workload::{Replica, State, UpdatePhase, UpdateState, UpdateStatus, Workload},
 };
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -515,6 +515,24 @@ fn workload_details(before: &Workload, after: &Workload) -> Vec<Detail> {
                 reason,
             });
         }
+    }
+
+    let split = |workload: &Workload| {
+        workload
+            .update_status
+            .as_ref()
+            .and_then(UpdateStatus::split)
+    };
+    match (split(before), split(after)) {
+        (old, Some(new)) if old != Some(new) => details.push(Detail::Traffic {
+            revision: new.revision,
+            percent: Some(new.percent),
+        }),
+        (Some(old), None) => details.push(Detail::Traffic {
+            revision: old.revision,
+            percent: None,
+        }),
+        _ => {}
     }
 
     for replica in &after.replicas {

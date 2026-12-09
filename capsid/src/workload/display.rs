@@ -120,6 +120,10 @@ fn describe_update(
         write!(out, "\tpromoted")?;
     }
 
+    if let Some(split) = status.split() {
+        write!(out, "\ttraffic={}%", split.percent)?;
+    }
+
     writeln!(out)?;
     match &status.state {
         UpdateState::Failed { reason } => writeln!(out, "update_failed\t{reason}")?,
@@ -149,6 +153,10 @@ fn update_settings(settings: &UpdateSettings) -> String {
 
     if settings.canary > 0 {
         fields.push(format!("canary={}", settings.canary));
+    }
+
+    if let Some(percent) = settings.canary_traffic {
+        fields.push(format!("canary_traffic={percent}"));
     }
 
     if settings.min_healthy_ms > 0 {

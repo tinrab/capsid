@@ -2,14 +2,16 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, NetworkId, NodeId, ObservedState, ProjectId, RequestId, ServiceId,
-    Valid,
+    DesiredState, Instance, NetworkId, NodeId, ObservedState, ProjectId, RequestId, RevisionId,
+    ServiceId, Valid,
     private_network::{
-        self, Addressed, Attachment, CallRoute, ConnectRequest, ConnectionStatus, Denial, Endpoint,
-        Inspection, Member, Network, NetworkSpec, Routes, ServeRoute, Service, ServicePort,
+        self, Addressed, Attachment, CallRoute, Canary, ConnectRequest, ConnectionStatus, Denial,
+        Endpoint, Inspection, Member, Network, NetworkSpec, Routes, ServeRoute, Service,
+        ServicePort,
     },
     project::Limit,
-    workload::{Lifecycle, State, UpdatePhase, Workload},
+    publication::{self, Split},
+    workload::{Lifecycle, State, UpdatePhase, UpdateStatus, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -99,6 +101,10 @@ struct PrivateRole {
     workload: Option<String>,
     // The serving replica's ordinal, which its ordinal names reach.
     ordinal: Option<u16>,
+    // The serving replica's revision, and the split its workload's update
+    // routes connections by.
+    revision: Option<RevisionId>,
+    split: Option<Split>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,12 +131,18 @@ pub struct Backend {
     pub instance: Instance,
 }
 
-// A Fisher-Yates shuffle drawing from the random bits of a version 4 UUID.
-fn shuffle<T>(items: &mut [T]) {
-    for index in (1..items.len()).rev() {
-        let other = (Uuid::new_v4().as_u128() % (index as u128 + 1)) as usize;
-        items.swap(index, other);
-    }
+// The canaries among `backends` and their share, from the first backend
+// whose workload's update splits its traffic.
+fn canary(backends: &[&Party]) -> Option<Canary> {
+    let split = backends.iter().find_map(|backend| backend.role.split)?;
+    Some(Canary {
+        percent: split.percent,
+        backends: backends
+            .iter()
+            .filter(|backend| backend.role.revision == Some(split.revision))
+            .map(|backend| backend.instance.id)
+            .collect(),
+    })
 }
 
 // An instance attached to a private network, with what it may do there. Every
@@ -263,6 +275,10 @@ impl ControllerStore {
             return Ok(PrivateRole::default());
         }
 
+        let split = workload
+            .update_status
+            .as_ref()
+            .and_then(UpdateStatus::split);
         for replica in &workload.replicas {
             if matches!(replica.state, State::Bound { instance: id } if id == instance.id) {
                 return Ok(PrivateRole {
@@ -270,6 +286,8 @@ impl ControllerStore {
                     may_serve: true,
                     workload: Some(workload.name),
                     ordinal: Some(replica.ordinal),
+                    revision: Some(replica.revision),
+                    split,
                 });
             }
 
@@ -289,7 +307,7 @@ impl ControllerStore {
                     may_call: true,
                     may_serve: false,
                     workload: Some(workload.name),
-                    ordinal: None,
+                    ..PrivateRole::default()
                 });
             }
         }
@@ -382,8 +400,9 @@ impl ControllerStore {
     }
 
     // A ready backend for a caller on this host, chosen at random so that
-    // connections spread over the replicas. Only a daemon with no workers
-    // decides here; a cluster's workers decide from their routes.
+    // connections spread over the replicas, weighted by a canary split. Only
+    // a daemon with no workers decides here; a cluster's workers decide from
+    // their routes.
     pub fn private_destination(&self, request: &ConnectRequest) -> Result<Backend> {
         let caller = self.party(self.find_instance(request.instance)?)?;
         if caller.instance.attempt != request.attempt
@@ -418,7 +437,7 @@ impl ControllerStore {
         }
 
         let parties = self.parties()?;
-        let (mut backends, refusal) = admitted(
+        let (backends, refusal) = admitted(
             &caller,
             parties.iter().filter(|backend| {
                 backend.instance.worker.is_none()
@@ -427,7 +446,17 @@ impl ControllerStore {
                     && backend.addressed(addressed)
             }),
         );
-        shuffle(&mut backends);
+        let canary = canary(&backends);
+        let backends = publication::ordered(
+            backends,
+            Uuid::new_v4().as_u128() as usize,
+            canary.as_ref().map(|canary| canary.percent),
+            |backend| {
+                canary
+                    .as_ref()
+                    .is_some_and(|canary| canary.backends.contains(&backend.instance.id))
+            },
+        );
         match (backends.first(), refusal) {
             (Some(backend), _) => Ok(Backend {
                 service: service.id,
@@ -468,21 +497,25 @@ impl ControllerStore {
                     continue;
                 };
                 for (address, addressed) in service.addresses() {
+                    let backends: Vec<&Party> = parties
+                        .iter()
+                        .filter(|backend| {
+                            backend.serving()
+                                && backend.provides(network.id, binding)
+                                && backend.addressed(addressed)
+                                && backend.refusal(caller).is_none()
+                        })
+                        .collect();
                     routes.calls.push(CallRoute {
                         caller: endpoint,
                         address,
                         port: binding.port,
                         service: service.id,
-                        backends: parties
+                        backends: backends
                             .iter()
-                            .filter(|backend| {
-                                backend.serving()
-                                    && backend.provides(network.id, binding)
-                                    && backend.addressed(addressed)
-                                    && backend.refusal(caller).is_none()
-                            })
-                            .filter_map(Party::endpoint)
+                            .filter_map(|backend| backend.endpoint())
                             .collect(),
+                        canary: canary(&backends),
                     });
                 }
             }

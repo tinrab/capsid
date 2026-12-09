@@ -177,6 +177,11 @@ test-updates *args:
 test-rollouts *args:
     {{ python }} scripts/test_rollouts.py "$@"
 
+# A canary's share of traffic: `canary_traffic`, `workload traffic`, and promotion ending the split.
+[positional-arguments]
+test-traffic-split *args:
+    {{ python }} scripts/test_traffic_split.py "$@"
+
 # Init steps, sidecars, the pre-stop hook, and the stop grace.
 [positional-arguments]
 test-lifecycle *args:

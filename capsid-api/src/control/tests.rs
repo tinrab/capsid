@@ -37,6 +37,7 @@ use capsid_model::{
     },
     workload::{
         self, Action, DeployRequest, PlanRequest, PromoteRequest, RollbackRequest, ScaleRequest,
+        TrafficRequest,
     },
     workspace::{self, Access, AttachRequest, DetachMode, DetachRequest, Quota},
 };
@@ -1208,6 +1209,19 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                 request: RollbackRequest {
                     request_id: RequestId::new(),
                     revision: workload.revision,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_TRAFFIC],
+        dispatch(
+            workloads::Traffic {
+                target: web(),
+                request: TrafficRequest {
+                    request_id: RequestId::new(),
+                    percent: 25,
                 },
             },
             &mut core,

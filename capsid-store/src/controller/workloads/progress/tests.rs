@@ -1,7 +1,7 @@
 use capsid_model::{
     Instance, Name, NamedCreation, ObservedState, RequestId, RevisionId, Valid,
     time::UnixMillis,
-    workload::{AcquisitionState, Spec, State, UpdatePhase, UpdateState, Workload},
+    workload::{AcquisitionState, Spec, State, UpdatePhase, UpdateState, UpdateStatus, Workload},
 };
 use capsid_protocol::ContentDigest;
 use serde_json::json;
@@ -197,6 +197,60 @@ fn test_canaries_pause_the_update_until_it_is_promoted() -> Result {
     assert_eq!(rolling(&promoted), [1, 2]);
     // Promoting again changes nothing.
     assert_eq!(store.promote_workload("web", UnixMillis::now())?, promoted);
+    Ok(())
+}
+
+// The revision's share of traffic while its canaries wait for promotion.
+fn traffic(workload: &Workload) -> Option<(RevisionId, u8)> {
+    workload
+        .update_status
+        .as_ref()
+        .and_then(UpdateStatus::split)
+        .map(|split| (split.revision, split.percent))
+}
+
+#[test]
+fn test_canary_traffic_holds_until_promotion_and_changes_only_while_paused() -> Result {
+    let mut store = testing::store()?;
+    let first = running(&mut store, spec("one", json!({"canary": 1}))?)?;
+    assert!(
+        store
+            .set_workload_traffic("web", 50, UnixMillis::now())
+            .is_err()
+    );
+
+    let updated = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(spec("two", json!({"canary": 1, "canary_traffic": 25}))?)?,
+        UnixMillis::now(),
+    )?;
+    let workload = store.find_workload("web")?;
+    assert_eq!(traffic(&workload), Some((updated.revision, 25)));
+    // The canaries are still starting, so there is nothing to change yet.
+    assert!(
+        store
+            .set_workload_traffic("web", 50, UnixMillis::now())
+            .is_err()
+    );
+
+    succeed(&mut store, &updated, 0)?;
+    store.reconcile_workload(first.id, UnixMillis::now())?;
+    assert_eq!(state(&store.find_workload("web")?), UpdateState::Paused);
+    assert!(
+        store
+            .set_workload_traffic("web", 0, UnixMillis::now())
+            .is_err()
+    );
+    assert!(
+        store
+            .set_workload_traffic("web", 100, UnixMillis::now())
+            .is_err()
+    );
+    let moved = store.set_workload_traffic("web", 50, UnixMillis::now())?;
+    assert_eq!(traffic(&moved), Some((updated.revision, 50)));
+
+    let promoted = store.promote_workload("web", UnixMillis::now())?;
+    assert_eq!(traffic(&promoted), None);
     Ok(())
 }
 
