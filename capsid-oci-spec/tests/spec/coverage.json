@@ -42,17 +42,6 @@
           "wire": "errors"
         }
       ],
-      "RepositoryList": [
-        {
-          "docs": [],
-          "go": "[]string",
-          "name": "repositories",
-          "optional": false,
-          "rust_type": "Vec<String>",
-          "source": "distribution-spec/specs-go/v1/repository.go",
-          "wire": "repositories"
-        }
-      ],
       "TagList": [
         {
           "docs": [],
