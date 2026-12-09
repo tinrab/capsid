@@ -26,6 +26,11 @@ Where older code differs, change it to match when you touch it.
   `usize` to `u64` goes through `capsid_core::len_u64`, and a `Duration` to milliseconds through `capsid_core::millis`.
   Do not write `as` between integer types or clamp with `try_from(..).unwrap_or(X::MAX)`; where saturating is the meaning, write `saturating_*` with a comment.
   Unit factors are the `capsid_core::units` constants, such as `SECOND_MS` and `MIB`, never written-out `* 1000`.
+- **Constants and names.** A literal duration is a named constant whose name ends in `_TIMEOUT`, `_INTERVAL`, `_GRACE`, or `_DELAY`, never a `Duration::from_secs(5)` in a function body.
+  A unit is part of a field's name (`_ms`, `_bytes`, `_mib`); a cap compared with a count is a `u64` named `MAX_X`.
+  A `fmt` method names its formatter `formatter`, and a module that implements formatting writes `use std::fmt;` and then `fmt::Display`, `fmt::Formatter`, and `fmt::Result`.
+  A module is named for its responsibility, never `utils`, `helpers`, `helper`, `common`, or `misc`.
+- **System calls.** Use `rustix`; use `nix` only for a call rustix does not have, such as process-wide `setuid` in a `pre_exec` hook, and do not mix both in one file for the same kind of call.
 - **Errors.** The error type follows the layer.
   Crates in the bottom three layers (shared definitions, guest programs, host primitives) each own one `thiserror` `Error` in `error.rs` with `pub type Result<T, E = Error>`.
   Storage crates return `capsid_database::{Result, StoreError}`.
@@ -34,6 +39,8 @@ Where older code differs, change it to match when you touch it.
   A conversion wraps the other crate's error and unwraps only its `Io` variant.
   Stored state that is missing or does not parse is `corrupt`; `conflict` is for a real ownership or version mismatch.
   A type-erased error is classified by `capsid_core::category_of` or `io_category`, which find the `Failure` in its chain; an error crosses an `io::Result` boundary through `Failure::into_io` so its category survives.
+  No variant carries only a `&'static str` or a `String` message, and there are no free `invalid(..)` functions; a message-only failure is a constructor call such as `Error::conflict("...")`.
+  Branch on an error with `is_not_found()`, `is_busy()`, or `category()`, not by matching another crate's variants, and turn an absent file or record into `None` with `capsid_core::IgnoreNotFound::ignore_not_found()`.
   `io::Error` is for I/O. Do not build `io::Error::other` for validation, conflicts, or missing records, do not carry a category in an `ErrorKind`, and do not `map_err(io::Error::other)` a typed error that already converts.
   An error's message leaves out its source; code that turns an error into text for a person or a peer formats it with `capsid_core::ErrorReport::report`, which appends each `source()` as `a: b: c`.
   Error text sent across a boundary is cut with `capsid_core::truncate` or `Report::truncated`, with the limit that boundary owns, and text stored in a record goes through `reason::of`.
@@ -61,14 +68,32 @@ Where older code differs, change it to match when you touch it.
 - **Idempotency.** A mutation that carries a `RequestId` replays through the store's receipts: the store's `replay_*` methods return the recorded result for a matching receipt, `None` for a new ID, and a conflict when the ID was used for a different request.
 - **API routes.** Each daemon API path is declared once in the `routes!` table in `capsid_model::api::route`: each API module mounts its handlers with their access rule from it, and `capsid-client` uses its builders, which take typed arguments such as `Selector` and cannot fail.
   Do not write `"/v1/…"` literals.
+  A handler answers through `ApiState::reply`, parses a header with `capsid_host::net::header::<T>`, and sends bytes with `octet_stream`; a guest channel is opened through `capsid_attempt::local_channel`, which checks the attempt.
+  A cluster call implements `capsid_cluster_protocol::Call`, which ties its route to its request and reply types.
+  A bodyless POST from a client is `Client::post_empty(path)`.
+- **CLI.** Commands that talk to a daemon are variants of `cli::DaemonCommands`, dispatched by its one `run`.
+  Arguments are parsed into typed values by clap through `FromStr`: a target is a `capsid_model::Selector`, a model enum parses through its `named_enum!` `FromStr`, and labels, pairs, durations, and rates parse in `cli/parse.rs`.
+  Help text is `#[arg(help = "...")]` and `#[command(about = "...")]`, not `//` comments.
+  Output goes through `Output { json }`: `show`, `describe`, `table`, and `progress`.
+  Host logic belongs in `capsid-daemon`, not in the CLI crate.
 - **Controller.** The control actor runs each `capsid_controller::Request` against one `capsid_controller::Context`, which holds the state root, the store, the worker, the image, pull, pruning, and management controllers, the pool-claim waiters, the keyring, and the request's time (`now`, `wall`, `boot`).
   Each operation has its own request type with a typed reply.
   Other tasks reach the actor only through `capsid_controller::Channel` or the `ExecutionHandle` it hands out.
   Domain entry points take `&mut Context<'_>`, or `&Context<'_>` for reads, and pass it down instead of destructuring it.
+  Functions below the controller layer take the state root first and the store second, `(root, store)`.
+- **Store.** Each record module exposes `find` (fails when missing) and `get` (returns `Option`) by ID; scoped lookups by name go through `named::find_named`.
+  Statements that select a project subtree use the `in_scope!` and `in_projects!` clauses, capacity checks go through `records::ensure_capacity` with a `quota_exceeded` error, and the events of a record come from its `Evented` implementation through one generic `record` writer.
+  A helper takes `&Connection`; only the callers of the commit hooks (`ledger_appended`, `secret_changed`) hold a `Transaction`.
+  A method that reads several tables reads them inside one `connection.snapshot()` read transaction.
 - **State paths.** Paths under the state root come from `capsid_host::StateRoot` and its directory types, such as `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
   A function that reads the layout takes `&StateRoot`; the daemon, the CLI, and test fixtures build the `StateRoot` once.
   Do not join literal file or directory names onto the root.
   Lock files are taken through `capsid_host::try_lock_file` and its siblings, which return a `FileLock` guard and refuse links, FIFOs, and loose permissions.
+- **Processes and files on a node.** Use the shared helpers instead of writing the steps again:
+  `capsid_core::files::atomic_write` for a durable replacement, `capsid_core::Scratch` for a temporary path removed however the work ends (`persist` keeps it), `capsid_host::clone_private` to clone into a private file, `capsid_host::named_entries` to scan a directory of ID-named entries, and `capsid_host::older_than` with `STAGING_GRACE` to sweep leftovers.
+  A child process is launched through `capsid_task::spawn_helper` after `write_launch_intent()`, bound to its owner with `capsid_host::bind_to_owner` and the start token, recorded with `capsid_attempt::process::run_recorded`, waited for with `capsid_host::wait_bounded`, and stopped with `terminate_and_confirm`.
+  Whether a recorded process still runs is `ProcessState::is_live()`, or `Snapshot::live(&boot)` for a supervisor; `/proc` is read only through `capsid_core::procfs`.
+  A transfer between hosts implements `capsid_transfer::Manifest` and uses the generic `fetch`, `upload`, and `receive`.
 - **Serde.** Enums use `snake_case`. Records, requests, and wire messages use `deny_unknown_fields`.
   Byte fields in JSON are base64 strings, serialized with the `capsid_core::encoding` module.
   String types serialize with `#[serde(try_from = "String", into = "String")]`, and serde default functions are named `default_<field>`.
@@ -87,6 +112,8 @@ Where older code differs, change it to match when you touch it.
   Do not use `#[path]` for tests.
   Tests return `capsid_core::testing::Result`; shared fixtures live once in the crate's `testing` module, and a `testing` feature exposes fixtures that other crates' tests use.
   Tests live in the crate that owns the code they test.
+  An inline test module over about 100 lines moves to `name/tests.rs`.
+  Do not write tests that parse source text to keep lists in step; derive the lists from one table instead.
 - **Visibility.** `lib.rs` makes a module `pub` only when another crate uses it. Everything else is private or `pub(crate)`.
   The workspace enables `unreachable_pub`, so an item that no other crate can reach is `pub(crate)` even inside a private module.
 - **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
@@ -94,6 +121,9 @@ Where older code differs, change it to match when you touch it.
   The control actor and SQLite work stay synchronous.
   A process builds its Tokio runtime once, in its entry point; `capsid-daemon/src/runtime.rs` is the helper for its helper processes.
   On the host, a long-running process waits for SIGTERM or SIGINT with `capsid_host::Shutdown`, and an await whose timeout is an error goes through `capsid_host::with_deadline`.
+  A thread's panic becomes an error through `capsid_core::thread::JoinExt::join_named("what")`; a wait for a condition is `capsid_core::poll_until` or `capsid_host::poll_until_async`, not a hand loop of `sleep` and deadline checks.
+  Periodic work runs through `capsid_core::throttle::Every`, and a loop that keeps failing reports through `capsid_core::diagnostic::Repeated`, which logs once per change.
+  A bounded pool of work takes its permit through `capsid_host::net::admit`, which answers `busy` when the pool is full.
 - **Logging.** Host crates and guest programs report background failures through `capsid_core::diagnostic::{error, warning, info}`, which write to stderr, a guest's console log.
   Only a binary's entry point prints: its output, and the error it exits with.
   Text a guest sends to the host is cut with `capsid_protocol::reason::of` or `reason::truncate`.
@@ -168,9 +198,11 @@ The root [Cargo.toml](../Cargo.toml) defines the workspace baseline:
 - `clippy::absolute_paths`, `clippy::unwrap_used`, `clippy::expect_used`, `clippy::clone_on_ref_ptr`, and a subset of `clippy::nursery` at `warn`.
 - A few pedantic lints at `allow`, each with its reason beside it.
 
+A no-slop exception is a `// no-slop-allow: <rule> -- <reason>` comment on the line before the target.
+
 Workspace members inherit these through `[lints] workspace = true`. `just lint` denies warnings across every workspace target and feature, including tests. Fix diagnostics before considering an exception.
 
-Keep lint exceptions narrow and explain the reason. Prefer `#[expect(..., reason = "...")]` when the diagnostic should remain present. Use `#[allow(..., reason = "...")]` when it can legitimately vary. Do not add broad warning exemptions or enable the entire Clippy restriction or nursery groups.
+Keep lint exceptions narrow and explain the reason. Put `#[expect(clippy::name, reason = "...")]` on the smallest item that needs it, never on a crate or module. Prefer `#[expect(..., reason = "...")]` when the diagnostic should remain present. Use `#[allow(..., reason = "...")]` when it can legitimately vary. Do not add broad warning exemptions or enable the entire Clippy restriction or nursery groups.
 
 ## Crate boundaries
 
@@ -294,6 +326,8 @@ fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
 }
 ```
 
+Do not write paths of three or more segments in code, such as `std::iter::successors(..)` or `rustix::process::geteuid()`; Clippy's `absolute_paths` refuses them. Import the parent module and name the item through it (`use std::iter;` then `iter::successors`). When two parents share a name, such as `std::io` and `rustix::io`, import the narrower item instead (`use rustix::io::Errno;`). Macros that must stay hygienic keep `$crate::` and `::core::` paths. A `Result` alias is written `use std::result;` and `result::Result<T, E>`.
+
 Keep commonly ambiguous types qualified, such as `io::Error`, or give them a specific alias such as `IoError`. Do not rename a type just to save a few characters. Directly imported free functions are acceptable when an established API convention makes their origin clear; be consistent within the module.
 
 ### Scope trait imports to their use
@@ -301,7 +335,9 @@ Keep commonly ambiguous types qualified, such as `io::Error`, or give them a spe
 A trait needed only for method resolution in one function should normally be imported there. Use `as _` when the name itself is unnecessary. Keep the import at module scope when many functions use it or signatures name the trait.
 
 ```rust
-fn write_instance_count(output: &mut String, instance_count: usize) -> std::fmt::Result {
+use std::fmt;
+
+fn write_instance_count(output: &mut String, instance_count: usize) -> fmt::Result {
     use std::fmt::Write as _;
 
     write!(output, "instances: {instance_count}")
@@ -793,7 +829,47 @@ Apply this distinction within a binary as well as across crates. Parsing, valida
 
 Do not return `String`, `&str`, or `()` as the error contract of a reusable fallible API. A small named error is enough for a single failure category. Do not introduce one project-wide enum that accumulates every unrelated error.
 
-A module-local `type Result<T> = std::result::Result<T, DecodeError>` is acceptable when it makes repeated signatures clearer. Keep aliases local and explicit enough that readers can identify the error type.
+A crate error follows the shape in [Project conventions](#project-conventions):
+
+```rust
+use std::{io, result};
+
+use capsid_core::{Categorized, Category, Failure};
+
+pub type Result<T, E = Error> = result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Failure(Failure),
+
+    #[error(transparent)]
+    Io(#[from] io::Error),
+
+    #[error(transparent)]
+    Protocol(#[from] capsid_protocol::Error),
+}
+
+impl Error {
+    capsid_core::failure_constructors!();
+
+    pub fn category(&self) -> Category {
+        match self {
+            Self::Failure(failure) => failure.category(),
+            Self::Io(error) => capsid_core::io_category(error),
+            Self::Protocol(error) => error.category(),
+        }
+    }
+}
+
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
+    }
+}
+```
+
+A module-local `type Result<T> = result::Result<T, DecodeError>` is acceptable when it makes repeated signatures clearer. Keep aliases local and explicit enough that readers can identify the error type.
 
 ### Define ordinary error types with thiserror
 
@@ -1024,16 +1100,20 @@ Use `Display` for the type's intended textual presentation and `Debug` for diagn
 
 Use `usize` for ordinary in-memory lengths and indices. Use a fixed-width integer when a format or value range requires that width. Use `Duration` for a time span instead of an undocumented integer count.
 
-Prefer `From` and `TryFrom` to an `as` cast that can truncate, change sign, or lose precision. If a cast intentionally has those effects, make the policy or range argument visible.
+Use `From` for a widening conversion and the crate's checked helpers for the rest; never `as` between integer types. Each crate declares its helpers once in `conversion.rs`, and they return the crate's out-of-range error naming the value:
 
 ```rust
-use std::num::TryFromIntError;
+// conversion.rs
+capsid_core::checked_conversions!(Error { to_u32 -> u32, to_i64 -> i64 });
 
-fn encode_length(len: usize) -> Result<[u8; 4], TryFromIntError> {
-    let len = u32::try_from(len)?;
+// a caller
+fn encode_length(len: usize) -> Result<[u8; 4]> {
+    let len = to_u32(len, "frame length")?;
     Ok(len.to_le_bytes())
 }
 ```
+
+`capsid_core::len_u64` widens a `usize` length, and `capsid_core::millis` turns a `Duration` into milliseconds. Do not clamp with `try_from(..).unwrap_or(X::MAX)`; where saturating is the intended meaning, write `saturating_*` or `min` with a comment saying why.
 
 Choose checked, saturating, or wrapping arithmetic when the distinction matters to the operation. Do not rely on a particular build mode to define the intended overflow behavior. For floating-point values, handle NaN, infinities, and comparison according to the operation's meaning; do not mechanically substitute an epsilon comparison everywhere. [Numeric conversions][casts] [Overflow][overflow]
 
