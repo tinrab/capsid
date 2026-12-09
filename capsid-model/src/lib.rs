@@ -14,6 +14,7 @@ pub mod event;
 pub mod execution;
 pub mod failure;
 pub mod identity;
+mod ids;
 pub mod image;
 mod instance;
 pub mod issuer;
@@ -56,15 +57,18 @@ pub mod workspace;
 use serde::{Deserialize, Serialize};
 
 pub use capsid_protocol::{
-    AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, CredentialId, DiskStagingId,
-    DurableClassId, DurableId, EgressGrantId, HookId, InstanceId, IssuerId, JobGroupId, JobRunId,
-    LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, ObserverId, OperationId, PoolId,
-    PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RequestId,
-    RevisionId, ScriptId, ServiceId, TicketId, TokenId, TransferId, VolumeId, WorkloadId,
-    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    AttemptId, CheckpointId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
+    WorkspaceId,
 };
 pub use egress::{EgressPolicy, PolicyReference};
 pub use error::{Error, Result};
+pub use ids::{
+    AgentId, AgentTag, BackupId, ClusterId, CredentialId, DiskStagingId, DurableClassId, DurableId,
+    EgressGrantId, HookId, IssuerId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
+    NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId, ProjectId, RelocationId,
+    ReplicaId, ReporterEpoch, ReporterId, RevisionId, ScriptId, ServiceId, TicketId, TokenId,
+    TransferId, VolumeId, WorkloadId,
+};
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, PendingReason, StartupStage,
 };

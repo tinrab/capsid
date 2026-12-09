@@ -28,6 +28,27 @@ macro_rules! diagnostic_error {
     };
 }
 
+// The last failure of repeated work, reported once each time it changes so
+// that a loop which keeps failing the same way does not flood the log.
+#[derive(Debug, Default)]
+pub struct Repeated(Option<String>);
+
+impl Repeated {
+    pub fn update(&mut self, what: &str, failure: Option<String>) {
+        if let Some(failure) = &failure
+            && self.0.as_ref() != Some(failure)
+        {
+            emit("error", format_args!("{what}: {failure}"));
+        }
+
+        self.0 = failure;
+    }
+
+    pub fn last(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
 pub use crate::{
     diagnostic_error as error, diagnostic_info as info, diagnostic_warning as warning,
 };

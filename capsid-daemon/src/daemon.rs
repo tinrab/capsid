@@ -1,27 +1,15 @@
-use std::{
-    env, fs,
-    net::SocketAddr,
-    path::{Path, PathBuf},
-    sync::Arc,
-    thread,
-};
+use std::{env, fs, net::SocketAddr, path::{Path, PathBuf}, sync::Arc, thread};
 
 use capsid_api as api;
 use capsid_artifact::ArtifactCache;
 use capsid_attempt::private_network::GatewayKind;
 use capsid_authority::Authority;
-use capsid_cluster::{
-    self as cluster, Service,
-    controllers::{ControllerConnections, RaftPeers},
-};
+use capsid_cluster::{self as cluster, Service, controllers::{ControllerConnections, RaftPeers}};
 use capsid_controller::{Channel, Core};
-use capsid_core::thread::JoinExt as _;
+use capsid_core::{thread::JoinExt as _, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
-use capsid_host::{
-    FileLock, Shutdown, StateLayout,
-    secret::{Keyring, SealingKey},
-};
+use capsid_host::{FileLock, Shutdown, StateLayout, secret::{Keyring, SealingKey}};
 use capsid_model::RuntimeMode;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
 use capsid_recovery as recovery;
@@ -29,15 +17,12 @@ use capsid_registry::RegistryOptions;
 use capsid_runtime::Drivers;
 use capsid_store::ControllerStore;
 use capsid_volume as volume;
-use capsid_worker::{
-    Host, PrivateGateway, Worker, WorkerConfig,
-    management::{self, Disposal},
-};
+use capsid_worker::{Host, PrivateGateway, Worker, WorkerConfig, management::{self, Disposal}};
 use capsid_workload as workload;
 use capsid_workspace_host as workspace;
 use tokio::sync::Semaphore;
 
-use crate::{actor::Actor, keyring};
+use crate::{actor::{DURABLE_INTERVAL, PURGE_INTERVAL, REAP_INTERVAL, Actor}, keyring};
 
 // What every host process, controller daemon or enrolled worker, starts from.
 pub struct Config {
@@ -273,10 +258,10 @@ impl Controllers {
             autoscale: workload::autoscale::Controller::new(),
             sealing: Default::default(),
             leading: false,
-            bundles_swept: None,
-            reaped: None,
-            purged: None,
-            durables: None,
+            bundles_swept: Every::new(capsid_bundle::SWEEP_INTERVAL),
+            reaped: Every::new(REAP_INTERVAL),
+            purged: Every::new(PURGE_INTERVAL),
+            durables: Every::new(DURABLE_INTERVAL),
             issuers: Default::default(),
         }
     }

@@ -1,12 +1,8 @@
-use std::{
-    error::Error as StdError,
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::{error::Error as StdError, sync::mpsc, time::{Duration, Instant}};
 
 use capsid_bundle as bundle;
 use capsid_controller::{Context, Core, Job};
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{throttle::Every, ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::children;
 use capsid_job::{self as job, runs};
@@ -24,15 +20,15 @@ use crate::{issuers::Issuers, keyring::Sealing};
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
 // How often the leader deletes records whose removal finished a day ago.
-const REAP_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const REAP_INTERVAL: Duration = Duration::from_secs(60);
 
 // How often the leader asks again for the removals a purge needs; each pass
 // opens a write for every record left, so it does not run every tick.
-const PURGE_INTERVAL: Duration = Duration::from_secs(1);
+pub(crate) const PURGE_INTERVAL: Duration = Duration::from_secs(1);
 
 // How often the leader moves durable sandboxes along: starting, stopping idle
 // ones, and removing.
-const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
+pub(crate) const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct Actor {
     pub core: Core,
@@ -42,21 +38,11 @@ pub(crate) struct Actor {
     pub autoscale: workload::autoscale::Controller,
     pub sealing: Sealing,
     pub leading: bool,
-    pub bundles_swept: Option<Instant>,
-    pub reaped: Option<Instant>,
-    pub purged: Option<Instant>,
-    pub durables: Option<Instant>,
+    pub bundles_swept: Every,
+    pub reaped: Every,
+    pub purged: Every,
+    pub durables: Every,
     pub issuers: Issuers,
-}
-
-// Whether `interval` passed since `last`, which it then resets.
-pub(crate) fn due(last: &mut Option<Instant>, interval: Duration) -> bool {
-    if last.is_some_and(|last| last.elapsed() < interval) {
-        return false;
-    }
-
-    *last = Some(Instant::now());
-    true
 }
 
 pub(crate) fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
@@ -184,7 +170,7 @@ impl Actor {
             children::reap(context.store, context.wall, &context.boot),
         );
         report("cache pruning", context.pruner.poll(context.images));
-        if due(bundles_swept, bundle::SWEEP_INTERVAL) {
+        if bundles_swept.due() {
             report("unused bundles and snapshots", sweep(&context));
         }
 
@@ -213,7 +199,7 @@ impl Actor {
         report("automatic restart", restart::poll(&mut context));
         report("usage metering", meter(&mut context));
         report("issued credentials", issuers.poll(&mut context));
-        if due(durables, DURABLE_INTERVAL) {
+        if durables.due() {
             let worker = &context.worker;
             report(
                 "durable sandboxes",
@@ -223,11 +209,11 @@ impl Actor {
             );
         }
 
-        if due(purged, PURGE_INTERVAL) {
+        if purged.due() {
             report("project purge", purge(&mut context));
         }
 
-        if due(reaped, REAP_INTERVAL) {
+        if reaped.due() {
             report("removed records", context.store.reap_removed(context.wall));
         }
 

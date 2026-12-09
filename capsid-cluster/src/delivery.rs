@@ -1,27 +1,15 @@
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::{io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
 
 use capsid_artifact::{ArtifactCache, ManifestSpec, WriterKind, image};
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic::Repeated, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::Membership;
 use capsid_membership::load_membership;
-use capsid_model::{
-    AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState, TransferId,
-    cluster::{Role, WorkerSession},
-    management::Desired,
-    private_network::Network,
-    time::UnixMillis,
-    volume::Volume,
-};
+use capsid_model::{AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState, TransferId, cluster::{Role, WorkerSession}, management::Desired, private_network::Network, time::UnixMillis, volume::Volume};
 use capsid_protocol::{ContentDigest, reason};
 use capsid_supervisor::snapshot;
 use capsid_transfer::{Retention, Step};
@@ -29,14 +17,7 @@ use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
 use tokio::task::JoinSet;
 
-use crate::{
-    dispatch::{
-        Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, Upload, VolumeChunk,
-        WorkerPoll,
-    },
-    polling::{SessionPoller, SessionWork},
-    private_services::RouteTable,
-};
+use crate::{dispatch::{Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, Upload, VolumeChunk, WorkerPoll}, polling::{SessionPoller, SessionWork}, private_services::RouteTable};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -64,16 +45,16 @@ enum ImageRequest {
 
 pub(crate) struct Delivery {
     poller: SessionPoller<Assignment>,
-    error: Arc<Mutex<Option<String>>>,
+    error: Arc<Mutex<Repeated>>,
 }
 
 impl Delivery {
     pub(crate) fn start(root: PathBuf) -> Result<Self> {
         ArtifactCache::create(&root, None)?;
-        let error = Arc::new(Mutex::new(None));
+        let error = Arc::new(Mutex::new(Repeated::default()));
         let work = Downloads {
             root,
-            bundles_swept: None,
+            bundles_swept: Every::new(bundle::SWEEP_INTERVAL),
             running: JoinSet::new(),
             active: None,
             prefer: ImageRequest::Application,
@@ -89,7 +70,9 @@ impl Delivery {
     }
 
     pub(crate) fn error(&self) -> Option<String> {
-        capsid_core::sync::lock(&self.error).clone()
+        capsid_core::sync::lock(&self.error)
+            .last()
+            .map(str::to_owned)
     }
 
     pub(crate) async fn shutdown(self) -> Result<()> {
@@ -99,12 +82,12 @@ impl Delivery {
 
 struct Downloads {
     root: PathBuf,
-    bundles_swept: Option<Instant>,
+    bundles_swept: Every,
     running: JoinSet<Result<()>>,
     active: Option<Work>,
     prefer: ImageRequest,
     download_error: Option<String>,
-    error: Arc<Mutex<Option<String>>>,
+    error: Arc<Mutex<Repeated>>,
 }
 
 impl Downloads {
@@ -132,14 +115,10 @@ impl Downloads {
     }
 
     fn sweep_bundles(&mut self) -> Result<()> {
-        if self
-            .bundles_swept
-            .is_some_and(|swept| swept.elapsed() < bundle::SWEEP_INTERVAL)
-        {
+        if !self.bundles_swept.due() {
             return Ok(());
         }
 
-        self.bundles_swept = Some(Instant::now());
         let journal = WorkerJournal::open(&self.root.worker_db())?;
         let referenced = journal
             .list_execution_instances()?
@@ -218,14 +197,7 @@ impl Downloads {
         let error = control_error
             .or_else(|| self.download_error.clone())
             .map(|error| reason::truncate(&error));
-        let mut slot = capsid_core::sync::lock(&self.error);
-        if let Some(error) = &error
-            && slot.as_ref() != Some(error)
-        {
-            diagnostic::error!("worker execution poll: {error}");
-        }
-
-        *slot = error;
+        capsid_core::sync::lock(&self.error).update("worker execution poll", error);
     }
 }
 

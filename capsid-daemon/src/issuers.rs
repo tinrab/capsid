@@ -4,11 +4,12 @@ use std::{
     str,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use capsid_attempt::network::is_public;
 use capsid_controller::Context;
+use capsid_core::throttle::Every;
 use capsid_error::{Error, Result};
 use capsid_host::secret::Value;
 use capsid_issuer::{Admin, Operation};
@@ -16,8 +17,6 @@ use capsid_model::{CredentialId, issuer::PostgresUrl, time::UnixMillis};
 use capsid_protocol::reason;
 use capsid_store::{CredentialStep, CredentialWork};
 use zeroize::Zeroizing;
-
-use crate::actor::due;
 
 // Database operations at once; each holds a thread and a connection.
 const MAX_RUNNING: usize = 8;
@@ -36,10 +35,18 @@ struct Running {
 
 // Creates, renews, and drops the database users of issued credentials, each
 // on a thread of its own, so the control actor never waits on a database.
-#[derive(Default)]
 pub(crate) struct Issuers {
     running: BTreeMap<CredentialId, Running>,
-    swept: Option<Instant>,
+    swept: Every,
+}
+
+impl Default for Issuers {
+    fn default() -> Self {
+        Self {
+            running: BTreeMap::new(),
+            swept: Every::new(SWEEP_INTERVAL),
+        }
+    }
 }
 
 impl Issuers {
@@ -67,7 +74,7 @@ impl Issuers {
             }
         }
 
-        if due(&mut self.swept, SWEEP_INTERVAL) {
+        if self.swept.due() {
             context.store.sweep_credentials(context.wall)?;
         }
 

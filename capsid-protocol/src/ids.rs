@@ -1,72 +1,26 @@
-use std::num::NonZeroU64;
-
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 capsid_core::uuid_id!(
-    BackupId,
-    NetworkId,
-    ServiceId,
-    InstanceId,
-    NodeId,
-    ClusterId,
-    AgentId,
-    WorkloadId,
-    RevisionId,
-    VolumeId,
-    LedgerId,
-    WorkspaceId,
-    WorkspaceAttachmentId,
-    WorkspaceGrantId,
     AttemptId,
     CheckpointId,
-    EgressGrantId,
-    OperationId,
-    ReplicaId,
-    JobRunId,
-    JobGroupId,
-    PreparationId,
+    InstanceId,
     RequestId,
-    TransferId,
-    DiskStagingId,
-    TicketId,
-    PoolId,
-    DurableClassId,
-    DurableId,
-    ScriptId,
-    LeaseId,
-    ProjectId,
-    TokenId,
-    RelocationId,
-    LeaseToken,
-    ReporterId,
-    ReporterEpoch,
-    ObserverId,
-    IssuerId,
-    CredentialId,
-    HookId,
+    WorkspaceAttachmentId,
+    WorkspaceGrantId,
+    WorkspaceId,
 );
 
-impl ProjectId {
-    // Every store has the `default` project under this fixed ID.
-    pub const DEFAULT: Self = Self(Uuid::from_u128(1));
-}
-
-impl TokenId {
-    // The bearer form writes the ID without hyphens.
-    pub fn simple(&self) -> String {
-        self.0.simple().to_string()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentTag {
-    pub id: AgentId,
-
-    pub generation: NonZeroU64,
-}
+#[cfg(feature = "sql")]
+capsid_core::sql_text!(
+    AttemptId,
+    CheckpointId,
+    InstanceId,
+    RequestId,
+    WorkspaceAttachmentId,
+    WorkspaceGrantId,
+    WorkspaceId,
+);
 
 impl RequestId {
     pub fn internal() -> Self {

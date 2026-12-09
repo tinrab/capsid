@@ -1,33 +1,13 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    num::NonZeroU16,
-    os::unix::net::UnixStream,
-    path::{Path, PathBuf},
-    thread,
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, num::NonZeroU16, os::unix::net::UnixStream, path::{Path, PathBuf}, thread, time::Duration};
 
-use capsid_attachment::{
-    self as attachment, AttachmentPoll, Failure, MAX_DATA_STREAMS_PER_NODE, Operation, Ticket,
-    direct::Handshake,
-};
+use capsid_attachment::{self as attachment, AttachmentPoll, Failure, MAX_DATA_STREAMS_PER_NODE, Operation, Ticket, direct::Handshake};
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::{Claim, Route};
-use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
+use capsid_core::{diagnostic, diagnostic::Repeated, ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
-use capsid_host::{
-    StateLayout,
-    net::{self, write_frame},
-};
+use capsid_host::{StateLayout, net::{self, write_frame}};
 use capsid_membership::load_membership;
-use capsid_model::{
-    AttemptId, DesiredState, Instance, RequestId, TicketId,
-    cluster::{Role, WorkerSession},
-    logs::RetainedLog,
-    management as remote,
-    time::UnixMillis,
-};
+use capsid_model::{AttemptId, DesiredState, Instance, RequestId, TicketId, cluster::{Role, WorkerSession}, logs::RetainedLog, management as remote, time::UnixMillis};
 use capsid_protocol::{GuestResult, copy, forwarding, reason};
 use capsid_runtime::{Channel, DeadlineStream};
 use capsid_worker::management::transfer;
@@ -37,11 +17,7 @@ use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    attachments::direct_worker,
-    enrolled::ManagementHandle,
-    polling::{SessionPoller, SessionWork},
-};
+use crate::{attachments::direct_worker, enrolled::ManagementHandle, polling::{SessionPoller, SessionWork}};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -62,7 +38,7 @@ impl Attachments {
             management,
             channels: JoinSet::new(),
             active: BTreeMap::new(),
-            poll_error: None,
+            poll_error: Repeated::default(),
         };
         Self {
             poller: SessionPoller::start("worker attachment poll", POLL_INTERVAL, work),
@@ -91,20 +67,13 @@ struct Tickets {
     channels: JoinSet<TicketId>,
     // Ticket identifiers in flight, mapped to whether each one moves data.
     active: BTreeMap<TicketId, bool>,
-    poll_error: Option<String>,
+    poll_error: Repeated,
 }
 
 impl Tickets {
     fn report(&mut self, result: &Result<Vec<Ticket>>) {
-        let Err(error) = result else {
-            self.poll_error = None;
-            return;
-        };
-        let message = reason::of(error);
-        if self.poll_error.as_ref() != Some(&message) {
-            diagnostic::error!("worker attachment poll: {message}");
-            self.poll_error = Some(message);
-        }
+        let failure = result.as_ref().err().map(reason::of);
+        self.poll_error.update("worker attachment poll", failure);
     }
 
     fn serve(&mut self, session: WorkerSession, ticket: Ticket) {

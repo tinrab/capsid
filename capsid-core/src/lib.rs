@@ -17,6 +17,7 @@ mod sql;
 pub mod sync;
 pub mod testing;
 pub mod thread;
+pub mod throttle;
 pub mod units;
 
 #[cfg(feature = "sql")]

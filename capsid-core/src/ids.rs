@@ -1,7 +1,6 @@
 // Declares UUID identifier newtypes with `new`, `from_uuid`, `as_uuid`,
-// `Display`, `FromStr`, and serde as the UUID text; with the calling crate's
-// `sql` feature, which must enable `capsid-core/sql`, also `ToSql` and
-// `FromSql`.
+// `Display`, `FromStr`, and serde as the UUID text; `sql_text!` adds the
+// column conversions.
 #[macro_export]
 macro_rules! uuid_id {
     ($($name:ident),+ $(,)?) => {$(
@@ -49,26 +48,6 @@ macro_rules! uuid_id {
 
             fn from_str(input: &str) -> ::core::result::Result<Self, Self::Err> {
                 $crate::uuid::Uuid::parse_str(input).map(Self)
-            }
-        }
-
-        #[cfg(feature = "sql")]
-        impl $crate::rusqlite::ToSql for $name {
-            fn to_sql(
-                &self,
-            ) -> $crate::rusqlite::Result<$crate::rusqlite::types::ToSqlOutput<'_>> {
-                Ok($crate::rusqlite::types::ToSqlOutput::from(self.to_string()))
-            }
-        }
-
-        #[cfg(feature = "sql")]
-        impl $crate::rusqlite::types::FromSql for $name {
-            fn column_result(
-                value: $crate::rusqlite::types::ValueRef<'_>,
-            ) -> $crate::rusqlite::types::FromSqlResult<Self> {
-                value.as_str()?.parse().map_err(|error| {
-                    $crate::rusqlite::types::FromSqlError::Other(::std::boxed::Box::new(error))
-                })
             }
         }
     )+};
