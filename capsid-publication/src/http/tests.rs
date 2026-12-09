@@ -9,7 +9,7 @@ use std::{
 };
 
 use capsid_host::testing::free_address;
-use capsid_model::versions;
+use capsid_model::{RevisionId, publication::Split, versions};
 use capsid_relay::StopFlag;
 use capsid_runtime::Channel;
 
@@ -85,11 +85,15 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Routing::new(Backends::create(vec![Endpoint {
-        upstream: Upstream::Local(Channel::Vsock { socket: path }),
-        attempt,
-        ports: vec![binding.clone()],
-    }])?);
+    let routing = Routing::new(Backends::create(
+        vec![Endpoint {
+            upstream: Upstream::Local(Channel::Vsock { socket: path }),
+            attempt,
+            revision: None,
+            ports: vec![binding.clone()],
+        }],
+        None,
+    )?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
         version: versions::STATE_RECORD,
@@ -125,11 +129,15 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> Result {
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Routing::new(Backends::create(vec![Endpoint {
-        upstream: Upstream::Local(Channel::Vsock { socket: path }),
-        attempt,
-        ports: vec![binding.clone()],
-    }])?);
+    let routing = Routing::new(Backends::create(
+        vec![Endpoint {
+            upstream: Upstream::Local(Channel::Vsock { socket: path }),
+            attempt,
+            revision: None,
+            ports: vec![binding.clone()],
+        }],
+        None,
+    )?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
         version: versions::STATE_RECORD,
@@ -249,11 +257,15 @@ fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> R
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Routing::new(Backends::create(vec![Endpoint {
-        upstream: Upstream::Local(Channel::Vsock { socket: path }),
-        attempt,
-        ports: vec![binding.clone()],
-    }])?);
+    let routing = Routing::new(Backends::create(
+        vec![Endpoint {
+            upstream: Upstream::Local(Channel::Vsock { socket: path }),
+            attempt,
+            revision: None,
+            ports: vec![binding.clone()],
+        }],
+        None,
+    )?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing.clone())?;
     ports.policy(&Policy {
         version: versions::STATE_RECORD,
@@ -303,13 +315,14 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
             socket: "unused".into(),
         }),
         attempt: AttemptId::new(),
+        revision: None,
         ports: vec![binding.clone()],
     };
     let second = Endpoint {
         attempt: AttemptId::new(),
         ..first.clone()
     };
-    let routing = Routing::new(Backends::create(vec![first.clone()])?);
+    let routing = Routing::new(Backends::create(vec![first.clone()], None)?);
     let limits = Http {
         body_bytes: 1,
         buffer_bytes: 1024,
@@ -343,7 +356,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
         .map_err(|status| io::Error::other(status.to_string()))?;
     assert!(waiting.select(&binding, &mut cursor)?.is_none());
     assert_eq!(ports.snapshot().waiting, 1);
-    routing.replace(Backends::create(vec![first, second.clone()])?);
+    routing.replace(Backends::create(vec![first, second.clone()], None)?);
     assert_eq!(
         waiting
             .select(&binding, &mut cursor)?
@@ -358,17 +371,86 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
 }
 
 #[test]
+fn test_http_dispatch_falls_through_from_a_busy_canary_to_the_other_revision() -> Result {
+    let binding = binding()?;
+    let split = Split {
+        revision: RevisionId::new(),
+        percent: 99,
+    };
+    let canary = Endpoint {
+        upstream: Upstream::Local(Channel::Vsock {
+            socket: "unused".into(),
+        }),
+        attempt: AttemptId::new(),
+        revision: Some(split.revision),
+        ports: vec![binding.clone()],
+    };
+    let other = Endpoint {
+        attempt: AttemptId::new(),
+        revision: Some(RevisionId::new()),
+        ..canary.clone()
+    };
+    let routing = Routing::new(Backends::create(
+        vec![other.clone(), canary.clone()],
+        Some(split),
+    )?);
+    let limits = Http {
+        body_bytes: 1,
+        buffer_bytes: 1024,
+        max_active: 64,
+        ..Http::default()
+    };
+    let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing)?;
+    ports.policy(&Policy {
+        version: versions::STATE_RECORD,
+        generation: 1,
+        accepting: true,
+    });
+    // At 99 percent, every pick but the first of each hundred tries the
+    // canary first.
+    let mut leases = Vec::new();
+    let mut cursor = 1;
+    for _ in 0..forwarding::MAX_CONNECTIONS {
+        let mut lease = ports
+            .shared
+            .admit()
+            .map_err(|status| io::Error::other(status.to_string()))?;
+        assert_eq!(
+            lease
+                .select(&binding, &mut cursor)?
+                .map(|(target, _)| target.attempt),
+            Some(canary.attempt)
+        );
+        leases.push(lease);
+    }
+    let mut busy = ports
+        .shared
+        .admit()
+        .map_err(|status| io::Error::other(status.to_string()))?;
+    assert_eq!(
+        busy.select(&binding, &mut cursor)?
+            .map(|(target, _)| target.attempt),
+        Some(other.attempt)
+    );
+    Ok(())
+}
+
+#[test]
 fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_reads() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("guest.sock");
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Routing::new(Backends::create(vec![Endpoint {
-        upstream: Upstream::Local(Channel::Vsock { socket: path }),
-        attempt,
-        ports: vec![binding.clone()],
-    }])?);
+    let routing = Routing::new(Backends::create(
+        vec![Endpoint {
+            upstream: Upstream::Local(Channel::Vsock { socket: path }),
+            attempt,
+            revision: None,
+            ports: vec![binding.clone()],
+        }],
+        None,
+    )?);
     let limits = Http {
         response_timeout_ms: 200,
         ..Http::default()

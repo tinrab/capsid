@@ -49,6 +49,7 @@ impl Snapshot {
             version: versions::STATE_RECORD,
             generation: snapshot.generation,
             targets: snapshot.targets.clone(),
+            split: None,
         })
         .valid()
         {

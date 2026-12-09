@@ -12,7 +12,7 @@ use capsid_model::{
     workload::{
         Change, DeployPlan, DeployRequest, Inspection, Kind, Placement, PlanRequest,
         PromoteRequest, RemoveRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec,
-        Workload,
+        TrafficRequest, Workload,
     },
 };
 use capsid_network as network;
@@ -352,6 +352,28 @@ impl Request for Promote {
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let workload = context.store.promote_workload(&self.target, context.wall)?;
+        inspect(context.store, context.root, workload)
+    }
+}
+
+pub(crate) struct Traffic {
+    pub target: String,
+
+    pub request: TrafficRequest,
+}
+
+impl Request for Traffic {
+    type Reply = Inspection;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let workload =
+            context
+                .store
+                .set_workload_traffic(&self.target, self.request.percent, context.wall)?;
         inspect(context.store, context.root, workload)
     }
 }

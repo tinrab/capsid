@@ -4,6 +4,7 @@ use crate::{
     InstanceId, NodeId, RequestId, RevisionId,
     error::{Error, Result},
     one,
+    publication::{SPLIT_PERCENT, Split},
     time::{BootTime, UnixMillis},
     workload::MAX_REPLICAS,
 };
@@ -44,6 +45,11 @@ pub struct UpdateSettings {
     // `capsid workload promote`.
     pub canary: u16,
 
+    // The percentage of traffic the canaries take until promotion, instead of
+    // their share of the replicas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canary_traffic: Option<u8>,
+
     // How long a new replica stays ready before it takes over.
     pub min_healthy_ms: u64,
 
@@ -62,6 +68,7 @@ impl Default for UpdateSettings {
             drain_timeout_ms: 5_000,
             max_parallel: 1,
             canary: 0,
+            canary_traffic: None,
             min_healthy_ms: 0,
             progress_deadline_ms: 0,
             auto_revert: false,
@@ -81,6 +88,14 @@ impl UpdateSettings {
             return Err(Error::invalid(format!(
                 "update max_parallel must be 1..{MAX_REPLICAS} and canary 0..{MAX_REPLICAS}"
             )));
+        }
+
+        if let Some(percent) = self.canary_traffic
+            && (self.canary == 0 || !SPLIT_PERCENT.contains(&percent))
+        {
+            return Err(Error::invalid(
+                "update canary_traffic must be 1..99 and needs canary above 0",
+            ));
         }
 
         if self.strategy == UpdateStrategy::StopBeforeStart && self.max_parallel > 1 {
@@ -128,6 +143,10 @@ pub struct UpdateStatus {
     #[serde(default, skip_serializing_if = "crate::is_default")]
     pub promoted: bool,
 
+    // The percentage of traffic the canaries take until promotion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<u8>,
+
     pub state: UpdateState,
 
     // The failed update this one rolls back.
@@ -144,9 +163,21 @@ impl UpdateStatus {
             updated: 0,
             deadline: None,
             promoted: false,
+            traffic: None,
             state: UpdateState::Progressing,
             reverts: None,
         }
+    }
+
+    // The split routes follow: the canaries' share holds from the start of
+    // the update until promotion, a failure, or the end.
+    pub fn split(&self) -> Option<Split> {
+        let percent = self.traffic?;
+        (!self.promoted && matches!(self.state, UpdateState::Progressing | UpdateState::Paused))
+            .then_some(Split {
+                revision: self.revision,
+                percent,
+            })
     }
 }
 
@@ -293,4 +324,14 @@ pub struct RollbackRequest {
 #[serde(deny_unknown_fields)]
 pub struct PromoteRequest {
     pub request_id: RequestId,
+}
+
+// Changes the canaries' share of traffic while the update waits for
+// promotion.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrafficRequest {
+    pub request_id: RequestId,
+
+    pub percent: u8,
 }

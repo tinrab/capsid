@@ -46,6 +46,7 @@ impl Fixture {
             version: versions::STATE_RECORD,
             generation: 1,
             targets: Vec::new(),
+            split: None,
         };
         capsid_host::private_directory(&cluster.path().publisher(workload))?;
         save_route(&cluster.path().publisher(workload).route(), &route)?;

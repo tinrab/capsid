@@ -177,6 +177,14 @@ pub enum Detail {
         reason: Option<String>,
     },
 
+    // The canaries' share of traffic changed; `None` once the split ends.
+    Traffic {
+        revision: RevisionId,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        percent: Option<u8>,
+    },
+
     // A credential an issuer made for the instance's attempt changed state,
     // or an operation on it failed.
     Credential {
@@ -277,6 +285,14 @@ impl Display for Detail {
                 state,
                 reason: None,
             } => write!(formatter, "update={state} revision={revision}"),
+            Self::Traffic {
+                revision,
+                percent: Some(percent),
+            } => write!(formatter, "traffic={percent}% revision={revision}"),
+            Self::Traffic {
+                revision,
+                percent: None,
+            } => write!(formatter, "traffic=ended revision={revision}"),
             Self::Credential {
                 binding,
                 username,

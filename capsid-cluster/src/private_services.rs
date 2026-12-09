@@ -19,6 +19,7 @@ use capsid_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
     cluster::Role,
     private_network::{CallRoute, ConnectRequest, Endpoint, Routes},
+    publication,
 };
 use capsid_placement::node::{Capability, Ingress};
 use capsid_protocol::{ContentDigest, forwarding};
@@ -175,8 +176,8 @@ async fn outgoing(root: &Path, mut stream: UnixStream) -> Result<()> {
 }
 
 // Tries the route's backends from a random one onward, so connections spread
-// over the replicas, and moves on when a backend's worker refuses or does not
-// answer.
+// over the replicas, weighted by a canary split, and moves on when a
+// backend's worker refuses or does not answer.
 async fn connect(
     root: &Path,
     member: &Membership,
@@ -184,11 +185,13 @@ async fn connect(
     route: &CallRoute,
     source: &ConnectRequest,
 ) -> Result<impl Stream + use<>> {
-    let mut backends = route.backends.clone();
-    if !backends.is_empty() {
-        let start = Uuid::new_v4().as_u128() % backends.len() as u128;
-        backends.rotate_left(start as usize);
-    }
+    let canary = route.canary.as_ref();
+    let backends = publication::ordered(
+        route.backends.clone(),
+        Uuid::new_v4().as_u128() as usize,
+        canary.map(|canary| canary.percent),
+        |backend| canary.is_some_and(|canary| canary.backends.contains(&backend.instance)),
+    );
 
     let mut failure = None;
     for backend in backends {

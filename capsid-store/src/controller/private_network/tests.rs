@@ -23,7 +23,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         "private_network":{"network":network.id,"provide":["db:5432"],"allow":["db:5432"]}
     }))?;
     let bind = |store: &mut ControllerStore,
-                revision: capsid_model::RevisionId,
+                revision: RevisionId,
                 request: RequestId|
      -> Result<Instance> {
         let revision = store.find_workload_revision(revision)?;
@@ -602,19 +602,6 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             .is_err()
     );
     Ok(())
-}
-
-#[test]
-fn test_shuffled_backends_keep_every_backend_and_put_each_one_first() {
-    let mut first = BTreeSet::new();
-    for _ in 0..200 {
-        let mut backends = [0, 1, 2, 3];
-        shuffle(&mut backends);
-        first.insert(backends[0]);
-        backends.sort_unstable();
-        assert_eq!(backends, [0, 1, 2, 3]);
-    }
-    assert_eq!(first, BTreeSet::from([0, 1, 2, 3]));
 }
 
 #[test]

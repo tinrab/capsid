@@ -415,6 +415,7 @@ impl<'a> ServiceProxy<'a> {
                         config.node,
                     )?)),
                     attempt: config.target.attempt,
+                    revision: Some(config.target.revision),
                     ports: self.definition.ports.clone(),
                 })
             })
@@ -425,7 +426,8 @@ impl<'a> ServiceProxy<'a> {
             self.publications = Some(ports);
         }
 
-        self.routing.replace(Backends::create(endpoints)?);
+        self.routing
+            .replace(Backends::create(endpoints, snapshot.route.split)?);
         ingress::retain(self.root, snapshot.workload, &snapshot.route.targets)?;
         let ports = self
             .publications

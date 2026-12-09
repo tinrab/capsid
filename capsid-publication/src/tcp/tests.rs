@@ -28,8 +28,17 @@ fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
             socket: "/unused-vsock.sock".into(),
         }),
         attempt,
+        revision: None,
         ports,
     }
+}
+
+fn pick<'a>(
+    backends: &'a Backends,
+    binding: &PublishedPort,
+    cursor: &mut usize,
+) -> Option<(&'a Endpoint, NonZeroU16)> {
+    backends.candidates(binding, cursor).into_iter().next()
 }
 
 #[test]
@@ -37,34 +46,34 @@ fn test_round_robin_is_independent_per_binding_and_excludes_unmapped_targets() -
     let first: PublishedPort = "18080:80".parse().map_err(io::Error::other)?;
     let second: PublishedPort = "18081:81".parse().map_err(io::Error::other)?;
     let ids = [AttemptId::new(), AttemptId::new(), AttemptId::new()];
-    let backends = Backends::create(vec![
-        endpoint(ids[0], vec![first.clone(), second.clone()]),
-        endpoint(
-            ids[1],
-            vec![
-                "18080:8080".parse().map_err(io::Error::other)?,
-                second.clone(),
-            ],
-        ),
-        endpoint(ids[2], vec![second.clone()]),
-    ])?;
+    let backends = Backends::create(
+        vec![
+            endpoint(ids[0], vec![first.clone(), second.clone()]),
+            endpoint(
+                ids[1],
+                vec![
+                    "18080:8080".parse().map_err(io::Error::other)?,
+                    second.clone(),
+                ],
+            ),
+            endpoint(ids[2], vec![second.clone()]),
+        ],
+        None,
+    )?;
     let (mut a, mut b) = (0, 0);
     for n in 0..12 {
-        let (selected, port) = backends
-            .select(&first, &mut a)
+        let (selected, port) = pick(&backends, &first, &mut a)
             .ok_or_else(|| io::Error::other("missing first binding"))?;
         assert_eq!(selected.attempt, ids[n % 2]);
         assert_eq!(port.get(), if n % 2 == 0 { 80 } else { 8080 });
         assert_eq!(
-            backends
-                .select(&second, &mut b)
-                .map(|(target, _)| target.attempt),
+            pick(&backends, &second, &mut b).map(|(target, _)| target.attempt),
             Some(ids[n % 3])
         );
     }
     let absent: PublishedPort = "18082:82".parse().map_err(io::Error::other)?;
     let previous = a;
-    assert!(backends.select(&absent, &mut a).is_none());
+    assert!(pick(&backends, &absent, &mut a).is_none());
     assert_eq!(a, previous);
     Ok(())
 }
@@ -74,21 +83,25 @@ fn test_duplicate_attempts_and_unbounded_target_sets_are_rejected() -> Result {
     let port: PublishedPort = "18080:80".parse().map_err(io::Error::other)?;
     let id = AttemptId::new();
     assert!(
-        Backends::create(vec![
-            endpoint(id, vec![port.clone()]),
-            endpoint(id, vec![port.clone()])
-        ])
+        Backends::create(
+            vec![
+                endpoint(id, vec![port.clone()]),
+                endpoint(id, vec![port.clone()])
+            ],
+            None
+        )
         .is_err()
     );
     assert!(
         Backends::create(
             (0..=MAX_ROUTED_ATTEMPTS)
                 .map(|_| endpoint(AttemptId::new(), vec![port.clone()]))
-                .collect()
+                .collect(),
+            None
         )
         .is_err()
     );
-    assert!(Backends::default().select(&port, &mut 0).is_none());
+    assert!(pick(&Backends::default(), &port, &mut 0).is_none());
     Ok(())
 }
 
@@ -181,6 +194,7 @@ impl Guest {
             endpoint: Endpoint {
                 upstream: Upstream::Local(Channel::Vsock { socket }),
                 attempt,
+                revision: None,
                 ports: vec![binding],
             },
             received,
@@ -225,10 +239,10 @@ fn test_actual_listener_distributes_connections_and_keeps_withdrawn_attempt_stre
     let binding = publication.bindings[0].clone();
     let a = Guest::create(root.path(), b"a:", binding.clone(), false)?;
     let b = Guest::create(root.path(), b"b:", binding, false)?;
-    let routing = Routing::new(Backends::create(vec![
-        a.endpoint.clone(),
-        b.endpoint.clone(),
-    ])?);
+    let routing = Routing::new(Backends::create(
+        vec![a.endpoint.clone(), b.endpoint.clone()],
+        None,
+    )?);
     publication.start_routed(routing.clone())?;
     for n in 0..8 {
         assert_eq!(
@@ -257,7 +271,7 @@ fn test_actual_listener_distributes_connections_and_keeps_withdrawn_attempt_stre
         }
         thread::sleep(Duration::from_millis(1));
     }
-    routing.replace(Backends::create(vec![b.endpoint.clone()])?);
+    routing.replace(Backends::create(vec![b.endpoint.clone()], None)?);
     assert_eq!(exchange(&publication, b"new")?, b"b:new");
     held.shutdown(Shutdown::Write)?;
     let mut returned = Vec::new();
@@ -275,7 +289,7 @@ fn test_route_withdrawal_fences_an_already_captured_handshake() -> Result {
     let root = tempfile::tempdir()?;
     let mut publication = publications()?;
     let guest = Guest::create(root.path(), b"old:", publication.bindings[0].clone(), true)?;
-    let routing = Routing::new(Backends::create(vec![guest.endpoint.clone()])?);
+    let routing = Routing::new(Backends::create(vec![guest.endpoint.clone()], None)?);
     publication.start_routed(routing.clone())?;
     let mut captured = connect(&publication)?;
     captured.write_all(b"request")?;
@@ -309,10 +323,10 @@ fn test_a_failed_selected_backend_never_replays_the_connection_on_another_target
         socket: root.path().join("missing.sock"),
     });
     let healthy = Guest::create(root.path(), b"healthy:", binding, false)?;
-    let routing = Routing::new(Backends::create(vec![
-        unavailable,
-        healthy.endpoint.clone(),
-    ])?);
+    let routing = Routing::new(Backends::create(
+        vec![unavailable, healthy.endpoint.clone()],
+        None,
+    )?);
     publication.start_routed(routing)?;
     match exchange(&publication, b"do-not-replay") {
         Ok(bytes) => assert!(bytes.is_empty()),

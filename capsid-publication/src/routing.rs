@@ -10,8 +10,8 @@ use capsid_client::Attachment;
 use capsid_error::{Error, Result};
 use capsid_host::{lock, read, write};
 use capsid_model::{
-    AttemptId, NodeId, PublishedPort, WorkloadId,
-    publication::{MAX_ROUTED_ATTEMPTS, PublicationTarget},
+    AttemptId, NodeId, PublishedPort, RevisionId, WorkloadId,
+    publication::{self, MAX_ROUTED_ATTEMPTS, PublicationTarget, Split},
 };
 use capsid_runtime::Channel;
 
@@ -20,6 +20,7 @@ use capsid_runtime::Channel;
 pub struct Endpoint {
     pub upstream: Upstream,
     pub attempt: AttemptId,
+    pub revision: Option<RevisionId>,
     pub ports: Vec<PublishedPort>,
 }
 
@@ -62,12 +63,17 @@ impl Endpoint {
 #[derive(Default)]
 pub struct Backends {
     endpoints: Vec<Endpoint>,
+    split: Option<Split>,
 }
 
 impl Backends {
-    pub fn create(endpoints: Vec<Endpoint>) -> Result<Self> {
+    pub fn create(endpoints: Vec<Endpoint>, split: Option<Split>) -> Result<Self> {
         if endpoints.len() > MAX_ROUTED_ATTEMPTS {
             return Err(Error::invalid("too many ready routing targets"));
+        }
+
+        if split.is_some_and(|split| !split.valid()) {
+            return Err(Error::invalid("invalid traffic split"));
         }
 
         let mut attempts = BTreeSet::new();
@@ -78,7 +84,7 @@ impl Backends {
 
             PublishedPort::validate_all(&endpoint.ports)?;
         }
-        Ok(Self { endpoints })
+        Ok(Self { endpoints, split })
     }
 
     pub(crate) fn has_remote(&self) -> bool {
@@ -87,34 +93,39 @@ impl Backends {
             .any(|endpoint| matches!(endpoint.upstream, Upstream::Remote(_)))
     }
 
-    // Round-robin over the endpoints that publish `binding`, advancing `cursor`.
-    pub(crate) fn select(
+    // The endpoints that publish `binding`, in the order this pick tries
+    // them, advancing `cursor`: round robin, weighted by the split.
+    pub(crate) fn candidates(
         &self,
         binding: &PublishedPort,
         cursor: &mut usize,
-    ) -> Option<(&Endpoint, NonZeroU16)> {
-        let port = |endpoint: &Endpoint| {
-            endpoint
-                .ports
-                .iter()
-                .find(|port| port.same_binding(binding))
-                .map(|port| port.guest_port)
-        };
-        let count = self
+    ) -> Vec<(&Endpoint, NonZeroU16)> {
+        let routed: Vec<_> = self
             .endpoints
             .iter()
-            .filter(|endpoint| port(endpoint).is_some())
-            .count();
-        if count == 0 {
-            return None;
+            .filter_map(|endpoint| {
+                let port = endpoint
+                    .ports
+                    .iter()
+                    .find(|port| port.same_binding(binding))?;
+                Some((endpoint, port.guest_port))
+            })
+            .collect();
+        if routed.is_empty() {
+            return routed;
         }
 
-        let selected = *cursor % count;
+        let turn = *cursor;
         *cursor = cursor.wrapping_add(1);
-        self.endpoints
-            .iter()
-            .filter_map(|endpoint| port(endpoint).map(|port| (endpoint, port)))
-            .nth(selected)
+        publication::ordered(
+            routed,
+            turn,
+            self.split.map(|split| split.percent),
+            |(endpoint, _)| {
+                self.split
+                    .is_some_and(|split| endpoint.revision == Some(split.revision))
+            },
+        )
     }
 }
 

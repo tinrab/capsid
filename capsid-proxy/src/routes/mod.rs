@@ -350,6 +350,7 @@ fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route>
             version: versions::STATE_RECORD,
             generation: 0,
             targets: Vec::new(),
+            split: None,
         }
     } else {
         load_route(&root.publisher(workload).route())?

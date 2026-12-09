@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::RangeInclusive,
+};
 
 use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
@@ -173,17 +176,86 @@ pub struct Publication {
     pub error: Option<String>,
 }
 
+// The percentages of traffic a canary revision may take.
+pub const SPLIT_PERCENT: RangeInclusive<u8> = 1..=99;
+
+// The share of new connections and requests an update's revision takes while
+// its canaries wait for promotion; the other backends share the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Split {
+    pub revision: RevisionId,
+
+    pub percent: u8,
+}
+
+impl Split {
+    pub fn valid(&self) -> bool {
+        SPLIT_PERCENT.contains(&self.percent)
+    }
+}
+
+// How many of the first `turn` picks go to the canaries: `percent` of every
+// hundred, spread so that ten percent is every tenth pick.
+fn canary_picks(percent: u8, turn: usize) -> usize {
+    let percent = usize::from(percent);
+    (turn / 100)
+        .wrapping_mul(percent)
+        .wrapping_add(turn % 100 * percent / 100)
+}
+
+fn rotate<T>(items: &mut [T], turn: usize) {
+    if !items.is_empty() {
+        let start = turn % items.len();
+        items.rotate_left(start);
+    }
+}
+
+// The order to try `backends` in for pick number `turn`. Without a split it is
+// round robin over all of them. With one, the picks that fall to the canaries
+// try them first and the others try the rest first, each group in its own
+// round robin; the other group follows, so a busy or failed backend falls
+// through to it and an empty group gives the other all traffic.
+pub fn ordered<T>(
+    mut backends: Vec<T>,
+    turn: usize,
+    percent: Option<u8>,
+    canary: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let Some(percent) = percent else {
+        rotate(&mut backends, turn);
+        return backends;
+    };
+    let (mut canaries, mut others): (Vec<T>, Vec<T>) = backends.into_iter().partition(canary);
+    let picks = canary_picks(percent, turn);
+    rotate(&mut canaries, picks);
+    rotate(&mut others, turn.wrapping_sub(picks));
+    let (mut first, second) = if canary_picks(percent, turn.wrapping_add(1)) > picks {
+        (canaries, others)
+    } else {
+        (others, canaries)
+    };
+    first.extend(second);
+    first
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     pub version: u32,
     pub generation: u64,
     pub targets: Vec<PublicationTarget>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<Split>,
 }
 
 impl Route {
     pub fn valid(&self) -> bool {
-        if self.version != versions::STATE_RECORD || self.targets.len() > MAX_ROUTED_ATTEMPTS {
+        if self.version != versions::STATE_RECORD
+            || self.targets.len() > MAX_ROUTED_ATTEMPTS
+            || self.split.is_some_and(|split| !split.valid())
+        {
             return false;
         }
 
@@ -218,6 +290,7 @@ mod tests {
             version: versions::STATE_RECORD,
             generation: 4,
             targets: vec![target()],
+            split: None,
         };
         assert!(current.follows(Some(&current)));
         assert!(
@@ -249,6 +322,62 @@ mod tests {
                 ..current.clone()
             }
             .follows(Some(&current))
+        );
+    }
+
+    // The backend each of the first `count` picks tries first, among two
+    // canaries `c0` and `c1` and two others `o0` and `o1`.
+    fn firsts(percent: Option<u8>, count: usize) -> Vec<&'static str> {
+        (0..count)
+            .map(|turn| {
+                ordered(vec!["o0", "c0", "o1", "c1"], turn, percent, |backend| {
+                    backend.starts_with('c')
+                })[0]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_a_split_spreads_its_share_and_rotates_within_each_revision() {
+        let picks = firsts(Some(10), 100);
+        let canaries: Vec<usize> = (0..100)
+            .filter(|turn| picks[*turn].starts_with('c'))
+            .collect();
+        assert_eq!(canaries, (0..10).map(|n| n * 10 + 9).collect::<Vec<_>>());
+        assert_eq!(picks[9], "c0");
+        assert_eq!(picks[19], "c1");
+        assert_eq!(picks[29], "c0");
+        assert_eq!(&picks[..3], ["o0", "o1", "o0"]);
+
+        for percent in [1, 25, 50, 99] {
+            let count = firsts(Some(percent), 1000)
+                .iter()
+                .filter(|backend| backend.starts_with('c'))
+                .count();
+            assert_eq!(count, usize::from(percent) * 10, "{percent}");
+        }
+
+        // Without a split, every backend takes its turn.
+        assert_eq!(firsts(None, 4), ["o0", "c0", "o1", "c1"]);
+    }
+
+    #[test]
+    fn test_a_split_with_an_empty_revision_sends_everything_to_the_other() {
+        for turn in 0..100 {
+            let order = ordered(vec!["o0", "o1"], turn, Some(50), |b| b.starts_with('c'));
+            assert_eq!(order.len(), 2);
+            let order = ordered(vec!["c0"], turn, Some(50), |b| b.starts_with('c'));
+            assert_eq!(order, ["c0"]);
+        }
+
+        // The group a pick does not fall to still follows, for failover.
+        assert_eq!(
+            ordered(vec!["o0", "c0"], 0, Some(10), |b| b.starts_with('c')),
+            ["o0", "c0"]
+        );
+        assert_eq!(
+            ordered(vec!["o0", "c0"], 9, Some(10), |b| b.starts_with('c')),
+            ["c0", "o0"]
         );
     }
 }

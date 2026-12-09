@@ -81,6 +81,7 @@ max_parallel = 2                # replicas replaced at once
 min_healthy_ms = 10000          # how long a new replica stays ready before it takes over
 progress_deadline_ms = 600000   # fail the update if no replica finishes for this long
 canary = 1                      # replace this many, then wait for promotion
+canary_traffic = 10             # the canaries' percentage of traffic until promotion
 auto_revert = true              # go back to the last healthy revision when the update fails
 ```
 
@@ -91,13 +92,23 @@ Each replica that finishes moves the progress deadline forward, so a long update
 ### Canaries
 
 With `canary`, an update replaces that many replicas and pauses.
-The canaries serve beside the old replicas and get their share of traffic.
+The canaries serve beside the old replicas and get their share of the replicas' traffic, so one canary among four replicas takes about a quarter.
 `capsid deploy` returns once they are ready and says how to continue:
 
 ```sh
+capsid workload traffic web 25  # move the canaries' share to 25%
 capsid workload promote web     # replace the remaining replicas
 capsid workload rollback web REVISION   # or put the canaries back
 ```
+
+`canary_traffic` sets the canaries' share as a percentage from 1 to 99 instead, whatever the number of replicas.
+The canaries together take that percentage of new requests and connections, and the old replicas share the rest.
+`capsid workload traffic` changes the share while the update waits, so traffic can move in steps before promotion.
+Promotion, a failure, or a revert ends the split, and the update records each change as a `traffic` event.
+When the canaries have no ready replica, or every one is at its connection limit, the old replicas take the traffic instead of refusing it.
+
+The share is exact for each publisher and proxy: the canaries take every tenth pick at 10%, and every fourth at 25%.
+Private service connections split by chance, so they reach the share on average.
 
 `capsid deploy --plan` marks the replicas an update would replace first as `canary`.
 

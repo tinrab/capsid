@@ -20,17 +20,27 @@ fn test_route_generations_advance_only_on_change_and_continue_after_reopening() 
     let selected = vec![target()];
     let changed = {
         let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-        let initial = store.publish_route(workload, Vec::new())?;
+        let initial = store.publish_route(workload, Vec::new(), None)?;
         assert_eq!(initial.generation, 0);
-        let changed = store.publish_route(workload, selected.clone())?;
+        let changed = store.publish_route(workload, selected.clone(), None)?;
         assert_eq!(changed.generation, 1);
-        assert_eq!(store.publish_route(workload, selected)?, changed);
-        changed
+        assert_eq!(
+            store.publish_route(workload, selected.clone(), None)?,
+            changed
+        );
+        // A new split is a new generation, though the targets stay.
+        let split = Split {
+            revision: selected[0].revision,
+            percent: 25,
+        };
+        let split = store.publish_route(workload, selected, Some(split))?;
+        assert_eq!(split.generation, 2);
+        split
     };
     // A later leader continues from the replicated generation.
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
-        store.publish_route(workload, Vec::new())?.generation,
+        store.publish_route(workload, Vec::new(), None)?.generation,
         changed.generation + 1
     );
     Ok(())

@@ -43,6 +43,7 @@ HOST = [
     ("jobs", "core", "test_jobs.py", [UNJAILED]),
     ("updates", "core", "test_updates.py", [UNJAILED]),
     ("rollouts", "core", "test_rollouts.py", [UNJAILED]),
+    ("traffic-split", "core", "test_traffic_split.py", [UNJAILED]),
     ("lifecycle", "core", "test_lifecycle.py", [UNJAILED]),
     ("actions", "core", "test_actions.py", [UNJAILED]),
     ("stateful", "core", "test_stateful.py", [UNJAILED]),

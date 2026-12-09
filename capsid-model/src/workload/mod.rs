@@ -32,8 +32,8 @@ pub use self::{
     },
     plan::{Action, Change, DeployPlan, Expectation, PlanRequest, PlannedReplica},
     rollout::{
-        Migration, PromoteRequest, Revert, RollbackRequest, Rollout, Selection, UpdatePhase,
-        UpdateSettings, UpdateState, UpdateStatus, UpdateStrategy,
+        Migration, PromoteRequest, Revert, RollbackRequest, Rollout, Selection, TrafficRequest,
+        UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, UpdateStrategy,
     },
 };
 

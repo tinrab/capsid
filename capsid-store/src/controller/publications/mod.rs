@@ -1,7 +1,7 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     WorkloadId,
-    publication::{PublicationTarget, Route},
+    publication::{PublicationTarget, Route, Split},
     versions,
 };
 use rusqlite::params;
@@ -17,6 +17,7 @@ impl ControllerStore {
         &mut self,
         workload: WorkloadId,
         mut targets: Vec<PublicationTarget>,
+        split: Option<Split>,
     ) -> Result<Route> {
         targets.sort_by_key(|target| (target.instance, target.attempt, target.revision));
         let tx = self.connection.write()?;
@@ -25,7 +26,10 @@ impl ControllerStore {
             "SELECT record FROM publication_routes WHERE workload = ?1",
             [workload],
         )?;
-        if let Some(old) = old.as_ref().filter(|old| old.targets == targets) {
+        if let Some(old) = old
+            .as_ref()
+            .filter(|old| old.targets == targets && old.split == split)
+        {
             return Ok(old.clone());
         }
 
@@ -36,6 +40,7 @@ impl ControllerStore {
             version: versions::STATE_RECORD,
             generation,
             targets,
+            split,
         };
         if !route.valid() {
             return Err(StoreError::invalid("invalid publisher route set"));

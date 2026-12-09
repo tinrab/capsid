@@ -522,6 +522,19 @@ pub struct CallRoute {
     pub service: ServiceId,
 
     pub backends: Vec<Endpoint>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canary: Option<Canary>,
+}
+
+// The backends on an update's new revision, and the share of connections
+// they take until the update is promoted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Canary {
+    pub percent: u8,
+
+    pub backends: BTreeSet<InstanceId>,
 }
 
 // A backend's service port, with the callers it admits.
