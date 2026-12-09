@@ -28,6 +28,9 @@ pub enum Purpose {
 
     // A host copies its own data before uploading it.
     Capture,
+
+    // A host copies a volume it is given into a new one.
+    Import,
 }
 
 impl Purpose {
@@ -36,6 +39,7 @@ impl Purpose {
             Self::Receive => "receive",
             Self::Fetch => "fetch",
             Self::Capture => "capture",
+            Self::Import => "import",
         }
     }
 }

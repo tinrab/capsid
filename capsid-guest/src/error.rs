@@ -69,6 +69,11 @@ pub fn diagnostic(error: &(impl StdError + ?Sized)) -> String {
     error.report().truncated(MAX_DIAGNOSTIC_CHARS)
 }
 
+// Text the guest sends to the host, bounded like a diagnostic.
+pub fn bounded(text: &str) -> String {
+    capsid_protocol::truncate(text, MAX_DIAGNOSTIC_CHARS)
+}
+
 impl From<nix::errno::Errno> for Error {
     fn from(error: nix::errno::Errno) -> Self {
         Self::Io(error.into())

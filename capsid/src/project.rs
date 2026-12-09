@@ -160,7 +160,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 path,
                 kind,
                 profile,
-                labels: Labels::try_from(labels.into_iter().collect::<BTreeMap<_, _>>())?,
+                labels: Labels::from_pairs(labels)?,
             };
             let project: Project = client.post(route::PROJECTS, &request).await?;
             output::describe(json, &project)?;

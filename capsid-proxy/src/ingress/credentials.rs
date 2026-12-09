@@ -53,7 +53,7 @@ impl ScopedGrant for IngressGrant {
 
     fn from_fields(cluster: ClusterId, fields: &[&str]) -> capsid_identity::Result<Self> {
         let [node, workload, revision, instance, attempt, port] = fields else {
-            return Err(capsid_identity::Error::Invalid(
+            return Err(capsid_identity::Error::denied(
                 "certificate does not authorize service ingress",
             ));
         };

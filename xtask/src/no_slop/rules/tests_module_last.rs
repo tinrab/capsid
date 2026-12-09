@@ -1,6 +1,9 @@
-use syn::{Attribute, File, Item, ItemMod, Meta, visit::Visit};
+use syn::{Attribute, File, Item, ItemMod, visit::Visit};
 
-use crate::no_slop::{context::Context, diagnostic::Diagnostic};
+use crate::no_slop::{
+    context::{Context, test_attributes},
+    diagnostic::Diagnostic,
+};
 
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
@@ -61,8 +64,5 @@ fn is_test_only(item: &Item) -> bool {
         Item::Impl(item) => &item.attrs,
         _ => return false,
     };
-    attributes.iter().any(|attribute| {
-        attribute.path().is_ident("cfg")
-            && matches!(&attribute.meta, Meta::List(list) if list.tokens.to_string().contains("test"))
-    })
+    test_attributes(attributes)
 }

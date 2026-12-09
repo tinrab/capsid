@@ -1,5 +1,5 @@
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     sync::Arc,
     time::Duration,
 };
@@ -244,14 +244,12 @@ async fn call(
 
 // The first address of `host` outside the cluster's blocked ranges.
 async fn public_address(host: &str, port: u16) -> Result<SocketAddr> {
-    let blocked = capsid_attempt::network::blocked_networks()?;
-    tokio::net::lookup_host((host, port))
-        .await?
-        .find(|address| match address.ip() {
-            IpAddr::V4(ip) => !blocked.iter().any(|network| network.contains(&ip)),
-            IpAddr::V6(_) => false,
-        })
-        .ok_or_else(|| Error::denied("the hook's host resolves only to blocked addresses"))
+    for address in tokio::net::lookup_host((host, port)).await? {
+        if capsid_attempt::network::is_public(address.ip())? {
+            return Ok(address);
+        }
+    }
+    Err(Error::denied("the hook's host resolves only to blocked addresses"))
 }
 
 fn connector() -> Result<TlsConnector> {

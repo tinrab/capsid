@@ -112,12 +112,12 @@ impl ScopedGrant for DirectGrant {
 
     fn from_fields(cluster: ClusterId, fields: &[&str]) -> capsid_identity::Result<Self> {
         let [node, instance, attempt, ticket, operation, proxy] = fields else {
-            return Err(capsid_identity::Error::Invalid(
+            return Err(capsid_identity::Error::denied(
                 "certificate does not authorize an attachment",
             ));
         };
         let operation = ContentDigest::from_hex(operation)
-            .map_err(|_| capsid_identity::Error::Invalid("noncanonical attachment grant"))?;
+            .map_err(|_| capsid_identity::Error::denied("noncanonical attachment grant"))?;
         Ok(Self {
             cluster,
             node: capsid_identity::field(node)?,

@@ -28,13 +28,13 @@ pub struct Inspection {
 
 pub fn inspect(der: &[u8]) -> Result<Inspection> {
     let (_, certificate) = x509_parser::parse_x509_certificate(der)
-        .map_err(|_| Error::Invalid("certificate is not valid X.509"))?;
+        .map_err(|_| Error::denied("certificate is not valid X.509"))?;
     let usage = certificate
         .extended_key_usage()
-        .map_err(|_| Error::Invalid("certificate has invalid key usages"))?;
+        .map_err(|_| Error::denied("certificate has invalid key usages"))?;
     let names = certificate
         .subject_alternative_name()
-        .map_err(|_| Error::Invalid("certificate has invalid names"))?
+        .map_err(|_| Error::denied("certificate has invalid names"))?
         .map(|names| {
             names
                 .value
@@ -73,5 +73,5 @@ pub fn member_node(cluster: ClusterId, role: Role, der: &[u8]) -> Result<NodeId>
             _ => None,
         })
         .and_then(|node| node.parse().ok())
-        .ok_or(Error::Invalid("certificate does not name a member"))
+        .ok_or(Error::denied("certificate does not name a member"))
 }

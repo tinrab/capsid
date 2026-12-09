@@ -190,8 +190,8 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
 }
 
 pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
-    let labels = worker_labels("label", args.labels)?;
-    let taints = worker_labels("taint", args.taints)?;
+    let labels = Labels::from_pairs(args.labels)?;
+    let taints = Labels::from_pairs(args.taints)?;
 
     let connectivity = match args.ingress_endpoint {
         Some(endpoint) => Connectivity::Direct(endpoint),
@@ -202,17 +202,6 @@ pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
     let runtime = args.runtime.resolve(args.state_dir)?;
     cluster::agent::serve(runtime.host, labels, taints, connectivity).await?;
     Ok(ExitCode::SUCCESS)
-}
-
-// The `--label` or `--taint` pairs, each key once.
-fn worker_labels(what: &str, assignments: Vec<(String, String)>) -> Result<Labels> {
-    let mut labels = BTreeMap::new();
-    for (key, value) in assignments {
-        if labels.insert(key.clone(), value).is_some() {
-            return Err(Error::invalid(format!("duplicate worker {what}: {key}")));
-        }
-    }
-    Ok(Labels::try_from(labels)?)
 }
 
 pub(crate) fn label(assignment: &str) -> Result<(String, String)> {

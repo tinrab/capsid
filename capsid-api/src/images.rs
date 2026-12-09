@@ -302,9 +302,7 @@ pub(crate) async fn import(
     let response_id = target.clone();
     let root = Arc::clone(&state.root);
     let cache = state.cache.clone();
-    let permit = Arc::clone(&state.uploads)
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("cache transfer concurrency limit reached"))?;
+    let permit = state.session(&state.uploads, "prepared image publish")?;
     tokio::task::spawn_blocking(move || -> Result<()> {
         let _permit = permit;
         let (objects, manifest) = image::manifest_requirements(&target, &body)?;

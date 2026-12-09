@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use error::{Error, Result, diagnostic};
+pub use error::{Error, Result, bounded, diagnostic};
 pub use server::{ACCEPT_POLL, Server};
 
 // A poisoned lock means a holder panicked; the guarded state is plain data that

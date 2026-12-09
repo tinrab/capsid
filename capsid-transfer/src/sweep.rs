@@ -27,9 +27,40 @@ pub enum Retention {
     Keep,
 }
 
+// Removes the staging that failed transfers and imports left in directory
+// once SWEEP_GRACE has passed since it was made.
+pub fn sweep_staging(directory: &Path) -> Result<()> {
+    let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
+        return Ok(());
+    };
+    let now = SystemTime::now();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let staged = name.to_string_lossy().strip_prefix('.').is_some_and(|name| {
+            name.rsplit_once('.').is_some_and(|(_, purpose)| {
+                [Purpose::Fetch, Purpose::Receive, Purpose::Import]
+                    .iter()
+                    .any(|kind| kind.as_str() == purpose)
+            })
+        });
+        if !staged {
+            continue;
+        }
+
+        let age = now
+            .duration_since(fs::symlink_metadata(entry.path())?.modified()?)
+            .unwrap_or_default();
+        if age >= SWEEP_GRACE {
+            fs::remove_dir_all(entry.path()).ignore_not_found()?;
+        }
+    }
+    Ok(())
+}
+
 // Removes the fetched copies in directory that referenced does not name once
-// SWEEP_GRACE has passed since the fetch, and the staging that a failed
-// transfer left. hold guards a copy while it is removed, or answers None when
+// SWEEP_GRACE has passed since the fetch, and the staging a failed transfer
+// left. hold guards a copy while it is removed, or answers None when
 // something uses it.
 pub fn sweep_fetched<Id, Guard>(
     directory: &Path,
@@ -49,19 +80,13 @@ where
             .unwrap_or_default()
             >= SWEEP_GRACE)
     };
+    sweep_staging(directory)?;
     let mut removed = 0;
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.starts_with('.') {
-            let staged = name.rsplit_once('.').is_some_and(|(_, purpose)| {
-                purpose == Purpose::Fetch.as_str() || purpose == Purpose::Receive.as_str()
-            });
-            if staged && old(&entry.path())? {
-                fs::remove_dir_all(entry.path()).ignore_not_found()?;
-            }
-
             continue;
         }
 

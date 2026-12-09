@@ -25,34 +25,31 @@ pub enum Error {
     #[error("a peer certificate digest has 64 lowercase hexadecimal digits")]
     Digest(#[source] capsid_protocol::DigestError),
 
-    #[error("certificate")]
+    #[error("issuing a certificate failed")]
     Issue(#[from] rcgen::Error),
 
-    #[error("TLS configuration")]
+    #[error("the TLS configuration was refused")]
     Tls(#[from] rustls::Error),
 
-    #[error("PEM")]
+    #[error("PEM data does not parse")]
     Pem(#[from] rustls::pki_types::pem::Error),
 
-    #[error("client verifier")]
+    #[error("building the client certificate verifier failed")]
     Verifier(#[from] rustls::server::VerifierBuilderError),
 
-    #[error("certificate validity")]
+    #[error("the certificate validity period is out of range")]
     Validity(#[from] time::error::ComponentRange),
 
     #[error("invalid certificate request or proof of private key possession")]
     Request,
 
-    #[error("server name")]
+    #[error("the server name is not a valid DNS name")]
     ServerName(#[from] rustls::pki_types::InvalidDnsNameError),
-
-    #[error("{0}")]
-    Invalid(&'static str),
 
     #[error("{0}")]
     Signing(&'static str),
 
-    #[error("token encoding")]
+    #[error("encoding a token failed")]
     Encoding(#[source] serde_json::Error),
 
     #[error("noncanonical {0} grant")]
@@ -81,7 +78,7 @@ impl Error {
             Self::Io(error) => Category::from_io_kind(error.kind()),
             Self::Host(error) => error.category(),
             Self::Credential(_) | Self::Digest(_) | Self::Request => Category::InvalidInput,
-            Self::Invalid(_) | Self::Noncanonical(_) => Category::PermissionDenied,
+            Self::Noncanonical(_) => Category::PermissionDenied,
             Self::Issue(_)
             | Self::Tls(_)
             | Self::Pem(_)

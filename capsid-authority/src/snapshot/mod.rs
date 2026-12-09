@@ -25,6 +25,9 @@ const MAX_HEADER_BYTES: u32 = 64 * 1024;
 
 const MAX_IDENTITY_BYTES: u64 = 1024 * 1024;
 
+// A sealed chunk: one plaintext chunk and the envelope around it.
+const MAX_CHUNK_BYTES: u32 = MAX_SECRET_BYTES as u32 + 64;
+
 // Generations are counted within an era in the low 32 bits; a restore starts
 // the next era, so every generation it hands out is above any a worker saw
 // before it, even one newer than the snapshot.
@@ -94,16 +97,15 @@ pub fn write_snapshot(
     header.data_key = root.seal_key(Context::snapshot_key(header.authority, header.id)?, &key)?;
     let encoded = serde_json::to_vec(&header)?;
     out.write_all(MAGIC)?;
-    out.write_all(
-        &u32::try_from(encoded.len())
-            .unwrap_or(u32::MAX)
-            .to_be_bytes(),
-    )?;
+    out.write_all(&frame_length(encoded.len(), MAX_HEADER_BYTES)?)?;
     out.write_all(&encoded)?;
     let inner = serde_json::to_vec(&authenticated(&header))?;
-    let inner_length = u32::try_from(inner.len()).unwrap_or(u32::MAX).to_be_bytes();
-    let length = u64::try_from(identity.len()).unwrap_or(u64::MAX);
-    let length = length.to_be_bytes();
+    let inner_length = frame_length(inner.len(), MAX_HEADER_BYTES)?;
+    let length = u64::try_from(identity.len())
+        .ok()
+        .filter(|length| *length <= MAX_IDENTITY_BYTES)
+        .ok_or_else(|| invalid("identity is too large"))?
+        .to_be_bytes();
     let mut payload = inner_length
         .as_slice()
         .chain(inner.as_slice())
@@ -118,11 +120,7 @@ pub fn write_snapshot(
         let context = Context::snapshot_chunk(header.authority, header.id, index, last)?;
         let sealed = key.seal(context, &chunk)?;
         out.write_all(&[u8::from(last)])?;
-        out.write_all(
-            &u32::try_from(sealed.len())
-                .unwrap_or(u32::MAX)
-                .to_be_bytes(),
-        )?;
+        out.write_all(&frame_length(sealed.len(), MAX_CHUNK_BYTES)?)?;
         out.write_all(&sealed)?;
         if last {
             break;
@@ -142,6 +140,15 @@ fn authenticated(header: &SnapshotHeader) -> SnapshotHeader {
         data_key: Vec::new(),
         ..header.clone()
     }
+}
+
+// The big-endian length of a frame the reader accepts, at most `max`.
+fn frame_length(length: usize, max: u32) -> Result<[u8; 4]> {
+    u32::try_from(length)
+        .ok()
+        .filter(|length| *length <= max)
+        .map(u32::to_be_bytes)
+        .ok_or_else(|| invalid("a frame is too large"))
 }
 
 fn read_chunk(input: &mut impl Read) -> Result<Vec<u8>> {
@@ -203,7 +210,7 @@ impl<R: Read> Payload<'_, R> {
             .read_exact(&mut length)
             .map_err(|_| invalid("truncated"))?;
         let length = u32::from_be_bytes(length) as usize;
-        if length > MAX_SECRET_BYTES + 64 {
+        if length > MAX_CHUNK_BYTES as usize {
             return Err(invalid("chunk is too large"));
         }
 
@@ -299,7 +306,8 @@ pub fn restore_snapshot(
         return Err(invalid("identity is too large"));
     }
 
-    let mut written = vec![0; usize::try_from(length).unwrap_or(usize::MAX)];
+    let length = usize::try_from(length).map_err(|_| invalid("identity is too large"))?;
+    let mut written = vec![0; length];
     payload.read_exact(&mut written)?;
     identity(&written)?;
 
@@ -314,7 +322,7 @@ pub fn restore_snapshot(
         let registry = Connection::open(&registry)?;
         registry.execute(
             OTHER_CONTROLLERS,
-            [i64::try_from(member).unwrap_or(i64::MAX)],
+            [i64::try_from(member).map_err(|_| invalid("member is out of range"))?],
         )?;
         registry.execute(RESTORE_ERA, [])?;
         Connection::open(controller)?.execute(ADOPT_CHANNELS, [])?;

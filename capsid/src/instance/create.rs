@@ -479,7 +479,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         isolation: args.isolation,
         priority: args.priority,
         preemptible: args.preemptible,
-        tolerate: Labels::try_from(args.tolerate.into_iter().collect::<BTreeMap<_, _>>())?,
+        tolerate: Labels::from_pairs(args.tolerate)?,
     })
 }
 

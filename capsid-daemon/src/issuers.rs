@@ -1,13 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     str,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
 
-use capsid_attempt::network::blocked_networks;
+use capsid_attempt::network::is_public;
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_host::secret::Value;
@@ -137,7 +137,7 @@ fn perform(work: CredentialWork) -> Result<()> {
         .map_err(|error| Error::internal("issuer runtime failed").with_source(error))?;
     runtime.block_on(async {
         let address = resolve(&url).await?;
-        let public = public(address.ip())?;
+        let public = is_public(address.ip())?;
         if !work.policy.allows_issuer(url.host(), url.port(), public) {
             return Err(Error::denied(format!(
                 "the project's profile does not let issuers connect to {}:{}",
@@ -178,47 +178,4 @@ async fn resolve(url: &PostgresUrl) -> Result<SocketAddr> {
         })?
         .next()
         .ok_or_else(|| Error::conflict(format!("{} has no address", url.host())))
-}
-
-// Whether `address` is outside the ranges no tenant traffic may reach.
-fn public(address: IpAddr) -> Result<bool> {
-    Ok(match address {
-        IpAddr::V4(address) => !blocked_networks()?
-            .iter()
-            .any(|network| network.contains(&address)),
-        IpAddr::V6(address) => match address.to_ipv4_mapped() {
-            Some(mapped) => public(IpAddr::V4(mapped))?,
-            None => {
-                let first = address.segments()[0];
-                // Global unicast only: not loopback, unspecified, unique
-                // local (fc00::/7), link local (fe80::/10), or multicast.
-                (first & 0xe000) == 0x2000
-            }
-        },
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_only_addresses_outside_the_blocked_ranges_are_public() -> Result<()> {
-        for (address, expected) in [
-            ("127.0.0.1", false),
-            ("10.1.2.3", false),
-            ("169.254.169.254", false),
-            ("8.8.8.8", true),
-            ("::1", false),
-            ("fd00::1", false),
-            ("::ffff:10.0.0.1", false),
-            ("2001:4860:4860::8888", true),
-        ] {
-            let parsed: IpAddr = address
-                .parse()
-                .map_err(|error| Error::invalid("test address").with_source(error))?;
-            assert_eq!(public(parsed)?, expected, "{address}");
-        }
-        Ok(())
-    }
 }

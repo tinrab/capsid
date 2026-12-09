@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     io::{self, Write},
     process::ExitCode,
     time::Duration,
@@ -172,7 +171,7 @@ async fn checkpoint(client: &Client, command: CheckpointCommand, json: bool) -> 
             request,
         } => {
             let labels = (anywhere || !labels.is_empty())
-                .then(|| Labels::try_from(labels.into_iter().collect::<BTreeMap<_, _>>()))
+                .then(|| Labels::from_pairs(labels))
                 .transpose()?;
             let request = ForkRequest {
                 request_id: request.announce("fork", json),

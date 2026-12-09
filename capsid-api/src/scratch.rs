@@ -5,6 +5,7 @@ use std::{
 
 use capsid_error::Result;
 use capsid_host::{IgnoreNotFound, StateLayout, diagnostic};
+use capsid_protocol::ErrorReport;
 use uuid::Uuid;
 
 // The working directory of a commit or a push under the state's imports,
@@ -34,7 +35,11 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         if let Err(error) = fs::remove_dir_all(&self.0) {
-            diagnostic::warning!("scratch cleanup of {}: {error}", self.0.display());
+            diagnostic::warning!(
+                "scratch cleanup of {}: {}",
+                self.0.display(),
+                error.report()
+            );
         }
     }
 }

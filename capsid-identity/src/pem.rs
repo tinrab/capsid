@@ -13,7 +13,7 @@ pub(crate) fn leaf(pem: &str) -> Result<CertificateDer<'static>> {
     certificates(pem)?
         .into_iter()
         .next()
-        .ok_or(Error::Invalid("certificate chain is empty"))
+        .ok_or(Error::denied("certificate chain is empty"))
 }
 
 pub(crate) fn roots(pem: &str) -> Result<RootCertStore> {

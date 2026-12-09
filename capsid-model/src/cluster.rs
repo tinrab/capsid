@@ -168,6 +168,22 @@ impl Labels {
     }
 }
 
+impl Labels {
+    // Labels from `KEY=VALUE` pairs given one by one, such as repeated
+    // command-line flags, where a repeated key is a mistake.
+    pub fn from_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Result<Self> {
+        let mut labels = BTreeMap::new();
+        for (key, value) in pairs {
+            if labels.contains_key(&key) {
+                return Err(Error::invalid(format!("label {key} is given twice")));
+            }
+
+            labels.insert(key, value);
+        }
+        Self::try_from(labels)
+    }
+}
+
 impl TryFrom<BTreeMap<String, String>> for Labels {
     type Error = Error;
 

@@ -10,12 +10,15 @@ use capsid_model::{
 };
 use capsid_protocol::reason;
 use capsid_transfer::{
-    MANIFEST, Part, Purpose, Staging, Step, inspect_artifact, pull, read_extent, receive_upload,
-    send_upload, staging_path,
+    MANIFEST, Part, Purpose, Staging, Step, inspect_artifact, pull, read_extent, read_manifest,
+    receive_upload, send_upload, staging_path, sweep_staging,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{DATA, FAILED, provision};
+
+// A volume manifest names one data file; this bounds what a peer sends.
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,7 +78,7 @@ where
 // Answers one transfer request for the data held in folder.
 pub(crate) fn read_from(folder: &Path, part: &Part, offset: u64) -> Result<Vec<u8>> {
     match part {
-        Part::Manifest => fs::read(folder.join(MANIFEST))
+        Part::Manifest => read_manifest(folder, MAX_MANIFEST_BYTES)
             .ignore_not_found()?
             .ok_or_else(|| Error::busy("the volume's data has not reached this controller")),
         Part::File { name } if name == DATA => read_extent(&folder.join(DATA), offset),
@@ -151,8 +154,11 @@ where
     if !tokio::task::block_in_place(|| data.try_exists())? {
         let bytes = request(Part::Manifest, 0).await?;
         let manifest = accept(source, volume.spec.size_mib, &bytes)?;
-        let stage = root.volumes().join(format!(".{}.import", volume.id));
-        let staged = tokio::task::block_in_place(|| Staging::create(stage, files(manifest)))?;
+        let stage = staging_path(&root.volumes(), volume.id, Purpose::Import);
+        let staged = tokio::task::block_in_place(|| -> Result<Staging> {
+            sweep_staging(&root.volumes())?;
+            Staging::create(stage, files(manifest))
+        })?;
         pull(&staged, &mut request).await?;
         tokio::task::block_in_place(|| -> Result<()> {
             capsid_host::private_directory(&folder)?;

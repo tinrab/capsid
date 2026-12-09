@@ -329,10 +329,10 @@ impl Agent {
             MainProcess::Ready => GuestState::Ready,
             MainProcess::Starting { phase, .. } => GuestState::Starting { phase: *phase },
             MainProcess::Failed(message) => GuestState::LaunchFailed {
-                message: message.clone(),
+                message: capsid_guest::bounded(message),
             },
             MainProcess::InitFailed(message) => GuestState::InitFailed {
-                message: message.clone(),
+                message: capsid_guest::bounded(message),
             },
             MainProcess::Started { process, .. } => match process.state() {
                 // Sidecars that outlive the application during a stop keep
