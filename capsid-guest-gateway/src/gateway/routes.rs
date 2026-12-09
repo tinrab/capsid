@@ -172,7 +172,7 @@ struct Identity {
 }
 
 async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
-    let instance = &context.instance;
+    let instance = &context.attempt.instance;
     let environment = &instance.spec.environment;
     Json(Identity {
         instance: instance.id,
@@ -207,7 +207,11 @@ async fn result(State(context): State<Arc<Context>>, body: Body) -> Reply<Posted
                 "a result holds at most 1 MiB; put larger output in a volume or a ledger",
             )
         })?;
-    let path = context.root.attempt(context.instance.attempt).result();
+    let path = context
+        .gateway
+        .root
+        .attempt(context.attempt.instance.attempt)
+        .result();
     let posted = Posted {
         size_bytes: bytes.len(),
         digest: ContentDigest::of(&bytes),
@@ -713,6 +717,7 @@ fn deadline(wait_ms: Option<u64>, default: Duration) -> Instant {
 
 fn bindings(context: &Context) -> Vec<LedgerBinding> {
     context
+        .attempt
         .instance
         .spec
         .ledgers
@@ -765,6 +770,7 @@ async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str)
 
 fn binding<'a>(context: &'a Context, name: &str) -> Result<&'a Binding> {
     context
+        .attempt
         .instance
         .spec
         .ledgers
