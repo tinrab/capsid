@@ -1,0 +1,110 @@
+---
+title: The life of a run
+description: What happens between typing capsid run and seeing your program's output, step by step, and why the first run is slow.
+---
+
+Let's follow one command through Capsid:
+
+```sh
+capsid run --rm docker.io/library/alpine:3.22 -- echo hello
+```
+
+```mermaid
+sequenceDiagram
+  participant CLI
+  participant Daemon
+  participant Supervisor
+  participant Agent as Guest agent
+  CLI->>Daemon: run this image
+  Note over Daemon: pull and convert the image,<br/>if it's new
+  Daemon->>Daemon: check for room, record the instance
+  Daemon->>Supervisor: start
+  Supervisor->>Supervisor: prepare disk and network
+  Supervisor->>Agent: boot the VM
+  Supervisor->>Agent: launch echo hello
+  Agent-->>Supervisor: output, then exit status
+  CLI->>Daemon: follow the logs
+  Daemon-->>CLI: hello
+```
+
+## The CLI sends a request
+
+The CLI makes up a request ID and sends it to the daemon with the image, the command, and your flags.
+
+The daemon records the request before it does anything else, so the run carries on even if the daemon restarts.
+
+The ID is there for bad connections.
+If the CLI loses its answer, sending the same request with the same ID returns the first result, and you don't end up with two instances.
+That's what `--request-id` is for.
+
+## The image becomes a disk
+
+This is the slow part, and it happens once for each image.
+
+Firecracker boots from disks, and a registry gives you layers.
+So the daemon downloads the layers into one archive and starts a small **builder VM**, with 2 vCPUs and 1 GiB of memory.
+The builder unpacks the layers and writes the result to a new ext4 disk.
+
+Why a VM?
+An image can come from anyone, and unpacking files is a classic place for bugs.
+If an image manages to break the unpacker, it has broken into a throwaway VM and not into your host.
+
+The finished disk goes into a cache, under the hash of its contents.
+The next run of the same image skips all of this.
+To get it out of the way early, use `capsid pull`.
+
+Meanwhile the CLI prints what the run is waiting for.
+
+## The daemon finds room
+
+Now the daemon knows what to run, and checks that the host has the memory, CPU, and disk for it.
+If there's no room, the run waits, and the CLI tells you why.
+
+Once there's room, the daemon records the instance and its first attempt in the database, and the worker takes over.
+
+## The supervisor boots the VM
+
+The worker writes a file that describes the attempt, then starts a supervisor for it.
+The supervisor:
+
+1. Locks the instance's disks, so nothing else can write to them.
+2. Creates the private writable disk, if this is the first boot.
+   The image's own disk is shared and read-only.
+3. Sets up a network, if the instance has one.
+   This run doesn't: without `--egress`, the VM gets no network card at all.
+4. Writes down that it's about to start Firecracker, then starts it.
+
+An attempt only ever boots once.
+A restart makes a new attempt with a new supervisor, so there's never any doubt about which boot a log line or an exit status came from.
+
+## The agent starts your program
+
+The VM boots a Linux kernel, and the kernel starts the guest agent.
+The supervisor asks the agent for its status every 50 milliseconds over vsock, a direct channel between a VM and its host that needs no network.
+
+When the agent says it's ready, the supervisor sends the launch: the command, the environment, and the user to run as.
+The agent has 30 seconds to get this far, or the attempt fails.
+
+Then the agent runs `echo hello`.
+
+## The output comes back
+
+The agent keeps the program's output, and the supervisor copies it into a log file on the host.
+The CLI follows that log through the API and prints `hello`.
+
+When the program exits, the supervisor saves the exit status and the last of the output.
+Only then does it tell the agent that it may shut down, so a fast program doesn't lose its last lines.
+
+`capsid run` exits with the program's own status.
+Because of `--rm`, the daemon also removes the instance and its writable disk.
+
+## What's different on a cluster
+
+`capsid run` uses the controller's own host unless you name a worker with `--node`, which also needs `-d`.
+The scheduler picks workers for services and jobs that ask for it in their manifest.
+
+When a worker runs the instance, the controller doesn't start the supervisor.
+The worker asks the controller several times a second what it should be running, and starts the supervisor itself.
+It fetches the converted disk from the controller, so each worker doesn't have to convert the image again.
+
+Everything from the supervisor on is the same.

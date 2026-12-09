@@ -4,7 +4,10 @@ description: Run a command in a microVM, work in a sandbox, publish a port, and 
 icon: Rocket
 ---
 
-This page assumes a host with a running daemon; see [Installation](/docs/installation).
+In a few minutes you'll run a command in a VM, open a shell in one, and put a small web service online.
+
+You need a host with the Capsid daemon running.
+If you don't have one yet, start with [Installation](/docs/installation).
 Run the commands as root on that host, or from a machine with a [context](/docs/installation#use-capsid-from-another-machine) for it.
 
 ## Run a command
@@ -13,49 +16,52 @@ Run the commands as root on that host, or from a machine with a [context](/docs/
 capsid run --rm docker.io/library/alpine:3.22 -- echo "hello from a microVM"
 ```
 
-The first run pulls the image and converts it into a VM disk, which takes a while.
-Later runs boot from the converted image.
+The first run takes a while, because Capsid downloads the image and turns it into a disk that a VM can boot.
+Run it again and it starts from that disk.
 
-Arguments after `--` replace the image's command.
-The output streams to your terminal, and `capsid run` exits with the command's exit status.
-`--rm` removes the instance when it exits.
+Put your command after `--`.
+You see its output as it runs, and `capsid run` exits with the same status as the command.
+`--rm` cleans up afterwards.
 
 ## Work in a sandbox
 
-Start a VM that stays up, with `-d` to return once it runs:
+A sandbox is a VM that stays up while you work in it.
+Start one with `-d`, so you get your terminal back:
 
 ```sh
 capsid run -d --name box docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-Run commands in it, or open a shell:
+Now run something in it, or open a shell:
 
 ```sh
 capsid exec box -- python3 -c 'import platform; print(platform.release())'
 capsid exec -it box -- /bin/bash
 ```
 
-The first command prints the guest's kernel version, not the host's.
+The first command prints a kernel version.
+It's the VM's own kernel, not your host's.
 
-Copy files in and out. The instance side of `cp` is `NAME:/absolute/path`:
+You can copy files in and out.
+Write the sandbox's side as `NAME:/path`:
 
 ```sh
+echo 'open("/root/out.txt", "w").write("done")' > report.py
 capsid cp report.py box:/root/report.py
 capsid exec box -- python3 /root/report.py
-capsid cp box:/root/out.csv .
+capsid cp box:/root/out.txt .
 ```
 
-List instances, read the main process's output, then stop and remove the sandbox:
+When you're finished, stop it and remove it:
 
 ```sh
 capsid ps
-capsid logs box
 capsid stop box
 capsid rm box
 ```
 
-Instances have no network access by default.
-Pass `--egress public` to `capsid run` to let one reach the internet.
+The sandbox had no network access, which is the default.
+Add `--egress public` to `capsid run` when you want one that can reach the internet.
 
 ## Publish a port
 
@@ -64,19 +70,16 @@ capsid run -d --name web -p 8080:80 --readiness-http 80:/ docker.io/library/ngin
 curl http://127.0.0.1:8080
 ```
 
-`-p HOST:GUEST` binds the host port on `127.0.0.1`.
-Write `0.0.0.0:8080:80` to listen on every interface.
-`--readiness-http` tells Capsid the instance is ready once `GET /` on port 80 succeeds.
+`-p 8080:80` sends port 8080 on the host to port 80 in the VM.
+Only the host itself can reach it; write `0.0.0.0:8080:80` to let other machines in.
 
-To reach a port without publishing it on the host, forward it for as long as the command runs:
-
-```sh
-capsid forward web 9000:80
-```
+`--readiness-http 80:/` tells Capsid how to check that nginx is up: ask for `/` on port 80.
 
 ## Deploy a service
 
-A manifest describes a workload that Capsid keeps running.
+So far you've started VMs by hand.
+With a service, you describe what you want in a file, and Capsid keeps it running.
+
 Save this as `web.toml`:
 
 ```toml title="web.toml"
@@ -96,19 +99,26 @@ port = 80
 path = "/"
 ```
 
-The service publishes port 8080 too, so remove the `web` instance from the previous section first:
+Remove the `web` VM from the last section first, since it's using the same port.
+Then deploy:
 
 ```sh
 capsid stop web && capsid rm web
 capsid deploy web.toml
 ```
 
-`capsid deploy` returns once both replicas are ready.
-Port 8080 forwards to every ready replica.
-Run `capsid deploy` again after editing the file to roll out a new revision.
+The command returns when both copies are ready, and port 8080 now reaches either of them.
+To change something, edit the file and run `capsid deploy` again.
 
-## Next steps
+Remove the service when you're done:
 
-- [Deploy a web service](/docs/guides/deploy-a-web-service) covers updates, rollback, and autoscaling.
-- [Run untrusted code in a sandbox](/docs/guides/run-untrusted-code) drives sandboxes from Python.
-- [Concepts](/docs/concepts) defines the terms these pages use.
+```sh
+capsid workload rm web
+```
+
+## Where to go next
+
+- [Deploy a web service](/docs/guides/deploy-a-web-service): updates, rollback, and scaling.
+- [Run untrusted code in a sandbox](/docs/guides/run-untrusted-code): the same sandboxes, from Python.
+- [Concepts](/docs/concepts): what the words mean.
+- [The life of a run](/docs/architecture/life-of-a-run): what happened when you typed `capsid run`.

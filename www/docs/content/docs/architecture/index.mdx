@@ -1,0 +1,107 @@
+---
+title: Architecture overview
+description: The processes that make up Capsid on one host and on many, what each one does, and who talks to whom.
+---
+
+You don't need these pages to use Capsid.
+They're for when you want to know what happens underneath: because something broke, because you're deciding whether to trust it, or because you want to change the code.
+
+Capsid is one binary.
+The CLI, the daemon, and the small helper processes the daemon starts are all `capsid`, run with different arguments.
+The programs inside a VM are separate, because they're built for the guest.
+
+## One host
+
+```mermaid
+flowchart LR
+  cli["capsid CLI"] --> api
+
+  subgraph daemon["capsid daemon"]
+    api["API server"] --> control["Control loop"]
+    control --> store[("SQLite")]
+    control --> worker["Worker"]
+  end
+
+  worker --> sup["Supervisor"]
+
+  subgraph vm["microVM"]
+    agent["Guest agent"] --> app["Your application"]
+  end
+
+  sup <--> agent
+```
+
+The **API server** takes requests from the CLI over a Unix socket, checks who's asking, and passes them on.
+
+The **control loop** makes the decisions.
+It's a single thread that handles one request at a time and writes the result to SQLite.
+Between requests, about 20 times a second, it compares what should be running with what is, and does something about the difference.
+
+The **worker** does the work on this host.
+It checks that there's room for an instance, starts it, and keeps track of it.
+
+Each attempt, which is one boot of an instance, gets its own **supervisor** process.
+The supervisor prepares the disk and the network, starts Firecracker, talks to the guest, and writes down what happened.
+
+The **guest agent** is the first process in the VM.
+It starts your application, collects its output, runs the commands you send with `capsid exec`, and reports back to the supervisor.
+
+### Why each attempt has its own supervisor
+
+You can restart or upgrade the daemon without stopping your VMs.
+
+On a normal install, the daemon asks systemd to run each supervisor as a service of its own, named `capsid-vm-` and the attempt's ID.
+The supervisor and its VM don't belong to the daemon, so they keep going when it stops.
+When the daemon comes back, it reads the status file that each supervisor keeps up to date and picks up where it left off.
+
+systemd also limits each of these services to the memory and CPU reserved for the instance.
+
+### Containers and host processes
+
+The picture is the same when an instance runs in Docker or directly on the host.
+There's still one supervisor for each attempt, and the same agent runs as PID 1.
+Only the box around the agent changes: a container, or a set of namespaces, in place of a microVM.
+
+## Many hosts
+
+A cluster splits the daemon's two jobs.
+**Controllers** decide, and **workers** run things.
+
+```mermaid
+flowchart TB
+  cli["capsid CLI"] --> c1
+
+  subgraph controllers["Controllers"]
+    c1["Leader"] <-->|"Raft"| c2["Controller"]
+    c1 <-->|"Raft"| c3["Controller"]
+  end
+
+  w1["Worker"] -->|"mutual TLS"| c1
+  w2["Worker"] -->|"mutual TLS"| c1
+  w1 --- i1["Supervisors and VMs"]
+  w2 --- i2["Supervisors and VMs"]
+```
+
+The controllers each keep a copy of the database and agree on every change through Raft.
+One of them is the leader, and only the leader runs the control loop's work.
+
+A worker runs `capsid worker` instead of `capsid daemon`.
+It connects to the controllers, not the other way around, and asks what it should be running.
+From there it does the same as the worker on a single host: one supervisor for each attempt.
+
+A controller can still run instances on its own host, the way a single daemon does.
+
+## Two ideas that come up everywhere
+
+**Write it down first.**
+Capsid records what it's about to do before it does it.
+If a process dies halfway, the next one reads the record and can tell whether the step happened, instead of guessing.
+
+**Compare and fix.**
+Most of Capsid doesn't react to events.
+It looks at what you asked for and what exists, again and again, and closes the gap.
+A crashed VM, a restarted daemon, and a brand new deploy all go through the same code.
+
+## Where to go next
+
+[The life of a run](/docs/architecture/life-of-a-run) follows one `capsid run` through all of these parts.

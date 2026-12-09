@@ -1,5 +1,7 @@
+import { remarkMdxMermaid } from 'fumadocs-core/mdx-plugins/remark-mdx-mermaid';
 import { llms, loader } from 'fumadocs-core/source';
 import { lucideIconsPlugin } from 'fumadocs-core/source/lucide-icons';
+import { applyMdxPreset } from 'fumadocs-mdx/config';
 import { defineDocs } from 'fumadocs-mdx/macro';
 
 import { docsRoute } from './shared';
@@ -8,6 +10,7 @@ export const docs = defineDocs({
   dir: 'content/docs',
   docs: {
     async: true,
+    mdxOptions: applyMdxPreset({ remarkPlugins: [remarkMdxMermaid] }),
     postprocess: {
       includeProcessedMarkdown: true,
     },
