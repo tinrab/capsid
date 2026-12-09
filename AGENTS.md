@@ -87,14 +87,14 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Host primitives
 
-- `capsid-host`: durable files, file locks, the state layout, locks that survive poisoning in `sync`, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, output capture, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
+- `capsid-host`: durable files, versioned records, file locks, the state layout (`StateRoot` and its directory types), process identity, liveness, and boot time, owner binding and bounded child waits, systemd units, deadlines, service tasks, secret values, output capture, and in `net` the frame codec, stream relays, accept loops, permit admission, HTTP upgrades and header parsing, and hop-by-hop header rules.
   Its `Error` carries a `Category`, which `capsid-error` keeps when it converts or classifies one.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
   No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
 - `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
-- `capsid-task`: the command line of the internal helper tasks, `Task` and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, or a network helper.
+- `capsid-task`: the command line of the internal helper tasks, `Task`, `TaskKind`, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, or a network helper, and `spawn_helper`, which launches one.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid_attachment::direct::delegated::Delegator` implements.
 - `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
@@ -103,7 +103,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Storage and errors
 
-- `capsid-database`: what the SQLite databases share: `StoreError` with its `Category`, opening a database and checking its schema version, record encoding, `Target` lookups, and transaction helpers.
+- `capsid-database`: what the SQLite databases share: `StoreError`, opening a database and checking its schema version, the `records` helpers that run named statements, record encoding, `Target` lookups, and transaction helpers.
   Its `testing` feature exposes the database fixtures.
 - `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, the choice of a worker for an instance under its placement rules, and the instances a preemption would stop.
 - `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, and commit notifications.
@@ -116,7 +116,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Node runtime
 
-- `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState`, `Snapshot`, stop intents, network options, private network context, and the attempt's logs.
+- `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState` with recorded child processes, `Snapshot`, stop intents, network options, private network context, the attempt's logs, and `local_channel`, which opens a checked guest channel.
 - `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it.
 - `capsid-bundle`: code bundles staged into guests before launch.
 - `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
@@ -124,7 +124,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the HTTP and TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring Firecracker VM state, the storage quota, and moving checkpoints between hosts.
-- `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, manifests, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
+- `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, the `Manifest` trait and generic folder fetch, upload, and receive, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
 - `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
 - `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and restores or captures its boot snapshot.
 - `capsid-preparation`: registry pulls, the builder VM that turns pulled layers into disks, and cache pruning.
