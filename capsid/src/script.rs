@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -19,15 +19,15 @@ use capsid_model::{
     },
 };
 use capsid_protocol::{ContentDigest, GuestResult, LOG_RETENTION_BYTES};
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde::Deserialize;
 use tokio::time::sleep;
 
 use crate::{
-    cli::RequestArgs,
+    cli::{RequestArgs, Selector, TargetArgs, parse},
     definition::MAX_DEFINITION_BYTES,
-    http, output,
-    project::{self, ProjectNames},
+    http,
+    output::{self, Output, Table},
     wait,
 };
 
@@ -43,32 +43,20 @@ const NO_SCRIPT_HOST: &str =
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    // Deploys the script in a directory, or the one a script.toml describes,
-    // and waits until a script host has loaded it.
-    Deploy {
-        path: PathBuf,
-
-        // Return once the version is recorded, without waiting for a host.
-        #[arg(long)]
-        no_wait: bool,
-
-        #[arg(long, default_value_t = 120)]
-        timeout_seconds: u64,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
+    #[command(
+        about = "Deploy the script in a directory, or the one a script.toml describes, and wait until a script host has loaded it"
+    )]
+    Deploy(DeployArgs),
 
     Ls,
 
-    Inspect {
-        name: String,
-    },
+    Inspect(TargetArgs),
 
-    // Activates an earlier version: the numbered one, or the ready version
-    // before the active one.
+    #[command(
+        about = "Activate an earlier version: the numbered one, or the ready version before the active one"
+    )]
     Rollback {
-        name: String,
+        name: Selector,
 
         #[arg(long)]
         version: Option<u64>,
@@ -77,11 +65,9 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    Rm {
-        name: String,
-    },
+    Rm(TargetArgs),
 
-    // Sends one HTTP request to the script through a script host.
+    #[command(about = "Send one HTTP request to the script through a script host")]
     Fetch {
         name: String,
 
@@ -98,14 +84,35 @@ pub(crate) enum Command {
         headers: Vec<String>,
     },
 
-    // Prints the script's invocation records from every script host.
+    #[command(about = "Print the script's invocation records from every script host")]
     Logs {
         name: String,
 
-        // Keep printing records as the hosts write them.
-        #[arg(short, long)]
+        #[arg(short, long, help = "Keep printing records as the hosts write them")]
         follow: bool,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct DeployArgs {
+    path: PathBuf,
+
+    #[arg(
+        long,
+        help = "Return once the version is recorded, without waiting for a host"
+    )]
+    no_wait: bool,
+
+    #[arg(
+        long,
+        default_value = "120s",
+        value_parser = parse::duration,
+        help = "How long to wait for a script host to load the version"
+    )]
+    timeout: Duration,
+
+    #[command(flatten)]
+    request: RequestArgs,
 }
 
 // script.toml: a script's spec and the module files it deploys.
@@ -142,92 +149,35 @@ fn main_default() -> String {
     "index.js".to_owned()
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Deploy {
-            path,
-            no_wait,
-            timeout_seconds,
-            request,
-        } => {
-            let deploy = read(&path, request.announce("script", json))?;
-            let name = deploy.spec.name.clone();
-            let mut version: Version = client.post(route::SCRIPTS, &deploy).await?;
-            if !no_wait {
-                version = settled(
-                    client,
-                    name.as_str(),
-                    &version,
-                    Duration::from_secs(timeout_seconds),
-                )
-                .await?;
-            }
-
-            output::show(json, &version, |out| {
-                writeln!(
-                    out,
-                    "{name} version {} {}",
-                    version.number,
-                    version.state.as_str()
-                )
-            })?;
-            if let (VersionState::Failed, Some(error)) = (version.state, &version.error) {
-                return Err(Error::invalid(format!(
-                    "the script failed to load: {error}"
-                )));
-            }
-        }
-        Command::Ls => {
-            let scripts: Vec<Script> = client.get(route::SCRIPTS).await?;
-            let projects = project::column(client).await?;
-            let projects = projects.as_ref();
-            output::show(json, &scripts, |out| {
-                writeln!(
-                    out,
-                    "{}NAME\tACTIVE\tVERSIONS",
-                    ProjectNames::header(projects)
-                )?;
-                for script in &scripts {
-                    writeln!(
-                        out,
-                        "{}{}\t{}\t{}",
-                        ProjectNames::cell(projects, script.project),
-                        script.name,
-                        script.active.as_ref().map_or_else(|| "-".to_owned(), short),
-                        script.next_version - 1
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
-        Command::Inspect { name } => {
-            let inspection: Inspection =
-                client.get(&route::script(route::selector(&name)?)).await?;
-            output::show(json, &inspection, |out| describe(out, &inspection))?;
+        Command::Deploy(args) => return deploy(client, args, output).await,
+        Command::Ls => list(client, output).await?,
+        Command::Inspect(args) => {
+            let inspection: Inspection = client.get(&route::script(&args.target)).await?;
+            output.show(&inspection, |out| describe(out, &inspection))?;
         }
         Command::Rollback {
             name,
             version,
             request,
         } => {
+            let request = RollbackRequest {
+                request_id: request.announce("script rollback", output),
+                version,
+            };
             let script: Script = client
-                .post(
-                    &route::script_rollback(route::selector(&name)?),
-                    &RollbackRequest {
-                        request_id: request.announce("script rollback", json),
-                        version,
-                    },
-                )
+                .post(&route::script_rollback(&name), &request)
                 .await?;
-            output::show(json, &script, |out| {
+            output.show(&script, |out| {
                 writeln!(out, "{} active {}", script.name, active(&script))
             })?;
         }
-        Command::Rm { name } => {
+        Command::Rm(args) => {
             let script: Script = client
-                .post(&route::script_remove(route::selector(&name)?), &())
+                .post_empty(&route::script_remove(&args.target))
                 .await?;
-            output::describe(json, &script)?;
+            output.describe(&script)?;
         }
         Command::Fetch {
             name,
@@ -241,6 +191,48 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
+async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<ExitCode> {
+    let deploy = read(&args.path, args.request.announce("script", output))?;
+    let name = deploy.spec.name.clone();
+    let mut version: Version = client.post(route::SCRIPTS, &deploy).await?;
+    if !args.no_wait {
+        version = settled(client, &name, &version, args.timeout).await?;
+    }
+
+    output.show(&version, |out| {
+        writeln!(
+            out,
+            "{name} version {} {}",
+            version.number,
+            version.state.as_str()
+        )
+    })?;
+    if let (VersionState::Failed, Some(error)) = (version.state, &version.error) {
+        return Err(Error::invalid(format!(
+            "the script failed to load: {error}"
+        )));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn list(client: &Client, output: Output) -> Result<()> {
+    let scripts: Vec<Script> = client.get(route::SCRIPTS).await?;
+    let mut table = Table::listing(client, "NAME\tACTIVE\tVERSIONS").await?;
+    for script in &scripts {
+        table.project_row(
+            script.project,
+            format_args!(
+                "{}\t{}\t{}",
+                script.name,
+                script.active.as_ref().map_or_else(|| "-".to_owned(), short),
+                script.next_version - 1
+            ),
+        );
+    }
+    output.table(&scripts, table)?;
+    Ok(())
+}
+
 fn short(digest: &ContentDigest) -> String {
     digest.hex().chars().take(SHORT_DIGEST_LEN).collect()
 }
@@ -252,7 +244,7 @@ fn active(script: &Script) -> String {
         .map_or_else(|| "-".to_owned(), ContentDigest::to_string)
 }
 
-fn describe(out: &mut impl Write, value: &Inspection) -> std::io::Result<()> {
+fn describe(out: &mut impl Write, value: &Inspection) -> io::Result<()> {
     writeln!(out, "name: {}", value.script.name)?;
     writeln!(out, "active: {}", active(&value.script))?;
     writeln!(out, "VERSION\tSTATE\tDIGEST\tERROR")?;
@@ -364,11 +356,11 @@ fn discover(directory: &Path) -> Result<Vec<String>> {
 // Waits until a script host has loaded the version, or `timeout` passes.
 async fn settled(
     client: &Client,
-    name: &str,
+    name: &Name,
     version: &Version,
     timeout: Duration,
 ) -> Result<Version> {
-    let path = route::script(route::selector(name)?);
+    let path = route::script(name);
     let loaded = wait::poll(timeout, async || {
         let inspection: Inspection = client.get(&path).await?;
         let current = inspection

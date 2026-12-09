@@ -13,8 +13,8 @@ use capsid_model::{
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
-    output,
+    cli::{RequestArgs, Selector, TargetArgs},
+    output::Output,
 };
 
 #[derive(Subcommand)]
@@ -25,9 +25,10 @@ pub(crate) enum Command {
         #[arg(long = "service", required = true)]
         services: Vec<ServicePort>,
 
-        // Ordinal names of a service, as SERVICE=COUNT: `db=3` names the
-        // replicas of a stateful workload that provides `db` as 0.db to 2.db.
-        #[arg(long = "ordinals")]
+        #[arg(
+            long = "ordinals",
+            help = "Ordinal names of a service, as SERVICE=COUNT: `db=3` names the replicas of a stateful workload that provides `db` as 0.db to 2.db"
+        )]
         ordinals: Vec<OrdinalNames>,
 
         #[command(flatten)]
@@ -39,14 +40,14 @@ pub(crate) enum Command {
     Inspect(TargetArgs),
 
     Rm {
-        target: String,
+        target: Selector,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     let network: Network = match command {
         Command::Create {
             name,
@@ -55,7 +56,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             request,
         } => {
             let request = CreateRequest {
-                request_id: request.announce("network", json),
+                request_id: request.announce("network", output),
                 spec: NetworkSpec {
                     name,
                     services,
@@ -70,30 +71,30 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Ls => {
             let networks: Vec<Network> = client.get(route::NETWORKS).await?;
-            output::describe(json, &networks)?;
+            output.describe(&networks)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Inspect(args) => {
-            let path = route::network_status(route::selector(&args.target)?);
+            let path = route::network_status(&args.target);
             let network: Inspection = client.get(&path).await?;
-            output::describe(json, &network)?;
+            output.describe(&network)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Rm { target, request } => {
-            let path = route::network_remove(route::selector(&target)?);
+            let path = route::network_remove(&target);
             let request = IdempotentRequest {
-                request_id: request.announce("network removal", json),
+                request_id: request.announce("network removal", output),
             };
             client.post(&path, &request).await?
         }
     };
-    output::describe(json, &network)?;
+    output.describe(&network)?;
     Ok(ExitCode::SUCCESS)
 }
 
 pub(crate) async fn attachment(
     client: &Client,
-    target: Option<String>,
+    target: Option<Selector>,
     provide: Vec<ServicePort>,
     allow: Vec<ServicePort>,
     callers: Vec<Caller>,
@@ -102,9 +103,7 @@ pub(crate) async fn attachment(
     let Some(target) = target else {
         return Ok(None);
     };
-    let network: Network = client
-        .get(&route::network(route::selector(&target)?))
-        .await?;
+    let network: Network = client.get(&route::network(&target)).await?;
     let attachment = Attachment {
         network: network.id,
         provide,

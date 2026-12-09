@@ -152,7 +152,7 @@ def main():
         assert observed(instance)["kind"] == "running"
         report.check("a_sidecar_gates_the_application_and_starts_again_when_it_exits")
 
-        run("graceful", SLOW_EXIT, "--stop-grace-seconds", "10")
+        run("graceful", SLOW_EXIT, "--stop-grace", "10s")
         run("hurried", SLOW_EXIT)
         for name in ("graceful", "hurried"):
             session.wait(lambda name=name: observed(name)["kind"] == "running", 120)
@@ -175,8 +175,8 @@ def main():
             SLOW_EXIT,
             "--pre-stop",
             "echo draining; sleep 1; echo drained",
-            "--stop-grace-seconds",
-            "10",
+            "--stop-grace",
+            "10s",
         )
         session.wait(lambda: observed("hooked")["kind"] == "running", 120)
         session.command("stop", "hooked", timeout=60)

@@ -206,7 +206,7 @@ def cluster(
     )
     drained.write("kept.txt", "kept\n")
     started = time.monotonic()
-    cli.output("cluster", "drain", nodes[1], "--timeout-seconds", 600, timeout=660)
+    cli.output("cluster", "drain", nodes[1], "--timeout", "600s", timeout=660)
     report["cluster_drain_seconds"] = round(time.monotonic() - started, 3)
     report.check(
         "a drain moves a sandbox to the other worker",

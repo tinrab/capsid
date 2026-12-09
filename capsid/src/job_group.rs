@@ -17,12 +17,14 @@ use capsid_model::{
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
+    cli::{RequestArgs, Selector, TargetArgs, parse},
     definition::read_definition,
-    exit, output,
-    project::{self, ProjectNames},
+    exit,
+    output::{Output, Table},
     wait,
 };
+
+const MAX_WAIT_SECONDS: u64 = 86_400;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -37,7 +39,7 @@ pub(crate) enum Command {
     },
 
     Submit {
-        target: String,
+        target: Selector,
 
         file: PathBuf,
 
@@ -50,108 +52,103 @@ pub(crate) enum Command {
     Inspect(TargetArgs),
 
     Wait {
-        target: String,
+        target: Selector,
 
-        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=86400))]
-        timeout_seconds: u64,
+        #[arg(
+            long,
+            default_value = "300s",
+            value_parser = parse::duration,
+            help = "How long to wait for the group to finish, from 1s to 1d"
+        )]
+        timeout: Duration,
     },
 
     Cancel {
-        target: String,
+        target: Selector,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
     Rm {
-        target: String,
+        target: Selector,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Create {
             name,
             concurrency,
             request,
-        } => create(client, name, concurrency, request, json).await?,
+        } => create(client, name, concurrency, request, output).await?,
         Command::Submit {
             target,
             file,
             request,
-        } => submit(client, target, file, request, json).await?,
-        Command::Ls => list(client, json).await?,
+        } => submit(client, target, file, request, output).await?,
+        Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
-            let response: Inspection = client.get(&path(&args.target)?).await?;
-            output::describe(json, &response)?;
+            let response: Inspection = client.get(&route::job_group(&args.target)).await?;
+            output.describe(&response)?;
         }
-        Command::Wait {
-            target,
-            timeout_seconds,
-        } => return wait_for(client, &target, Duration::from_secs(timeout_seconds), json).await,
+        Command::Wait { target, timeout } => {
+            parse::seconds(timeout, "--timeout", 1..=MAX_WAIT_SECONDS)?;
+            return wait_for(client, &target, timeout, output).await;
+        }
         Command::Cancel { target, request } => {
-            let request_id = request.announce("job group cancellation", json);
-            let path = route::job_group_cancel(route::selector(&target)?);
-            finish(client, &path, request_id, json).await?;
+            let request_id = request.announce("job group cancellation", output);
+            let path = route::job_group_cancel(&target);
+            finish(client, &path, request_id, output).await?;
         }
         Command::Rm { target, request } => {
-            let request_id = request.announce("job group removal", json);
-            let path = route::job_group_remove(route::selector(&target)?);
-            finish(client, &path, request_id, json).await?;
+            let request_id = request.announce("job group removal", output);
+            let path = route::job_group_remove(&target);
+            finish(client, &path, request_id, output).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-async fn finish(client: &Client, path: &str, request_id: RequestId, json: bool) -> Result<()> {
+async fn finish(client: &Client, path: &str, request_id: RequestId, output: Output) -> Result<()> {
     let response: Inspection = client.post(path, &IdempotentRequest { request_id }).await?;
-    show(&response, json)?;
+    show(&response, output)?;
     Ok(())
 }
 
-async fn list(client: &Client, json: bool) -> Result<()> {
+async fn list(client: &Client, output: Output) -> Result<()> {
     let groups: Vec<Group> = client.get(route::JOB_GROUPS).await?;
-    let projects = project::column(client).await?;
-    let projects = projects.as_ref();
-    output::show(json, &groups, |out| {
-        writeln!(
-            out,
-            "{}ID\tNAME\tLIMIT\tSTATE",
-            ProjectNames::header(projects)
-        )?;
-        for group in &groups {
-            writeln!(
-                out,
-                "{}{}\t{}\t{}\t{}",
-                ProjectNames::cell(projects, group.project),
-                group.id,
-                group.spec.name,
-                group.spec.concurrency,
-                group.state
-            )?;
-        }
-        Ok(())
-    })?;
+    let mut table = Table::listing(client, "ID\tNAME\tLIMIT\tSTATE").await?;
+    for group in &groups {
+        table.project_row(
+            group.project,
+            format_args!(
+                "{}\t{}\t{}\t{}",
+                group.id, group.spec.name, group.spec.concurrency, group.state
+            ),
+        );
+    }
+    output.table(&groups, table)?;
     Ok(())
 }
 
 async fn submit(
     client: &Client,
-    target: String,
+    target: Selector,
     file: PathBuf,
     request: RequestArgs,
-    json: bool,
+    output: Output,
 ) -> Result<()> {
     let request = SubmitRequest {
         spec: read_definition(&file)?,
-        request_id: request.announce("job group submission", json),
+        request_id: request.announce("job group submission", output),
     };
-    let path = route::job_group_submit(route::selector(&target)?);
+    let path = route::job_group_submit(&target);
     let response: WorkloadInspection = client.post(&path, &request).await?;
-    output::show(json, &response, |out| {
+    output.show(&response, |out| {
         writeln!(
             out,
             "{} {} accepted",
@@ -166,7 +163,7 @@ async fn create(
     name: String,
     concurrency: NonZeroU16,
     request: RequestArgs,
-    json: bool,
+    output: Output,
 ) -> Result<()> {
     let spec = Spec {
         name: name.parse()?,
@@ -174,11 +171,11 @@ async fn create(
     };
     spec.validate()?;
     let request = CreateRequest {
-        request_id: request.announce("job group", json),
+        request_id: request.announce("job group", output),
         spec,
     };
     let response: Inspection = client.post(route::JOB_GROUPS, &request).await?;
-    show(&response, json)?;
+    show(&response, output)?;
     Ok(())
 }
 
@@ -186,11 +183,11 @@ async fn create(
 // tells it apart from the group's own outcome.
 async fn wait_for(
     client: &Client,
-    target: &str,
+    target: &Selector,
     timeout: Duration,
-    json: bool,
+    output: Output,
 ) -> Result<ExitCode> {
-    let path = path(target)?;
+    let path = route::job_group(target);
     let mut last = None;
     let settled = wait::poll(timeout, async || {
         let response: Inspection = client.get(&path).await?;
@@ -206,19 +203,15 @@ async fn wait_for(
     })
     .await?;
     if let Some(response) = &last {
-        show(response, json)?;
+        show(response, output)?;
     }
     settled.ok_or_else(|| {
         Error::timed_out("job-group wait timed out; accepted execution and queue remain unchanged")
     })
 }
 
-fn path(target: &str) -> Result<String> {
-    Ok(route::job_group(route::selector(target)?))
-}
-
-fn show(inspection: &Inspection, json: bool) -> io::Result<()> {
-    output::show(json, inspection, |out| {
+fn show(inspection: &Inspection, output: Output) -> io::Result<()> {
+    output.show(inspection, |out| {
         writeln!(
             out,
             "{} {} {}: {}/{} occupied, {} queued, {} members",

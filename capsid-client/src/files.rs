@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::len_u64;
 use capsid_file::{Durability, Root, Snapshot, send_with_reply};
 use capsid_host::with_deadline;
 use capsid_model::{
@@ -54,7 +55,7 @@ impl Client {
         })
         .await??;
         let (identity, stream) = stream;
-        let length = stream.len() as u64;
+        let length = len_u64(stream.len());
         let body = Full::new(Bytes::from(stream))
             .map_err(|never| match never {})
             .boxed_unsync();

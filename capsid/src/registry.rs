@@ -5,7 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
 use clap::Subcommand;
 
-use crate::output;
+use crate::output::{Output, Table};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -26,7 +26,7 @@ pub(crate) enum Command {
     Ls,
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Login {
             registry,
@@ -43,7 +43,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                     },
                 )
                 .await?;
-            output::show(json, &login, |out| {
+            output.show(&login, |out| {
                 writeln!(out, "logged in to {} as {}", login.registry, login.username)
             })?;
         }
@@ -57,17 +57,14 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Ls => {
             let logins: Vec<RegistryLogin> = client.get(route::REGISTRY_LOGINS).await?;
-            output::show(json, &logins, |out| {
-                writeln!(out, "REGISTRY\tUSERNAME\tSECRET")?;
-                for login in &logins {
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}",
-                        login.registry, login.username, login.secret
-                    )?;
-                }
-                Ok(())
-            })?;
+            let mut table = Table::new("REGISTRY\tUSERNAME\tSECRET");
+            for login in &logins {
+                table.row(format_args!(
+                    "{}\t{}\t{}",
+                    login.registry, login.username, login.secret
+                ));
+            }
+            output.table(&logins, table)?;
         }
     }
     Ok(ExitCode::SUCCESS)

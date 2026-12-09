@@ -12,7 +12,7 @@ It has no network access unless you grant it, and it can stop itself after a set
 Start a sandbox that waits for commands and stops after ten minutes:
 
 ```sh
-capsid run -d --name session-1 --lifetime-seconds 600 --cpus 1 --memory-mib 512 \
+capsid run -d --name session-1 --lifetime 10m --cpus 1 --memory-mib 512 \
   docker.io/library/python:3.13-slim -- sleep infinity
 ```
 

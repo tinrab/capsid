@@ -1,14 +1,17 @@
-use std::{ffi::OsString, path::PathBuf};
+pub(crate) mod parse;
 
+use std::{ffi::OsString, fmt, path::PathBuf, process::ExitCode, str::FromStr};
+
+use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_model::RequestId;
+use capsid_model::{RequestId, SELECTOR};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
-    events, hook, identity, image, instance, issuer, job_group, keyring, ledger, node, output,
-    peer, pool, private_network, profile, project, proxy, recovery, registry, script, secret,
-    service, ssh, token, usage, volume, workload, workspace,
+    events, hook, identity, image, instance, issuer, job_group, keyring, ledger, node,
+    output::Output, peer, pool, private_network, profile, project, proxy, recovery, registry,
+    script, secret, service, session, ssh, token, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -39,19 +42,20 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub(crate) json: bool,
 
-    // The project a command acts in, by ID or by path from the caller's own
-    // project, such as `acme/shop`.
     #[arg(
         long,
         global = true,
         env = "CAPSID_PROJECT",
-        conflicts_with = "all_projects"
+        conflicts_with = "all_projects",
+        help = "The project a command acts in, by ID or by path from the caller's own project, such as `acme/shop`"
     )]
     pub(crate) project: Option<String>,
 
-    // Lists and inspects across every project, or for a token of a project,
-    // across that project and every project below it.
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "List and inspect across every project, or for a token of a project, across that project and every project below it"
+    )]
     pub(crate) all_projects: bool,
 
     #[command(subcommand)]
@@ -60,6 +64,55 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
+    #[command(flatten)]
+    Connected(DaemonCommands),
+
+    #[command(
+        subcommand,
+        about = "The cluster's keyring, which seals every secret value: its seals, unsealing, and rotation"
+    )]
+    Keyring(keyring::Command),
+
+    Up(service::UpArgs),
+
+    Daemon(Box<daemon::DaemonArgs>),
+
+    #[command(subcommand)]
+    Context(context::Command),
+
+    Ssh(ssh::SshArgs),
+
+    #[command(subcommand)]
+    Node(node::Command),
+
+    Worker(Box<daemon::WorkerArgs>),
+
+    #[command(subcommand)]
+    Proxy(proxy::Command),
+
+    #[command(subcommand)]
+    Cluster(cluster::Command),
+
+    #[command(subcommand)]
+    Peer(peer::Command),
+
+    #[command(subcommand)]
+    Recovery(recovery::Command),
+
+    Doctor(doctor::DoctorArgs),
+
+    Version,
+
+    #[command(hide = true)]
+    Transport(ssh::TransportArgs),
+
+    #[command(name = capsid_task::SUBCOMMAND, hide = true)]
+    Internal(InternalArgs),
+}
+
+// Commands that act through a daemon's API, locally or through a context.
+#[derive(Subcommand)]
+pub(crate) enum DaemonCommands {
     #[command(flatten)]
     Instance(instance::Command),
 
@@ -99,23 +152,22 @@ pub(crate) enum Commands {
     #[command(subcommand)]
     Secret(secret::Command),
 
-    // Database credentials made for each attempt and dropped when it ends.
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Database credentials made for each attempt and dropped when it ends"
+    )]
     Issuer(issuer::Command),
 
-    // Admission hooks: scripts or HTTPS endpoints that may refuse or change
-    // each deploy, create, and run.
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Admission hooks: scripts or HTTPS endpoints that may refuse or change each deploy, create, and run"
+    )]
     Hook(hook::Command),
 
-    // The cluster's keyring, which seals every secret value: its seals,
-    // unsealing, and rotation.
-    #[command(subcommand)]
-    Keyring(keyring::Command),
-
-    // Workload identity: the keys that sign each attempt's tokens and
-    // certificates, and the documents verifiers read.
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Workload identity: the keys that sign each attempt's tokens and certificates, and the documents verifiers read"
+    )]
     Identity(identity::Command),
 
     #[command(subcommand)]
@@ -130,66 +182,82 @@ pub(crate) enum Commands {
     #[command(subcommand)]
     Project(Box<project::Command>),
 
-    // What a provider sells: quota, policy, and ceilings that projects take.
+    #[command(
+        about = "What a provider sells: quota, policy, and ceilings that projects take; the profiles belong to a project, whose children take them, or to the cluster, whose top-level projects do"
+    )]
     Profile(Box<profile::ProfileArgs>),
 
     #[command(subcommand)]
     Token(token::Command),
 
-    // Grants and revokes roles on objects, and lists who holds them.
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Grant and revoke roles on objects, and list who holds them"
+    )]
     Access(access::Command),
 
+    #[command(
+        about = "The roles of one owner: a project, whose subtree grants them, or the cluster"
+    )]
     Role(access::RoleArgs),
 
     Whoami,
 
-    // Mutating API requests in the selected project, or with --all-projects
-    // in every project: who sent them, to which route, and how they ended.
+    #[command(
+        about = "Mutating API requests in the selected project, or with --all-projects in every project: who sent them, to which route, and how they ended"
+    )]
     Activity(activity::ActivityArgs),
 
-    // Changes to instances, workloads, job runs, pending runs, volumes,
-    // durable sandboxes, and job groups, in commit order; --follow keeps
-    // printing them as they happen.
+    #[command(
+        about = "Changes to instances, workloads, job runs, pending runs, volumes, durable sandboxes, and job groups, in commit order; --follow keeps printing them as they happen"
+    )]
     Events(events::EventsArgs),
 
+    #[command(about = "What the selected project used, or every project with --all-projects")]
     Usage(usage::UsageArgs),
+}
 
-    Up(service::UpArgs),
-
-    Daemon(Box<daemon::DaemonArgs>),
-
-    #[command(subcommand)]
-    Context(context::Command),
-
-    Ssh(ssh::SshArgs),
-
-    #[command(subcommand)]
-    Node(node::Command),
-
-    Worker(Box<daemon::WorkerArgs>),
-
-    #[command(subcommand)]
-    Proxy(proxy::Command),
-
-    #[command(subcommand)]
-    Cluster(cluster::Command),
-
-    #[command(subcommand)]
-    Peer(peer::Command),
-
-    #[command(subcommand)]
-    Recovery(recovery::Command),
-
-    Doctor(doctor::DoctorArgs),
-
-    Version,
-
-    #[command(hide = true)]
-    Transport(ssh::TransportArgs),
-
-    #[command(name = capsid_task::SUBCOMMAND, hide = true)]
-    Internal(InternalArgs),
+impl DaemonCommands {
+    pub(crate) async fn run(
+        self,
+        client: &Client,
+        target: session::Target<'_>,
+        output: Output,
+    ) -> Result<ExitCode> {
+        match self {
+            Self::Instance(command) => instance::run(command, client, output).await,
+            Self::Checkpoint(command) => checkpoint::run(command, client, output).await,
+            Self::Workload(command) => workload::run(command, client, output).await,
+            Self::JobGroup(command) => job_group::run(command, client, output).await,
+            Self::Pool(command) => pool::run(command, client, output).await,
+            Self::Durable(command) => durable::run(command, client, output).await,
+            Self::Script(command) => script::run(command, client, output).await,
+            Self::Image(command) => image::run(command, client, output).await,
+            Self::Volume(command) => volume::run(command, client, output).await,
+            Self::Bundle(command) => bundle::run(command, client, output).await,
+            Self::Network(command) => private_network::run(command, client, output).await,
+            Self::Ledger(command) => ledger::run(command, client, output).await,
+            Self::Secret(command) => secret::run(command, client, output).await,
+            Self::Issuer(command) => issuer::run(command, client, output).await,
+            Self::Hook(command) => hook::run(command, client, output).await,
+            Self::Identity(command) => identity::run(command, client, output).await,
+            Self::Registry(command) => registry::run(command, client, output).await,
+            Self::Egress(command) => egress::run(command, client, output).await,
+            Self::Workspace(command) => workspace::run(command, client, output).await,
+            Self::Project(command) => project::run(*command, client, output).await,
+            Self::Profile(args) => profile::run(*args, client, output).await,
+            Self::Token(command) => token::run(command, client, output).await,
+            Self::Access(command) => access::run(command, client, output).await,
+            Self::Role(args) => access::run_role(args, client, output).await,
+            Self::Whoami => {
+                let kept = context::kept_credentials(target.context, target.socket);
+                token::whoami(client, kept.as_deref(), output).await
+            }
+            Self::Activity(args) => activity::run(args, client, output).await,
+            Self::Events(args) => events::run(args, client, output).await,
+            Self::Usage(args) => usage::run(args, client, output).await,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -222,34 +290,7 @@ impl Scope {
 impl Commands {
     pub(crate) fn scope(&self) -> Scope {
         match self {
-            Self::Instance(_)
-            | Self::Checkpoint(_)
-            | Self::Workload(_)
-            | Self::JobGroup(_)
-            | Self::Pool(_)
-            | Self::Durable(_)
-            | Self::Script(_)
-            | Self::Image(_)
-            | Self::Volume(_)
-            | Self::Bundle(_)
-            | Self::Network(_)
-            | Self::Ledger(_)
-            | Self::Registry(_)
-            | Self::Egress(_)
-            | Self::Workspace(_)
-            | Self::Project(_)
-            | Self::Profile(_)
-            | Self::Token(_)
-            | Self::Access(_)
-            | Self::Role(_)
-            | Self::Whoami
-            | Self::Activity(_)
-            | Self::Events(_)
-            | Self::Usage(_)
-            | Self::Secret(_)
-            | Self::Issuer(_)
-            | Self::Hook(_)
-            | Self::Identity(_) => Scope::Daemon,
+            Self::Connected(_) => Scope::Daemon,
             Self::Cluster(command) => command.scope(),
             Self::Keyring(command) => command.scope(),
             Self::Node(command) => command.scope(),
@@ -290,13 +331,13 @@ pub(crate) struct RequestArgs {
 impl RequestArgs {
     // Announce the identity on stderr so an interrupted command can be retried
     // with the same request.
-    pub(crate) fn announce(self, what: &str, json: bool) -> RequestId {
-        self.announce_with(what, "", json)
+    pub(crate) fn announce(self, what: &str, output: Output) -> RequestId {
+        self.announce_with(what, "", output)
     }
 
-    pub(crate) fn announce_with(self, what: &str, details: &str, json: bool) -> RequestId {
+    pub(crate) fn announce_with(self, what: &str, details: &str, output: Output) -> RequestId {
         let id = self.resolve();
-        output::announce(what, id, details, json);
+        output.announce(what, id, details);
         id
     }
 
@@ -311,9 +352,34 @@ pub(crate) struct StateDirArgs {
     pub(crate) state_dir: PathBuf,
 }
 
+// A record named on the command line by its name or ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Selector(String);
+
+impl Selector {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for Selector {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        SELECTOR.validate(value)?;
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl fmt::Display for Selector {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct TargetArgs {
-    pub(crate) target: String,
+    pub(crate) target: Selector,
 }
 
 #[cfg(test)]

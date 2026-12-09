@@ -17,26 +17,23 @@ use capsid_model::{api::route, snapshot::SnapshotHeader, time::UnixMillis};
 use clap::Subcommand;
 use serde::Serialize;
 
-use crate::output;
+use crate::output::Output;
 
 const STAGING: &str = ".snapshot-restore";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    // Writes the controllers' replicated state and the cluster CA to FILE,
-    // encrypted under a key the keyring's root key seals.
-    Save {
-        file: PathBuf,
-    },
+    #[command(
+        about = "Write the controllers' replicated state and the cluster CA to FILE, encrypted under a key the keyring's root key seals"
+    )]
+    Save { file: PathBuf },
 
-    // Prints what a snapshot file holds, without opening it.
-    Inspect {
-        file: PathBuf,
-    },
+    #[command(about = "Print what a snapshot file holds, without opening it")]
+    Inspect { file: PathBuf },
 
-    // Builds a controller from a snapshot file in a new state directory,
-    // before any daemon starts there. The root key comes from --seal-file,
-    // or from Shamir shares piped to standard input, one per line.
+    #[command(
+        about = "Build a controller from a snapshot file in a new state directory, before any daemon starts there; the root key comes from --seal-file, or from Shamir shares piped to standard input, one per line"
+    )]
     Restore {
         file: PathBuf,
 
@@ -61,14 +58,14 @@ struct Saved<'a> {
     header: SnapshotHeader,
 }
 
-pub(crate) async fn save(client: &Client, file: &Path, json: bool) -> Result<ExitCode> {
+pub(crate) async fn save(client: &Client, file: &Path, output: Output) -> Result<ExitCode> {
     let bytes = client
-        .post_for_bytes(route::CLUSTER_SNAPSHOTS, &serde_json::json!({}))
+        .post_empty_for_bytes(route::CLUSTER_SNAPSHOTS)
         .await?;
     let header = read_header(&mut bytes.as_slice())?;
     files::atomic_write(file, |out| out.write_all(&bytes))?;
     let saved = Saved { path: file, header };
-    output::show(json, &saved, |out| {
+    output.show(&saved, |out| {
         writeln!(
             out,
             "snapshot of entry {} written to {}",
@@ -79,12 +76,12 @@ pub(crate) async fn save(client: &Client, file: &Path, json: bool) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn run_offline(command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) fn run_offline(command: Command, output: Output) -> Result<ExitCode> {
     match command {
         Command::Save { .. } => Err(Error::internal("saving a snapshot needs the daemon")),
         Command::Inspect { file } => {
             let header = read_header(&mut File::open(&file)?)?;
-            output::show(json, &header, |out| describe(out, &header))?;
+            output.show(&header, |out| describe(out, &header))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Restore {
@@ -92,7 +89,7 @@ pub(crate) fn run_offline(command: Command, json: bool) -> Result<ExitCode> {
             state_dir,
             seal_file,
         } => {
-            restore(&file, &state_dir, seal_file.as_deref(), json)?;
+            restore(&file, &state_dir, seal_file.as_deref(), output)?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -100,9 +97,8 @@ pub(crate) fn run_offline(command: Command, json: bool) -> Result<ExitCode> {
 
 fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
     let age = UnixMillis::now()
-        .as_ms()
-        .saturating_sub(header.created_at.as_ms())
-        / 1000;
+        .duration_since(header.created_at)
+        .as_secs();
     writeln!(out, "id\t{}", header.id)?;
     writeln!(out, "cluster\t{}", header.cluster)?;
     writeln!(out, "authority\t{}", header.authority)?;
@@ -122,7 +118,7 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
     writeln!(out, "opens with\t{seal}")
 }
 
-fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, json: bool) -> Result<()> {
+fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, output: Output) -> Result<()> {
     files::private_directory(state_dir)?;
     if state_dir.controller_db().exists() || state_dir.cluster_identity().exists() {
         return Err(Error::conflict(
@@ -167,7 +163,7 @@ fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, json: bool) 
     });
     let _ = fs::remove_dir_all(&staging);
     let header = restored?;
-    output::show(json, &header, |out| {
+    output.show(&header, |out| {
         writeln!(
             out,
             "restored entry {} into {}; start capsid daemon there, then join other controllers",

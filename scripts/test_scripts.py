@@ -164,8 +164,8 @@ def main():
                 "script",
                 "deploy",
                 directory,
-                "--timeout-seconds",
-                180,
+                "--timeout",
+                "180s",
                 expected=expected,
                 timeout=240,
             )
@@ -224,8 +224,8 @@ def main():
             "script",
             "deploy",
             early,
-            "--timeout-seconds",
-            3,
+            "--timeout",
+            "3s",
             expected=None,
             timeout=60,
         )

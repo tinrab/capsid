@@ -1,25 +1,23 @@
 use std::{
-    collections::BTreeMap,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use capsid_attempt::network::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
 use capsid_client::DEFAULT_SOCKET;
-use capsid_cluster as cluster;
-use capsid_core::units::MIB;
-use capsid_daemon::daemon;
-use capsid_error::{Error, Result};
+use capsid_daemon::{
+    BuilderConcurrency, daemon,
+    host::{self, DEFAULT_DNS_UPSTREAM, RuntimeOptions, WorkerConfig},
+};
+use capsid_error::Result;
 use capsid_identity::Connectivity;
 use capsid_model::{
-    Isolation, RuntimeMode,
+    Isolation,
     cluster::{Endpoint, Labels},
 };
-use capsid_preparation::{self as preparation, BuilderConcurrency, pull};
-use capsid_runtime::{Docker, Drivers, Host as HostRuntime};
-use capsid_worker::Host;
 use clap::Args;
+
+use crate::cli::parse;
 
 #[derive(Args)]
 pub(crate) struct RuntimeArgs {
@@ -41,9 +39,10 @@ pub(crate) struct RuntimeArgs {
     #[arg(long, requires = "docker_socket")]
     gvisor_gpu_runtime: Option<String>,
 
-    // Offers the host runtime, which runs instances as this user's processes
-    // with no isolation; a project still needs a profile that lists it.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Offer the host runtime, which runs instances as this user's processes with no isolation; a project still needs a profile that lists it"
+    )]
     allow_host_runtime: bool,
 
     #[arg(long, default_value_t = DEFAULT_DNS_UPSTREAM)]
@@ -51,6 +50,22 @@ pub(crate) struct RuntimeArgs {
 
     #[arg(long)]
     egress_deny: Vec<Ipv4Addr>,
+}
+
+impl From<RuntimeArgs> for RuntimeOptions {
+    fn from(args: RuntimeArgs) -> Self {
+        Self {
+            diagnostic_unjailed: args.diagnostic_unjailed,
+            guest_assets: args.guest_assets,
+            docker_socket: args.docker_socket,
+            gvisor_runtime: args.gvisor_runtime,
+            require_isolation: args.require_isolation,
+            gvisor_gpu_runtime: args.gvisor_gpu_runtime,
+            allow_host_runtime: args.allow_host_runtime,
+            dns_upstream: args.dns_upstream,
+            egress_deny: args.egress_deny,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -73,8 +88,10 @@ pub(crate) struct DaemonArgs {
     #[arg(long)]
     registry_ca: Vec<PathBuf>,
 
-    // Serves the API over TLS for tokens once this node is a cluster controller.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Serve the API over TLS for tokens once this node is a cluster controller"
+    )]
     api_listen: Option<SocketAddr>,
 
     #[command(flatten)]
@@ -86,11 +103,14 @@ pub(crate) struct WorkerArgs {
     #[arg(long)]
     state_dir: PathBuf,
 
-    #[arg(long = "label", value_parser = label)]
+    #[arg(long = "label", value_parser = parse::label)]
     labels: Vec<(String, String)>,
 
-    // Only instances that tolerate every taint run on this worker, as KEY=VALUE.
-    #[arg(long = "taint", value_parser = label)]
+    #[arg(
+        long = "taint",
+        value_parser = parse::label,
+        help = "Only instances that tolerate every taint run on this worker, as KEY=VALUE"
+    )]
     taints: Vec<(String, String)>,
 
     #[arg(long, conflicts_with = "libp2p_ingress")]
@@ -106,84 +126,16 @@ pub(crate) struct WorkerArgs {
     runtime: RuntimeArgs,
 }
 
-struct Runtime {
-    host: Host,
-    guest_assets: Option<PathBuf>,
-}
-
-impl RuntimeArgs {
-    fn resolve(self, root: PathBuf) -> Result<Runtime> {
-        if self.diagnostic_unjailed {
-            eprintln!(
-                "DIAGNOSTIC ONLY: trusted fixtures run without jailer or host cgroup containment"
-            );
-        }
-
-        if self.allow_host_runtime {
-            eprintln!("HOST RUNTIME: instances in the host runtime run unisolated");
-        }
-
-        let guest_assets = self.guest_assets;
-        let docker = self
-            .docker_socket
-            .map(|socket| {
-                let assets = guest_assets
-                    .as_deref()
-                    .ok_or_else(|| Error::invalid("--docker-socket needs a guest asset bundle"))?;
-                Ok::<_, Error>(Docker {
-                    socket,
-                    agent: preparation::guest_agent(assets)?,
-                    gvisor: self.gvisor_runtime,
-                    minimum_isolation: self.require_isolation,
-                    gvisor_gpu: self.gvisor_gpu_runtime,
-                    gpus: Vec::new(),
-                })
-            })
-            .transpose()?;
-        let host_runtime = self
-            .allow_host_runtime
-            .then(|| {
-                let assets = guest_assets.as_deref().ok_or_else(|| {
-                    Error::invalid("--allow-host-runtime needs a guest asset bundle")
-                })?;
-                Ok::<_, Error>(HostRuntime {
-                    agent: preparation::guest_agent(assets)?,
-                })
-            })
-            .transpose()?;
-        Ok(Runtime {
-            host: Host {
-                root,
-                mode: RuntimeMode::selected(self.diagnostic_unjailed),
-                drivers: Drivers::discover(capsid_task::executable()?, docker, host_runtime)?,
-                network: NetworkOptions {
-                    dns_upstream: self.dns_upstream,
-                    protected_addresses: self.egress_deny,
-                },
-            },
-            guest_assets,
-        })
-    }
-}
-
 pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitCode> {
-    let runtime = args.runtime.resolve(args.state_dir)?;
-    let cache_limit_bytes = args
-        .cache_limit_mib
-        .map(|mib| {
-            mib.checked_mul(MIB)
-                .filter(|bytes| *bytes > 0)
-                .ok_or_else(|| Error::invalid("invalid cache limit"))
-        })
-        .transpose()?;
     daemon::serve(daemon::Config {
-        host: runtime.host,
+        state_dir: args.state_dir,
+        runtime: args.runtime.into(),
         socket: socket.map_or_else(|| DEFAULT_SOCKET.into(), Path::to_owned),
         seal_file: args.seal_file,
-        guest_assets: runtime.guest_assets,
-        cache_limit_bytes,
+        cache_limit_mib: args.cache_limit_mib,
         builder_concurrency: args.builder_concurrency,
-        registry: pull::registry_options(args.registry_http_loopback, &args.registry_ca)?,
+        registry_http_loopback: args.registry_http_loopback,
+        registry_ca: args.registry_ca,
         api_listen: args.api_listen,
     })
     .await?;
@@ -191,24 +143,19 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
 }
 
 pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
-    let labels = Labels::from_pairs(args.labels)?;
-    let taints = Labels::from_pairs(args.taints)?;
-
     let connectivity = match args.ingress_endpoint {
-        Some(endpoint) => Connectivity::Direct(endpoint),
-        None if args.libp2p_ingress => Connectivity::Libp2p,
-        None if args.control_only => Connectivity::ControlOnly,
-        None => Connectivity::load(&args.state_dir)?,
+        Some(endpoint) => Some(Connectivity::Direct(endpoint)),
+        None if args.libp2p_ingress => Some(Connectivity::Libp2p),
+        None if args.control_only => Some(Connectivity::ControlOnly),
+        None => None,
     };
-    let runtime = args.runtime.resolve(args.state_dir)?;
-    cluster::agent::serve(runtime.host, labels, taints, connectivity).await?;
+    host::serve_worker(WorkerConfig {
+        state_dir: args.state_dir,
+        runtime: args.runtime.into(),
+        labels: Labels::from_pairs(args.labels)?,
+        taints: Labels::from_pairs(args.taints)?,
+        connectivity,
+    })
+    .await?;
     Ok(ExitCode::SUCCESS)
-}
-
-pub(crate) fn label(assignment: &str) -> Result<(String, String)> {
-    let (key, value) = assignment
-        .split_once('=')
-        .ok_or_else(|| Error::invalid("expected KEY=VALUE"))?;
-    Labels::try_from(BTreeMap::from([(key.to_owned(), value.to_owned())]))?;
-    Ok((key.to_owned(), value.to_owned()))
 }

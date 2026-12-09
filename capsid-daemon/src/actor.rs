@@ -35,24 +35,25 @@ pub(crate) const PURGE_INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct Actor {
-    pub core: Core,
-    pub publishers: workload::publishers::Publishers,
-    pub volumes: volume::Controller,
-    pub workspaces: workspace::Controller,
-    pub autoscale: workload::autoscale::Controller,
-    pub sealing: Sealing,
-    pub leading: bool,
-    pub bundles_swept: Every,
-    pub reaped: Every,
-    pub purged: Every,
-    pub durables: Every,
-    pub issuers: Issuers,
+    pub(crate) core: Core,
+    pub(crate) publishers: workload::publishers::Publishers,
+    pub(crate) volumes: volume::Controller,
+    pub(crate) workspaces: workspace::Controller,
+    pub(crate) autoscale: workload::autoscale::Controller,
+    pub(crate) sealing: Sealing,
+    pub(crate) leading: bool,
+    pub(crate) bundles_swept: Every,
+    pub(crate) reaped: Every,
+    pub(crate) purged: Every,
+    pub(crate) durables: Every,
+    pub(crate) issuers: Issuers,
 }
 
-pub(crate) fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
-    if let Err(error) = result {
-        diagnostic::error!("{step}: {}", error.report());
-    }
+// Logs a failed step of the control loop, which goes on with the next one.
+pub(crate) fn report<T, E: StdError>(step: &str, result: Result<T, E>) -> Option<T> {
+    result
+        .map_err(|error| diagnostic::error!("{step}: {}", error.report()))
+        .ok()
 }
 
 // Adds to the usage buckets, then suspends the projects a budget stops.
@@ -127,8 +128,12 @@ impl Actor {
 
         if !self.leading {
             // Waiters accepted under an earlier leader resume here.
-            if let Err(error) = self.core.store.recover_pool_waiters() {
-                diagnostic::error!("pool waiter recovery: {}", error.report());
+            if report(
+                "pool waiter recovery",
+                self.core.store.recover_pool_waiters(),
+            )
+            .is_none()
+            {
                 return;
             }
 
@@ -153,20 +158,15 @@ impl Actor {
             ..
         } = self;
         report("controller promotion", core.store.promote_controllers());
-        let publication_memory = match core.store.publication_memory_mib() {
-            Ok(memory) => memory,
-            Err(error) => {
-                diagnostic::error!("service publication reservations: {}", error.report());
-                return;
-            }
+        let Some(publication_memory) = report(
+            "service publication reservations",
+            core.store.publication_memory_mib(),
+        ) else {
+            return;
         };
         core.worker.reserve_publications(publication_memory);
-        let mut context = match core.context() {
-            Ok(context) => context,
-            Err(error) => {
-                diagnostic::error!("controller clock: {}", error.report());
-                return;
-            }
+        let Some(mut context) = report("controller clock", core.context()) else {
+            return;
         };
         report("service publications", publishers.poll(&mut context));
         report(
@@ -178,14 +178,11 @@ impl Actor {
             report("unused bundles and snapshots", sweep(&context));
         }
 
-        let helpers = context.refresh_admission();
+        let helpers = report("shared resource reservations", context.refresh_admission());
         report("registry acquisition", poll_pulls(&mut context));
         context
             .worker
             .reserve_acquisitions(context.pulls.reservations());
-        if let Err(error) = &helpers {
-            diagnostic::error!("shared resource reservations: {}", error.report());
-        }
 
         reconcile_controllers(&mut context, volumes, workspaces);
         report(
@@ -221,7 +218,7 @@ impl Actor {
             report("removed records", context.store.reap_removed(context.wall));
         }
 
-        if let Ok(helpers) = helpers {
+        if let Some(helpers) = helpers {
             let reserved = Reservations {
                 memory_mib: publication_memory,
                 disk_bytes: 0,
@@ -266,29 +263,27 @@ fn reconcile_controllers(
 }
 
 fn reconcile_pools(context: &mut Context<'_>) {
-    match context.pool_claims.cancel_disconnected(context.store) {
-        // Failed cancellation must not allow an unowned waiter to dispatch.
-        Err(error) => diagnostic::error!("sandbox pool cancellation: {}", error.report()),
-        Ok(()) => {
-            report("sandbox pool reconciliation", pool::poll(context));
-            report(
-                "sandbox pool replies",
-                context.pool_claims.finish(context.store),
-            );
-        }
+    // Failed cancellation must not allow an unowned waiter to dispatch.
+    if report(
+        "sandbox pool cancellation",
+        context.pool_claims.cancel_disconnected(context.store),
+    )
+    .is_some()
+    {
+        report("sandbox pool reconciliation", pool::poll(context));
+        report(
+            "sandbox pool replies",
+            context.pool_claims.finish(context.store),
+        );
     }
 }
 
 fn poll_pulls(context: &mut Context<'_>) -> Result<()> {
-    let instances = context.store.all_instances();
-    if let Err(error) = &instances {
-        diagnostic::error!("registry admission: {}", error.report());
-    }
-
+    let instances = report("registry admission", context.store.all_instances());
     let launch = pull::Launch {
         store: context.store,
         worker: context.worker,
-        instances: instances.as_deref().ok(),
+        instances: instances.as_deref(),
         keyring: context.keyring,
     };
     context.pulls.poll(context.images, launch)

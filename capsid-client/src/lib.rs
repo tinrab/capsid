@@ -1,4 +1,5 @@
 mod client;
+mod conversion;
 mod credential;
 mod error;
 mod exchange;

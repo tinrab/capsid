@@ -230,7 +230,7 @@ class Sandbox:
         if node is not None:
             command += ["--node", node]
         if lifetime is not None:
-            command += ["--lifetime-seconds", max(1, int(lifetime))]
+            command += ["--lifetime", f"{max(1, int(lifetime))}s"]
         command += [image, "--", "-c", IDLE]
         cli.output(*command, timeout=START_TIMEOUT)
         sandbox = cls(cli, name, workdir)

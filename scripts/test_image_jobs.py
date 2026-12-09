@@ -396,7 +396,7 @@ def main():
             "queued jobs pin the same committed image once they start",
             all(pinned == image and manifest for pinned, manifest in pins),
         )
-        final = session.json("job-group", "wait", group, "--timeout-seconds", "30")
+        final = session.json("job-group", "wait", group, "--timeout", "30s")
         report["batch"] = final
         session.wait(lambda: terminal(root, ["attempts", "management"]), timeout=40)
         results = []

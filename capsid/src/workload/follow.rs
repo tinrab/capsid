@@ -9,7 +9,7 @@ use capsid_model::{
     workload::{Inspection, Lifecycle, State, UpdatePhase, UpdateState, Workload},
 };
 
-use crate::{exit, instance, wait, workload::display};
+use crate::{exit, instance, output::Output, wait, workload::display};
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -17,21 +17,21 @@ pub(crate) async fn submission(
     client: &Client,
     mut inspection: Inspection,
     detach: bool,
-    json: bool,
+    output: Output,
 ) -> Result<ExitCode> {
     let selected = inspection
         .job_submission
         .as_ref()
         .ok_or_else(|| Error::internal("daemon omitted the finite job submission identity"))?;
     if detach {
-        display::workload(&inspection, json)?;
+        display::workload(&inspection, output)?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    let result = job(client, inspection.workload.id, selected.id, json).await?;
+    let result = job(client, inspection.workload.id, selected.id, output).await?;
     inspection = client.get(&route::workload(inspection.workload.id)).await?;
     inspection.job_submission = Some(result.clone());
-    display::workload(&inspection, json)?;
+    display::workload(&inspection, output)?;
     Ok(job_exit(&result))
 }
 
@@ -40,7 +40,7 @@ pub(crate) async fn job(
     client: &Client,
     workload: WorkloadId,
     id: JobRunId,
-    json: bool,
+    output: Output,
 ) -> Result<Run> {
     let path = route::workload(workload);
     let run_path = route::workload_run(workload, id);
@@ -51,7 +51,7 @@ pub(crate) async fn job(
             let run: Run = client.get(&run_path).await?;
             match &run.state {
                 JobState::Finished { .. } | JobState::Unknown { .. } => return Ok(Some(run)),
-                JobState::Pending | JobState::Preparing { .. } if !json => {
+                JobState::Pending | JobState::Preparing { .. } if !output.json => {
                     let inspection: Inspection = client.get(&path).await?;
                     if let JobState::Preparing { attempt } = &run.state
                         && let Some(instance) = &inspection.instance

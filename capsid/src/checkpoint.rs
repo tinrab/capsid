@@ -16,9 +16,9 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
-    daemon, instance, output,
-    project::{self, ProjectNames},
+    cli::{RequestArgs, Selector, TargetArgs, parse},
+    instance,
+    output::{Output, Table},
     wait,
 };
 
@@ -40,47 +40,18 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum CheckpointCommand {
-    Create {
-        instance: String,
-
-        #[arg(long)]
-        name: Option<String>,
-
-        #[command(flatten)]
-        request: RequestArgs,
-
-        #[arg(short = 'd', long)]
-        detach: bool,
-    },
+    Create(CreateArgs),
 
     Ls,
 
     Inspect(TargetArgs),
 
-    Fork {
-        target: String,
-
-        #[arg(long)]
-        name: Name,
-
-        #[arg(long = "node", conflicts_with_all = ["labels", "anywhere"])]
-        node: Option<NodeId>,
-
-        #[arg(long = "label", value_parser = daemon::label)]
-        labels: Vec<(String, String)>,
-
-        // Any online worker that can restore the checkpoint.
-        #[arg(long)]
-        anywhere: bool,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
+    Fork(ForkArgs),
 
     Export(TargetArgs),
 
     Rm {
-        target: String,
+        target: Selector,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -88,145 +59,170 @@ pub(crate) enum CheckpointCommand {
 }
 
 #[derive(Args)]
-pub(crate) struct RestoreArgs {
-    target: String,
+pub(crate) struct CreateArgs {
+    instance: String,
+
+    #[arg(long)]
+    name: Option<String>,
+
+    #[command(flatten)]
+    request: RequestArgs,
+
+    #[arg(short = 'd', long)]
+    detach: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct ForkArgs {
+    target: Selector,
+
+    #[arg(long)]
+    name: Name,
+
+    #[arg(long = "node", conflicts_with_all = ["labels", "anywhere"])]
+    node: Option<NodeId>,
+
+    #[arg(long = "label", value_parser = parse::label)]
+    labels: Vec<(String, String)>,
+
+    #[arg(long, help = "Any online worker that can restore the checkpoint")]
+    anywhere: bool,
 
     #[command(flatten)]
     request: RequestArgs,
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+#[derive(Args)]
+pub(crate) struct RestoreArgs {
+    target: Selector,
+
+    #[command(flatten)]
+    request: RequestArgs,
+}
+
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Checkpoint(command) => checkpoint(client, command, json).await?,
-        Command::Restore(args) => restore(client, args, json).await?,
+        Command::Checkpoint(CheckpointCommand::Create(args)) => create(client, args, output).await,
+        Command::Checkpoint(CheckpointCommand::Ls) => list(client, output).await,
+        Command::Checkpoint(CheckpointCommand::Inspect(args)) => {
+            let record: Checkpoint = client.get(&route::checkpoint(&args.target)).await?;
+            show(&record, output)
+        }
+        Command::Checkpoint(CheckpointCommand::Fork(args)) => fork(client, args, output).await,
+        Command::Checkpoint(CheckpointCommand::Export(args)) => {
+            export(client, &args.target, output).await
+        }
+        Command::Checkpoint(CheckpointCommand::Rm { target, request }) => {
+            remove(client, &target, request, output).await
+        }
+        Command::Restore(args) => restore(client, args, output).await,
     }
+}
+
+async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<ExitCode> {
+    let request = CreateRequest {
+        request_id: args.request.announce("checkpoint", output),
+        instance: args.instance,
+        name: args.name,
+    };
+    let record: Checkpoint = client.post(route::CHECKPOINTS, &request).await?;
+    let record = if args.detach {
+        record
+    } else {
+        settle(
+            client,
+            record,
+            request.request_id,
+            CREATE_TIMEOUT,
+            |state| !matches!(state, State::Creating | State::Captured),
+        )
+        .await?
+    };
+    let code = show(&record, output)?;
+    if let State::Failed { error, .. } = record.state {
+        return Err(Error::internal(error));
+    }
+    Ok(code)
+}
+
+async fn list(client: &Client, output: Output) -> Result<ExitCode> {
+    let records: Vec<Checkpoint> = client.get(route::CHECKPOINTS).await?;
+    let mut table = Table::listing(client, "ID\tNAME\tSTATE\tINSTANCE\tBYTES").await?;
+    for record in &records {
+        table.project_row(
+            record.project,
+            format_args!(
+                "{}\t{}\t{}\t{}\t{}",
+                record.id,
+                record.name.as_deref().unwrap_or("-"),
+                state_name(&record.state),
+                record.instance,
+                stored_bytes(record)
+            ),
+        );
+    }
+    output.table(&records, table)?;
     Ok(ExitCode::SUCCESS)
 }
 
-async fn checkpoint(client: &Client, command: CheckpointCommand, json: bool) -> Result<()> {
-    match command {
-        CheckpointCommand::Create {
-            instance,
-            name,
-            request,
-            detach,
-        } => {
-            let request = CreateRequest {
-                request_id: request.announce("checkpoint", json),
-                instance,
-                name,
-            };
-            let record: Checkpoint = client.post(route::CHECKPOINTS, &request).await?;
-            let record = if detach {
-                record
-            } else {
-                settle(
-                    client,
-                    record,
-                    request.request_id,
-                    CREATE_TIMEOUT,
-                    |state| !matches!(state, State::Creating | State::Captured),
-                )
-                .await?
-            };
-            show(&record, json)?;
-            if let State::Failed { error, .. } = record.state {
-                return Err(Error::internal(error));
-            }
-        }
-        CheckpointCommand::Ls => {
-            let records: Vec<Checkpoint> = client.get(route::CHECKPOINTS).await?;
-            let projects = project::column(client).await?;
-            let projects = projects.as_ref();
-            output::show(json, &records, |out| {
-                writeln!(
-                    out,
-                    "{}ID\tNAME\tSTATE\tINSTANCE\tBYTES",
-                    ProjectNames::header(projects)
-                )?;
-                for record in &records {
-                    writeln!(
-                        out,
-                        "{}{}\t{}\t{}\t{}\t{}",
-                        ProjectNames::cell(projects, record.project),
-                        record.id,
-                        record.name.as_deref().unwrap_or("-"),
-                        state_name(&record.state),
-                        record.instance,
-                        stored_bytes(record)
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
-        CheckpointCommand::Inspect(args) => {
-            let record: Checkpoint = client.get(&path(&args.target)?).await?;
-            show(&record, json)?;
-        }
-        CheckpointCommand::Fork {
-            target,
-            name,
-            node,
-            labels,
-            anywhere,
-            request,
-        } => {
-            let labels = (anywhere || !labels.is_empty())
-                .then(|| Labels::from_pairs(labels))
-                .transpose()?;
-            let request = ForkRequest {
-                request_id: request.announce("fork", json),
-                name,
-                node,
-                labels,
-            };
-            let creation: Creation = client
-                .post(&route::checkpoint_fork(route::selector(&target)?), &request)
-                .await?;
-            // A fork on another worker waits while the checkpoint travels
-            // there through the controllers.
-            instance::wait_operation_for(client, creation.operation.clone(), RESTORE_TIMEOUT, json)
-                .await?;
-            output::show(json, &creation, |out| {
-                writeln!(out, "{}", creation.instance.spec.name)
-            })?;
-        }
-        CheckpointCommand::Export(args) => {
-            let path = route::checkpoint_export(route::selector(&args.target)?);
-            let record: Checkpoint = client.post(&path, &()).await?;
-            let record = wait::until(
-                EXPORT_TIMEOUT,
-                async || {
-                    let record: Checkpoint = client.get(&route::checkpoint(record.id)).await?;
-                    Ok((record.export == Some(Export::Ready)).then_some(record))
-                },
-                || "the checkpoint is still being exported; run the export again to wait".into(),
-            )
-            .await?;
-            show(&record, json)?;
-        }
-        CheckpointCommand::Rm { target, request } => {
-            let request = IdempotentRequest {
-                request_id: request.announce("checkpoint removal", json),
-            };
-            let record: Checkpoint = client
-                .post(
-                    &route::checkpoint_remove(route::selector(&target)?),
-                    &request,
-                )
-                .await?;
-            let record = settle(
-                client,
-                record,
-                request.request_id,
-                REMOVE_TIMEOUT,
-                |state| !matches!(state, State::Deleting),
-            )
-            .await?;
-            show(&record, json)?;
-        }
-    }
-    Ok(())
+async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCode> {
+    let labels = (args.anywhere || !args.labels.is_empty())
+        .then(|| Labels::from_pairs(args.labels))
+        .transpose()?;
+    let request = ForkRequest {
+        request_id: args.request.announce("fork", output),
+        name: args.name,
+        node: args.node,
+        labels,
+    };
+    let creation: Creation = client
+        .post(&route::checkpoint_fork(&args.target), &request)
+        .await?;
+    // A fork on another worker waits while the checkpoint travels there
+    // through the controllers.
+    instance::wait_operation_for(client, creation.operation.clone(), RESTORE_TIMEOUT, output)
+        .await?;
+    output.show(&creation, |out| {
+        writeln!(out, "{}", creation.instance.spec.name)
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn export(client: &Client, target: &Selector, output: Output) -> Result<ExitCode> {
+    let record: Checkpoint = client.post_empty(&route::checkpoint_export(target)).await?;
+    let record = wait::until(
+        EXPORT_TIMEOUT,
+        async || {
+            let record: Checkpoint = client.get(&route::checkpoint(record.id)).await?;
+            Ok((record.export == Some(Export::Ready)).then_some(record))
+        },
+        || "the checkpoint is still being exported; run the export again to wait".into(),
+    )
+    .await?;
+    show(&record, output)
+}
+
+async fn remove(
+    client: &Client,
+    target: &Selector,
+    request: RequestArgs,
+    output: Output,
+) -> Result<ExitCode> {
+    let request = IdempotentRequest {
+        request_id: request.announce("checkpoint removal", output),
+    };
+    let record: Checkpoint = client
+        .post(&route::checkpoint_remove(target), &request)
+        .await?;
+    let record = settle(
+        client,
+        record,
+        request.request_id,
+        REMOVE_TIMEOUT,
+        |state| !matches!(state, State::Deleting),
+    )
+    .await?;
+    show(&record, output)
 }
 
 async fn settle(
@@ -249,15 +245,12 @@ async fn settle(
     .await
 }
 
-async fn restore(client: &Client, args: RestoreArgs, json: bool) -> Result<()> {
+async fn restore(client: &Client, args: RestoreArgs, output: Output) -> Result<ExitCode> {
     let request = IdempotentRequest {
-        request_id: args.request.announce("restore", json),
+        request_id: args.request.announce("restore", output),
     };
     let first: RestoreReply = client
-        .post(
-            &route::checkpoint_restore(route::selector(&args.target)?),
-            &request,
-        )
+        .post(&route::checkpoint_restore(&args.target), &request)
         .await?;
     let checkpoint = route::checkpoint(first.checkpoint.id);
     let operation = route::operation(first.operation.id);
@@ -288,14 +281,14 @@ async fn restore(client: &Client, args: RestoreArgs, json: bool) -> Result<()> {
         .operation
         .attempt
         .ok_or_else(|| Error::internal("restore receipt has no attempt identity"))?;
-    output::show(json, &restored, |out| {
+    output.show(&restored, |out| {
         writeln!(
             out,
             "Restored instance {} attempt {attempt}",
             restored.operation.instance
         )
     })?;
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn restoring(reply: &RestoreReply) -> bool {
@@ -309,13 +302,9 @@ fn pending(request: RequestId) -> String {
     format!("checkpoint operation remains pending; retry with --request-id {request}")
 }
 
-fn path(target: &str) -> Result<String> {
-    Ok(route::checkpoint(route::selector(target)?))
-}
-
-fn show(record: &Checkpoint, json: bool) -> Result<()> {
-    output::show(json, record, |out| describe(out, record))?;
-    Ok(())
+fn show(record: &Checkpoint, output: Output) -> Result<ExitCode> {
+    output.show(record, |out| describe(out, record))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 // A captured checkpoint still waits for its source to be cleaned up.

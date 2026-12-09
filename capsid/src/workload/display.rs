@@ -16,15 +16,17 @@ use capsid_model::{
 };
 use capsid_protocol::ExitOutcome;
 
-use crate::{output, project::ProjectNames};
+use crate::output::{Output, Table};
 
-pub(crate) fn workload(inspection: &Inspection, json: bool) -> Result<()> {
-    output::show(json, inspection, |out| describe(out, inspection))?;
+pub(crate) const WORKLOAD_COLUMNS: &str = "NAME\tID\tREVISION\tSTATE\tSYSTEM";
+
+pub(crate) fn workload(inspection: &Inspection, output: Output) -> Result<()> {
+    output.show(inspection, |out| describe(out, inspection))?;
     Ok(())
 }
 
-pub(crate) fn plan(plan: &DeployPlan, file: &Path, json: bool) -> Result<()> {
-    output::show(json, plan, |out| describe_plan(out, plan, file))?;
+pub(crate) fn plan(plan: &DeployPlan, file: &Path, output: Output) -> Result<()> {
+    output.show(plan, |out| describe_plan(out, plan, file))?;
     Ok(())
 }
 
@@ -197,50 +199,41 @@ fn describe_blocked(
     Ok(())
 }
 
-pub(crate) fn job(run: &Run, json: bool) -> Result<()> {
-    output::show(json, run, |out| describe_job(out, run))?;
+pub(crate) fn job(run: &Run, output: Output) -> Result<()> {
+    output.show(run, |out| describe_job(out, run))?;
     Ok(())
 }
 
-pub(crate) fn workloads(
-    out: &mut impl Write,
-    workloads: &[Workload],
-    projects: Option<&ProjectNames>,
-) -> io::Result<()> {
-    writeln!(
-        out,
-        "{}NAME\tID\tREVISION\tSTATE\tSYSTEM",
-        ProjectNames::header(projects)
-    )?;
+// Rows under `WORKLOAD_COLUMNS`.
+pub(crate) fn workload_rows(table: &mut Table, workloads: &[Workload]) {
     for workload in workloads {
-        writeln!(
-            out,
-            "{}{}\t{}\t{}\t{}\t{}",
-            ProjectNames::cell(projects, workload.project),
-            workload.name,
-            workload.id,
-            workload.revision,
-            workload_state_name(workload),
-            if workload.system { "yes" } else { "-" }
-        )?;
+        table.project_row(
+            workload.project,
+            format_args!(
+                "{}\t{}\t{}\t{}\t{}",
+                workload.name,
+                workload.id,
+                workload.revision,
+                workload_state_name(workload),
+                if workload.system { "yes" } else { "-" }
+            ),
+        );
     }
-    Ok(())
 }
 
-pub(crate) fn revisions(out: &mut impl Write, revisions: &[RevisionInspection]) -> io::Result<()> {
-    writeln!(out, "REVISION\tIMAGE\tMANIFEST")?;
+pub(crate) fn revisions(revisions: &[RevisionInspection]) -> Table {
+    let mut table = Table::new("REVISION\tIMAGE\tMANIFEST");
     for value in revisions {
         let manifest = match &value.source.state {
             AcquisitionState::Ready { manifest, .. } => manifest.to_string(),
             _ => "-".into(),
         };
-        writeln!(
-            out,
+        table.row(format_args!(
             "{}\t{}\t{}",
             value.revision.id, value.revision.spec.launch.image, manifest,
-        )?;
+        ));
     }
-    Ok(())
+    table
 }
 
 fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {

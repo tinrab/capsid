@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     error::Error as StdError,
     fmt,
     fs::{self, File, OpenOptions},
@@ -7,8 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_error::Error;
-use capsid_model::RequestId;
+use capsid_client::Client;
+use capsid_error::{Error, Result};
+use capsid_model::{ProjectId, RequestId, api::route, project::Project};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -23,37 +25,75 @@ impl fmt::Display for ClosedStdout {
 
 impl StdError for ClosedStdout {}
 
-pub(crate) struct Output<W>(W);
+pub(crate) struct Sink<W>(W);
 
-pub(crate) fn stdout() -> Output<io::Stdout> {
-    Output(io::stdout())
+pub(crate) fn stdout() -> Sink<io::Stdout> {
+    Sink(io::stdout())
 }
 
 pub(crate) fn print_json(value: &impl Serialize) -> io::Result<()> {
     json(&mut stdout().lock(), value, true)
 }
 
-pub(crate) fn show(
-    json: bool,
-    value: &impl Serialize,
-    text: impl FnOnce(&mut Output<io::StdoutLock<'static>>) -> io::Result<()>,
-) -> io::Result<()> {
-    if json {
-        print_json(value)
-    } else {
-        text(&mut stdout().lock())
-    }
+// How a command prints: JSON on stdout with `--json`, and otherwise text for a
+// reader, with progress on stderr.
+#[derive(Clone, Copy)]
+pub(crate) struct Output {
+    pub(crate) json: bool,
 }
 
-// Prints a record as JSON with `--json`, and otherwise as indented
-// `field: value` lines for a reader.
-pub(crate) fn describe(json: bool, value: &impl Serialize) -> io::Result<()> {
-    if json {
-        return print_json(value);
+impl Output {
+    pub(crate) fn show(
+        self,
+        value: &impl Serialize,
+        text: impl FnOnce(&mut Sink<io::StdoutLock<'static>>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if self.json {
+            print_json(value)
+        } else {
+            text(&mut stdout().lock())
+        }
     }
 
-    let value = serde_json::to_value(value)?;
-    write_value(&mut stdout().lock(), &value, 0)
+    // Prints a record as JSON with `--json`, and otherwise as indented
+    // `field: value` lines for a reader.
+    pub(crate) fn describe(self, value: &impl Serialize) -> io::Result<()> {
+        if self.json {
+            return print_json(value);
+        }
+
+        let value = serde_json::to_value(value)?;
+        write_value(&mut stdout().lock(), &value, 0)
+    }
+
+    pub(crate) fn table(self, value: &impl Serialize, table: Table) -> io::Result<()> {
+        if self.json {
+            return print_json(value);
+        }
+
+        let mut out = stdout().lock();
+        writeln!(out, "{}", table.header)?;
+        for row in &table.rows {
+            writeln!(out, "{row}")?;
+        }
+        Ok(())
+    }
+
+    // Progress on stderr, which --json suppresses.
+    pub(crate) fn progress(self, message: impl fmt::Display) {
+        if !self.json {
+            eprintln!("{message}");
+        }
+    }
+
+    // `details` names what the request acts on and may be empty.
+    pub(crate) fn announce(self, what: &str, id: RequestId, details: &str) {
+        if details.is_empty() {
+            self.progress(format_args!("{what} request {id}"));
+        } else {
+            self.progress(format_args!("{what} request {id} {details}"));
+        }
+    }
 }
 
 fn write_value(out: &mut impl Write, value: &Value, indent: usize) -> io::Result<()> {
@@ -111,13 +151,56 @@ fn inline(value: &Value) -> String {
     }
 }
 
-// Progress on stderr, which --json suppresses; `details` names what the
-// request acts on and may be empty.
-pub(crate) fn announce(what: &str, id: RequestId, details: &str, json: bool) {
-    match (json, details.is_empty()) {
-        (true, _) => {}
-        (false, true) => eprintln!("{what} request {id}"),
-        (false, false) => eprintln!("{what} request {id} {details}"),
+// Tab-separated rows under a header. A listing across every project starts
+// each row with the project's path.
+pub(crate) struct Table {
+    header: String,
+    rows: Vec<String>,
+    projects: Option<BTreeMap<ProjectId, String>>,
+}
+
+impl Table {
+    pub(crate) fn new(columns: &str) -> Self {
+        Self {
+            header: columns.to_owned(),
+            rows: Vec::new(),
+            projects: None,
+        }
+    }
+
+    // A table of records that each belong to a project; it has a PROJECT
+    // column when the client lists every project.
+    pub(crate) async fn listing(client: &Client, columns: &str) -> Result<Self> {
+        if !client.lists_all_projects() {
+            return Ok(Self::new(columns));
+        }
+
+        let projects: Vec<Project> = client.get(route::PROJECTS).await?;
+        Ok(Self {
+            header: format!("PROJECT\t{columns}"),
+            rows: Vec::new(),
+            projects: Some(
+                projects
+                    .into_iter()
+                    .map(|project| (project.id, project.path))
+                    .collect(),
+            ),
+        })
+    }
+
+    pub(crate) fn row(&mut self, cells: fmt::Arguments<'_>) {
+        self.rows.push(cells.to_string());
+    }
+
+    pub(crate) fn project_row(&mut self, project: ProjectId, cells: fmt::Arguments<'_>) {
+        let row = match &self.projects {
+            Some(names) => match names.get(&project) {
+                Some(name) => format!("{name}\t{cells}"),
+                None => format!("{project}\t{cells}"),
+            },
+            None => cells.to_string(),
+        };
+        self.rows.push(row);
     }
 }
 
@@ -180,13 +263,13 @@ pub(crate) fn json(
     writeln!(writer)
 }
 
-impl Output<io::Stdout> {
-    pub(crate) fn lock(self) -> Output<io::StdoutLock<'static>> {
-        Output(self.0.lock())
+impl Sink<io::Stdout> {
+    pub(crate) fn lock(self) -> Sink<io::StdoutLock<'static>> {
+        Sink(self.0.lock())
     }
 }
 
-impl<W: Write> Write for Output<W> {
+impl<W: Write> Write for Sink<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.write(bytes).map_err(classify)
     }
@@ -235,7 +318,7 @@ mod tests {
             .ok_or("expected broken connection")?;
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert!(!closed_io(&error));
-        let error = Output(stream)
+        let error = Sink(stream)
             .write_all(b"stdout")
             .err()
             .ok_or("expected closed stdout")?;
@@ -266,7 +349,7 @@ mod tests {
     fn test_json_output_does_not_erase_the_stdout_close_marker() -> Result {
         let (stream, peer) = UnixStream::pair()?;
         drop(peer);
-        let error = json(&mut Output(stream), &vec![1, 2, 3], false)
+        let error = json(&mut Sink(stream), &vec![1, 2, 3], false)
             .err()
             .ok_or("expected closed stdout")?;
         assert!(closed(&error.into()));

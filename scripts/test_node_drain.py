@@ -161,8 +161,8 @@ def main():
             nodes[0],
             "--request-id",
             request,
-            "--timeout-seconds",
-            "300",
+            "--timeout",
+            "300s",
             "-d",
         )
         initial = session.json(*drain)
@@ -282,9 +282,7 @@ def main():
         session.command("deploy", definition("job", kind="job", host="source"), "-d")
         session.wait(lambda: serving_on(nodes[0], "job"), timeout=90)
         job = workload("job")["instance"]
-        session.command(
-            "--json", "cluster", "drain", nodes[0], "--timeout-seconds", "1", "-d"
-        )
+        session.command("--json", "cluster", "drain", nodes[0], "--timeout", "1s", "-d")
         session.wait(lambda: status()["phase"] == "deadline_exceeded", timeout=90)
         assert any(b["kind"] == "job" for b in status()["blockers"])
         assert workload("job")["instance"]["attempt"] == job["attempt"]
@@ -341,7 +339,7 @@ def main():
             "echo service-data > /data/marker; /bin/busybox sync",
         )
         session.command(
-            "--json", "cluster", "drain", nodes[0], "--timeout-seconds", "300", "-d"
+            "--json", "cluster", "drain", nodes[0], "--timeout", "300s", "-d"
         )
         second = session.wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
         assert second["revision"]["id"] != first["revision"]["id"]
@@ -384,7 +382,7 @@ def main():
         sandbox = before["durable"]["instance_name"]
         shell(sandbox, "echo durable-data > /data/marker; /bin/busybox sync")
         session.command(
-            "--json", "cluster", "drain", nodes[0], "--timeout-seconds", "300", "-d"
+            "--json", "cluster", "drain", nodes[0], "--timeout", "300s", "-d"
         )
 
         def followed():

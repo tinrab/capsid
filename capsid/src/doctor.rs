@@ -1,12 +1,13 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
+use capsid_core::units::GIB;
 use capsid_daemon::doctor::{self, CheckStatus, DoctorOptions};
 use capsid_error::Result;
 use clap::Args;
 
-use crate::output;
+use crate::output::Output;
 
-const MINIMUM_FREE_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+const MINIMUM_FREE_BYTES: u64 = 3 * GIB;
 
 #[derive(Args)]
 pub(crate) struct DoctorArgs {
@@ -22,12 +23,14 @@ pub(crate) struct DoctorArgs {
     #[arg(long, requires = "docker_socket")]
     gvisor_gpu_runtime: Option<String>,
 
-    // Checks what the host runtime needs, as `daemon --allow-host-runtime`.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Checks what the host runtime needs, as `daemon --allow-host-runtime`"
+    )]
     host_runtime: bool,
 }
 
-pub(crate) fn run(args: DoctorArgs, json: bool) -> Result<ExitCode> {
+pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
     let report = doctor::inspect(&DoctorOptions {
         storage_path: args.storage_path,
         minimum_free_bytes: MINIMUM_FREE_BYTES,
@@ -36,7 +39,7 @@ pub(crate) fn run(args: DoctorArgs, json: bool) -> Result<ExitCode> {
         gvisor_gpu_runtime: args.gvisor_gpu_runtime,
         host_runtime: args.host_runtime,
     });
-    output::show(json, &report, |out| {
+    output.show(&report, |out| {
         for check in &report.checks {
             let label = match check.status {
                 CheckStatus::Passed => "PASS",

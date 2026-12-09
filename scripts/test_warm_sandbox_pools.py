@@ -228,9 +228,7 @@ def main():
 
         def claim_cli(label, seconds=90):
             started = time.monotonic()
-            value = session.json(
-                "pool", "claim", "agents", "--lease-seconds", str(seconds)
-            )
+            value = session.json("pool", "claim", "agents", "--lease", f"{seconds}s")
             result = task(value, label)
             timings.append(
                 {

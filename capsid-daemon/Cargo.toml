@@ -30,6 +30,7 @@ capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-guest-gateway.workspace = true
 capsid-host.workspace = true
+capsid-identity.workspace = true
 capsid-issuer.workspace = true
 capsid-job.workspace = true
 capsid-model.workspace = true

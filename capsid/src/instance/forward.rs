@@ -1,6 +1,7 @@
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
+    process::ExitCode,
     str::FromStr,
 };
 
@@ -8,18 +9,18 @@ use capsid_client::Client;
 use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
-use capsid_model::{Instance, InstanceId};
+use capsid_model::{Instance, InstanceId, api::route};
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::instance::path;
+use crate::cli::Selector;
 
 const MAX_CONNECTIONS: usize = 16;
 
 #[derive(Args)]
 pub(crate) struct ForwardArgs {
-    target: String,
+    target: Selector,
 
     ports: Ports,
 }
@@ -44,13 +45,14 @@ impl FromStr for Ports {
     }
 }
 
-pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<()> {
+pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<ExitCode> {
     let instance = resolve(client, &args.target, args.ports.guest).await?;
-    listen(client, instance, args.ports).await
+    listen(client, instance, args.ports).await?;
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn resolve(client: &Client, target: &str, guest: NonZeroU16) -> Result<Instance> {
-    let instance: Instance = client.get(&path(target)?).await?;
+async fn resolve(client: &Client, target: &Selector, guest: NonZeroU16) -> Result<Instance> {
+    let instance: Instance = client.get(&route::instance(target)).await?;
     if !instance.serves_traffic() {
         return Err(Error::conflict(
             "forward requires a running, ready instance",

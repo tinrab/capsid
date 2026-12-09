@@ -40,7 +40,7 @@ The default project's profile allows any; for another project, list the address:
 capsid profile set team --issuer-destination db.internal:5432
 ```
 
-A user's lease is an hour unless you set `--lease-ms`, from five minutes to a day.
+A user's lease is an hour unless you set `--lease`, such as `--lease 30m`, from five minutes to a day.
 The controller extends it at half its length while the attempt runs, so a user that outlives its attempt, because a host was lost, stops logging in when its lease ends.
 
 ## Bind it in a sandbox

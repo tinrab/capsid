@@ -102,7 +102,7 @@ def main():
         drained = next(o for o, i in live.items() if i["worker"] == nodes[0])
         shell(live[drained], "echo kept > /data/marker; /bin/busybox sync")
         old = volume(drained)
-        session.json("cluster", "drain", nodes[0], "--timeout-seconds", "300", "-d")
+        session.json("cluster", "drain", nodes[0], "--timeout", "300s", "-d")
 
         def moved():
             current = running(2)

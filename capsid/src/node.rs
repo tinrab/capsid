@@ -11,7 +11,9 @@ use serde::Serialize;
 
 use crate::{
     cli::{Scope, StateDirArgs},
-    membership, output, peer, session,
+    membership,
+    output::Output,
+    peer, session,
 };
 
 #[derive(Subcommand)]
@@ -85,10 +87,10 @@ pub(crate) enum HostCommand {
         #[arg(long)]
         address: SocketAddr,
 
-        // Where this controller's daemon will serve the network API; it is
-        // stored with the membership, and the daemon listens there unless
-        // its own `--api-listen` names another address.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Where this controller's daemon will serve the network API; it is stored with the membership, and the daemon listens there unless its own `--api-listen` names another address"
+        )]
         api_listen: Option<SocketAddr>,
     },
 
@@ -113,35 +115,35 @@ impl Command {
 pub(crate) async fn run(
     command: Command,
     target: session::Target<'_>,
-    json: bool,
+    output: Output,
 ) -> Result<ExitCode> {
     match command {
         Command::Inspect => {
             session::run(target, async |client| {
                 let node: Report = client.get(route::NODE).await?;
-                output::describe(json, &node)?;
+                output.describe(&node)?;
                 Ok(ExitCode::SUCCESS)
             })
             .await
         }
-        Command::Host(command) => host(command, json).await,
+        Command::Host(command) => host(command, output).await,
     }
 }
 
-async fn host(command: HostCommand, json: bool) -> Result<ExitCode> {
+async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {
     match command {
         HostCommand::Status(args) => {
-            output::describe(json, &cluster::agent::status(&args.state_dir)?)?;
+            output.describe(&cluster::agent::status(&args.state_dir)?)?;
         }
         HostCommand::Networking { state_dir, role } => {
-            output::describe(json, &peers::inspect(&state_dir, role).await?)?;
+            output.describe(&peers::inspect(&state_dir, role).await?)?;
         }
         HostCommand::BindPeer { state_dir, role } => {
-            output::describe(json, &peers::bind(&state_dir, role).await?)?;
+            output.describe(&peers::bind(&state_dir, role).await?)?;
         }
         HostCommand::ConfigurePeer { state_dir, config } => {
             let config = peer::profile(&config).await?;
-            output::describe(json, &peers::configure_profile(&state_dir, &config)?)?;
+            output.describe(&peers::configure_profile(&state_dir, &config)?)?;
         }
         HostCommand::ActivatePeer {
             state_dir,
@@ -149,20 +151,23 @@ async fn host(command: HostCommand, json: bool) -> Result<ExitCode> {
             expected,
             role,
         } => {
-            output::describe(
-                json,
-                &peers::activate(&state_dir, expected, &peer_state_dir, role)?,
-            )?;
+            output.describe(&peers::activate(
+                &state_dir,
+                expected,
+                &peer_state_dir,
+                role,
+            )?)?;
         }
         HostCommand::PeerProof {
             state_dir,
             peer_state_dir,
             role,
         } => {
-            output::describe(
-                json,
-                &peers::replacement_proof(&state_dir, &peer_state_dir, role)?,
-            )?;
+            output.describe(&peers::replacement_proof(
+                &state_dir,
+                &peer_state_dir,
+                role,
+            )?)?;
         }
         HostCommand::JoinController {
             state_dir,
@@ -172,12 +177,12 @@ async fn host(command: HostCommand, json: bool) -> Result<ExitCode> {
         } => {
             let member =
                 cluster::join_controller(&state_dir, &enrollment_file, address, api_listen).await?;
-            output::show(json, &Joined { member }, |out| {
+            output.show(&Joined { member }, |out| {
                 writeln!(out, "joined as controller member {member}")
             })?;
         }
         HostCommand::Membership(command) => {
-            return membership::run(command, Role::Worker, json).await;
+            return membership::run(command, Role::Worker, output).await;
         }
     }
     Ok(ExitCode::SUCCESS)

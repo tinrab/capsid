@@ -11,12 +11,14 @@ use capsid_attempt::network::is_public;
 use capsid_controller::Context;
 use capsid_core::throttle::Every;
 use capsid_error::{Error, Result};
-use capsid_host::secret::Value;
+use capsid_host::{secret::Value, with_deadline};
 use capsid_issuer::{Admin, Operation};
 use capsid_model::{CredentialId, issuer::PostgresUrl, time::UnixMillis};
 use capsid_protocol::reason;
 use capsid_store::{CredentialStep, CredentialWork};
 use zeroize::Zeroizing;
+
+use crate::runtime;
 
 // Database operations at once; each holds a thread and a connection.
 const MAX_RUNNING: usize = 8;
@@ -138,11 +140,7 @@ fn perform(work: CredentialWork) -> Result<()> {
             username: work.username,
         },
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| Error::internal("issuer runtime failed").with_source(error))?;
-    runtime.block_on(async {
+    runtime::block_on(async {
         let address = resolve(&url).await?;
         let public = is_public(address.ip())?;
         if !work.policy.allows_issuer(url.host(), url.port(), public) {
@@ -159,12 +157,12 @@ fn perform(work: CredentialWork) -> Result<()> {
             password: Zeroizing::new(url.password()),
             database: url.database(),
         };
-        tokio::time::timeout(
+        with_deadline(
             OPERATION_TIMEOUT,
+            "the issuer's database operation",
             capsid_issuer::execute(&admin, &operation),
         )
-        .await
-        .map_err(|_| Error::timed_out("the database did not answer in time"))?
+        .await?
         .map_err(|error| {
             Error::conflict("the issuer's database operation failed").with_source(error)
         })

@@ -9,9 +9,11 @@ use std::{
     },
 };
 
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_protocol::{
-    ExitOutcome, MAX_FRAME_BYTES,
+    ExitOutcome,
     session::{CHUNK, Event, Input, Size},
 };
 use rustix::{
@@ -20,7 +22,7 @@ use rustix::{
 };
 use serde::Serialize;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, unix::AsyncFd},
+    io::{AsyncRead, AsyncWrite, unix::AsyncFd},
     signal::unix::{SignalKind, signal},
 };
 
@@ -239,7 +241,7 @@ impl Terminal {
         let mut hangup = signal(SignalKind::hangup())?;
         let (mut reader, mut writer) = tokio::io::split(stream);
         if let Some(console) = &mut self.console {
-            send(
+            net::write_frame(
                 &mut writer,
                 &Input::Resize {
                     size: console.size()?,
@@ -254,7 +256,9 @@ impl Terminal {
         let (events, mut incoming) = tokio::sync::mpsc::channel(2);
         let _reader = ReaderTask(tokio::spawn(async move {
             loop {
-                let event = receive(&mut reader).await;
+                let event = net::read_frame::<Event>(&mut reader)
+                    .await
+                    .map_err(Error::from);
                 let last = !matches!(&event, Ok(Event::Data { .. } | Event::Gap { .. }));
                 if events.send(event).await.is_err() || last {
                     break;
@@ -265,7 +269,7 @@ impl Terminal {
         let (write_errors, mut failures) = tokio::sync::mpsc::channel(1);
         let _writer = ReaderTask(tokio::spawn(async move {
             while let Some(input) = inputs.recv().await {
-                if let Err(error) = send(&mut writer, &input).await {
+                if let Err(error) = net::write_frame(&mut writer, &input).await {
                     let _ = write_errors.send(error).await;
                     return;
                 }
@@ -387,7 +391,7 @@ impl Exchange {
                 bytes,
             } if start == offset && bytes.len() <= CHUNK => {
                 self.offset = offset
-                    .checked_add(bytes.len() as u64)
+                    .checked_add(len_u64(bytes.len()))
                     .ok_or_else(|| Error::internal("output offset overflow"))?;
                 if self.events {
                     write_event(
@@ -438,29 +442,4 @@ async fn read_input(input: &mut Option<Source>, bytes: &mut [u8]) -> io::Result<
         Some(input) => input.read(bytes).await,
         None => future::pending().await,
     }
-}
-
-async fn send(writer: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(Error::invalid("input frame too large"));
-    }
-
-    writer
-        .write_all(&(bytes.len() as u32).to_be_bytes())
-        .await?;
-    writer.write_all(&bytes).await?;
-    writer.flush().await?;
-    Ok(())
-}
-
-async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> Result<Event> {
-    let size = reader.read_u32().await? as usize;
-    if size == 0 || size > MAX_FRAME_BYTES {
-        return Err(Error::invalid("invalid output frame size"));
-    }
-
-    let mut bytes = vec![0; size];
-    reader.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
 }

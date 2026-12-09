@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, process::ExitCode};
+use std::process::ExitCode;
 
 use capsid_client::Client;
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_model::{
     api::route,
     cluster::Labels,
@@ -11,7 +11,10 @@ use capsid_model::{
 };
 use clap::{Args, Subcommand};
 
-use crate::{daemon, output};
+use crate::{
+    cli::parse::{self, Rate},
+    output::Output,
+};
 
 #[derive(Args)]
 struct QuotaArgs {
@@ -63,8 +66,7 @@ struct QuotaArgs {
     #[arg(long)]
     tokens: Option<u64>,
 
-    // Projects below, counted through every level.
-    #[arg(long)]
+    #[arg(long, help = "Projects below, counted through every level")]
     projects: Option<u64>,
 }
 
@@ -98,27 +100,21 @@ impl QuotaArgs {
 // What a project may spend: budgets on meters, and API request rates.
 #[derive(Args)]
 struct SpendArgs {
-    // A budget such as `vcpu_seconds=36000/day` or `instance_seconds=86400/month:stop`;
-    // the budgets given replace those already set.
-    #[arg(long = "budget")]
+    #[arg(
+        long = "budget",
+        help = "A budget such as `vcpu_seconds=36000/day` or `instance_seconds=86400/month:stop`; the budgets given replace those already set"
+    )]
     budgets: Vec<Budget>,
 
     #[arg(long, conflicts_with = "budgets")]
     clear_budgets: bool,
 
-    // API requests a minute each daemon serves the project, or `none`.
-    #[arg(long, value_parser = parse_rate)]
+    #[arg(long, value_parser = parse::rate, help = "API requests a minute each daemon serves the project, or `none`")]
     requests_per_minute: Option<Rate>,
 
-    // API requests a minute each daemon serves each of the project's tokens,
-    // or `none`.
-    #[arg(long, value_parser = parse_rate)]
+    #[arg(long, value_parser = parse::rate, help = "API requests a minute each daemon serves each of the project's tokens, or `none`")]
     token_requests_per_minute: Option<Rate>,
 }
-
-// A request rate, or none to remove it.
-#[derive(Clone, Copy)]
-struct Rate(Option<u32>);
 
 impl SpendArgs {
     fn budgets(&self) -> Option<Vec<Budget>> {
@@ -132,27 +128,19 @@ impl SpendArgs {
     }
 }
 
-fn parse_rate(value: &str) -> Result<Rate> {
-    match value {
-        "none" => Ok(Rate(None)),
-        value => value
-            .parse()
-            .map(|rate| Rate(Some(rate)))
-            .map_err(|_| Error::invalid("a rate is a number of requests a minute, or none")),
-    }
-}
-
 #[derive(Args)]
 pub(crate) struct PolicyArgs {
-    // Allowed runtimes, such as `firecracker` or `docker/gvisor`.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        help = "Allowed runtimes, such as `firecracker` or `docker/gvisor`"
+    )]
     runtimes: Option<Vec<RuntimeChoice>>,
 
     #[arg(long)]
     gpus_allowed: Option<bool>,
 
-    // An inclusive range such as 20000-20999, or `none`.
-    #[arg(long)]
+    #[arg(long, help = "An inclusive range such as 20000-20999, or `none`")]
     host_ports: Option<String>,
 
     #[arg(long)]
@@ -161,22 +149,22 @@ pub(crate) struct PolicyArgs {
     #[arg(long)]
     egress: Option<EgressMode>,
 
-    // Labels every placement in a project must match.
-    #[arg(long = "placement", value_parser = daemon::label)]
+    #[arg(long = "placement", value_parser = parse::label, help = "Labels every placement in a project must match")]
     placement: Vec<(String, String)>,
 
     #[arg(long)]
     clear_placement: bool,
 
-    // The worker taints a project's instances may tolerate: `any`, `none`,
-    // or KEY=VALUE pairs separated by commas, which every instance then
-    // tolerates.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "The worker taints a project's instances may tolerate: `any`, `none`, or KEY=VALUE pairs separated by commas, which every instance then tolerates"
+    )]
     tolerations: Option<Tolerations>,
 
-    // Where the project's issuers may connect: `any`, `public`, or
-    // HOST:PORT; repeat for several. Replaces the current list.
-    #[arg(long = "issuer-destination")]
+    #[arg(
+        long = "issuer-destination",
+        help = "Where the project's issuers may connect: `any`, `public`, or HOST:PORT; repeat for several. Replaces the current list"
+    )]
     issuer_destinations: Vec<String>,
 
     #[arg(long, conflicts_with = "issuer_destinations")]
@@ -197,9 +185,7 @@ impl PolicyArgs {
         } else if self.placement.is_empty() {
             None
         } else {
-            Some(Labels::try_from(
-                self.placement.into_iter().collect::<BTreeMap<_, _>>(),
-            )?)
+            Some(Labels::from_pairs(self.placement)?)
         };
         let issuer_destinations = (self.clear_issuer_destinations
             || !self.issuer_destinations.is_empty())
@@ -223,17 +209,16 @@ pub(crate) struct LimitArgs {
     #[command(flatten)]
     quota: QuotaArgs,
 
-    // Clears a limit, such as `vcpus` or `memory_mib`; a cleared count limit,
-    // such as `networks`, returns to its default share.
-    #[arg(long = "unset")]
+    #[arg(
+        long = "unset",
+        help = "Clears a limit, such as `vcpus` or `memory_mib`; a cleared count limit, such as `networks`, returns to its default share"
+    )]
     unset: Vec<Limit>,
 
     #[command(flatten)]
     spend: SpendArgs,
 
-    // The largest single object, as `CEILING=VALUE`, such as
-    // `script_cpu_ms=50`; `CEILING` alone clears it.
-    #[arg(long = "ceiling", value_parser = profile::parse_setting)]
+    #[arg(long = "ceiling", value_parser = profile::parse_setting, help = "The largest single object, as `CEILING=VALUE`, such as `script_cpu_ms=50`; `CEILING` alone clears it")]
     ceilings: Vec<(Ceiling, Option<u64>)>,
 }
 
@@ -256,13 +241,13 @@ impl LimitArgs {
     }
 }
 
-// The profiles of one owner: a project, whose children take them, or the
-// cluster, whose top-level projects do.
 #[derive(Args)]
 pub(crate) struct ProfileArgs {
-    // The project that owns the profiles, by path from the caller's own;
-    // the caller's own project, or the cluster for root, when left out.
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "The project that owns the profiles, by path from the caller's own; the caller's own project, or the cluster for root, when left out"
+    )]
     owner: Option<String>,
 
     #[command(subcommand)]
@@ -271,15 +256,16 @@ pub(crate) struct ProfileArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    // Lists the profiles and how many child projects use each.
+    #[command(about = "Lists the profiles and how many child projects use each")]
     Ls,
 
     Inspect {
         name: String,
     },
 
-    // Creates a profile from `default` as Capsid ships it, or changes one;
-    // every project that uses it gets the change at once.
+    #[command(
+        about = "Creates a profile from `default` as Capsid ships it, or changes one; every project that uses it gets the change at once"
+    )]
     Set {
         name: String,
 
@@ -289,28 +275,26 @@ enum Command {
         #[command(flatten)]
         policy: Box<PolicyArgs>,
 
-        // What an object that leaves a value out gets, as `CEILING=VALUE`,
-        // such as `script_cpu_ms=10`; `CEILING` alone clears it.
-        #[arg(long = "default", value_parser = profile::parse_setting)]
+        #[arg(long = "default", value_parser = profile::parse_setting, help = "What an object that leaves a value out gets, as `CEILING=VALUE`, such as `script_cpu_ms=10`; `CEILING` alone clears it")]
         defaults: Vec<(Ceiling, Option<u64>)>,
     },
 
-    // Removes a profile that no project uses.
+    #[command(about = "Removes a profile that no project uses")]
     Rm {
         name: String,
     },
 }
 
-pub(crate) async fn run(args: ProfileArgs, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let owned = |path: String| owned(path, args.owner.as_deref());
     match args.command {
         Command::Ls => {
             let list: ProfileList = client.get(&owned(route::PROFILES.to_owned())).await?;
-            output::describe(json, &list)?;
+            output.describe(&list)?;
         }
         Command::Inspect { name } => {
             let profile: Profile = client.get(&owned(route::profile(name))).await?;
-            output::describe(json, &profile)?;
+            output.describe(&profile)?;
         }
         Command::Set {
             name,
@@ -324,13 +308,13 @@ pub(crate) async fn run(args: ProfileArgs, client: &Client, json: bool) -> Resul
                 defaults,
             };
             let profile: Profile = client.post(&owned(route::profile(name)), &update).await?;
-            output::describe(json, &profile)?;
+            output.describe(&profile)?;
         }
         Command::Rm { name } => {
             let profile: Profile = client
-                .post(&owned(route::profile_remove(name)), &serde_json::json!({}))
+                .post_empty(&owned(route::profile_remove(name)))
                 .await?;
-            output::describe(json, &profile)?;
+            output.describe(&profile)?;
         }
     }
     Ok(ExitCode::SUCCESS)
