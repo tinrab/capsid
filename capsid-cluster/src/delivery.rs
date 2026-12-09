@@ -359,6 +359,14 @@ async fn poll(
         journal.accept_volumes(session, snapshot)?;
     }
 
+    for stray in &reply.strays {
+        journal.stop_unknown_execution(*stray)?;
+    }
+
+    if reply.resend {
+        journal.resend_observations()?;
+    }
+
     if let Some(networks) = &reply.private_networks {
         let path = root.private_networks();
         if capsid_host::read_json::<Vec<Network>>(&path).ok().as_ref() != Some(networks) {

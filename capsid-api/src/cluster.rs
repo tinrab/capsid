@@ -1,9 +1,11 @@
 use axum::{
     Json, Router,
     extract::Path,
+    http::header,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
-use capsid_authority::ControllerStatus;
+use capsid_authority::{ControllerStatus, write_snapshot};
 use capsid_cluster_protocol::{
     Binding, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, ReplaceRequest,
     TokenRequest, sessions::Node,
@@ -247,6 +249,25 @@ pub(crate) async fn recover(
     state.cluster.recover_credentials(request).await.map(Json)
 }
 
+// A snapshot file of the authority and the cluster CA, made by the leader.
+async fn snapshot(state: ApiState) -> Result<Response> {
+    let source = state.call(control::Snapshot).await?;
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+        let control::SnapshotSource {
+            header,
+            root,
+            identity,
+            mut backup,
+        } = source;
+        let mut bytes = Vec::new();
+        write_snapshot(&mut bytes, header, &root, &identity, &mut backup.file)?;
+        Ok(bytes)
+    })
+    .await
+    .map_err(|error| Error::internal("the snapshot writer stopped").with_source(error))??;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::PEER_DATA, get(peer::data))
@@ -255,6 +276,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::CLUSTER_TOKENS, post(token))
         .route(route::CLUSTER_RECOVER, post(recover))
         .route(route::CLUSTER_NODES, get(nodes))
+        .route(route::CLUSTER_SNAPSHOTS, post(snapshot))
         .route(route::CLUSTER_RELAYS, get(relays))
         .route(route::CLUSTER_PEERS, get(peers))
         .route(route::CLUSTER_NETWORKING, get(networking))

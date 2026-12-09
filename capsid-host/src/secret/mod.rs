@@ -40,6 +40,8 @@ enum Purpose {
     Value = 4,
     IdentityKey = 5,
     Credential = 6,
+    SnapshotKey = 7,
+    SnapshotChunk = 8,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -130,6 +132,31 @@ impl Context {
     pub fn identity_key(authority: Uuid, key: Uuid) -> Result<Self> {
         identity(key)?;
         Self::create(Purpose::IdentityKey, authority, Uuid::nil(), key, [0, 0])
+    }
+
+    // The key of one snapshot file's payload, sealed by the root key.
+    pub fn snapshot_key(authority: Uuid, snapshot: Uuid) -> Result<Self> {
+        identity(snapshot)?;
+        Self::create(
+            Purpose::SnapshotKey,
+            authority,
+            Uuid::nil(),
+            snapshot,
+            [0, 0],
+        )
+    }
+
+    // One chunk of a snapshot file's payload, sealed by its key. The index
+    // and the last flag keep chunks from being reordered or cut off.
+    pub fn snapshot_chunk(authority: Uuid, snapshot: Uuid, index: u64, last: bool) -> Result<Self> {
+        identity(snapshot)?;
+        Self::create(
+            Purpose::SnapshotChunk,
+            authority,
+            Uuid::nil(),
+            snapshot,
+            [index, u64::from(last)],
+        )
     }
 
     fn create(

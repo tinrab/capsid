@@ -36,6 +36,7 @@ mod script;
 mod secret;
 mod service;
 mod session;
+mod snapshot;
 mod ssh;
 #[cfg(test)]
 mod testing;
@@ -102,6 +103,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Version => version::run(json),
         Commands::Doctor(args) => doctor::run(args, json),
         Commands::Recovery(command) => recovery::run(command, json),
+        Commands::Cluster(cluster::Command::Snapshot(command)) if command.offline() => {
+            snapshot::run_offline(command, json)
+        }
         Commands::Internal(arguments) => {
             internal::run(arguments.args)?;
             Ok(ExitCode::SUCCESS)

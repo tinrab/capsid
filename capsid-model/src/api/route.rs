@@ -118,6 +118,8 @@ pub const CLUSTER_RELAYS: &str = "/v1/cluster/relays";
 
 pub const CLUSTER_NODES: &str = "/v1/cluster/nodes";
 
+pub const CLUSTER_SNAPSHOTS: &str = "/v1/cluster/snapshots";
+
 pub const CLUSTER_TOKENS: &str = "/v1/cluster/tokens";
 
 pub const CLUSTER_RECOVER: &str = "/v1/cluster/recover";

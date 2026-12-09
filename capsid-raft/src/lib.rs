@@ -19,7 +19,9 @@ use std::{
 
 use capsid_protocol::duration_ms;
 pub use command::{Command, Outcome};
-pub use database::{applied_index, caught_up, replicated_tables};
+pub use database::{
+    Restored, applied_index, backup, backup_index, caught_up, replicated_tables, restore, seed,
+};
 pub use error::{Error, Result};
 pub use log::LogStore;
 pub use network::{Request, Response, Transport, serve};

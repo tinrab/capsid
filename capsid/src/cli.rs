@@ -249,8 +249,8 @@ impl Commands {
             | Self::Secret(_)
             | Self::Issuer(_)
             | Self::Hook(_)
-            | Self::Identity(_)
-            | Self::Cluster(_) => Scope::Daemon,
+            | Self::Identity(_) => Scope::Daemon,
+            Self::Cluster(command) => command.scope(),
             Self::Keyring(command) => command.scope(),
             Self::Node(command) => command.scope(),
             Self::Up(_) | Self::Daemon(_) | Self::Transport(_) => Scope::LocalSocket,

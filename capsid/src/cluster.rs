@@ -31,9 +31,9 @@ use clap::Subcommand;
 use serde::Serialize;
 
 use crate::{
-    cli::RequestArgs,
+    cli::{RequestArgs, Scope},
     output::{self, JsonFile},
-    peer,
+    peer, snapshot,
 };
 
 const DRAIN_INTERVAL: Duration = Duration::from_millis(250);
@@ -45,6 +45,10 @@ struct Written<'a> {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    // Snapshots of the controllers' state for backups, and restores from them.
+    #[command(subcommand)]
+    Snapshot(snapshot::Command),
+
     Init {
         #[arg(long)]
         endpoint: Endpoint,
@@ -159,8 +163,21 @@ pub(crate) enum Command {
     },
 }
 
+impl Command {
+    pub(crate) fn scope(&self) -> Scope {
+        match self {
+            Self::Snapshot(command) if command.offline() => Scope::Host,
+            _ => Scope::Daemon,
+        }
+    }
+}
+
 pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
+        Command::Snapshot(snapshot::Command::Save { file }) => {
+            return snapshot::save(client, &file, json).await;
+        }
+        Command::Snapshot(command) => return snapshot::run_offline(command, json),
         Command::Controllers => {
             let status: ControllerStatus = client.get(route::CLUSTER_CONTROLLERS).await?;
             output::show(json, &status, |out| controllers(out, &status))?;

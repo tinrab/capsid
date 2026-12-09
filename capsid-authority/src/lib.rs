@@ -4,6 +4,7 @@ mod database;
 mod group;
 mod log;
 mod replica;
+mod snapshot;
 mod status;
 #[cfg(test)]
 mod testing;
@@ -13,6 +14,7 @@ pub use connection::{ReplicatedConnection, Transaction};
 pub use database::registry_path;
 pub use log::{check_bound_epoch, check_recovery_projection, log_path, prepare_join};
 pub use replica::{Authority, FIRST_MEMBER, Leadership};
+pub use snapshot::{Backup, read_header, restore_snapshot, snapshot_id, write_snapshot};
 pub use status::{ControllerRole, ControllerStatus};
 
 // The controller schema, for tests that build a controller database by hand.

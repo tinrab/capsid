@@ -40,6 +40,7 @@ pub mod run;
 mod runtime;
 pub mod script;
 mod secrets;
+pub mod snapshot;
 mod spec;
 #[cfg(test)]
 mod testing;

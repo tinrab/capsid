@@ -107,6 +107,26 @@ impl Group {
                 .map(|(name, path)| (*name, path.as_path()))
                 .collect();
             let raft = capsid_raft::start(member, &log_path, &named, transport, TIMING).await?;
+            // The raft core loads its state after `start` returns; an existing
+            // log always holds a membership, so wait for it before asking
+            // whether this member is the only voter.
+            if mode == Mode::Existing {
+                raft.wait(Some(STARTUP))
+                    .metrics(
+                        |metrics| {
+                            metrics
+                                .membership_config
+                                .membership()
+                                .voter_ids()
+                                .next()
+                                .is_some()
+                        },
+                        "controller membership",
+                    )
+                    .await
+                    .map_err(capsid_raft::Error::Wait)?;
+            }
+
             let sole = || {
                 let voters: Vec<_> = raft
                     .metrics()

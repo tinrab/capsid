@@ -14,9 +14,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{MemberId, Result, TypeConfig, error::storage, lock};
 
-const PURGED: &str = "purged";
+pub(crate) const PURGED: &str = "purged";
 
-const VOTE: &str = "vote";
+pub(crate) const VOTE: &str = "vote";
 
 #[derive(Clone)]
 pub struct LogStore {

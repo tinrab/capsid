@@ -71,6 +71,13 @@ pub(crate) struct Polled {
     pub acknowledged: Option<ObservationAck>,
     pub delivery: Option<Delivery>,
     pub image: Option<Image>,
+    // Instances the worker runs that a restored controller never made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strays: Vec<InstanceId>,
+
+    // Asks the worker to report every instance again, after a restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resend: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -453,6 +460,8 @@ fn poll(worker: Worker<'_>, request: WorkerPoll) -> Result<Polled> {
             acknowledged,
             delivery,
             image,
+            strays: store.worker_strays(node)?,
+            resend: store.take_worker_resend(node)?,
         })
     })
 }

@@ -155,6 +155,36 @@ fn attempts(connection: &Connection, id: InstanceId) -> Result<Vec<Attempt>> {
 }
 
 impl WorkerJournal {
+    // Stops an instance the controller does not know, as after a restore
+    // from a snapshot older than the instance; its record stays here.
+    pub fn stop_unknown_execution(&mut self, id: InstanceId) -> Result<()> {
+        let tx = self.connection.write()?;
+        let Some(mut intent) = get_intent(&tx, id)? else {
+            return Ok(());
+        };
+        if intent.instance.desired != DesiredState::Running {
+            return Ok(());
+        }
+
+        intent.instance.desired = DesiredState::Stopped;
+        save(&tx, &intent)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // Queues an observation of every instance, for a controller restored
+    // from a snapshot that may not know them.
+    pub fn resend_observations(&mut self) -> Result<()> {
+        let tx = self.connection.write()?;
+        let intents: Vec<Intent> = records::list(&tx, INTENTS, [])?;
+        for intent in &intents {
+            save(&tx, intent)?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn get_execution_receipt(&self) -> Result<Option<Receipt>> {
         get_receipt(&self.connection)
     }
