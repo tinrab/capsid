@@ -19,6 +19,7 @@ use tokio::{
 };
 
 use crate::{
+    conversion::to_usize,
     data,
     listener::{Attempt, AttemptGateway, Peer, listen},
     storage,
@@ -106,7 +107,7 @@ impl AttemptGateway for Gateway {
 
 async fn forward(gateway: &Gateway, attempt: &Attempt, mut guest: UnixStream) -> Result<()> {
     let opened = with_deadline(OPEN_TIMEOUT, "workspace source admission", async {
-        let count = guest.read_u32().await? as usize;
+        let count = to_usize(guest.read_u32().await?, "workspace source frame")?;
         if count == 0 || count > MAX_SOURCE_FRAME_BYTES {
             return Err(Error::invalid("invalid workspace source frame"));
         }

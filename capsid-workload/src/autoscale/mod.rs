@@ -21,6 +21,8 @@ use capsid_protocol::reason;
 use capsid_publication as publication;
 use capsid_store::ControllerStore;
 
+use crate::conversion::to_u16;
+
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 // Why demand cannot be evaluated this round: a condition to wait out, or a failure.
@@ -200,7 +202,7 @@ fn connection_demand(
         collected_at: sample.collected_at,
         serving_connections: serving,
         draining_connections: draining,
-        ready_replicas: targets.len().try_into().map_err(Error::from)?,
+        ready_replicas: to_u16(targets.len(), "ready replicas")?,
         targets,
     })
 }

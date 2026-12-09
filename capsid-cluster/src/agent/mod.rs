@@ -173,7 +173,7 @@ impl Heartbeats {
             let sequence = self
                 .sequence
                 .checked_add(1)
-                .filter(|v| *v <= i64::MAX as u64)
+                .filter(|v| i64::try_from(*v).is_ok())
                 .and_then(NonZeroU64::new)
                 .ok_or_else(|| Error::internal("worker observation sequence exhausted"))?;
             self.pending = Some(Heartbeat {

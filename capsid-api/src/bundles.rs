@@ -19,18 +19,23 @@ use crate::{
     ApiState,
     access::{Routes, collection},
     control::bundles as control,
+    conversion::to_usize,
 };
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 // The snapshot stream carries each entry's path and metadata beside its bytes.
-const MAX_STREAM_BYTES: usize = MAX_BYTES as usize + 16 * 1024 * 1024;
+// Room for the request framing around the largest bundle.
+const STREAM_OVERHEAD_BYTES: u64 = 16 * 1024 * 1024;
 
 async fn push(state: ApiState, Path(id): Path<ContentDigest>, body: Body) -> Result<Json<Bundle>> {
     capsid_host::with_deadline(UPLOAD_TIMEOUT, "bundle upload", async move {
-        let bytes = body::to_bytes(body, MAX_STREAM_BYTES)
-            .await
-            .map_err(|_| Error::quota_exceeded("a bundle upload exceeds 64 MiB"))?;
+        let bytes = body::to_bytes(
+            body,
+            to_usize(MAX_BYTES + STREAM_OVERHEAD_BYTES, "bundle stream limit")?,
+        )
+        .await
+        .map_err(|_| Error::quota_exceeded("a bundle upload exceeds 64 MiB"))?;
         let root = Arc::clone(&state.root);
         let bundle =
             tokio::task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))

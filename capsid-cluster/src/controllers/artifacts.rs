@@ -321,7 +321,7 @@ async fn fetch_image(
 mod tests {
     use std::{fs, os::unix::ffi::OsStrExt};
 
-    use capsid_core::testing::Result;
+    use capsid_core::{len_u64, testing::Result};
     use capsid_file::{Root, Snapshot};
 
     use super::*;
@@ -348,8 +348,8 @@ mod tests {
             })
         };
         assert_eq!(serve(root.path(), &request(0)?)?, stream);
-        assert!(serve(root.path(), &request(stream.len() as u64)?)?.is_empty());
-        assert!(serve(root.path(), &request(stream.len() as u64 + 1)?).is_err());
+        assert!(serve(root.path(), &request(len_u64(stream.len()))?)?.is_empty());
+        assert!(serve(root.path(), &request(len_u64(stream.len()) + 1)?).is_err());
         Ok(())
     }
 }

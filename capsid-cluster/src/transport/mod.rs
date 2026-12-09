@@ -24,7 +24,7 @@ use crate::egress_authority;
 
 pub use crate::transport::service::Service;
 
-const MAX_OPERATIONS: u32 = 32;
+const MAX_OPERATIONS: u16 = 32;
 
 #[derive(Clone)]
 struct Operations {
@@ -35,7 +35,7 @@ struct Operations {
 impl Default for Operations {
     fn default() -> Self {
         Self {
-            general: Arc::new(Semaphore::new(MAX_OPERATIONS as usize)),
+            general: Arc::new(Semaphore::new(usize::from(MAX_OPERATIONS))),
             egress: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
         }
     }
@@ -56,7 +56,7 @@ impl Operations {
 
     async fn drain(&self) {
         let _guard = Arc::clone(&self.general)
-            .acquire_many_owned(MAX_OPERATIONS)
+            .acquire_many_owned(u32::from(MAX_OPERATIONS))
             .await;
     }
 }

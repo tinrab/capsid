@@ -11,7 +11,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::storage;
+use crate::{conversion::to_u32, storage};
 
 // A live attempt whose VMM reaches a host gateway through a socket the
 // gateway listens on.
@@ -192,7 +192,10 @@ async fn connection<G: AttemptGateway>(
     let credentials = stream.peer_cred()?;
     let peer = Peer {
         uid: credentials.uid(),
-        pid: credentials.pid().and_then(|pid| u32::try_from(pid).ok()),
+        pid: credentials
+            .pid()
+            .map(|pid| to_u32(pid, "peer pid"))
+            .transpose()?,
     };
     if !gateway.admits(&attempt, peer)? || !capsid_host::process_is_live(&attempt.process)? {
         return Err(Error::denied(format!(

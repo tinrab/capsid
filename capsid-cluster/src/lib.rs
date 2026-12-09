@@ -3,6 +3,7 @@ mod artifacts;
 pub mod attachments;
 mod bootstrap;
 pub mod controllers;
+mod conversion;
 mod delivery;
 mod dispatch;
 pub mod egress_authority;

@@ -9,6 +9,7 @@ use std::{
 use axum::{Json, extract::Path as Target, routing::post};
 use capsid_artifact::Upload;
 use capsid_attachment::Operation;
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout,
@@ -33,6 +34,7 @@ use crate::{
         commits::{Base, LayerSource, Source},
         images::Import,
     },
+    conversion::to_usize,
     images::stage,
     scratch,
 };
@@ -175,9 +177,7 @@ async fn receive(
     let mut buffer = vec![0; LAYER_BUFFER_BYTES];
     let mut remaining = bytes;
     while remaining > 0 {
-        let wanted = buffer
-            .len()
-            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        let wanted = to_usize(remaining.min(len_u64(buffer.len())), "layer read")?;
         let count = stream.read(&mut buffer[..wanted]).await?;
         if count == 0 {
             return Err(Error::internal("the sandbox's layer ended early"));
@@ -185,7 +185,7 @@ async fn receive(
 
         hasher.update(&buffer[..count]);
         file.write_all(&buffer[..count]).await?;
-        remaining -= count as u64;
+        remaining -= len_u64(count);
     }
 
     file.sync_all().await?;

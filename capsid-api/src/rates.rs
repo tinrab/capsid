@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
-use capsid_core::units::MINUTE_MS;
+use capsid_core::{millis, units::MINUTE_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{ProjectId, TokenId, access::Principal};
 
@@ -69,8 +69,7 @@ impl Rates {
                 held: capacity,
                 at: now,
             });
-            let elapsed =
-                u64::try_from(now.duration_since(bucket.at).as_millis()).unwrap_or(u64::MAX);
+            let elapsed = millis(now.duration_since(bucket.at));
             let refilled = elapsed.saturating_mul(per_minute).saturating_mul(REQUEST) / MINUTE_MS;
             bucket.held = bucket.held.saturating_add(refilled).min(capacity);
             bucket.at = now;

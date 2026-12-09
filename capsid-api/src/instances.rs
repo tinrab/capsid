@@ -15,6 +15,7 @@ use capsid_attachment::{
 use capsid_attempt::logs;
 use capsid_bundle as bundle;
 use capsid_controller::reject_internal;
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -486,7 +487,7 @@ async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
             .request(
                 target.clone(),
                 AttachmentOperation::Result {
-                    offset: bytes.len() as u64,
+                    offset: len_u64(bytes.len()),
                 },
             )
             .await?;
@@ -501,9 +502,9 @@ async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
                 offset,
                 size,
                 bytes: part,
-            } if offset == bytes.len() as u64 && size <= MAX_RESULT_BYTES as u64 => {
+            } if offset == len_u64(bytes.len()) && size <= len_u64(MAX_RESULT_BYTES) => {
                 bytes.extend_from_slice(&part);
-                if bytes.len() as u64 == size {
+                if len_u64(bytes.len()) == size {
                     return Ok(bytes);
                 }
                 if part.is_empty() {
