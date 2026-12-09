@@ -121,7 +121,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
     let failure = capsid_host::read_json_optional::<CaptureFailure>(&attempt.checkpoint_failure())?
         .filter(|failure| failure.checkpoint == record.id);
     if let Some(failure) = failure {
-        if failure.version != versions::STATE_RECORD {
+        if failure.schema_version != versions::STATE_RECORD {
             return Err(Error::invalid("unsupported checkpoint failure receipt"));
         }
 
@@ -182,7 +182,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
         capsid_host::atomic_json(
             &attempt.checkpoint_intent(),
             &CaptureIntent {
-                version: versions::STATE_RECORD,
+                schema_version: versions::STATE_RECORD,
                 id: record.id,
                 instance: record.instance,
                 source_attempt: record.source_attempt,

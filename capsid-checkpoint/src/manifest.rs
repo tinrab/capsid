@@ -35,7 +35,7 @@ const CPU_FIELDS: [&str; 10] = [
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureFailure {
-    pub version: u32,
+    pub schema_version: u32,
     pub checkpoint: CheckpointId,
     pub source_resumed: bool,
     pub error: String,
@@ -44,7 +44,7 @@ pub struct CaptureFailure {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureIntent {
-    pub version: u32,
+    pub schema_version: u32,
     pub id: CheckpointId,
     pub instance: InstanceId,
     pub source_attempt: AttemptId,

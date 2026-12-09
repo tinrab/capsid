@@ -40,10 +40,13 @@ fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files(
     Ok(())
 }
 
-fn write(path: &Path, version: u32, addresses: BTreeSet<Ipv4Addr>) -> Result<()> {
+fn write(path: &Path, schema_version: u32, addresses: BTreeSet<Ipv4Addr>) -> Result<()> {
     Ok(capsid_host::atomic_json(
         path,
-        &Snapshot { version, addresses },
+        &Snapshot {
+            schema_version,
+            addresses,
+        },
     )?)
 }
 

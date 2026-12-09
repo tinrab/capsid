@@ -40,8 +40,8 @@ use capsid_protocol::{
 use capsid_runtime::{
     Artifact, Channel, DeadlineStream, Firecracker,
     firecracker::{
-        APPLICATION_DISK, CONFIG, Drive, JAIL_ROOT, KERNEL, RUNTIME_DISK, VSOCK_SOCKET, VmConfig,
-        VmmFiles,
+        self, APPLICATION_DISK, CONFIG, Drive, JAIL_ROOT, KERNEL, RUNTIME_DISK, VSOCK_SOCKET,
+        VmConfig, VmmFiles,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -336,18 +336,12 @@ fn stage_vm(
         fs::set_permissions(vm.join(name), fs::Permissions::from_mode(mode))?;
     }
 
-    vmm_config(config, vm).write(&vm.join(CONFIG))?;
+    vmm_config(config).write(&vm.join(CONFIG))?;
     Ok(())
 }
 
-fn vmm_config(config: &Config, vm: &Path) -> VmConfig {
-    let path = |name: &str| {
-        if config.mode == RuntimeMode::Jailed {
-            format!("/{name}")
-        } else {
-            vm.join(name).display().to_string()
-        }
-    };
+fn vmm_config(config: &Config) -> VmConfig {
+    let path = |name: &str| firecracker::guest_path(config.mode, name);
     VmConfig::new(
         path(KERNEL),
         &format!("{KERNEL_ARGUMENT}={}", config.attempt),

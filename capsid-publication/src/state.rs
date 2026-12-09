@@ -15,16 +15,18 @@ use crate::{http::Policy, record::Snapshot};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
-    pub version: u32,
+    pub schema_version: u32,
     pub workload: WorkloadId,
     pub ports: Vec<PublishedPort>,
     #[serde(default)]
     pub http: Option<Http>,
 }
 
+capsid_host::versioned!(Config => versions::STATE_RECORD, Policy => versions::STATE_RECORD);
+
 #[derive(Serialize)]
 struct Stop {
-    version: u32,
+    schema_version: u32,
     workload: WorkloadId,
 }
 
@@ -160,14 +162,14 @@ impl<'a> PublisherState<'a> {
 
     pub fn configure(&self, ports: &[PublishedPort], http: Option<&Http>) -> Result<()> {
         let config = Config {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             workload: self.id,
             ports: ports.to_vec(),
             http: http.cloned(),
         };
         match capsid_host::read_json_optional::<Config>(&self.directory.config())? {
             Some(old)
-                if old.version == versions::STATE_RECORD
+                if old.schema_version == versions::STATE_RECORD
                     && old.workload == self.id
                     && old.http == config.http
                     && PublishedPort::same_bindings(&old.ports, &config.ports) =>
@@ -183,7 +185,7 @@ impl<'a> PublisherState<'a> {
 
     pub fn write_http_policy(&self, generation: u64, accepting: bool) -> Result<()> {
         let policy = Policy {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             generation,
             accepting,
         };
@@ -201,7 +203,7 @@ impl<'a> PublisherState<'a> {
             capsid_host::atomic_json(
                 &path,
                 &Stop {
-                    version: versions::STATE_RECORD,
+                    schema_version: versions::STATE_RECORD,
                     workload: self.id,
                 },
             )?;

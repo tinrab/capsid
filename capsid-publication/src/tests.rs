@@ -47,10 +47,10 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     let mut snapshot = Snapshot {
         http: None,
         metrics: Some(ConnectionMetrics {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             collected_at: boot.clone(),
         }),
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: boot.boot_id.clone(),
         process: capsid_host::process_identity(process::id())?,
@@ -72,7 +72,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     capsid_host::atomic_json(&path, &snapshot)?;
     assert!(connection_sample(root.path(), id, &boot, &boot).is_err());
     snapshot.metrics = Some(ConnectionMetrics {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         collected_at: boot.clone(),
     });
     capsid_host::atomic_json(&path, &snapshot)?;

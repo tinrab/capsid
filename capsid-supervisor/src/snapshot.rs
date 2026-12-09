@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_checkpoint::{compatibility, guest};
+use capsid_checkpoint::{self as checkpoint, compatibility};
 use capsid_core::{
     IgnoreNotFound, Scratch, files,
     units::{MIB, mib},
@@ -15,16 +15,11 @@ use capsid_core::{
 use capsid_error::{Error, Result};
 use capsid_host::{STAGING_GRACE, StateLayout};
 use capsid_model::{AttemptId, RuntimeMode, checkpoint::Compatibility, time::BootId, versions};
-use capsid_protocol::{
-    CheckpointId, ContentDigest,
-    boot::Network,
-    checkpoint::{Action, Phase},
-};
+use capsid_protocol::{CheckpointId, ContentDigest, boot::Network};
 use capsid_runtime::{
     BootFiles, DiskSource, Purpose, RuntimeConfig,
     firecracker::{
-        self, API_SOCKET, PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE,
-        SNAPSHOT_MEMORY, VmState,
+        PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
     },
 };
 use capsid_transfer::{MANIFEST, open_file};
@@ -64,12 +59,12 @@ struct Key<'a> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    version: u32,
+    schema_version: u32,
     key: ContentDigest,
     checkpoint: CheckpointId,
     source_attempt: AttemptId,
     // Snapshots are a cache that is never synced to disk; a host boot ends them.
-    host_boot: BootId,
+    host_boot_id: BootId,
     compatibility: Compatibility,
     memory_bytes: u64,
     machine_bytes: u64,
@@ -170,7 +165,7 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
 fn read_manifest(state: &Path, key: &ContentDigest) -> Result<Option<Manifest>> {
     let manifest: Option<Manifest> =
         capsid_host::read_json_optional(&directory(state, key).join(MANIFEST))?;
-    Ok(manifest.filter(|manifest| manifest.version == versions::STATE_RECORD))
+    Ok(manifest.filter(|manifest| manifest.schema_version == versions::STATE_RECORD))
 }
 
 // Links the snapshot's memory and machine state into the VM root and clones its
@@ -189,7 +184,7 @@ pub(crate) fn claim(
     };
     let firecracker = &config.runtime.firecracker()?.firecracker;
     if manifest.key != plan.key
-        || manifest.host_boot != capsid_host::boot_id()?
+        || manifest.host_boot_id != capsid_host::boot_id()?
         || manifest.compatibility != compatibility(firecracker)?
     {
         discard(state, &plan.key)?;
@@ -361,33 +356,21 @@ fn freeze(
     compatibility: Compatibility,
 ) -> std::result::Result<Manifest, Failure> {
     let checkpoint = CheckpointId::new();
-    let api = vm.join(API_SOCKET);
     let mut prepared = false;
     let snapshot = (|| {
-        let status = guest(config, vm, Action::Prepare { checkpoint })?;
+        let status = checkpoint::prepare(config, vm, checkpoint)?;
         prepared = true;
-        if status.phase != Phase::Quiesced || status.checkpoint != checkpoint {
-            return Err(Error::invalid("guest did not confirm its boot barrier"));
-        }
-
-        let path = |name: &str| {
-            if config.mode == RuntimeMode::Jailed {
-                format!("/{STAGE}/{name}")
-            } else {
-                format!("{STAGE}/{name}")
-            }
-        };
-        firecracker::set_state(&api, VmState::Paused)?;
-        firecracker::create_snapshot(&api, &path(SNAPSHOT_MACHINE), &path(SNAPSHOT_MEMORY))?;
+        checkpoint::confirm_quiesced(config, &status, checkpoint)?;
+        checkpoint::pause_and_snapshot(config, vm, STAGE)?;
         // The disk must be cloned while the VCPUs are paused so that it matches
         // the memory snapshot's page cache.
         let output = capsid_host::clone_private(disk, &staging.join(PRIVATE_DISK), None)?;
         Ok(Manifest {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             key: ContentDigest::of(b""),
             checkpoint,
             source_attempt: config.attempt,
-            host_boot: capsid_host::boot_id()?,
+            host_boot_id: capsid_host::boot_id()?,
             compatibility,
             memory_bytes: open_file(&stage.join(SNAPSHOT_MEMORY))?.metadata()?.len(),
             machine_bytes: open_file(&stage.join(SNAPSHOT_MACHINE))?.metadata()?.len(),
@@ -395,19 +378,11 @@ fn freeze(
         })
     })();
     // A failed Prepare may still have left a barrier that refuses the launch.
-    let release = (|| {
-        if firecracker::state(&api)? == Some(VmState::Paused) {
-            firecracker::set_state(&api, VmState::Resumed)?;
-        }
-
-        match guest(config, vm, Action::Cancel { checkpoint }) {
-            Ok(status) if status.phase == Phase::Running => Ok(()),
-            Ok(_) => Err(Error::invalid("guest did not release its boot barrier")),
-            // A Prepare the guest refused left no barrier to cancel.
-            Err(_) if !prepared => Ok(()),
-            Err(error) => Err(error),
-        }
-    })();
+    let release = match checkpoint::release(config, vm, checkpoint) {
+        // A Prepare the guest refused left no barrier to cancel.
+        Err(_) if !prepared => Ok(()),
+        released => released,
+    };
     if let Err(error) = release {
         return Err(Failure::Fatal(error));
     }
@@ -534,11 +509,11 @@ mod tests {
 
     fn manifest(bytes: u64) -> Result<Manifest> {
         Ok(Manifest {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             key: ContentDigest::of(b"key"),
             checkpoint: CheckpointId::new(),
             source_attempt: AttemptId::new(),
-            host_boot: capsid_host::boot_id()?,
+            host_boot_id: capsid_host::boot_id()?,
             compatibility: Compatibility {
                 uid: 0,
                 architecture: String::new(),

@@ -11,7 +11,7 @@ use capsid_core::{files, units::mib};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
-    RuntimeMode,
+    CheckpointId, RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
     versions,
 };
@@ -56,7 +56,7 @@ pub fn capture(
     intent: &CaptureIntent,
 ) -> Result<Manifest> {
     validate(config, intent.in_place)?;
-    if intent.version != versions::STATE_RECORD
+    if intent.schema_version != versions::STATE_RECORD
         || intent.instance != config.instance
         || intent.source_attempt != config.attempt
     {
@@ -79,7 +79,7 @@ pub fn capture(
     let sources = inspect_sources(root, config)?;
     files::private_directory(&destination)?;
     let stage = create_stage(config, vm)?;
-    quiesce(config, vm, intent)?;
+    quiesce(config, vm, intent.id)?;
     snapshot_machine(config, vm, &stage, &destination)?;
     // The paused guest's memory expects the volumes as they are now; they
     // must reach the disk with it.
@@ -144,9 +144,20 @@ fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
     Ok(stage)
 }
 
-fn quiesce(config: &SupervisorConfig, vm: &Path, intent: &CaptureIntent) -> Result<()> {
-    let checkpoint = intent.id;
-    let status = guest(config, vm, Action::Prepare { checkpoint })?;
+fn quiesce(config: &SupervisorConfig, vm: &Path, checkpoint: CheckpointId) -> Result<()> {
+    confirm_quiesced(config, &prepare(config, vm, checkpoint)?, checkpoint)
+}
+
+// Asks the guest to stop its applications at a barrier for `checkpoint`.
+pub fn prepare(config: &SupervisorConfig, vm: &Path, checkpoint: CheckpointId) -> Result<Status> {
+    guest(config, vm, Action::Prepare { checkpoint })
+}
+
+pub fn confirm_quiesced(
+    config: &SupervisorConfig,
+    status: &Status,
+    checkpoint: CheckpointId,
+) -> Result<()> {
     if status.phase != Phase::Quiesced
         || status.checkpoint != checkpoint
         || status.source_attempt != config.attempt
@@ -158,22 +169,39 @@ fn quiesce(config: &SupervisorConfig, vm: &Path, intent: &CaptureIntent) -> Resu
     Ok(())
 }
 
+// Pauses the VM and writes its memory and machine state into the directory
+// `stage` of the VM root.
+pub fn pause_and_snapshot(config: &SupervisorConfig, vm: &Path, stage: &str) -> Result<()> {
+    let path = |name| firecracker::guest_path(config.mode, &format!("{stage}/{name}"));
+    let api = vm.join(API_SOCKET);
+    firecracker::set_state(&api, VmState::Paused)?;
+    firecracker::create_snapshot(&api, &path(SNAPSHOT_MACHINE), &path(SNAPSHOT_MEMORY))?;
+    Ok(())
+}
+
+// Resumes a VM that a capture paused and releases the guest's barrier.
+pub fn release(config: &SupervisorConfig, vm: &Path, checkpoint: CheckpointId) -> Result<()> {
+    let api = vm.join(API_SOCKET);
+    if firecracker::state(&api)? == Some(VmState::Paused) {
+        firecracker::set_state(&api, VmState::Resumed)?;
+    }
+
+    let status = guest(config, vm, Action::Cancel { checkpoint })?;
+    if status.phase != Phase::Running {
+        return Err(Error::invalid(
+            "guest did not confirm the release of its checkpoint barrier",
+        ));
+    }
+    Ok(())
+}
+
 fn snapshot_machine(
     config: &SupervisorConfig,
     vm: &Path,
     stage: &Path,
     destination: &Path,
 ) -> Result<()> {
-    let vm_path = |name| {
-        if config.mode == RuntimeMode::Jailed {
-            format!("/{CHECKPOINT_STAGE}/{name}")
-        } else {
-            format!("{CHECKPOINT_STAGE}/{name}")
-        }
-    };
-    let api = vm.join(API_SOCKET);
-    firecracker::set_state(&api, VmState::Paused)?;
-    firecracker::create_snapshot(&api, &vm_path(SNAPSHOT_MACHINE), &vm_path(SNAPSHOT_MEMORY))?;
+    pause_and_snapshot(config, vm, CHECKPOINT_STAGE)?;
     for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
         let file = open_file(&stage.join(name))?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
@@ -234,22 +262,5 @@ pub fn cancel_capture(config: &SupervisorConfig, vm: &Path, intent: &CaptureInte
         return Ok(());
     }
 
-    let api = vm.join(API_SOCKET);
-    if firecracker::state(&api)? == Some(VmState::Paused) {
-        firecracker::set_state(&api, VmState::Resumed)?;
-    }
-
-    let status = guest(
-        config,
-        vm,
-        Action::Cancel {
-            checkpoint: intent.id,
-        },
-    )?;
-    if status.phase != Phase::Running {
-        return Err(Error::invalid(
-            "source checkpoint cancellation was not confirmed",
-        ));
-    }
-    Ok(())
+    release(config, vm, intent.id)
 }

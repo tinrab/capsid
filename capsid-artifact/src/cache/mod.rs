@@ -156,6 +156,8 @@ struct Config {
     limit_bytes: u64,
 }
 
+capsid_host::versioned!(Config => versions::ARTIFACT_CACHE);
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TransferReceipt {
     pub transfer: TransferId,
@@ -198,13 +200,7 @@ impl ArtifactCache {
         files::private_directory(&root.cache_leases())?;
         let guard = cache.lock()?;
         let path = root.cache_config();
-        let existing = capsid_host::read_json_optional::<Config>(&path)?;
-        if existing
-            .as_ref()
-            .is_some_and(|config| config.schema_version != versions::ARTIFACT_CACHE)
-        {
-            return Err(Error::internal("unsupported artifact-cache schema"));
-        }
+        let existing = capsid_host::read_record_optional::<Config>(&path)?;
 
         let limit = limit_bytes
             .or_else(|| existing.as_ref().map(|config| config.limit_bytes))
@@ -450,7 +446,7 @@ impl CacheLock {
 
     pub fn usage(&self) -> Result<Usage> {
         let root = &self.cache.root;
-        let config: Config = capsid_host::read_json(&root.cache_config())?;
+        let config: Config = capsid_host::read_record(&root.cache_config())?;
         let mut inodes = HashSet::new();
         let mut used = 0u64;
         for (parent, nested) in [(root.artifacts(), false), (root.images(), true)] {

@@ -293,7 +293,7 @@ mod tests {
         let snapshot = Snapshot {
             http: None,
             metrics: None,
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             workload: id,
             host_boot_id: capsid_host::boot_id()?,
             process: capsid_host::process_identity(std::process::id())?,
@@ -346,7 +346,7 @@ mod tests {
         let snapshot = Snapshot {
             http: None,
             metrics: None,
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             workload: id,
             host_boot_id: capsid_host::boot_id()?,
             process: capsid_host::process_identity(std::process::id())?,

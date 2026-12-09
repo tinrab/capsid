@@ -44,11 +44,9 @@ pub fn serve_publisher(root: &Path, id: WorkloadId, remotes: &dyn RemoteConnecto
         return Ok(());
     };
 
-    let config: Config = capsid_host::read_json(&dir.config())?;
-    if config.version != versions::STATE_RECORD || config.workload != id {
-        return Err(Error::internal(
-            "publisher config identity or version mismatch",
-        ));
+    let config: Config = capsid_host::read_record(&dir.config())?;
+    if config.workload != id {
+        return Err(Error::corrupt("publisher config names another workload"));
     }
 
     PublishedPort::validate_all(&config.ports)?;
@@ -57,7 +55,7 @@ pub fn serve_publisher(root: &Path, id: WorkloadId, remotes: &dyn RemoteConnecto
     let snapshot = Snapshot {
         http: None,
         metrics: None,
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: capsid_host::boot_id()?,
         process: capsid_host::process_identity(process::id())?,
@@ -121,10 +119,7 @@ impl Ports {
             }
             Self::Http(ports) => {
                 ports.check()?;
-                let policy: Policy = capsid_host::read_json(policy_path)?;
-                if policy.version != versions::STATE_RECORD {
-                    return Err(Error::internal("unsupported HTTP policy version"));
-                }
+                let policy: Policy = capsid_host::read_record(policy_path)?;
 
                 ports.policy(&policy);
                 let sample = ports.snapshot();
@@ -290,7 +285,7 @@ impl Publisher<'_> {
             self.snapshot.http = http;
             self.snapshot.connections = connections;
             self.snapshot.metrics = Some(ConnectionMetrics {
-                version: versions::STATE_RECORD,
+                schema_version: versions::STATE_RECORD,
                 collected_at: capsid_host::boot_time()?,
             });
             self.last_sample = Instant::now();

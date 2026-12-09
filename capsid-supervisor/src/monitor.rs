@@ -368,7 +368,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         capsid_host::atomic_json(
             &directory.checkpoint_failure(),
             &CaptureFailure {
-                version: versions::STATE_RECORD,
+                schema_version: versions::STATE_RECORD,
                 checkpoint: intent.id,
                 source_resumed: resumed,
                 error: reason::of(&error),

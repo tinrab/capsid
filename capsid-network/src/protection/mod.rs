@@ -30,13 +30,14 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
-    version: u32,
+    schema_version: u32,
     addresses: BTreeSet<Ipv4Addr>,
 }
 
 pub fn read(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     let snapshot: Snapshot = private_read(&root.network_protection())?;
-    if snapshot.version != versions::STATE_RECORD || snapshot.addresses.len() > MAX_ADDRESSES {
+    if snapshot.schema_version != versions::STATE_RECORD || snapshot.addresses.len() > MAX_ADDRESSES
+    {
         return Err(Error::internal("invalid node protection snapshot"));
     }
     Ok(snapshot.addresses)
@@ -98,7 +99,7 @@ pub fn publish(
     capsid_host::atomic_json(
         &root.network_protection(),
         &Snapshot {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             addresses: addresses.clone(),
         },
     )?;

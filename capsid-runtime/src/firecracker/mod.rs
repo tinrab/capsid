@@ -72,6 +72,16 @@ impl Firecracker {
     }
 }
 
+// A file of the VM root as the VMM opens it: from the root of its jail, or
+// relative to the VM root that an unjailed VMM runs in, so that a snapshot
+// opens the files of the attempt that restores it.
+pub fn guest_path(mode: RuntimeMode, name: &str) -> String {
+    match mode {
+        RuntimeMode::Jailed => format!("/{name}"),
+        RuntimeMode::DiagnosticUnjailed => name.to_owned(),
+    }
+}
+
 fn executable(name: &str) -> Result<PathBuf> {
     let path = capsid_host::find_executable(name)
         .ok_or_else(|| Error::not_found(format!("missing {name}; enter the host environment")))?;
@@ -117,15 +127,7 @@ pub fn configure(
 }
 
 fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<VmConfig> {
-    let path = |name: &str| {
-        if launch.mode == RuntimeMode::Jailed {
-            format!("/{name}")
-        } else {
-            // Relative device paths let snapshots open the matching files in a
-            // fresh attempt directory instead of reopening the source's disks.
-            name.to_owned()
-        }
-    };
+    let path = |name: &str| guest_path(launch.mode, name);
     let boot = boot_config(launch, Platform::Vm)?.kernel_argument()?;
     let resources = &launch.spec.resources;
     let mut vm = VmConfig::new(

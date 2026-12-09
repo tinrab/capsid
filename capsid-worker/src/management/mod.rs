@@ -71,7 +71,7 @@ struct Boot {
 
 #[derive(Serialize, Deserialize)]
 struct Job {
-    version: u32,
+    schema_version: u32,
     instance: InstanceId,
     source_attempt: AttemptId,
     request: RequestId,
@@ -83,7 +83,7 @@ struct Job {
 
 impl Job {
     fn belongs_to(&self, attempt: AttemptId) -> bool {
-        self.version == versions::STATE_RECORD
+        self.schema_version == versions::STATE_RECORD
             && self.config.attempt == attempt
             && self.instance == self.config.instance
             && matches!(self.config.purpose, Purpose::Files { .. })
@@ -343,7 +343,7 @@ impl Controller {
         }
 
         let job = Job {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             instance: instance.id,
             source_attempt: instance.attempt,
             request: boot.request,

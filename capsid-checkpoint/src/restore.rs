@@ -149,13 +149,7 @@ pub fn resume(
     })?
     .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
 
-    let file = |name: &str| {
-        if config.mode == RuntimeMode::Jailed {
-            format!("/{name}")
-        } else {
-            name.to_owned()
-        }
-    };
+    let file = |name: &str| firecracker::guest_path(config.mode, name);
     firecracker::load_snapshot(
         &api,
         &file(RESTORE_MACHINE),

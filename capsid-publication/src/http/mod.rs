@@ -39,7 +39,7 @@ const DEADLINE_CHECK_INTERVAL: Duration = Duration::from_millis(20);
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Policy {
-    pub version: u32,
+    pub schema_version: u32,
     pub generation: u64,
     pub accepting: bool,
 }

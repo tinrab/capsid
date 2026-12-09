@@ -37,7 +37,7 @@ pub fn connection_sample(
     let metrics = snapshot
         .metrics
         .ok_or_else(|| Error::internal("publisher does not supply complete connection samples"))?;
-    if metrics.version != versions::STATE_RECORD
+    if metrics.schema_version != versions::STATE_RECORD
         || !metrics.collected_at.reached_by(boot)
         || !minimum.reached_by(&metrics.collected_at)
         || boot.ms.saturating_sub(metrics.collected_at.ms) > SAMPLE_MAX_AGE_MS

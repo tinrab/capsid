@@ -8,7 +8,7 @@ use crate::snapshot::Use;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Timeline {
-    version: u32,
+    schema_version: u32,
     attempt: AttemptId,
     preparation_started: BootTime,
     files_ready: Option<BootTime>,
@@ -30,7 +30,7 @@ pub(crate) fn record(directory: &AttemptDir, attempt: AttemptId, boundary: Bound
     let path = directory.startup();
     let mut timeline = if matches!(boundary, Boundary::Preparation) {
         Timeline {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             attempt,
             preparation_started: boot.clone(),
             files_ready: None,
@@ -41,7 +41,7 @@ pub(crate) fn record(directory: &AttemptDir, attempt: AttemptId, boundary: Bound
     } else {
         capsid_host::read_json::<Timeline>(&path)?
     };
-    if timeline.version != versions::STATE_RECORD
+    if timeline.schema_version != versions::STATE_RECORD
         || timeline.attempt != attempt
         || !timeline.preparation_started.reached_by(&boot)
     {
