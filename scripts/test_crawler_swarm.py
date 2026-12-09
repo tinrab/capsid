@@ -15,19 +15,15 @@ import argparse
 import json
 import os
 import shutil
-import signal
 import subprocess
-import sys
 import threading
 import time
-import traceback
 from pathlib import Path
 
-import scratch
-from acceptance_arguments import REPO, suite_parser
+from acceptance_arguments import suite_parser
 from acceptance_network import namespaced
-from acceptance_process import process, remember, wait_until
-from acceptance_report import Report
+from acceptance_process import kill, process, remember, wait_until
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import enroll
 from guest_images import digest
@@ -95,7 +91,6 @@ def main():
         return block(reason)
     if shutil.which("slirp4netns") is None:
         return block("missing slirp4netns; enter nix develop")
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     argv, env = namespaced(
         __file__,
         [
@@ -162,92 +157,100 @@ def swarm(args):
         description="the namespace's route to the internet",
     )
     Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n")
-    root = Path(scratch.mkdtemp(prefix="capsid-swarm-", default_dir="/var/tmp"))
-    docker = args.runtime == "docker"
-    docker_args = [
-        "--docker-socket",
-        args.docker_socket,
-        *(
-            ["--gvisor-runtime", args.gvisor_runtime]
-            if args.isolation == "gvisor"
-            else []
-        ),
-    ]
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        not args.jailed,
-        args.assets,
-        default_egress=None,
-        daemon_args=docker_args if docker else (),
-    )
-    # VMs run where the worker keeps its state.
-    # Jailed VM sockets live below the state directory; keep it short.
-    execution = root / "w" if args.enrolled else root
-    worker = None
-    identities = {}
-    timings = {}
-    clean = False
-    # A worker loss needs enough pages that the swarm is still working.
-    pages = max(args.pages, 3) if args.kill_worker else args.pages
-    urls = (
-        [f"{url}/?capsid={n}" for n in range(pages) for url in URLS]
-        if pages > 1
-        else URLS
-    )
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
-        urls=urls,
+    with suite(
+        args,
+        "capsid-swarm-",
+        unjailed=not args.jailed,
+        requires=None,
         workers=args.workers,
         execution="enrolled" if args.enrolled else "local",
         runtime=args.runtime,
         isolation=args.isolation,
         leads=args.leads,
-        timings=timings,
-        image_sha256=digest(args.image),
-    )
+    ) as report:
+        root = report.root
+        report["image_sha256"] = digest(args.image)
+        docker = args.runtime == "docker"
+        docker_args = [
+            "--docker-socket",
+            args.docker_socket,
+            *(
+                ["--gvisor-runtime", args.gvisor_runtime]
+                if args.isolation == "gvisor"
+                else []
+            ),
+        ]
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            not args.jailed,
+            args.assets,
+            default_egress=None,
+            daemon_args=docker_args if docker else (),
+        )
+        report.defer(session.stop_daemon)
+        # VMs run where the worker keeps its state.
+        # Jailed VM sockets live below the state directory; keep it short.
+        execution = root / "w" if args.enrolled else root
+        worker = None
 
-    def timed(name, action):
-        started = time.monotonic()
-        result = action()
-        timings[name] = round(time.monotonic() - started, 2)
-        print(f"{name}: {timings[name]}s", flush=True)
-        return result
+        @report.defer
+        def stop_worker():
+            if worker is not None:
+                worker.terminate()
+                worker.wait(timeout=30)
 
-    def entries(ledger):
-        output = session.command("ledger", "read", ledger)
-        return [json.loads(line) for line in output.splitlines() if line.strip()]
+        identities = {}
+        timings = report["timings"] = {}
+        # A worker loss needs enough pages that the swarm is still working.
+        pages = max(args.pages, 3) if args.kill_worker else args.pages
+        report["urls"] = urls = (
+            [f"{url}/?capsid={n}" for n in range(pages) for url in URLS]
+            if pages > 1
+            else URLS
+        )
 
-    timelines, watching = {}, threading.Event()
+        def timed(name, action):
+            started = time.monotonic()
+            result = action()
+            timings[name] = round(time.monotonic() - started, 2)
+            print(f"{name}: {timings[name]}s", flush=True)
+            return result
 
-    def watch():
-        """Keep crawler start timelines: their attempts are removed with them."""
-        while not watching.wait(0.2):
-            for path in (execution / "attempts").glob("*/startup.json"):
-                try:
-                    config = json.loads((path.parent / "supervisor.json").read_bytes())
-                    timeline = json.loads(path.read_bytes())
-                except (FileNotFoundError, json.JSONDecodeError):
-                    continue
-                replica = (
-                    config.get("spec", {})
-                    .get("environment", {})
-                    .get("CAPSID_REPLICA", "")
-                )
-                if replica.startswith("crawlers-"):
-                    timelines[replica] = timeline
+        def entries(ledger):
+            output = session.command("ledger", "read", ledger)
+            return [json.loads(line) for line in output.splitlines() if line.strip()]
 
-    threading.Thread(target=watch, daemon=True).start()
-    try:
+        timelines, watching = {}, threading.Event()
+
+        def watch():
+            """Keep crawler start timelines: their attempts are removed with them."""
+            while not watching.wait(0.2):
+                for path in (execution / "attempts").glob("*/startup.json"):
+                    try:
+                        config = json.loads(
+                            (path.parent / "supervisor.json").read_bytes()
+                        )
+                        timeline = json.loads(path.read_bytes())
+                    except (FileNotFoundError, json.JSONDecodeError):
+                        continue
+                    replica = (
+                        config.get("spec", {})
+                        .get("environment", {})
+                        .get("CAPSID_REPLICA", "")
+                    )
+                    if replica.startswith("crawlers-"):
+                        timelines[replica] = timeline
+
+        threading.Thread(target=watch, daemon=True).start()
         session.start()
         if args.enrolled:
-            worker = enroll(
+            worker, _ = enroll(
                 session,
                 root,
                 execution,
-                args.report_dir,
+                report.directory,
                 worker_args=(
                     [*docker_args, "--guest-assets", args.assets] if docker else ()
                 ),
@@ -358,24 +361,7 @@ def swarm(args):
             session.command("workload", "rm", workload["id"])
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: all(not process(r) for r in identities.values()), 60)
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        if worker is not None:
-            worker.terminate()
-            worker.wait(timeout=30)
-        session.stop_daemon()
-        if clean:
-            report.succeed(diagnostic=not args.jailed)
-        report["state_root"] = None if clean else str(root)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-    return 0 if clean else 1
+        report.succeed(diagnostic=not args.jailed)
 
 
 def startup(timelines, logs, reports):
@@ -427,7 +413,7 @@ def kill_crawler(root, replica, docker):
                     timeout=30,
                 )
             else:
-                os.kill(status["runtime"]["process"]["pid"], signal.SIGKILL)
+                assert kill(status["runtime"]["process"])
             return {"name": replica, "attempt": path.parent.name}
     raise RuntimeError(f"crawler {replica} is not running")
 

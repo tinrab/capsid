@@ -9,23 +9,17 @@ the TLS endpoint.
 
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
 import time
-import traceback
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import enroll, free_endpoint
 from committed_image import commit
 from registry_fixture import RegistryFixture
-
-REPO = Path(__file__).resolve().parent.parent
 
 REGISTRY_LOGIN = ("alpha-user", "alpha-password")
 
@@ -79,62 +73,95 @@ def listening(endpoint):
 def main():
     parser = suite_parser(__doc__, "capsid", "prepared", "layout", "assets")
     args = parser.parse_args()
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-projects-", default_dir="/var/tmp"))
-    os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-    state = root / "s"
-    state.mkdir(mode=0o700)
-    api = free_endpoint()
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    registry.login = ":".join(REGISTRY_LOGIN)
-    key = root / "seal.key"
-    subprocess.run(
-        [args.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    session = CliSession(
-        args.capsid,
-        state,
-        output,
-        True,
-        args.assets.resolve(),
-        daemon_args=(
-            "--api-listen",
-            api,
-            "--registry-http-loopback",
-            registry.authority,
-            "--seal-file",
-            key,
-        ),
-    )
-    prepared = args.prepared.resolve()
-    worker = None
-    report = Report(output, capsid=session.capsid, state_root=str(root))
-
-    def run(token, name, *extra, node=None, **options):
-        placement = ("--node", node) if node else ()
-        return token.command(
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--prepared",
-            prepared,
-            "--memory-mib",
-            128,
-            "--writable-mib",
-            64,
-            *placement,
-            *extra,
-            **options,
+    with suite(args, "capsid-projects-") as report:
+        root, output = report.root, report.directory
+        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
+        state = root / "s"
+        state.mkdir(mode=0o700)
+        api = free_endpoint()
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        report.defer(registry.close)
+        registry.login = ":".join(REGISTRY_LOGIN)
+        key = root / "seal.key"
+        subprocess.run(
+            [args.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
         )
+        session = CliSession(
+            args.capsid,
+            state,
+            output,
+            True,
+            args.assets.resolve(),
+            daemon_args=(
+                "--api-listen",
+                api,
+                "--registry-http-loopback",
+                registry.authority,
+                "--seal-file",
+                key,
+            ),
+        )
+        report.defer(session.stop_daemon)
+        prepared = args.prepared.resolve()
+        worker = None
 
-    try:
+        @report.defer
+        def stop_worker():
+            if worker is not None and worker.poll() is None:
+                worker.terminate()
+                try:
+                    worker.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    worker.kill()
+
+        @report.defer
+        def remove_records():
+            if session.daemon is None or session.daemon.poll() is not None:
+                return
+            # Records that hold an instance go first.
+            present = {project["name"] for project in session.json("project", "ls")}
+            for project in ("alpha", "beta"):
+                if project not in present:
+                    continue
+
+                for kind in ("pool", "workload", "checkpoint"):
+                    for item in session.json("--project", project, kind, "ls"):
+                        session.execute(
+                            "--project",
+                            project,
+                            kind,
+                            "rm",
+                            record_id(item),
+                            expected=None,
+                        )
+            for instance in session.json("--all-projects", "ps"):
+                session.command("--all-projects", "stop", instance["id"])
+                session.command("--all-projects", "rm", instance["id"])
+            session.wait(lambda: not session.json("--all-projects", "ps"), 60)
+
+        def run(token, name, *extra, node=None, **options):
+            placement = ("--node", node) if node else ()
+            return token.command(
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--prepared",
+                prepared,
+                "--memory-mib",
+                128,
+                "--writable-mib",
+                64,
+                *placement,
+                *extra,
+                **options,
+            )
+
         session.start()
-        worker = enroll(session, root, root / "w", output)
+        worker, _ = enroll(session, root, root / "w", output)
         controller = session.json("whoami")["controller"]
         nodes = session.json("cluster", "nodes")
         executor = next(node["id"] for node in nodes if node["id"] != controller)
@@ -926,50 +953,7 @@ def main():
         report.check("a_purge_removes_every_record_then_the_project_and_its_tokens")
 
         report.succeed()
-    except Exception:
-        traceback.print_exc()
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                # Records that hold an instance go first.
-                present = {project["name"] for project in session.json("project", "ls")}
-                for project in ("alpha", "beta"):
-                    if project not in present:
-                        continue
-
-                    for kind in ("pool", "workload", "checkpoint"):
-                        for item in session.json("--project", project, kind, "ls"):
-                            session.execute(
-                                "--project",
-                                project,
-                                kind,
-                                "rm",
-                                record_id(item),
-                                expected=None,
-                            )
-                for instance in session.json("--all-projects", "ps"):
-                    session.command("--all-projects", "stop", instance["id"])
-                    session.command("--all-projects", "rm", instance["id"])
-                session.wait(lambda: not session.json("--all-projects", "ps"), 60)
-        except Exception:
-            report.fail()
-            report["cleanup_error"] = traceback.format_exc()
-            traceback.print_exc()
-        if worker is not None and worker.poll() is None:
-            worker.terminate()
-            try:
-                worker.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                worker.kill()
-        session.stop_daemon()
-        registry.close()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root, ignore_errors=True)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

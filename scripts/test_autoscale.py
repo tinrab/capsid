@@ -3,27 +3,20 @@
 
 import http.client
 import json
-import os
 import shutil
 import signal
-import sys
 import time
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_process import process, terminal, terminate_owned
-from acceptance_report import Report
+from acceptance_process import kill, process, terminal, terminate_owned
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import digest
-from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 from service_programs import PROGRAM
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
@@ -34,126 +27,152 @@ def main():
         help="Use a binary built with --features fault-injection to exercise capacity waits.",
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    RUN = args.report_dir.resolve()
-    RUN.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="as", default_dir="/var/tmp"))
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    faults = args.faults
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        RUN,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-        daemon_args=("--registry-http-loopback", registry.authority),
-    )
-    observer = NodeObserver(session)
-    clients = []
-    held = None
-    peak_application_vms = 0
-    report = Report(
-        RUN,
-        capsid=session.capsid,
-        run=str(RUN),
-        root=str(root),
-        faults=faults,
+    with suite(
+        args,
+        "as",
+        faults=args.faults,
         native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-        assets_sha256=digest(args.assets),
-    )
-    port = unused_port()
-    program = PROGRAM.replace(
-        "echo served > /tmp/www/data",
-        "cat /proc/sys/kernel/random/boot_id > /tmp/www/data",
-    ).replace("while :; do echo tick", "cat /tmp/www/data; while :; do echo tick")
+    ) as report:
+        root, output = report.root, report.directory
+        report.update(
+            run=str(output), root=str(root), assets_sha256=digest(args.assets)
+        )
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        faults = args.faults
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+            daemon_args=("--registry-http-loopback", registry.authority),
+        )
+        observer = NodeObserver(session)
+        clients = []
+        held = None
+        peak_application_vms = 0
 
-    def inspect():
-        nonlocal peak_application_vms
-        live = 0
-        for path in (root / "attempts").glob("*/status.json"):
-            value = json.loads(path.read_text())
-            if value.get("runtime", {}).get("kind") == "running" and process(
-                value["runtime"]["process"]
+        @report.defer
+        def stop():
+            if held is not None:
+                kill(held, signal.SIGCONT)
+            for item in list(clients):
+                close(item)
+            (root / "faults/service_capacity_busy").unlink(missing_ok=True)
+            if session.daemon is not None and session.daemon.poll() is None:
+                try:
+                    session.command("--json", "workload", "rm", "web")
+                    session.wait(lambda: terminal(root), timeout=45)
+                except (AssertionError, RuntimeError, TimeoutError):
+                    pass
+                session.stop_daemon()
+            registry.close()
+            identities = observer.stop()
+            forced, remaining = terminate_owned(identities)
+            report.update(
+                peak_observed_application_vms=peak_application_vms,
+                processes=identities,
+                all_processes_terminal=not remaining,
+                forced_cleanup=forced,
+                disk_free_bytes=shutil.disk_usage(REPO).free,
+            )
+            if forced or remaining:
+                report.fail()
+            print(output, flush=True)
+
+        port = unused_port()
+        program = PROGRAM.replace(
+            "echo served > /tmp/www/data",
+            "cat /proc/sys/kernel/random/boot_id > /tmp/www/data",
+        ).replace("while :; do echo tick", "cat /tmp/www/data; while :; do echo tick")
+
+        def inspect():
+            nonlocal peak_application_vms
+            live = 0
+            for path in (root / "attempts").glob("*/status.json"):
+                value = json.loads(path.read_text())
+                if value.get("runtime", {}).get("kind") == "running" and process(
+                    value["runtime"]["process"]
+                ):
+                    live += 1
+            peak_application_vms = max(peak_application_vms, live)
+            assert live <= 3, "application VMM ceiling exceeded"
+            return session.json("workload", "inspect", "web")
+
+        def settled(count):
+            value = inspect()
+            if (
+                value["workload"]["desired_replicas"] != count
+                or len(value["replicas"]) != count
             ):
-                live += 1
-        peak_application_vms = max(peak_application_vms, live)
-        assert live <= 3, "application VMM ceiling exceeded"
-        return session.json("workload", "inspect", "web")
-
-    def settled(count):
-        value = inspect()
-        if (
-            value["workload"]["desired_replicas"] != count
-            or len(value["replicas"]) != count
-        ):
+                return None
+            if (
+                all(
+                    entry["replica"]["state"]["kind"] == "bound"
+                    and entry["instance"]
+                    and entry["instance"]["observed"].get("application_ready")
+                    for entry in value["replicas"]
+                )
+                and len(value["publication"]["targets"]) == count
+            ):
+                return value
             return None
-        if (
-            all(
-                entry["replica"]["state"]["kind"] == "bound"
-                and entry["instance"]
-                and entry["instance"]["observed"].get("application_ready")
-                for entry in value["replicas"]
+
+        def definition(bad=False):
+            path = root / ("bad.toml" if bad else "web.toml")
+            path.write_text(
+                f'name="web"\nkind="service"\nimage="{registry.authority}/test/app:latest"\nreplicas=1\nentrypoint="/bin/sh"\nargv=["-c",{json.dumps(program)}]\npublished_ports=["{port}:8080"]\negress="none"\nrestart="never"\n[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n[update]\nready_timeout_ms=30000\ndrain_timeout_ms=20000\n[readiness]\nkind="file"\npath="'
+                + ("/missing" if bad else "/tmp/www/data")
+                + '"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\nscale_up_window_ms=2000\nscale_down_window_ms=6000\ncooldown_ms=1000\n[autoscale.source]\nkind="connections"\nupper_connections=2\nlower_connections=1\n'
             )
-            and len(value["publication"]["targets"]) == count
-        ):
-            return value
-        return None
+            return path
 
-    def definition(bad=False):
-        path = root / ("bad.toml" if bad else "web.toml")
-        path.write_text(
-            f'name="web"\nkind="service"\nimage="{registry.authority}/test/app:latest"\nreplicas=1\nentrypoint="/bin/sh"\nargv=["-c",{json.dumps(program)}]\npublished_ports=["{port}:8080"]\negress="none"\nrestart="never"\n[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n[update]\nready_timeout_ms=30000\ndrain_timeout_ms=20000\n[readiness]\nkind="file"\npath="'
-            + ("/missing" if bad else "/tmp/www/data")
-            + '"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\nscale_up_window_ms=2000\nscale_down_window_ms=6000\ncooldown_ms=1000\n[autoscale.source]\nkind="connections"\nupper_connections=2\nlower_connections=1\n'
-        )
-        return path
+        def stream():
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/cgi-bin/stream")
+            response = conn.getresponse()
+            if response.status != 200:
+                raise AssertionError(
+                    ("stream status", response.status, response.read())
+                )
+            boot = response.readline().strip().decode()
+            assert response.readline().strip() == b"tick"
+            item = [conn, response, boot]
+            clients.append(item)
+            return item
 
-    def stream():
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("GET", "/cgi-bin/stream")
-        response = conn.getresponse()
-        if response.status != 200:
-            raise AssertionError(("stream status", response.status, response.read()))
-        boot = response.readline().strip().decode()
-        assert response.readline().strip() == b"tick"
-        item = [conn, response, boot]
-        clients.append(item)
-        return item
+        def close(item):
+            item[1].close()
+            item[0].close()
+            if item in clients:
+                clients.remove(item)
 
-    def close(item):
-        item[1].close()
-        item[0].close()
-        if item in clients:
-            clients.remove(item)
+        def stable(predicate, seconds):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                assert predicate(), "state changed during hold"
+                time.sleep(0.15)
 
-    def stable(predicate, seconds):
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            assert predicate(), "state changed during hold"
-            time.sleep(0.15)
+        def publication_body():
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            conn.request("GET", "/data")
+            response = conn.getresponse()
+            body = response.read().strip().decode()
+            assert response.status == 200
+            conn.close()
+            return body
 
-    def publication_body():
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-        conn.request("GET", "/data")
-        response = conn.getresponse()
-        body = response.read().strip().decode()
-        assert response.status == 200
-        conn.close()
-        return body
-
-    def retiring():
-        value = inspect()
-        return (
-            value
-            if any(
-                entry["replica"]["state"]["kind"] == "retiring"
-                for entry in value["replicas"]
+        def retiring():
+            value = inspect()
+            return (
+                value
+                if any(
+                    entry["replica"]["state"]["kind"] == "retiring"
+                    for entry in value["replicas"]
+                )
+                else None
             )
-            else None
-        )
 
-    try:
         session.start()
         session.command(
             "--json", "pull", f"{registry.authority}/test/app:latest", timeout=240
@@ -330,8 +349,7 @@ def main():
             timeout=10,
         )
         held = inspect()["publication"]["process"]
-        assert process(held)
-        os.kill(held["pid"], signal.SIGSTOP)
+        assert kill(held, signal.SIGSTOP)
         stable(lambda: inspect()["workload"]["desired_replicas"] == 2, 9)
         stale = inspect()["autoscale"]
         report.check(
@@ -339,7 +357,7 @@ def main():
             stale["progress"]["kind"] == "blocked"
             and "stale" in stale["progress"]["reason"],
         )
-        os.kill(held["pid"], signal.SIGCONT)
+        kill(held, signal.SIGCONT)
         held = None
         session.wait(lambda: settled(1), timeout=40)
         report.check(
@@ -386,40 +404,7 @@ def main():
         session.command("--json", "workload", "rm", "web")
         session.wait(lambda: terminal(root), timeout=45)
         report.succeed(diagnostic=args.diagnostic_unjailed)
-    finally:
-        if held is not None and process(held):
-            os.kill(held["pid"], signal.SIGCONT)
-        for item in list(clients):
-            close(item)
-        (root / "faults/service_capacity_busy").unlink(missing_ok=True)
-        if session.daemon is not None and session.daemon.poll() is None:
-            try:
-                session.command("--json", "workload", "rm", "web")
-                session.wait(lambda: terminal(root), timeout=45)
-            except (AssertionError, RuntimeError, TimeoutError):
-                pass
-            session.stop_daemon()
-        registry.close()
-        identities = observer.stop()
-        forced, remaining = terminate_owned(identities)
-        report.update(
-            peak_observed_application_vms=peak_application_vms,
-            processes=identities,
-            all_processes_terminal=not remaining,
-            forced_cleanup=forced,
-            disk_free_bytes=shutil.disk_usage(REPO).free,
-        )
-        if forced or remaining:
-            report.fail()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-        print(RUN, flush=True)
-
-    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

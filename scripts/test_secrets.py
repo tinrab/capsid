@@ -11,13 +11,10 @@ change replaces its replica with one that reads the new value.
 """
 
 import subprocess
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 
 DIRECTORY = "/run/capsid/secrets"
 
@@ -35,45 +32,52 @@ def main():
         __doc__, "capsid", "assets", "layout", "prepared", "diagnostic-unjailed"
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
     # Short enough for the guest channel sockets of a jailed attempt.
-    base = Path(scratch.mkdtemp(prefix="capsid-s-", default_dir="/var/tmp"))
-    root = base / "s"
-    root.mkdir(mode=0o700)
-    key = base / "seal.key"
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-        daemon_args=["--seal-file", key],
-    )
-    subprocess.run(
-        [session.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
-    sizes = ["--memory-mib", 128, "--writable-mib", 64]
+    with suite(args, "capsid-s-") as report:
+        base = report.root
+        root = base / "s"
+        root.mkdir(mode=0o700)
+        key = base / "seal.key"
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+            daemon_args=["--seal-file", key],
+        )
+        report.defer(session.stop_daemon)
 
-    def put(name, value, expect=None):
-        options = ["--expect", expect] if expect else []
-        stored = session.json("secret", "put", name, *options, input=value)
-        reference = stored["reference"]
-        return f"{reference['id']}:{reference['revision']}"
+        @report.defer
+        def remove_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for workload in session.json("workload", "ls"):
+                    session.command("workload", "rm", workload["id"], timeout=120)
+                for instance in session.json("ps"):
+                    session.command("stop", instance["id"], timeout=120)
+                    session.command("rm", instance["id"])
 
-    def read(instance, path):
-        return session.command("exec", instance, "--", "cat", path).strip()
+        subprocess.run(
+            [session.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        sizes = ["--memory-mib", 128, "--writable-mib", 64]
 
-    def running(name):
-        observed = session.json("inspect", name)["observed"]
-        return observed["kind"] == "running" and observed.get("application_ready")
+        def put(name, value, expect=None):
+            options = ["--expect", expect] if expect else []
+            stored = session.json("secret", "put", name, *options, input=value)
+            reference = stored["reference"]
+            return f"{reference['id']}:{reference['revision']}"
 
-    try:
+        def read(instance, path):
+            return session.command("exec", instance, "--", "cat", path).strip()
+
+        def running(name):
+            observed = session.json("inspect", name)["observed"]
+            return observed["kind"] == "running" and observed.get("application_ready")
+
         session.start()
         token = put("token", "first")
         config = put("config", "one")
@@ -189,22 +193,7 @@ def main():
         assert len(session.json("workload", "revisions", "web")) == 2
         report.check("a_service_that_restarts_on_change_replaces_its_replica")
         report.succeed()
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"], timeout=120)
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"], timeout=120)
-                    session.command("rm", instance["id"])
-        except Exception:
-            report.fail()
-            raise
-        finally:
-            session.stop_daemon()
-            report.save()
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

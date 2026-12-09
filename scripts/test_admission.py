@@ -14,21 +14,15 @@ with `--failure deny` refuses while one with `--failure allow` admits and
 records the failure.
 """
 
-import shutil
 import subprocess
 import sys
-import traceback
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import ISOLATE, suite_parser
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
@@ -73,99 +67,129 @@ def main():
     )
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    base = Path(scratch.mkdtemp(prefix="cad", default_dir="/var/tmp"))
-    root = base / "state"
-    root.mkdir(mode=0o700)
-    key = base / "seal.key"
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-        daemon_args=["--seal-file", key],
-    )
-    subprocess.run(
-        [session.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    report = Report(output, capsid=session.capsid, image=args.image)
-
-    def host(project):
-        pushed = session.json(
-            "--project", project, "bundle", "push", args.isolate.resolve(), timeout=300
+    with suite(args, "cad", image=args.image) as report:
+        base = report.root
+        root = base / "state"
+        root.mkdir(mode=0o700)
+        key = base / "seal.key"
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+            daemon_args=["--seal-file", key],
         )
-        name = project.replace("/", "-") + "-host"
-        session.command(
-            "--project",
-            project,
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--script-host",
-            "--memory-mib",
-            512,
-            "--bundle",
-            f"{pushed['id']}:{BUNDLE_PATH}",
-            args.image,
-            "--pull",
-            "never",
-            "--",
-            f"{BUNDLE_PATH}/capsid-isolate",
-            "serve",
-            "--port",
-            8080,
-            timeout=180,
-        )
-        return name
+        report.defer(session.stop_daemon)
 
-    def script(project, name, source):
-        directory = base / "scripts" / project.replace("/", "-") / name
-        directory.mkdir(parents=True)
-        (directory / "script.toml").write_text(f'name = "{name}"\n')
-        (directory / "index.js").write_text(source)
-        session.command(
-            "--project",
-            project,
-            "script",
-            "deploy",
-            directory,
-            "--timeout-seconds",
-            180,
-            timeout=240,
+        # Hosts and replicas have supervisors that outlive the daemon.
+        @report.defer
+        def remove_instances():
+            if session.daemon is None or session.daemon.poll() is not None:
+                return
+            for workload in (
+                session.json("--all-projects", "workload", "ls", expected=None) or []
+            ):
+                session.execute(
+                    "--all-projects",
+                    "workload",
+                    "rm",
+                    workload["id"],
+                    expected=None,
+                    timeout=300,
+                )
+            for instance in session.json("--all-projects", "ps", expected=None) or []:
+                session.execute(
+                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
+                )
+                session.execute("--all-projects", "rm", instance["id"], expected=None)
+
+        subprocess.run(
+            [session.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
         )
 
-    def hook(project, name, *extra):
-        session.command("--project", project, "hook", "set", name, *extra)
+        def host(project):
+            pushed = session.json(
+                "--project",
+                project,
+                "bundle",
+                "push",
+                args.isolate.resolve(),
+                timeout=300,
+            )
+            name = project.replace("/", "-") + "-host"
+            session.command(
+                "--project",
+                project,
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--script-host",
+                "--memory-mib",
+                512,
+                "--bundle",
+                f"{pushed['id']}:{BUNDLE_PATH}",
+                args.image,
+                "--pull",
+                "never",
+                "--",
+                f"{BUNDLE_PATH}/capsid-isolate",
+                "serve",
+                "--port",
+                8080,
+                timeout=180,
+            )
+            return name
 
-    def manifest(name, image):
-        path = base / f"{name}.toml"
-        path.write_text(
-            f'name = "{name}"\nkind = "service"\nimage = "{image}"\negress = "none"\n'
-            'argv = ["python3", "-c", "import time; time.sleep(3600)"]\n'
-            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
-        )
-        return path
+        def script(project, name, source):
+            directory = base / "scripts" / project.replace("/", "-") / name
+            directory.mkdir(parents=True)
+            (directory / "script.toml").write_text(f'name = "{name}"\n')
+            (directory / "index.js").write_text(source)
+            session.command(
+                "--project",
+                project,
+                "script",
+                "deploy",
+                directory,
+                "--timeout-seconds",
+                180,
+                timeout=240,
+            )
 
-    def deploy(path, *extra, expected=0):
-        return session.execute(
-            "--project", TEAM, "deploy", *extra, path, expected=expected, timeout=300
-        )
+        def hook(project, name, *extra):
+            session.command("--project", project, "hook", "set", name, *extra)
 
-    def policy_calls(request_id):
-        lines = session.command(
-            "--project", PLATFORM, "script", "logs", "policy", timeout=60
-        ).splitlines()
-        return sum(f"policy {request_id}" in line for line in lines)
+        def manifest(name, image):
+            path = base / f"{name}.toml"
+            path.write_text(
+                f'name = "{name}"\nkind = "service"\nimage = "{image}"\negress = "none"\n'
+                'argv = ["python3", "-c", "import time; time.sleep(3600)"]\n'
+                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
+            )
+            return path
 
-    try:
+        def deploy(path, *extra, expected=0):
+            return session.execute(
+                "--project",
+                TEAM,
+                "deploy",
+                *extra,
+                path,
+                expected=expected,
+                timeout=300,
+            )
+
+        def policy_calls(request_id):
+            lines = session.command(
+                "--project", PLATFORM, "script", "logs", "policy", timeout=60
+            ).splitlines()
+            return sum(f"policy {request_id}" in line for line in lines)
+
         session.start()
         for project in (PLATFORM, TEAM):
             session.command("project", "create", project)
@@ -258,36 +282,7 @@ def main():
         ), events
         report.check("an_unanswered_hook_refuses_with_deny_and_admits_with_allow")
         report.succeed(diagnostic=args.diagnostic_unjailed)
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        # Hosts and replicas have supervisors that outlive the daemon.
-        if session.daemon is not None and session.daemon.poll() is None:
-            for workload in (
-                session.json("--all-projects", "workload", "ls", expected=None) or []
-            ):
-                session.execute(
-                    "--all-projects",
-                    "workload",
-                    "rm",
-                    workload["id"],
-                    expected=None,
-                    timeout=300,
-                )
-            for instance in session.json("--all-projects", "ps", expected=None) or []:
-                session.execute(
-                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
-                )
-                session.execute("--all-projects", "rm", instance["id"], expected=None)
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(base)
-        else:
-            print(f"RETAINED: {base}", file=sys.stderr)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

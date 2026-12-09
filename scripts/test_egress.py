@@ -12,7 +12,6 @@ import contextlib
 import http.client
 import json
 import os
-import shutil
 import socket
 import struct
 import subprocess
@@ -21,7 +20,6 @@ import traceback
 import uuid
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_http import available, fetch, unused_port
 from acceptance_network import (
@@ -36,7 +34,7 @@ from acceptance_network import (
 )
 from acceptance_process import kill
 from acceptance_process import process as alive
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
 
 UDP_ECHO = ("93.184.216.34", 18081)
@@ -92,41 +90,63 @@ def lab(args):
     assert {
         v["ifname"] for v in json.loads(command("ip", "-json", "link", "show"))
     } == {"lo"}
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-er-", default_dir="/var/tmp"))
-    docker = args.runtime == "docker"
-    runtime = ["--runtime", "docker", "--isolation", args.isolation] if docker else []
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        True,
-        args.assets,
-        daemon_args=(
-            "--dns-upstream",
-            "93.184.216.53",
-            "--egress-deny",
-            "93.184.216.37",
-            *(["--docker-socket", args.docker_socket] if docker else []),
-            *(
-                ["--gvisor-runtime", args.gvisor_runtime]
-                if args.isolation == "gvisor"
-                else []
-            ),
-        ),
-        default_egress=None,
-    )
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
-        guest_assets=json.loads(args.assets.read_bytes()),
+    with suite(
+        args,
+        "capsid-er-",
         real_internet_tested=False,
         runtime=args.runtime,
         isolation=args.isolation,
-    )
-    checks, processes = report.checks, []
-    world, clean = None, False
-    try:
+    ) as report:
+        root = report.root
+        report["guest_assets"] = json.loads(args.assets.read_bytes())
+        docker = args.runtime == "docker"
+        runtime = (
+            ["--runtime", "docker", "--isolation", args.isolation] if docker else []
+        )
+        processes = []
+        world = None
+
+        @report.defer
+        def close_world():
+            if world:
+                world.close()
+
+        @report.defer
+        def stop_processes():
+            for process in reversed(processes):
+                stop(process)
+                if process.stdout:
+                    process.stdout.close()
+
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            True,
+            args.assets,
+            daemon_args=(
+                "--dns-upstream",
+                "93.184.216.53",
+                "--egress-deny",
+                "93.184.216.37",
+                *(["--docker-socket", args.docker_socket] if docker else []),
+                *(
+                    ["--gvisor-runtime", args.gvisor_runtime]
+                    if args.isolation == "gvisor"
+                    else []
+                ),
+            ),
+            default_egress=None,
+        )
+        report.defer(session.stop_daemon)
+
+        @report.defer
+        def remove_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("ps"):
+                    session.command("stop", instance["id"])
+                    session.command("rm", instance["id"])
+
         command("ip", "link", "set", "lo", "up")
         command("ip", "addr", "add", "93.184.216.35/32", "dev", "lo")
         command("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
@@ -537,29 +557,8 @@ def lab(args):
             report.check(
                 "stop_and_removal_release_owned_interfaces_tables_resolvers_and_listener"
             )
-            clean = True
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"])
-                    session.command("rm", instance["id"])
-        finally:
-            session.stop_daemon()
-            for process in reversed(processes):
-                stop(process)
-                if process.stdout:
-                    process.stdout.close()
-            if world:
-                world.close()
-            if clean:
-                report.succeed(diagnostic=True)
-            report["state_root"] = None if clean else str(root)
-            report.save()
-            if clean:
-                shutil.rmtree(root)
-    print(f"PASS: {len(checks)} CLI egress and recovery checks")
-    return 0
+            print(f"PASS: {len(report.checks)} CLI egress and recovery checks")
+            report.succeed(diagnostic=True)
 
 
 def private_service(session, runtime, report):

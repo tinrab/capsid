@@ -114,14 +114,17 @@ def enroll(
     capability=None,
     worker_args=(),
     diagnostic_unjailed=True,
+    initialize=True,
 ):
-    """Initialize a controller and run one enrolled worker beside it.
+    """Run one enrolled worker beside the controller and return it with its node ID.
 
-    The worker keeps its state in `execution` and logs to `worker.log` in
-    `report_dir`. Waits until it is online and, if given, reports `capability`.
+    With `initialize`, initializes the controller first. The worker keeps its
+    state in `execution` and logs to `worker.log` in `report_dir`. Waits until it
+    is online and, if given, reports `capability`.
     """
     execution.mkdir(mode=0o700)
-    session.command("cluster", "init", "--endpoint", free_endpoint())
+    if initialize:
+        session.command("cluster", "init", "--endpoint", free_endpoint())
     enrollment = root / "enrollment.json"
     session.command("cluster", "token", "--output", enrollment)
     node = join(session, execution, enrollment)
@@ -149,7 +152,7 @@ def enroll(
         )
 
     session.wait(ready, 60)
-    return worker
+    return worker, node
 
 
 def start_cluster(session, root, output, assets, workers, ingress=False):

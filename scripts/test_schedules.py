@@ -11,20 +11,15 @@ and runs the new code.
 """
 
 import os
-import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
@@ -75,58 +70,56 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="csc", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid, image=args.image)
-    project = root / "project"
-
-    def deploy(version):
-        (project / "jobs.py").write_text(JOBS.format(version=version))
-        (project / "deploy.py").write_text(DEPLOY)
-        environment = {
-            **os.environ,
-            "CAPSID": str(session.capsid),
-            "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CAPSID_SOCKET": str(session.socket_path),
-            "TEST_IMAGE": args.image,
-        }
-        result = subprocess.run(
-            [sys.executable, "deploy.py"],
-            cwd=project,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
+    with suite(args, "csc", image=args.image) as report:
+        root, output = report.root, report.directory
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
-        (output / f"deploy-{version}.log").write_text(result.stdout + result.stderr)
-        assert result.returncode == 0, result.stderr[-4000:]
+        report.defer(session.stop_daemon)
+        project = root / "project"
 
-    def schedule(name):
-        return session.json("workload", "inspect", name)["workload"].get("schedule")
+        def deploy(version):
+            (project / "jobs.py").write_text(JOBS.format(version=version))
+            (project / "deploy.py").write_text(DEPLOY)
+            environment = {
+                **os.environ,
+                "CAPSID": str(session.capsid),
+                "PYTHONPATH": str(REPO / "sdk/python"),
+                "TEST_CAPSID_SOCKET": str(session.socket_path),
+                "TEST_IMAGE": args.image,
+            }
+            result = subprocess.run(
+                [sys.executable, "deploy.py"],
+                cwd=project,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
+            (output / f"deploy-{version}.log").write_text(result.stdout + result.stderr)
+            assert result.returncode == 0, result.stderr[-4000:]
 
-    def runs(name):
-        return session.json("workload", "runs", name)
+        def schedule(name):
+            return session.json("workload", "inspect", name)["workload"].get("schedule")
 
-    def finished(run):
-        return run["state"]["kind"] == "finished"
+        def runs(name):
+            return session.json("workload", "runs", name)
 
-    def logs(name):
-        replicas = session.json("workload", "inspect", name)["replicas"]
-        instance = replicas[0]["instance"]
-        return session.command("logs", instance["id"], timeout=30) if instance else ""
+        def finished(run):
+            return run["state"]["kind"] == "finished"
 
-    try:
+        def logs(name):
+            replicas = session.json("workload", "inspect", name)["replicas"]
+            instance = replicas[0]["instance"]
+            return (
+                session.command("logs", instance["id"], timeout=30) if instance else ""
+            )
+
         session.start()
         session.command("pull", args.image, timeout=900)
         project.mkdir()
@@ -200,13 +193,7 @@ def main():
         session.wait(lambda: terminal(root), 60)
         report.check("no scheduled job outlives the suite")
         report.succeed()
-    finally:
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -15,15 +15,12 @@ import time
 import tomllib
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_network import Namespace, command, host_namespace, namespaced
 from acceptance_process import resources
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from guest_images import digest
 from p2p_operations import wait
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def receive(stream):
@@ -60,9 +57,9 @@ def subscribe(root):
 
 
 class Fixture:
-    def __init__(self, binary, root, report, summary):
-        self.binary, self.root, self.report = binary, root, report
-        self.summary = summary
+    def __init__(self, binary, report):
+        self.binary, self.report = binary, report
+        self.root, self.output = report.root, report.directory
         self.processes = {}
         self.logs = []
         self.namespaces = []
@@ -97,8 +94,8 @@ class Fixture:
         path = self.root / f"{name}.json"
         path.write_text(json.dumps(self.configs[name]))
         # Configurations contain public identities and permissions, never key material.
-        (self.report / f"{name}-config.json").write_text(path.read_text())
-        log = (self.report / f"{name}-{len(self.logs)}.log").open("wb")
+        (self.output / f"{name}-config.json").write_text(path.read_text())
+        log = (self.output / f"{name}-{len(self.logs)}.log").open("wb")
         self.logs.append(log)
         prefix = namespace.prefix() if namespace else []
         args = [
@@ -148,7 +145,7 @@ class Fixture:
                 **evidence,
             }
         )
-        self.summary.check(name)
+        self.report.check(name)
 
     def exchange(self, mode, source="a", destination="b"):
         connected = wait(
@@ -439,10 +436,10 @@ def run(fixture):
     )
     assert result.returncode != 0 and not (fixture.root / "revoked.bin").exists()
     fixture.checked("revoked_peer_denied")
-    (fixture.report / "firewall.json").write_text(
+    (fixture.output / "firewall.json").write_text(
         command("nft", "-j", "list", "table", "inet", "capsid_p2p")
     )
-    counters = json.loads((fixture.report / "firewall.json").read_text())["nftables"]
+    counters = json.loads((fixture.output / "firewall.json").read_text())["nftables"]
     assert any(
         entry.get("counter", {}).get("name") == "direct_denied"
         and entry["counter"]["packets"] > 0
@@ -460,13 +457,10 @@ def main():
     assert {entry["ifname"] for entry in json.loads(command("ip", "-j", "link"))} == {
         "lo"
     }
-    report = args.report_dir.resolve()
-    report.mkdir(parents=True, exist_ok=False)
-    binary = report / "capsid"
-    shutil.copy2(args.capsid.resolve(strict=True), binary)
-    summary = Report(
-        report,
-        capsid=binary,
+    with suite(
+        args,
+        "capsid-p2p-",
+        requires=None,
         dependencies={
             package["name"]: package["version"]
             for package in tomllib.loads((REPO / "Cargo.lock").read_text())["package"]
@@ -486,35 +480,25 @@ def main():
             ]
         },
         scope="Local standalone application networking in disposable namespaces. No controller, guest assets, or VMs. No internet NAT or physical-host qualification.",
-    )
-    with scratch.TemporaryDirectory(prefix="capsid-p2p-") as temporary:
-        fixture = Fixture(binary, Path(temporary), report, summary)
-        try:
-            run(fixture)
-            summary.succeed()
-        finally:
-            try:
-                fixture.close()
-                summary["cleanup"] = {
-                    "owned_processes": 0,
-                    "owned_namespaces": 0,
-                    "owned_peer_sockets": 0,
-                    "owned_vms": 0,
-                }
-            finally:
-                summary["evidence"] = fixture.evidence
-                summary.save()
-    print(
-        json.dumps(
-            {
-                "result": summary["result"],
-                "checks": len(summary["checks"]),
-                "report": str(report),
+    ) as report:
+        binary = report.root / "capsid"
+        shutil.copy2(args.capsid.resolve(strict=True), binary)
+        fixture = Fixture(binary, report)
+
+        @report.defer
+        def close():
+            report["evidence"] = fixture.evidence
+            fixture.close()
+            report["cleanup"] = {
+                "owned_processes": 0,
+                "owned_namespaces": 0,
+                "owned_peer_sockets": 0,
+                "owned_vms": 0,
             }
-        )
-    )
-    return 0
+
+        run(fixture)
+        report.succeed()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

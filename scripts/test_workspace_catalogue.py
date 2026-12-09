@@ -8,14 +8,11 @@ The storage application is a trusted fixture, not the workspace service.
 import json
 import shutil
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import WORKSPACE, suite_parser
 from acceptance_process import process
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 
 
@@ -33,24 +30,36 @@ def main():
         __doc__, "capsid", "assets", "diagnostic-unjailed", prepared=WORKSPACE
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-catalogue-", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
-    )
-    observer = NodeObserver(session)
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
+    with suite(
+        args,
+        "capsid-catalogue-",
         scope="local real-KVM quota volume and controller catalogue only; no workspace service or mount routing",
         prepared=json.loads(args.prepared.read_bytes()),
-        cleanup_errors=[],
-    )
+    ) as report:
+        root = report.root
+        session = CliSession(
+            args.capsid, root, report.directory, args.diagnostic_unjailed, args.assets
+        )
+        observer = NodeObserver(session)
 
-    try:
+        @report.defer
+        def stop_processes():
+            identities = observer.stop()
+            report["process_identities"] = identities
+            report["live_processes"] = [
+                identity for identity in identities if process(identity)
+            ]
+            assert not report["live_processes"], report["live_processes"]
+
+        report.defer(session.stop_daemon)
+
+        @report.defer
+        def stop_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("ps"):
+                    session.command("stop", instance["id"])
+
         session.start()
         session.execute(
             "volume",
@@ -157,38 +166,8 @@ def main():
         )
         report["workspace"] = removing
         report.succeed()
-    except BaseException as error:
-        report["error"] = str(error) or repr(error)
-        raise
-    finally:
-        if session.daemon is not None and session.daemon.poll() is None:
-            try:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"])
-            except Exception as error:
-                report["cleanup_errors"].append(str(error))
-        try:
-            session.stop_daemon()
-            identities = observer.stop()
-            report["process_identities"] = identities
-            report["live_processes"] = [
-                identity for identity in identities if process(identity)
-            ]
-            assert not report["live_processes"], report["live_processes"]
-        except Exception as error:
-            report["cleanup_errors"].append(str(error))
-        if report["cleanup_errors"]:
-            report.fail()
-            report["state_root"] = str(root)
-        else:
-            # Only this disposable test state is discarded, after confirming
-            # process termination. This is not a production workspace delete.
-            shutil.rmtree(root)
-            report["state_root"] = None
-        report.save()
-    print(f"PASS: {len(report['checks'])} workspace catalogue checks")
-    return 0 if report.passed else 1
+        print(f"PASS: {len(report['checks'])} workspace catalogue checks")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

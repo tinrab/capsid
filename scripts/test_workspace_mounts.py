@@ -8,15 +8,12 @@ import shutil
 import socket
 import subprocess
 import threading
-from pathlib import Path
 
-import scratch
-from acceptance_arguments import REPO, WORKSPACE, suite_parser
+from acceptance_arguments import WORKSPACE, suite_parser
 from acceptance_process import process, wait_until
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from guest_images import digest, make_disk
 from guest_vm import Guest, launch
-from host_prerequisites import block, prerequisites
 from workspace_guest import (
     DATA_PORT,
     VERSION,
@@ -150,14 +147,9 @@ def main():
     args = parser.parse_args()
     if not args.diagnostic_unjailed:
         parser.error("requires explicit --diagnostic-unjailed")
-    if reason := prerequisites(True):
-        return block(reason)
-    args.report_dir.mkdir(parents=True, exist_ok=False)
-    work = Path(scratch.mkdtemp(prefix="capsid-ws-mounts-", default_dir="/var/tmp"))
-    guests, routes = [], []
-    observer = Observer(guests, work)
-    report = Report(
-        args.report_dir,
+    with suite(
+        args,
+        "capsid-ws-mounts-",
         scope="init-owned mount lifecycle; three real diagnostic VMs; fixture data routing, no controller mount integration",
         prepared_sha256=digest(args.prepared),
         inputs=json.loads((args.prepared.parent / "inputs.json").read_text()),
@@ -177,9 +169,46 @@ def main():
         vm_limit=3,
         configured_guest_memory_mib=1024,
         cleanup_errors=[],
-    )
+    ) as report:
+        work = report.root
+        report.defer(lambda: print(json.dumps(report, indent=2)))
+        guests, routes = [], []
+        observer = Observer(guests, work)
 
-    try:
+        @report.defer
+        def close_guests():
+            for route in routes:
+                try:
+                    route.close()
+                except BaseException as error:
+                    report["cleanup_errors"].append(repr(error))
+            for guest in guests:
+                try:
+                    if guest.process is not None and guest.process.poll() is None:
+                        stop_guest(guest)
+                    guest.close()
+                except BaseException as error:
+                    report["cleanup_errors"].append(repr(error))
+                    try:
+                        guest.close()
+                    except BaseException as close_error:
+                        report["cleanup_errors"].append(repr(close_error))
+                if guest.log_path.exists():
+                    shutil.copyfile(
+                        guest.log_path, report.directory / guest.log_path.name
+                    )
+            report["observer"] = observer.close()
+            report["process_identities"] = [g.identity for g in guests]
+            report["live_processes"] = [
+                g.identity for g in guests if g.identity and process(g.identity)
+            ]
+            if (
+                report["cleanup_errors"]
+                or report["observer"]["errors"]
+                or report["live_processes"]
+            ):
+                report.fail()
+
         disk = work / "workspaces.ext4"
         make_disk(disk, size_mib=128)
         subprocess.run(
@@ -347,44 +376,7 @@ def main():
         for guest in guests:
             stop_guest(guest)
         report.succeed()
-    except BaseException as error:
-        report["error"] = repr(error)
-    finally:
-        for route in routes:
-            try:
-                route.close()
-            except BaseException as error:
-                report["cleanup_errors"].append(repr(error))
-        for guest in guests:
-            try:
-                if guest.process is not None and guest.process.poll() is None:
-                    stop_guest(guest)
-                guest.close()
-            except BaseException as error:
-                report["cleanup_errors"].append(repr(error))
-                try:
-                    guest.close()
-                except BaseException as close_error:
-                    report["cleanup_errors"].append(repr(close_error))
-            if guest.log_path.exists():
-                shutil.copyfile(guest.log_path, args.report_dir / guest.log_path.name)
-        report["observer"] = observer.close()
-        report["process_identities"] = [g.identity for g in guests]
-        report["live_processes"] = [
-            g.identity for g in guests if g.identity and process(g.identity)
-        ]
-        if (
-            report["cleanup_errors"]
-            or report["observer"]["errors"]
-            or report["live_processes"]
-        ):
-            report.fail()
-        report.save()
-        if all(g.confirmed_stopped for g in guests):
-            shutil.rmtree(work)
-    print(json.dumps(report, indent=2))
-    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

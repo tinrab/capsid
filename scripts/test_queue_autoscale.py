@@ -2,76 +2,91 @@
 """Run a host-coordinated task queue on two small, unpublished worker VMs."""
 
 import shutil
-import sys
 import time
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_process import terminal, terminate_owned, wait_until
-from acceptance_report import Report
+from acceptance_process import terminal, terminate_owned
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import digest
-from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 from prepared_queue import Coordinator
 from registry_fixture import RegistryFixture
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="qs", default_dir="/var/tmp"))
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-        daemon_args=("--registry-http-loopback", registry.authority),
-    )
-    observer = NodeObserver(session)
-    result = Report(
-        output,
-        capsid=session.capsid,
-        root=str(root),
+    with suite(
+        args,
+        "qs",
         faults=args.faults,
         native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
         assets_sha256=digest(args.assets),
-    )
-    capacity = root / "faults/service_capacity_busy"
-    coordinator = Coordinator(session, root)
+    ) as report:
+        assert shutil.disk_usage(REPO).free >= 20 * 1024**3
+        root = report.root
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        report.defer(registry.close)
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+            daemon_args=("--registry-http-loopback", registry.authority),
+        )
+        observer = NodeObserver(session)
+        capacity = root / "faults/service_capacity_busy"
+        coordinator = Coordinator(session, root)
 
-    def wait(predicate, timeout=40, reports=True):
-        try:
-            return wait_until(
-                lambda: predicate(coordinator.tick(reports=reports)),
-                timeout,
-                0.15,
-                description="queue workflow",
+        @report.defer
+        def end_owned_processes():
+            identities = observer.stop()
+            forced, remaining = terminate_owned(identities)
+            report.update(
+                peak_observed_application_vms=coordinator.peak_vms,
+                completed_tasks=coordinator.completed,
+                processes=identities,
+                all_processes_terminal=not remaining,
+                forced_cleanup=forced,
+                disk_free_bytes=shutil.disk_usage(REPO).free,
             )
-        except TimeoutError as error:
-            raise TimeoutError(
-                f"queue workflow timed out: {coordinator.inspect()}"
-            ) from error
+            assert not forced and not remaining, "owned processes outlived cleanup"
 
-    def hold(seconds, predicate, reports=True):
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            assert predicate(coordinator.tick(reports=reports))
-            time.sleep(0.15)
+        @report.defer
+        def stop():
+            capacity.unlink(missing_ok=True)
+            if session.daemon is not None and session.daemon.poll() is None:
+                try:
+                    session.command("--json", "workload", "rm", "workers")
+                    session.wait(lambda: terminal(root), timeout=45)
+                except (AssertionError, RuntimeError, TimeoutError):
+                    pass
+                session.stop_daemon()
 
-    try:
+        # Each poll ticks the coordinator first, and a timeout names its state.
+        def wait(predicate, timeout=40, reports=True):
+            try:
+                return session.wait(
+                    lambda: predicate(coordinator.tick(reports=reports)),
+                    timeout,
+                    0.15,
+                    description="queue workflow",
+                )
+            except TimeoutError as error:
+                raise TimeoutError(
+                    f"queue workflow timed out: {coordinator.inspect()}"
+                ) from error
+
+        def hold(seconds, predicate, reports=True):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                assert predicate(coordinator.tick(reports=reports))
+                time.sleep(0.15)
+
         session.start()
         session.command(
             "--json", "pull", f"{registry.authority}/test/app:latest", timeout=240
@@ -93,7 +108,7 @@ def main():
             reports=False,
         )[0]
         coordinator.register()
-        result.check(
+        report.check(
             "queue policy starts an unpublished local worker",
             not coordinator.inspect()["revision"]["spec"].get("published_ports"),
         )
@@ -111,7 +126,7 @@ def main():
         if args.faults:
             pending = coordinator.inspect()["workload"]["replicas"]
             hold(3, lambda value: value["workload"]["replicas"] == pending)
-            result.check(
+            report.check(
                 "capacity wait preserves one busy worker and the accepted pending replica"
             )
         replicas_before_restart = [
@@ -119,7 +134,7 @@ def main():
         ]
         session.crash_daemon()
         session.start()
-        result.check(
+        report.check(
             "accepted scale-up retains its decision identity after daemon restart",
             coordinator.inspect()["autoscale"]["last_decision"]["request_id"]
             == decision["request_id"]
@@ -139,7 +154,7 @@ def main():
                 and len(coordinator.active) == 2
             ),
         )
-        result.check(
+        report.check(
             "empty queue with two active tasks preserves both busy attempts",
             not coordinator.pending,
         )
@@ -147,13 +162,13 @@ def main():
         # Deliberately retire the lower ordinal. Generic scale-down picks the other worker.
         coordinator.release(first["instance"])
         retirement = wait(lambda value: coordinator.retirement(value, "quiescing"))
-        result.check(
+        report.check(
             "retirement selects the completed worker while its sibling stays busy",
             retirement["target"]["instance"] == first["instance"],
         )
         session.crash_daemon()
         session.start()
-        result.check(
+        report.check(
             "daemon restart retains the same quiescence operation",
             coordinator.inspect()["autoscale"]["queue"]["retirement"]["id"]
             == retirement["id"],
@@ -167,7 +182,7 @@ def main():
             )
         )
         busy = next(iter(coordinator.active))
-        result.check(
+        report.check(
             "only the acknowledged idle worker retires and the busy sibling continues",
             busy != first["instance"]
             and coordinator.task_state(coordinator.active[busy])["kind"] == "running",
@@ -186,7 +201,7 @@ def main():
         cancelled = wait(
             lambda value: coordinator.retirement(value, "cancelling"), timeout=15
         )
-        result.check(
+        report.check(
             "idle acknowledgement timeout preserves both workers and useful work",
             coordinator.inspect()["workload"]["desired_replicas"] == 2
             and coordinator.task_state(coordinator.active[busy])["kind"] == "running",
@@ -195,14 +210,14 @@ def main():
         coordinator.enqueue()
         coordinator.acknowledge(cancelled, "acknowledge_cancellation")
         wait(lambda value: len(coordinator.active) == 2)
-        result.check(
+        report.check(
             "fenced cancellation returns the preserved idle worker to useful task dispatch"
         )
 
         coordinator.release(other)
         wait(lambda value: len(coordinator.active) == 1)
         hold(6, lambda value: value["workload"]["desired_replicas"] == 2, reports=False)
-        result.check(
+        report.check(
             "expired reporting holds the count instead of treating missing demand as zero",
             "expired"
             in coordinator.inspect()["autoscale"]["progress"].get("reason", ""),
@@ -213,14 +228,14 @@ def main():
         conflict = {**old, "queued": 1, "oldest_waiting_ms": 0}
         coordinator.submit(conflict, expected=1)
         coordinator.submit({**old, "sequence": old["sequence"] - 1}, expected=1)
-        result.check("conflicting and reordered report retries are rejected")
+        report.check("conflicting and reordered report retries are rejected")
         previous_authority = coordinator.authority
         coordinator.replace()
         coordinator.submit(
             {**old, "authority": previous_authority, "sequence": old["sequence"] + 10},
             expected=1,
         )
-        result.check("reporter replacement fences the previous epoch")
+        report.check("reporter replacement fences the previous epoch")
 
         session.command("--json", "workload", "autoscale", "pause", "workers")
         hold(
@@ -237,7 +252,7 @@ def main():
         session.command(
             "--json", "scale", "workers", "--replicas", "2", "--request-id", manual
         )
-        result.check(
+        report.check(
             "manual scale pauses queue autoscaling",
             coordinator.inspect()["autoscale"]["mode"]["kind"] == "paused",
         )
@@ -246,7 +261,7 @@ def main():
         session.command(
             "--json", "scale", "workers", "--replicas", "2", "--request-id", manual
         )
-        result.check(
+        report.check(
             "historical manual scale replay cannot pause a resumed queue policy",
             coordinator.inspect()["autoscale"]["mode"]["kind"] == "active",
         )
@@ -260,43 +275,14 @@ def main():
                 and len(coordinator.ready(value)) == 1
             )
         )
-        result.check(
+        report.check(
             "all four dispatched tasks complete before the final idle retirement",
             len(coordinator.completed) == 4,
         )
         session.command("--json", "workload", "rm", "workers")
         session.wait(lambda: terminal(root), timeout=45)
-        result.succeed(diagnostic=args.diagnostic_unjailed)
-    finally:
-        capacity.unlink(missing_ok=True)
-        if session.daemon is not None and session.daemon.poll() is None:
-            try:
-                session.command("--json", "workload", "rm", "workers")
-                session.wait(lambda: terminal(root), timeout=45)
-            except (AssertionError, RuntimeError, TimeoutError):
-                pass
-            session.stop_daemon()
-        registry.close()
-        identities = observer.stop()
-        forced, remaining = terminate_owned(identities)
-        result.update(
-            peak_observed_application_vms=coordinator.peak_vms,
-            completed_tasks=coordinator.completed,
-            processes=identities,
-            all_processes_terminal=not remaining,
-            forced_cleanup=forced,
-            disk_free_bytes=shutil.disk_usage(REPO).free,
-        )
-        if forced or remaining:
-            result.fail()
-        result.save()
-        if result.passed:
-            shutil.rmtree(root)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-        print(output, flush=True)
-    return 0 if result.passed else 1
+        report.succeed(diagnostic=args.diagnostic_unjailed)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

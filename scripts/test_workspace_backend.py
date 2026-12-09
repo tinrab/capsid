@@ -9,15 +9,12 @@ import socket
 import subprocess
 import threading
 import time
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import SSHFS, suite_parser
 from acceptance_process import resources, wait_until
-from acceptance_report import Report
+from acceptance_suite import suite
 from guest_images import digest, make_disk
 from guest_vm import Guest, exact, finish, launch
-from host_prerequisites import block, prerequisites
 from workspace_guest import execute
 
 
@@ -138,7 +135,7 @@ def sshfs_probe(storage, parent, child, bridges, report):
     for guest, port in ((child, 2300), (parent, 2301)):
         bridges.append(Bridge(guest, storage, port))
         attach(guest, port)
-    report["checks"].append("dynamic mounts after application launch")
+    report.check("dynamic mounts after application launch")
     started = time.monotonic()
     execute(child, "/bin/workspace-probe publish /workspaces/alpha/result first")
     report["sessions"] = {
@@ -158,17 +155,13 @@ def sshfs_probe(storage, parent, child, bridges, report):
     }
     assert execute(parent, "cat /workspaces/alpha/result") == "first"
     report["visibility_ms"] = (time.monotonic() - started) * 1000
-    report["checks"].append(
-        "writer fsync and atomic publication visible after reader reopen"
-    )
+    report.check("writer fsync and atomic publication visible after reader reopen")
     execute(parent, "echo forbidden > /workspaces/alpha/forbidden", success=False)
     assert execute(child, "test ! -e /workspaces/alpha/forbidden") == ""
-    report["checks"].append(
-        "server read-only grant rejects guest root on a writable client mount"
-    )
+    report.check("server read-only grant rejects guest root on a writable client mount")
     execute(child, "/bin/workspace-probe publish /workspaces/alpha/result second")
     assert execute(parent, "cat /workspaces/alpha/result") == "second"
-    report["checks"].append("atomic replacement visible to live reader")
+    report.check("atomic replacement visible to live reader")
     if report["workspace_quotas"]:
         execute(storage, "/bin/workspace-probe quota /dev/vdd 65536 16")
         execute(
@@ -197,7 +190,7 @@ def sshfs_probe(storage, parent, child, bridges, report):
             "bytes": byte_usage,
             "inodes": inode_usage,
         }
-        report["checks"].append(
+        report.check(
             "storage kernel enforces byte and inode quotas while control metadata stays writable"
         )
     report["service_memory"] = execute(
@@ -223,7 +216,7 @@ def sshfs_probe(storage, parent, child, bridges, report):
         "-f -o vsock=2:2300",
         success=False,
     )
-    report["checks"].append(
+    report.check(
         "guest root cannot escape server scope, follow a private-file symlink, or reach the writer route"
     )
     execute(storage, f"/bin/busybox kill -TERM {writer_pid}")
@@ -237,7 +230,7 @@ def sshfs_probe(storage, parent, child, bridges, report):
     )
     assert execute(parent, "test ! -e /workspaces/alpha/stale") == ""
     bridges.pop(0).close()
-    report["checks"].append("confirmed server termination fences mounted writer")
+    report.check("confirmed server termination fences mounted writer")
     serve(storage, 2303, "writer")
     bridges.append(Bridge(parent, storage, 2303))
     attach(parent, 2303, target="/workspaces/replacement")
@@ -250,7 +243,7 @@ def sshfs_probe(storage, parent, child, bridges, report):
         "-f -o vsock=2:2303",
         success=False,
     )
-    report["checks"].append("replacement writer succeeds while old guest stays fenced")
+    report.check("replacement writer succeeds while old guest stays fenced")
     report["vmm_resources"] = [
         resources(g.process.pid) for g in (storage, parent, child)
     ]
@@ -266,7 +259,7 @@ def sshfs_probe(storage, parent, child, bridges, report):
     for bridge in bridges:
         bridge.close()
     bridges.clear()
-    report["checks"].append("detach after writer revocation")
+    report.check("detach after writer revocation")
 
 
 def background(guest, argv, name):
@@ -361,11 +354,11 @@ EXPORT {
         )
         assert "vers=4.1," in entry, entry
         report.setdefault("nfs_mounts", []).append(entry)
-    report["checks"].append("NFSv4.1 dynamic mounts through fixed vsock routes")
+    report.check("NFSv4.1 dynamic mounts through fixed vsock routes")
     execute(child, "/bin/workspace-probe publish /workspaces/alpha/result nfs")
     assert execute(parent, "cat /workspaces/alpha/result") == "nfs"
     execute(parent, "echo forbidden > /workspaces/alpha/forbidden", success=False)
-    report["checks"].append("NFS publication and server read-only enforcement")
+    report.check("NFS publication and server read-only enforcement")
     report["service_memory"] = execute(
         storage,
         "for pid in $(/bin/busybox pidof ganesha.nfsd socat); do "
@@ -385,16 +378,12 @@ def main():
     args = parser.parse_args()
     if not args.diagnostic_unjailed:
         parser.error("this prototype requires explicit --diagnostic-unjailed")
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3, (
         "reserve three GiB of scratch space while keeping twenty GiB free"
     )
-    args.report_dir.mkdir(parents=True, exist_ok=False)
-    guests, bridges = [], []
-    work = Path(scratch.mkdtemp(prefix="capsid-ws-backend-", default_dir="/var/tmp"))
-    report = Report(
-        args.report_dir,
+    with suite(
+        args,
+        "capsid-ws-backend-",
         scope="three real VMs on one kernel; diagnostic unjailed; fixed local vsock routes",
         prepared_sha256=digest(args.prepared),
         backend=args.backend,
@@ -402,8 +391,70 @@ def main():
         configured_guest_memory_mib=1280,
         vm_count=3,
         cleanup=[],
-    )
-    try:
+    ) as report:
+        work = report.root
+        report.defer(lambda: print(json.dumps(report, indent=2)))
+        guests, bridges = [], []
+
+        @report.defer
+        def close_guests():
+            for guest in guests:
+                try:
+                    forced = guest.process is not None and guest.process.poll() is None
+                    if forced:
+                        try:
+                            guest.request({"kind": "stop", "grace_ms": 2000})
+                            terminal = guest.wait(
+                                {"kind": "status"},
+                                lambda r: r.get("state", {}).get("kind") == "exited",
+                                timeout=5,
+                            )
+                            finish(guest, terminal["state"]["outcome"])
+                            forced = False
+                        except Exception as error:
+                            report["cleanup"].append(
+                                {"graceful_stop_error": str(error)}
+                            )
+                    guest.close()
+                    shutil.copyfile(
+                        guest.log_path, report.directory / guest.log_path.name
+                    )
+                    report["cleanup"].append(
+                        {"identity": guest.identity, "forced": forced, "stopped": True}
+                    )
+                    if forced:
+                        report.fail()
+                except Exception as error:
+                    report["cleanup"].append({"stopped": False, "error": str(error)})
+                    report.fail()
+
+        @report.defer
+        def close_bridges():
+            for bridge in bridges:
+                try:
+                    bridge.close()
+                except Exception as error:
+                    report["cleanup"].append({"route_error": str(error)})
+                    report.fail()
+
+        @report.defer
+        def diagnose():
+            if report.passed or not guests:
+                return
+            if args.backend == "nfs":
+                report["nfs_failure_log"] = execute(
+                    guests[0], "/bin/busybox tail -c 4000 /state/ganesha.log"
+                )
+            report["kernel_diagnostics"] = execute(
+                guests[0], "/bin/busybox dmesg | /bin/busybox tail -c 3000"
+            )
+            report["server_diagnostics"] = {
+                str(port): guests[0].request(
+                    {"kind": "exec_status", "exec_id": f"server-{port}"}
+                )
+                for port in (2300, 2301)
+            }
+
         disk = work / "workspaces.ext4"
         make_disk(disk, size_mib=1024)
         if args.workspace_quotas:
@@ -458,61 +509,7 @@ def main():
             guest.request({"kind": "stop", "grace_ms": 2000})
             finish(guest, {"kind": "code", "value": 0})
         report.succeed()
-    except BaseException as error:
-        report["error"] = str(error)
-        if args.backend == "nfs" and guests:
-            report["nfs_failure_log"] = execute(
-                guests[0], "/bin/busybox tail -c 4000 /state/ganesha.log"
-            )
-        if guests:
-            report["kernel_diagnostics"] = execute(
-                guests[0], "/bin/busybox dmesg | /bin/busybox tail -c 3000"
-            )
-            report["server_diagnostics"] = {
-                str(port): guests[0].request(
-                    {"kind": "exec_status", "exec_id": f"server-{port}"}
-                )
-                for port in (2300, 2301)
-            }
-        raise
-    finally:
-        for bridge in bridges:
-            try:
-                bridge.close()
-            except Exception as error:
-                report["cleanup"].append({"route_error": str(error)})
-                report.fail()
-        for guest in guests:
-            try:
-                forced = guest.process is not None and guest.process.poll() is None
-                if forced:
-                    try:
-                        guest.request({"kind": "stop", "grace_ms": 2000})
-                        terminal = guest.wait(
-                            {"kind": "status"},
-                            lambda r: r.get("state", {}).get("kind") == "exited",
-                            timeout=5,
-                        )
-                        finish(guest, terminal["state"]["outcome"])
-                        forced = False
-                    except Exception as error:
-                        report["cleanup"].append({"graceful_stop_error": str(error)})
-                guest.close()
-                shutil.copyfile(guest.log_path, args.report_dir / guest.log_path.name)
-                report["cleanup"].append(
-                    {"identity": guest.identity, "forced": forced, "stopped": True}
-                )
-                if forced:
-                    report.fail()
-            except Exception as error:
-                report["cleanup"].append({"stopped": False, "error": str(error)})
-                report.fail()
-        report.save()
-        if all(guest.confirmed_stopped for guest in guests):
-            shutil.rmtree(work)
-    print(json.dumps(report, indent=2))
-    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

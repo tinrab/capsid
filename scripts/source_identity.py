@@ -3,9 +3,9 @@
 import subprocess
 from pathlib import Path
 
+from acceptance_suite import REPO
 from guest_images import digest
 
-REPO = Path(__file__).resolve().parent.parent
 SUFFIXES = {".rs", ".py", ".toml", ".lock", ".nix"}
 FILES = {"justfile", "guest/init", "guest/builder-init"}
 

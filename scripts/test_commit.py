@@ -10,16 +10,9 @@ first. A stopped sandbox has nothing to commit. The committed image exports as
 an OCI layout that imports again, and pushes to a registry it pulls back from.
 """
 
-import shutil
-import sys
-import traceback
-from pathlib import Path
-
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
 
 IDLE = "sleep 3600"
@@ -37,54 +30,60 @@ CHANGES = (
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    base = Path(scratch.mkdtemp(prefix="capsid-c-", default_dir="/var/tmp"))
-    root = base / "s"
-    root.mkdir(mode=0o700)
-    registry = RegistryFixture(args.layout)
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        args.assets,
-        daemon_args=["--registry-http-loopback", registry.authority],
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
-    clean = False
-    sandboxes = ["source", "copy", "defaults", "stacked", "pulled"]
+    with suite(args, "capsid-c-") as report:
+        base = report.root
+        root = base / "s"
+        root.mkdir(mode=0o700)
+        registry = RegistryFixture(args.layout)
+        report.defer(registry.close)
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets,
+            daemon_args=["--registry-http-loopback", registry.authority],
+        )
+        report.defer(session.stop_daemon)
+        sandboxes = ["source", "copy", "defaults", "stacked", "pulled"]
 
-    def shell(name, script, expected=0):
-        return session.execute(
-            "exec", name, "--", "/bin/sh", "-c", script, expected=expected
-        ).stdout
+        # Leave no VM behind when a check failed midway.
+        @report.defer
+        def remove_sandboxes():
+            if not report.passed and session.daemon and session.daemon.poll() is None:
+                for name in sandboxes:
+                    remove(name, expected=None)
 
-    def running(name):
-        return session.json("inspect", name)["observed"]["kind"] == "running"
+        def shell(name, script, expected=0):
+            return session.execute(
+                "exec", name, "--", "/bin/sh", "-c", script, expected=expected
+            ).stdout
 
-    def start(name, image, *extra, argv=()):
-        session.command(
-            "run", "-d", "--name", name, "--memory-mib", 128, "--writable-mib", 64,
-            "--egress", "none", *extra, image, *argv,
-            timeout=300,
-        )  # fmt: skip
-        session.wait(lambda: running(name), 120)
+        def running(name):
+            return session.json("inspect", name)["observed"]["kind"] == "running"
 
-    def idle(name, image, *extra):
-        start(name, image, *extra, "--entrypoint", "/bin/sh", argv=("--", "-c", IDLE))
+        def start(name, image, *extra, argv=()):
+            session.command(
+                "run", "-d", "--name", name, "--memory-mib", 128, "--writable-mib", 64,
+                "--egress", "none", *extra, image, *argv,
+                timeout=300,
+            )  # fmt: skip
+            session.wait(lambda: running(name), 120)
 
-    def remove(name, expected=0):
-        session.execute("stop", name, expected=None, timeout=120)
-        session.execute("rm", name, expected=expected, timeout=120)
+        def idle(name, image, *extra):
+            start(
+                name, image, *extra, "--entrypoint", "/bin/sh", argv=("--", "-c", IDLE)
+            )
 
-    def states(name):
-        # The state field of each process's stat line follows its command name.
-        stats = shell(name, "cat /proc/[0-9]*/stat 2>/dev/null; true")
-        return [line.rsplit(")", 1)[1].split()[0] for line in stats.splitlines()]
+        def remove(name, expected=0):
+            session.execute("stop", name, expected=None, timeout=120)
+            session.execute("rm", name, expected=expected, timeout=120)
 
-    try:
+        def states(name):
+            # The state field of each process's stat line follows its command name.
+            stats = shell(name, "cat /proc/[0-9]*/stat 2>/dev/null; true")
+            return [line.rsplit(")", 1)[1].split()[0] for line in stats.splitlines()]
+
         session.start()
         session.command("image", "import", args.layout, "--name", "hello", timeout=300)
         idle("source", "hello", "-e", "LAUNCH_VALUE=only-in-the-source")
@@ -153,29 +152,7 @@ def main():
         for name in sandboxes:
             remove(name)
         report.succeed(diagnostic=args.diagnostic_unjailed)
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        try:
-            # Leave no VM behind when a check failed midway.
-            if not clean and session.daemon and session.daemon.poll() is None:
-                for name in sandboxes:
-                    remove(name, expected=None)
-        except Exception:
-            report["cleanup_error"] = traceback.format_exc()
-        finally:
-            session.stop_daemon()
-            registry.close()
-        report["state_root"] = None if clean else str(base)
-        report.save()
-        if clean:
-            shutil.rmtree(base)
-        else:
-            print(f"RETAINED: {base}", file=sys.stderr)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

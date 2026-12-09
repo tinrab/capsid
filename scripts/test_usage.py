@@ -8,13 +8,10 @@ stops suspends the project, and resume starts the instance again.
 """
 
 import time
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession, UnixHTTP
-from host_prerequisites import block, prerequisites
 
 # The controller samples once a minute; allow one sample and some scheduling.
 TOLERANCE_SECONDS = 75
@@ -35,26 +32,34 @@ def metrics(session):
 def main():
     parser = suite_parser(__doc__, "capsid", "prepared", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
-    root = Path(scratch.mkdtemp(prefix="capsid-usage-", default_dir="/var/tmp"))
-    session = CliSession(args.capsid, root, args.report_dir, args.diagnostic_unjailed)
-    report = Report(args.report_dir, capsid=session.capsid)
-    metered = ("--project", "metered")
+    with suite(args, "capsid-usage-") as report:
+        root = report.root
+        session = CliSession(
+            args.capsid, root, report.directory, args.diagnostic_unjailed
+        )
+        report.defer(session.stop_daemon)
 
-    # Each check runs the CLI, so poll once a second rather than at the
-    # session's default rate.
-    def observed(kind):
-        time.sleep(1)
-        return session.json(*metered, "inspect", "app")["observed"]["kind"] == kind
+        @report.defer
+        def remove_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("--all-projects", "ps"):
+                    session.command("--all-projects", "stop", instance["id"])
+                    session.command("--all-projects", "rm", instance["id"])
+                session.wait(lambda: not session.json("--all-projects", "ps"), 60)
 
-    def used(meter):
-        time.sleep(1)
-        totals = session.json(*metered, "usage")
-        return sum(t["milli"] for t in totals if t["meter"] == meter) / 1000
+        metered = ("--project", "metered")
 
-    try:
+        # Each check runs the CLI, so poll once a second rather than at the
+        # session's default rate.
+        def observed(kind):
+            time.sleep(1)
+            return session.json(*metered, "inspect", "app")["observed"]["kind"] == kind
+
+        def used(meter):
+            time.sleep(1)
+            totals = session.json(*metered, "usage")
+            return sum(t["milli"] for t in totals if t["meter"] == meter) / 1000
+
         session.start()
         session.command("profile", "set", "trial")
         session.command(
@@ -153,21 +158,7 @@ def main():
         session.wait(lambda: observed("running"), 120)
         report.check("resume_starts_what_the_budget_stopped")
         report.succeed()
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("--all-projects", "ps"):
-                    session.command("--all-projects", "stop", instance["id"])
-                    session.command("--all-projects", "rm", instance["id"])
-                session.wait(lambda: not session.json("--all-projects", "ps"), 60)
-        except Exception:
-            report.fail()
-            raise
-        finally:
-            session.stop_daemon()
-            report.save()
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

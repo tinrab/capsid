@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """Push code bundles into runs and read the results runs post back."""
 
-import shutil
-from pathlib import Path
-
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 
 RESOURCES = ["--memory-mib", "128", "--writable-mib", "64", "--egress", "none"]
 SHELL = ["--entrypoint", "/bin/busybox", "hello", "--", "sh", "-c"]
@@ -24,26 +19,22 @@ POST = (
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cbu", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid)
-
-    def run(*argv, expected=0):
-        return session.execute(
-            "run", "--rm", *RESOURCES, *argv, expected=expected, timeout=180
+    with suite(args, "cbu") as report:
+        root = report.root
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
+        report.defer(session.stop_daemon)
 
-    try:
+        def run(*argv, expected=0):
+            return session.execute(
+                "run", "--rm", *RESOURCES, *argv, expected=expected, timeout=180
+            )
+
         session.start()
         session.command(
             "image", "import", args.layout.resolve(), "--name", "hello", timeout=300
@@ -162,13 +153,7 @@ def main():
         report.check("bundles above 64 MiB are refused", result.returncode != 0)
         session.wait(lambda: terminal(root), 60)
         report.succeed()
-    finally:
-        session.stop_daemon()
-        report.save()
-    if report.passed:
-        shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

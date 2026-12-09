@@ -15,23 +15,18 @@ it needs public egress, so run it in the test VM.
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
 import urllib.request
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_network import stop
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import start_cluster
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
@@ -211,56 +206,57 @@ def main():
         help="call a function with pip packages from the endpoint; needs public egress",
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cwb", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid, image=args.image)
-    project = root / "project"
-    workers = []
-
-    def write_site(version):
-        (project / "site_app.py").write_text(SITE.format(version=version))
-
-    def script(name, source):
-        (project / f"{name}.py").write_text(source)
-        environment = {
-            **os.environ,
-            "CAPSID": str(session.capsid),
-            "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CAPSID_SOCKET": str(session.socket_path),
-            "TEST_IMAGE": args.image,
-            **({"TEST_CLUSTER": "1"} if args.cluster else {}),
-        }
-        result = subprocess.run(
-            [sys.executable, f"{name}.py"],
-            cwd=project,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=1200,
-            check=False,
+    with suite(args, "cwb", image=args.image) as report:
+        root, output = report.root, report.directory
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
-        (output / f"{name}.log").write_text(result.stdout + result.stderr)
-        assert result.returncode == 0, result.stderr[-4000:]
-        return json.loads(result.stdout.strip().splitlines()[-1])
+        report.defer(session.stop_daemon)
+        project = root / "project"
+        workers = []
 
-    def workloads():
-        return [
-            workload["name"]
-            for workload in session.json("workload", "ls")
-            if workload["state"]["kind"] == "active"
-        ]
+        @report.defer
+        def stop_workers():
+            for worker in workers:
+                stop(worker)
 
-    try:
+        def write_site(version):
+            (project / "site_app.py").write_text(SITE.format(version=version))
+
+        def script(name, source):
+            (project / f"{name}.py").write_text(source)
+            environment = {
+                **os.environ,
+                "CAPSID": str(session.capsid),
+                "PYTHONPATH": str(REPO / "sdk/python"),
+                "TEST_CAPSID_SOCKET": str(session.socket_path),
+                "TEST_IMAGE": args.image,
+                **({"TEST_CLUSTER": "1"} if args.cluster else {}),
+            }
+            result = subprocess.run(
+                [sys.executable, f"{name}.py"],
+                cwd=project,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=1200,
+                check=False,
+            )
+            (output / f"{name}.log").write_text(result.stdout + result.stderr)
+            assert result.returncode == 0, result.stderr[-4000:]
+            return json.loads(result.stdout.strip().splitlines()[-1])
+
+        def workloads():
+            return [
+                workload["name"]
+                for workload in session.json("workload", "ls")
+                if workload["state"]["kind"] == "active"
+            ]
+
         session.start()
         session.command("pull", args.image, timeout=900)
         if args.cluster:
@@ -282,7 +278,7 @@ def main():
             session.wait(lambda: "site-serve" not in workloads(), 120)
             report.check("the service is gone after app.run() exits")
             report.succeed()
-            return 0
+            return
 
         started = time.monotonic()
         ran = script("run", RUN)
@@ -336,15 +332,7 @@ def main():
         session.wait(lambda: terminal(root), 60)
         report.check("no endpoint outlives the suite")
         report.succeed()
-    finally:
-        for worker in workers:
-            stop(worker)
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

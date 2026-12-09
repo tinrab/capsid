@@ -8,19 +8,11 @@ instance that stops answering, and a command readiness check gates a replica.
 """
 
 import json
-import shutil
-import sys
-import traceback
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
-
-REPO = Path(__file__).resolve().parent.parent
 
 # Serves `VALUE` at /data and answers /alive until the file is removed.
 PROGRAM = (
@@ -50,50 +42,54 @@ def details(events, kind):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-r-", default_dir="/var/tmp"))
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        args.assets,
-        daemon_args=("--registry-http-loopback", registry.authority),
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
-    clean = False
-
-    def manifest(name, value, *, replicas=1, update="", extra="", readiness=None):
-        readiness = readiness or http_check("/data")
-        path = root / f"{name}-{value}.toml"
-        path.write_text(
-            f'name = "{name}"\nkind = "service"\n'
-            f'image = "{registry.authority}/test/app:latest"\n'
-            f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(PROGRAM)}]\n'
-            f'user = "0:0"\negress = "none"\nreplicas = {replicas}\n'
-            f"readiness = {readiness}\n{extra}"
-            f'[environment]\nVALUE = "{value}"\n'
-            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-            f"[update]\nready_timeout_ms = 15000\n{update}"
+    with suite(args, "capsid-r-") as report:
+        root = report.root
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        report.defer(registry.close)
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets,
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
-        return path
+        report.defer(session.stop_daemon)
 
-    def inspect(name):
-        return session.json("workload", "inspect", name)
+        # Leave no VM behind when a check failed midway.
+        @report.defer
+        def remove_workloads():
+            if not report.passed and session.daemon and session.daemon.poll() is None:
+                for workload in session.json("workload", "ls"):
+                    session.command("workload", "rm", workload["id"], timeout=300)
 
-    def status(name):
-        return inspect(name)["workload"].get("update_status") or {}
+        def manifest(name, value, *, replicas=1, update="", extra="", readiness=None):
+            readiness = readiness or http_check("/data")
+            path = root / f"{name}-{value}.toml"
+            path.write_text(
+                f'name = "{name}"\nkind = "service"\n'
+                f'image = "{registry.authority}/test/app:latest"\n'
+                f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(PROGRAM)}]\n'
+                f'user = "0:0"\negress = "none"\nreplicas = {replicas}\n'
+                f"readiness = {readiness}\n{extra}"
+                f'[environment]\nVALUE = "{value}"\n'
+                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+                f"[update]\nready_timeout_ms = 15000\n{update}"
+            )
+            return path
 
-    def events(name):
-        return session.json("events", "--kind", "workload", "--name", name)
+        def inspect(name):
+            return session.json("workload", "inspect", name)
 
-    def revisions(name):
-        return {entry["replica"]["revision"] for entry in inspect(name)["replicas"]}
+        def status(name):
+            return inspect(name)["workload"].get("update_status") or {}
 
-    try:
+        def events(name):
+            return session.json("events", "--kind", "workload", "--name", name)
+
+        def revisions(name):
+            return {entry["replica"]["revision"] for entry in inspect(name)["replicas"]}
+
         session.start()
         batches = "max_parallel = 2\nauto_revert = true\n"
         first = session.json(
@@ -218,29 +214,7 @@ def main():
         for name in ("web", "live", "gated"):
             session.command("workload", "rm", name, timeout=300)
         report.succeed(diagnostic=args.diagnostic_unjailed)
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        try:
-            # Leave no VM behind when a check failed midway.
-            if not clean and session.daemon and session.daemon.poll() is None:
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"], timeout=300)
-        except Exception:
-            report["cleanup_error"] = traceback.format_exc()
-        finally:
-            session.stop_daemon()
-            registry.close()
-        report["state_root"] = None if clean else str(root)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

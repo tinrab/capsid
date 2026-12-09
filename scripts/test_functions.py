@@ -12,22 +12,17 @@ on them through job groups; with `--packages` too, a worker builds the image.
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_network import stop
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import start_cluster
 from committed_image import commit
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE, PYTHON  # noqa: E402
@@ -372,45 +367,46 @@ def main():
     parser.add_argument("--packages", action="store_true")
     parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cfn", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid, image=args.image)
-    workers = []
-
-    def project(packages):
-        environment = {
-            **os.environ,
-            "CAPSID": str(session.capsid),
-            "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CAPSID_SOCKET": str(session.socket_path),
-            "TEST_IMAGE": args.image,
-        }
-        if packages:
-            environment["TEST_PACKAGES"] = "1"
-        result = subprocess.run(
-            [sys.executable, "main.py"],
-            cwd=root / "project",
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=1200,
-            check=False,
+    with suite(args, "cfn", image=args.image) as report:
+        root, output = report.root, report.directory
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
-        (output / "project.log").write_text(result.stdout + result.stderr)
-        assert result.returncode == 0, result.stderr[-4000:]
-        return json.loads(result.stdout.strip().splitlines()[-1]), result.stdout
+        report.defer(session.stop_daemon)
+        workers = []
 
-    try:
+        @report.defer
+        def stop_workers():
+            for worker in workers:
+                stop(worker)
+
+        def project(packages):
+            environment = {
+                **os.environ,
+                "CAPSID": str(session.capsid),
+                "PYTHONPATH": str(REPO / "sdk/python"),
+                "TEST_CAPSID_SOCKET": str(session.socket_path),
+                "TEST_IMAGE": args.image,
+            }
+            if packages:
+                environment["TEST_PACKAGES"] = "1"
+            result = subprocess.run(
+                [sys.executable, "main.py"],
+                cwd=root / "project",
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=1200,
+                check=False,
+            )
+            (output / "project.log").write_text(result.stdout + result.stderr)
+            assert result.returncode == 0, result.stderr[-4000:]
+            return json.loads(result.stdout.strip().splitlines()[-1]), result.stdout
+
         session.start()
         session.command("pull", args.image, timeout=900)
         if args.cluster:
@@ -430,7 +426,7 @@ def main():
                     any(entry["name"].startswith("py-") for entry in images),
                 )
                 report.succeed()
-                return 0
+                return
             seen, printed = project(False)
             report["seen"] = seen
             report.check("a cluster call returns its value", seen["where"]["n"] == 0)
@@ -472,7 +468,7 @@ def main():
             report.check("no job group outlives app.run()")
             cluster_commit(session, root, output, args.image, report)
             report.succeed()
-            return 0
+            return
         (root / "project").mkdir()
         (root / "project/tasks.py").write_text(TASKS)
         (root / "project/main.py").write_text(MAIN)
@@ -548,15 +544,7 @@ def main():
             report.check("no sandbox outlives its call")
         session.wait(lambda: terminal(root), 60)
         report.succeed()
-    finally:
-        for worker in workers:
-            stop(worker)
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

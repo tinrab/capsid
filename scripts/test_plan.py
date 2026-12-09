@@ -8,16 +8,11 @@ fails. A replica no worker has room for says why in `workload inspect`, and
 loses the reason once a smaller revision places it.
 """
 
-import shutil
-from pathlib import Path
-
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_network import stop
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import start_cluster
-from host_prerequisites import block, prerequisites
 
 # More memory than any worker on one host has, and the most a spec may ask.
 TOO_LARGE_MIB = 32768
@@ -26,42 +21,46 @@ TOO_LARGE_MIB = 32768
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
     # Short enough for the guest channel sockets of a jailed attempt.
-    root = Path(scratch.mkdtemp(prefix="capsid-p-", default_dir="/var/tmp"))
-    state = root / "s"
-    state.mkdir(mode=0o700)
-    session = CliSession(
-        args.capsid.resolve(),
-        state,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid)
-    workers = []
-    manifest = root / "web.toml"
-
-    def write(memory_mib):
-        manifest.write_text(
-            'name = "web"\nkind = "service"\nimage = "base"\nentrypoint = ""\negress = "none"\n'
-            "replicas = 2\n"
-            'argv = ["/bin/sh", "-c", "touch /ready; sleep 3600"]\n'
-            'readiness = { kind = "file", path = "/ready" }\n'
-            '[placement]\nmode = "cluster"\n'
-            f"[resources]\nmemory_mib = {memory_mib}\nwritable_mib = 64\n"
+    with suite(args, "capsid-p-") as report:
+        root, output = report.root, report.directory
+        state = root / "s"
+        state.mkdir(mode=0o700)
+        session = CliSession(
+            args.capsid.resolve(),
+            state,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
+        report.defer(session.stop_daemon)
+        workers = []
 
-    def plan():
-        return session.json("deploy", "--plan", manifest)
+        @report.defer
+        def stop_workers():
+            for worker in workers:
+                stop(worker)
 
-    def deploy(expect):
-        return session.json("deploy", "-d", "--expect", expect, manifest, timeout=300)
+        manifest = root / "web.toml"
 
-    try:
+        def write(memory_mib):
+            manifest.write_text(
+                'name = "web"\nkind = "service"\nimage = "base"\nentrypoint = ""\negress = "none"\n'
+                "replicas = 2\n"
+                'argv = ["/bin/sh", "-c", "touch /ready; sleep 3600"]\n'
+                'readiness = { kind = "file", path = "/ready" }\n'
+                '[placement]\nmode = "cluster"\n'
+                f"[resources]\nmemory_mib = {memory_mib}\nwritable_mib = 64\n"
+            )
+
+        def plan():
+            return session.json("deploy", "--plan", manifest)
+
+        def deploy(expect):
+            return session.json(
+                "deploy", "-d", "--expect", expect, manifest, timeout=300
+            )
+
         session.start()
         session.command("image", "import", args.layout, "--name", "base", timeout=300)
         nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
@@ -153,15 +152,7 @@ def main():
         session.command("workload", "rm", "web", timeout=300)
         session.wait(lambda: session.json("ps") == [], 120)
         report.succeed()
-    finally:
-        for worker in workers:
-            stop(worker)
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

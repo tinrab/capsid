@@ -5,13 +5,11 @@ import base64
 import subprocess
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from registry_fixture import TOKEN, RegistryFixture
 
-REPO = Path(__file__).resolve().parent.parent
 USERNAME = "fixture-user"
 PASSWORD = "fixture-password-must-not-be-persisted"
 
@@ -20,38 +18,39 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
     args = parser.parse_args()
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    registry.login = f"{USERNAME}:{PASSWORD}"
-    base = Path(scratch.mkdtemp(prefix="capsid-login-", default_dir="/var/tmp"))
-    root = base / "state"
-    root.mkdir(mode=0o700)
-    key = base / "seal.key"
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        diagnostic_unjailed=True,
-        guest_assets=args.assets,
-        daemon_args=[
-            "--registry-http-loopback",
-            registry.authority,
-            "--seal-file",
-            key,
-            "--docker-socket",
-            args.docker_socket,
-        ],
-    )
-    subprocess.run(
-        [session.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    image = f"{registry.authority}/test/app:latest"
-    report = Report(args.report_dir, capsid=session.capsid)
+    # The suite pulls through the Docker runtime and boots no VM.
+    with suite(args, "capsid-login-", requires=None) as report:
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        report.defer(registry.close)
+        registry.login = f"{USERNAME}:{PASSWORD}"
+        base = report.root
+        root = base / "state"
+        root.mkdir(mode=0o700)
+        key = base / "seal.key"
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            diagnostic_unjailed=True,
+            guest_assets=args.assets,
+            daemon_args=[
+                "--registry-http-loopback",
+                registry.authority,
+                "--seal-file",
+                key,
+                "--docker-socket",
+                args.docker_socket,
+            ],
+        )
+        subprocess.run(
+            [session.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        report.defer(session.stop_daemon)
+        image = f"{registry.authority}/test/app:latest"
 
-    try:
         session.start()
         refused = session.execute(
             "pull", "--runtime", "docker", image, expected=None, timeout=120
@@ -148,11 +147,7 @@ def main():
         assert session.json("registry", "ls") == []
         report.check("logout_forgets_the_login")
         report.succeed()
-    finally:
-        session.stop_daemon()
-        report.save()
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

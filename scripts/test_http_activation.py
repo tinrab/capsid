@@ -6,19 +6,16 @@ import concurrent.futures
 import copy
 import http.client
 import json
-import os
 import shutil
-import signal
 import socket
 import threading
 import time
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_process import process, terminal, terminate_owned
-from acceptance_report import Report
+from acceptance_process import kill, terminal, terminate_owned
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from committed_image import (
     WHEEL_SHA256,
@@ -30,11 +27,8 @@ from committed_image import (
     write_definition,
 )
 from guest_images import digest
-from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
-
-REPO = Path(__file__).resolve().parent.parent
 
 SERVER = """import hashlib, http.server, json, os, pathlib, sys, threading, time
 sys.path.insert(0, '/work/deps')
@@ -98,45 +92,24 @@ def main():
     )
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    assert digest(args.wheel) == WHEEL_SHA256
-    assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    (output / "driver.py").write_bytes(Path(__file__).read_bytes())
-    root = Path(scratch.mkdtemp(prefix="ha", default_dir="/var/tmp"))
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-        daemon_args=("--registry-http-loopback", registry.authority),
-    )
-    lab = Fixture(session)
-    observer = NodeObserver(session)
-    limits = ResourceLimits()
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
-    port = unused_port()
-    capacity = root / "faults/service_capacity_busy"
-    draining = root / "faults/scale_draining"
-    checks, results, transitions, wake_timings = [], [], [], []
-    report = Report(
-        output,
-        capsid=session.capsid,
-        root=str(root),
-        checks=checks,
-        results=results,
-        transitions=transitions,
-        wake_timings=wake_timings,
+    with suite(
+        args,
+        "ha",
         timing_note="Readiness is observed through the control API at 50 ms intervals; API observations can lag a completed small response. Response completion uses the client body-read timestamp.",
         faults=args.faults,
         native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-        assets_sha256=digest(args.assets),
-        dependency_sha256=digest(args.wheel),
-        helper_sha256={
+    ) as report:
+        assert digest(args.wheel) == WHEEL_SHA256
+        assert shutil.disk_usage(REPO).free >= 20 * 1024**3
+        root, output = report.root, report.directory
+        (output / "driver.py").write_bytes(Path(__file__).read_bytes())
+        report["root"] = str(root)
+        results = report["results"] = []
+        transitions = report["transitions"] = []
+        wake_timings = report["wake_timings"] = []
+        report["assets_sha256"] = digest(args.assets)
+        report["dependency_sha256"] = digest(args.wheel)
+        report["helper_sha256"] = {
             name: digest(REPO / "scripts" / name)
             for name in (
                 "committed_image.py",
@@ -147,198 +120,266 @@ def main():
                 "registry_fixture.py",
                 "host_prerequisites.py",
             )
-        },
-    )
-
-    def inspect():
-        value = lab.request("GET", "/v1/workloads/api")
-        count = value["workload"]["desired_replicas"]
-        if not transitions or transitions[-1]["replicas"] != count:
-            transitions.append({"replicas": count, "at": time.monotonic()})
-        return value
-
-    def wait(predicate, timeout=90):
-        return session.wait(lambda: predicate(inspect()), timeout=timeout)
-
-    def ready(value):
-        return [
-            entry["instance"]
-            for entry in value["replicas"]
-            if entry["instance"]
-            and entry["replica"]["state"]["kind"] == "bound"
-            and entry["instance"]["observed"]["kind"] == "running"
-            and entry["instance"]["observed"].get("application_ready")
-        ]
-
-    # A ready replica takes requests once the publisher applies a route naming it.
-    def routed(value):
-        targets = {
-            target["attempt"] for target in value["publication"].get("targets", [])
         }
-        return [instance for instance in ready(value) if instance["attempt"] in targets]
-
-    def metrics(value):
-        return value["publication"]["http"]
-
-    def no_vms():
-        return terminal(root, ["attempts", "preparations", "management"])
-
-    def asleep(value):
-        return (
-            value
-            if value["autoscale"]["http_lifecycle"]["kind"] == "asleep" and no_vms()
-            else None
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
+        lab = Fixture(session)
+        observer = NodeObserver(session)
+        limits = ResourceLimits()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
+        port = unused_port()
+        capacity = root / "faults/service_capacity_busy"
+        draining = root / "faults/scale_draining"
 
-    def request(
-        path, *, connection=None, method="GET", body=None, headers=None, chunked=False
-    ):
-        client = connection or http_client()
-        started = time.monotonic()
-        stopped = threading.Event()
-        observed = threading.Event()
-        sample = {}
-        status = None
-        finished = None
-        watcher = None
-        if path in {
-            "/first",
-            "/second",
-            "/resumed",
-            "/during-final-retirement",
-            "/removed-pending",
-            "/",
-        }:
-
-            def observe_ready():
-                while not stopped.is_set():
-                    try:
-                        value = lab.request("GET", "/v1/workloads/api")
-                        sample["workload"] = value["workload"]["id"]
-                        publication = value.get("publication")
-                        instances = ready(value)
-                        if (
-                            publication
-                            and publication["bound"]
-                            and publication["targets"]
-                            and instances
-                        ):
-                            sample.update(
-                                ready_observed_at=time.monotonic(),
-                                revision=value["workload"]["revision"],
-                                instances=[instance["id"] for instance in instances],
-                                route_generation=publication["generation"],
-                                sampled_at=publication.get("sampled_at"),
-                            )
-                            observed.set()
-                            return
-                    except (OSError, http.client.HTTPException, AssertionError):
-                        pass
-                    stopped.wait(0.05)
-
-            watcher = threading.Thread(
-                target=observe_ready, name="http-readiness-observer", daemon=True
+        @report.defer
+        def stop_everything():
+            identities = observer.stop()
+            forced, remaining = terminate_owned(identities)
+            pool.shutdown(wait=True, cancel_futures=True)
+            limits.stop()
+            report.update(
+                processes=identities,
+                forced_cleanup=forced,
+                all_processes_terminal=not remaining,
+                peak_vmm_count=limits.peak_vmm_count,
+                minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
+                disk_free_bytes=shutil.disk_usage(REPO).free,
             )
-            watcher.start()
-        try:
-            client.request(
-                method, path, body=body, headers=headers or {}, encode_chunked=chunked
-            )
-            response = client.getresponse()
-            data = response.read()
-            finished = time.monotonic()
-            status = response.status
-            if watcher and status == 200:
-                assert observed.wait(timeout=2), (
-                    "no routed ready worker observed for completed wake"
-                )
-            return status, data
-        finally:
-            if watcher:
-                stopped.set()
-                watcher.join(timeout=6)
-                assert not watcher.is_alive(), "readiness observer did not stop"
-                wake_timings.append(
-                    {
-                        "path": path,
-                        "started_at": started,
-                        "status": status,
-                        "ready_seconds": sample["ready_observed_at"] - started
-                        if observed.is_set()
-                        else None,
-                        "response_seconds": finished - started
-                        if finished is not None
-                        else None,
-                        "response_completed_at": finished,
-                        "ready": sample,
-                        "sample_interval_seconds": 0.05,
-                    }
-                )
-            if connection is None:
-                client.close()
+            assert not forced and not remaining, "owned processes outlived cleanup"
+            assert limits.valid(), "VMM count or free storage left local limits"
 
-    def http_client():
-        return http.client.HTTPConnection("127.0.0.1", port, timeout=90)
+        report.defer(registry.close)
 
-    def completed(future):
-        status, data = future.result(timeout=90)
-        if status != 200:
-            if status == 502:
-                wait(
-                    lambda value: (
-                        metrics(value)["failures"].get("upstream_failed", 0) > 0
-                    ),
-                    timeout=5,
-                )
-            failure = inspect()
-            report["failed_http"] = {"status": status, "inspection": failure}
-            report["failed_http"]["guest_probe"] = {}
-            for instance in ready(failure):
-                try:
-                    probe = lab.exec(
-                        instance,
-                        "/usr/local/bin/python3",
-                        "-c",
-                        "import http.client; c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3); c.request('GET','/diagnostic'); r=c.getresponse(); print(r.status,r.read())",
+        @report.defer
+        def remove_everything():
+            if session.daemon is None or session.daemon.poll() is not None:
+                return
+            try:
+                capacity.unlink(missing_ok=True)
+                draining.unlink(missing_ok=True)
+                for workload in lab.request("GET", "/v1/workloads"):
+                    session.command(
+                        "--json", "workload", "rm", workload["id"], timeout=90
                     )
-                    report["failed_http"]["guest_probe"][instance["id"]] = probe
-                except (RuntimeError, AssertionError) as error:
-                    report["failed_http"]["guest_probe"][instance["id"]] = str(error)
-            report["failed_http"]["application_logs"] = {
-                instance["id"]: session.command("logs", instance["id"], timeout=10)
-                for instance in ready(failure)
+                for instance in session.json("ps"):
+                    if instance["observed"]["kind"] != "removed":
+                        session.command("stop", instance["id"], timeout=45)
+                        session.command("rm", instance["id"], timeout=45)
+                session.wait(lambda: terminal(root), timeout=45)
+            finally:
+                session.stop_daemon()
+
+        def inspect():
+            value = lab.request("GET", "/v1/workloads/api")
+            count = value["workload"]["desired_replicas"]
+            if not transitions or transitions[-1]["replicas"] != count:
+                transitions.append({"replicas": count, "at": time.monotonic()})
+            return value
+
+        def wait(predicate, timeout=90):
+            return session.wait(lambda: predicate(inspect()), timeout=timeout)
+
+        def ready(value):
+            return [
+                entry["instance"]
+                for entry in value["replicas"]
+                if entry["instance"]
+                and entry["replica"]["state"]["kind"] == "bound"
+                and entry["instance"]["observed"]["kind"] == "running"
+                and entry["instance"]["observed"].get("application_ready")
+            ]
+
+        # A ready replica takes requests once the publisher applies a route naming it.
+        def routed(value):
+            targets = {
+                target["attempt"] for target in value["publication"].get("targets", [])
             }
-        assert status == 200, (status, data)
-        result = json.loads(data)
-        assert result["dependency"] == "1.17.0"
-        results.append(result)
-        return result
+            return [
+                instance for instance in ready(value) if instance["attempt"] in targets
+            ]
 
-    def deploy(spec):
-        spec = copy.deepcopy(spec)
-        source = spec["autoscale"].pop("source")
-        path = write_definition(root, spec)
-        with path.open("a") as file:
-            file.write("\n[autoscale.source]\n")
-            file.writelines(
-                f"{key} = {json.dumps(value)}\n" for key, value in source.items()
+        def metrics(value):
+            return value["publication"]["http"]
+
+        def no_vms():
+            return terminal(root, ["attempts", "preparations", "management"])
+
+        def asleep(value):
+            return (
+                value
+                if value["autoscale"]["http_lifecycle"]["kind"] == "asleep" and no_vms()
+                else None
             )
-        return session.json("deploy", path, "--detach")
 
-    def remove(target):
-        session.command("--json", "workload", "rm", target, timeout=90)
-        session.wait(
-            lambda: (
-                lab.request("GET", f"/v1/workloads/{target}")["workload"]["state"][
-                    "kind"
-                ]
-                == "removed"
-            ),
-            timeout=60,
-        )
-        session.wait(lambda: terminal(root), timeout=45)
+        def request(
+            path,
+            *,
+            connection=None,
+            method="GET",
+            body=None,
+            headers=None,
+            chunked=False,
+        ):
+            client = connection or http_client()
+            started = time.monotonic()
+            stopped = threading.Event()
+            observed = threading.Event()
+            sample = {}
+            status = None
+            finished = None
+            watcher = None
+            if path in {
+                "/first",
+                "/second",
+                "/resumed",
+                "/during-final-retirement",
+                "/removed-pending",
+                "/",
+            }:
 
-    try:
+                def observe_ready():
+                    while not stopped.is_set():
+                        try:
+                            value = lab.request("GET", "/v1/workloads/api")
+                            sample["workload"] = value["workload"]["id"]
+                            publication = value.get("publication")
+                            instances = ready(value)
+                            if (
+                                publication
+                                and publication["bound"]
+                                and publication["targets"]
+                                and instances
+                            ):
+                                sample.update(
+                                    ready_observed_at=time.monotonic(),
+                                    revision=value["workload"]["revision"],
+                                    instances=[
+                                        instance["id"] for instance in instances
+                                    ],
+                                    route_generation=publication["generation"],
+                                    sampled_at=publication.get("sampled_at"),
+                                )
+                                observed.set()
+                                return
+                        except (OSError, http.client.HTTPException, AssertionError):
+                            pass
+                        stopped.wait(0.05)
+
+                watcher = threading.Thread(
+                    target=observe_ready, name="http-readiness-observer", daemon=True
+                )
+                watcher.start()
+            try:
+                client.request(
+                    method,
+                    path,
+                    body=body,
+                    headers=headers or {},
+                    encode_chunked=chunked,
+                )
+                response = client.getresponse()
+                data = response.read()
+                finished = time.monotonic()
+                status = response.status
+                if watcher and status == 200:
+                    assert observed.wait(timeout=2), (
+                        "no routed ready worker observed for completed wake"
+                    )
+                return status, data
+            finally:
+                if watcher:
+                    stopped.set()
+                    watcher.join(timeout=6)
+                    assert not watcher.is_alive(), "readiness observer did not stop"
+                    wake_timings.append(
+                        {
+                            "path": path,
+                            "started_at": started,
+                            "status": status,
+                            "ready_seconds": sample["ready_observed_at"] - started
+                            if observed.is_set()
+                            else None,
+                            "response_seconds": finished - started
+                            if finished is not None
+                            else None,
+                            "response_completed_at": finished,
+                            "ready": sample,
+                            "sample_interval_seconds": 0.05,
+                        }
+                    )
+                if connection is None:
+                    client.close()
+
+        def http_client():
+            return http.client.HTTPConnection("127.0.0.1", port, timeout=90)
+
+        def completed(future):
+            status, data = future.result(timeout=90)
+            if status != 200:
+                if status == 502:
+                    wait(
+                        lambda value: (
+                            metrics(value)["failures"].get("upstream_failed", 0) > 0
+                        ),
+                        timeout=5,
+                    )
+                failure = inspect()
+                report["failed_http"] = {"status": status, "inspection": failure}
+                report["failed_http"]["guest_probe"] = {}
+                for instance in ready(failure):
+                    try:
+                        probe = lab.exec(
+                            instance,
+                            "/usr/local/bin/python3",
+                            "-c",
+                            "import http.client; c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3); c.request('GET','/diagnostic'); r=c.getresponse(); print(r.status,r.read())",
+                        )
+                        report["failed_http"]["guest_probe"][instance["id"]] = probe
+                    except (RuntimeError, AssertionError) as error:
+                        report["failed_http"]["guest_probe"][instance["id"]] = str(
+                            error
+                        )
+                report["failed_http"]["application_logs"] = {
+                    instance["id"]: session.command("logs", instance["id"], timeout=10)
+                    for instance in ready(failure)
+                }
+            assert status == 200, (status, data)
+            result = json.loads(data)
+            assert result["dependency"] == "1.17.0"
+            results.append(result)
+            return result
+
+        def deploy(spec):
+            spec = copy.deepcopy(spec)
+            source = spec["autoscale"].pop("source")
+            path = write_definition(root, spec)
+            with path.open("a") as file:
+                file.write("\n[autoscale.source]\n")
+                file.writelines(
+                    f"{key} = {json.dumps(value)}\n" for key, value in source.items()
+                )
+            return session.json("deploy", path, "--detach")
+
+        def remove(target):
+            session.command("--json", "workload", "rm", target, timeout=90)
+            session.wait(
+                lambda: (
+                    lab.request("GET", f"/v1/workloads/{target}")["workload"]["state"][
+                        "kind"
+                    ]
+                    == "removed"
+                ),
+                timeout=60,
+            )
+            session.wait(lambda: terminal(root), timeout=45)
+
         session.start()
         import_python(session, args.python_layout)
         project = root / "project"
@@ -624,8 +665,7 @@ def main():
         loss_client.request("GET", "/stream/publisher-loss")
         loss_response = loss_client.getresponse()
         assert loss_response.read(6) == b"begin\n"
-        assert process(old_publisher)
-        os.kill(old_publisher["pid"], signal.SIGKILL)
+        assert kill(old_publisher)
         try:
             loss_response.read()
             raise AssertionError(
@@ -756,42 +796,8 @@ def main():
             terminal(root),
         )
         report.succeed()
-    finally:
-        if session.daemon is not None and session.daemon.poll() is None:
-            try:
-                capacity.unlink(missing_ok=True)
-                draining.unlink(missing_ok=True)
-                for workload in lab.request("GET", "/v1/workloads"):
-                    session.command(
-                        "--json", "workload", "rm", workload["id"], timeout=90
-                    )
-                for instance in session.json("ps"):
-                    if instance["observed"]["kind"] != "removed":
-                        session.command("stop", instance["id"], timeout=45)
-                        session.command("rm", instance["id"], timeout=45)
-                session.wait(lambda: terminal(root), timeout=45)
-            except (AssertionError, RuntimeError, TimeoutError) as error:
-                report["cleanup_error"] = str(error)
-            session.stop_daemon()
-        registry.close()
-        identities = observer.stop()
-        forced, remaining = terminate_owned(identities)
-        pool.shutdown(wait=True, cancel_futures=True)
-        limits.stop()
-        report.update(
-            processes=identities,
-            forced_cleanup=forced,
-            all_processes_terminal=not remaining,
-            peak_vmm_count=limits.peak_vmm_count,
-            minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
-            disk_free_bytes=shutil.disk_usage(REPO).free,
-        )
-        if forced or remaining or not limits.valid() or "cleanup_error" in report:
-            report.fail()
-        report.save()
         print(output, flush=True)
-    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

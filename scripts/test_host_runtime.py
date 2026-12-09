@@ -15,16 +15,13 @@ or instance behind; a second run of the Python layout uses its interpreter.
 """
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import fetch, unused_port
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import block
 
 SYSCTLS = {
     "/proc/sys/kernel/unprivileged_userns_clone": "1",
@@ -62,29 +59,27 @@ def main():
         __doc__, "capsid", "assets", "layout", python_layout=PYTHON_LAYOUT
     )
     args = parser.parse_args()
-    if reason := user_namespaces():
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
     # Short enough for the guest channel sockets below the state directory.
-    root = Path(scratch.mkdtemp(prefix="capsid-h-", default_dir="/var/tmp"))
-    state = root / "s"
-    state.mkdir(mode=0o700)
-    # The host runtime needs no jailer, so the daemon runs as this user.
-    session = CliSession(
-        args.capsid.resolve(),
-        state,
-        output,
-        True,
-        args.assets.resolve(),
-        default_egress="public",
-    )
-    report = Report(output, capsid=session.capsid)
-    port = unused_port()
-    dev = ("--project", "dev")
-    host = ("--runtime", "host", "--entrypoint", "/bin/sh")
+    with suite(
+        args, "capsid-h-", requires=lambda unjailed: user_namespaces()
+    ) as report:
+        root, output = report.root, report.directory
+        state = root / "s"
+        state.mkdir(mode=0o700)
+        # The host runtime needs no jailer, so the daemon runs as this user.
+        session = CliSession(
+            args.capsid.resolve(),
+            state,
+            output,
+            True,
+            args.assets.resolve(),
+            default_egress="public",
+        )
+        report.defer(session.stop_daemon)
+        port = unused_port()
+        dev = ("--project", "dev")
+        host = ("--runtime", "host", "--entrypoint", "/bin/sh")
 
-    try:
         session.start()
         session.command(
             "profile",
@@ -334,13 +329,7 @@ def main():
         assert "python 3" in python.stdout, python.stdout
         report.check("run_local_runs_the_python_layout")
         report.succeed()
-    finally:
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

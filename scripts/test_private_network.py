@@ -5,20 +5,16 @@ import argparse
 import http.client
 import json
 import os
-import shutil
 import socket
 import subprocess
 import threading
-import traceback
 import uuid
-from pathlib import Path
 
-import scratch
-from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, REPO, suite_parser
+from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_network import POSTGRES, command, host_namespace, namespaced
 from acceptance_process import kill, process
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import digest
 
@@ -27,83 +23,106 @@ def lab(args):
     original = host_namespace()
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError("private-network acceptance requires a disposable namespace")
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-pn-", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid, root, args.report_dir, not args.jailed, args.assets
-    )
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
-        probe_sha256=digest(REPO / "guest/private-network.rs"),
-        guest_assets=json.loads(args.assets.read_bytes()),
+    with suite(
+        args,
+        "capsid-pn-",
+        unjailed=not args.jailed,
         postgres_manifest=POSTGRES,
         jailed=args.jailed,
-        state_root=str(root),
-    )
-    identities, clean = [], False
-
-    def cli(*argv):
-        return session.command(*argv, timeout=300)
-
-    def ready(name):
-        def inspect():
-            instance = session.inspect(name)
-            if instance["observed"]["kind"] == "failed":
-                raise AssertionError(instance)
-            return instance if instance["observed"]["kind"] == "running" else None
-
-        return session.wait(inspect, timeout=30)
-
-    def run(name, image, *options, argv=(), egress="none"):
-        cli(
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--memory-mib",
-            "256",
-            "--writable-mib",
-            "128",
-            "--egress",
-            egress,
-            *options,
-            image,
-            "--",
-            *argv,
+    ) as report:
+        root = report.root
+        report.update(
+            probe_sha256=digest(REPO / "guest/private-network.rs"),
+            guest_assets=json.loads(args.assets.read_bytes()),
         )
-        instance = ready(name)
-        directory = root / "attempts" / instance["attempt"]
-        status = json.loads((directory / "status.json").read_bytes())
-        identities.extend([status["supervisor"], status["runtime"]["process"]])
-        if (directory / "network.json").exists():
-            lease = json.loads((directory / "network.json").read_bytes())
-            identities.extend(p for key in ("dns", "gateway") if (p := lease.get(key)))
-        return instance
-
-    def probe(name, mode, address, expected=0):
-        return session.command(
-            "exec", name, "--", "/app/private-network", mode, address, expected=expected
+        session = CliSession(
+            args.capsid, root, report.directory, not args.jailed, args.assets
         )
+        report.defer(session.stop_daemon)
 
-    # Whether the backend at ADDRESS answers NAME with any HTTP response; the
-    # gate below has no database, so it answers 503.
-    def answered(name, address):
-        result = session.execute(
-            "exec", name, "--", "/app/private-network", "http", address, expected=None
-        )
-        return "HTTP/1.1 " in result.stdout + result.stderr
+        @report.defer
+        def remove_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("ps"):
+                    session.command("stop", instance["id"])
+                    session.command("rm", instance["id"])
 
-    def fetch_api(port):
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        try:
-            connection.request("GET", "/query")
-            response = connection.getresponse()
-            return response.status, response.read().decode()
-        finally:
-            connection.close()
+        identities = []
 
-    try:
+        def cli(*argv):
+            return session.command(*argv, timeout=300)
+
+        def ready(name):
+            def inspect():
+                instance = session.inspect(name)
+                if instance["observed"]["kind"] == "failed":
+                    raise AssertionError(instance)
+                return instance if instance["observed"]["kind"] == "running" else None
+
+            return session.wait(inspect, timeout=30)
+
+        def run(name, image, *options, argv=(), egress="none"):
+            cli(
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--memory-mib",
+                "256",
+                "--writable-mib",
+                "128",
+                "--egress",
+                egress,
+                *options,
+                image,
+                "--",
+                *argv,
+            )
+            instance = ready(name)
+            directory = root / "attempts" / instance["attempt"]
+            status = json.loads((directory / "status.json").read_bytes())
+            identities.extend([status["supervisor"], status["runtime"]["process"]])
+            if (directory / "network.json").exists():
+                lease = json.loads((directory / "network.json").read_bytes())
+                identities.extend(
+                    p for key in ("dns", "gateway") if (p := lease.get(key))
+                )
+            return instance
+
+        def probe(name, mode, address, expected=0):
+            return session.command(
+                "exec",
+                name,
+                "--",
+                "/app/private-network",
+                mode,
+                address,
+                expected=expected,
+            )
+
+        # Whether the backend at ADDRESS answers NAME with any HTTP response; the
+        # gate below has no database, so it answers 503.
+        def answered(name, address):
+            result = session.execute(
+                "exec",
+                name,
+                "--",
+                "/app/private-network",
+                "http",
+                address,
+                expected=None,
+            )
+            return "HTTP/1.1 " in result.stdout + result.stderr
+
+        def fetch_api(port):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                connection.request("GET", "/query")
+                response = connection.getresponse()
+                return response.status, response.read().decode()
+            finally:
+                connection.close()
+
         command("ip", "link", "set", "lo", "up")
         command("sysctl", "-q", "-w", "net.ipv4.ip_forward=0")
         assert {
@@ -165,7 +184,7 @@ def lab(args):
                 flag = faults / point
                 flag.touch(mode=0o600)
                 name = point.replace("_", "-")
-                with (args.report_dir / f"{name}.log").open("wb") as log:
+                with (report.directory / f"{name}.log").open("wb") as log:
                     client = subprocess.Popen(
                         [
                             str(session.capsid),
@@ -206,7 +225,7 @@ def lab(args):
                         ]
                         snapshot = json.loads((directory / "status.json").read_bytes())
                         assert snapshot["runtime"]["kind"] == "not_started"
-                        kill(reached["process"])
+                        assert kill(reached["process"])
                         flag.unlink()
                         session.command("stop", name)
                         session.command("rm", name)
@@ -887,21 +906,8 @@ def lab(args):
         report.check(
             "stop_and_remove_reap_processes_and_release_network_resources_without_address_reuse"
         )
-        clean = True
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"])
-                    session.command("rm", instance["id"])
-        finally:
-            session.stop_daemon()
-            if clean:
-                report.succeed(diagnostic=not args.jailed)
-            report.save()
-            if clean:
-                shutil.rmtree(root)
-    print(f"PASS: {len(report['checks'])} private-network checks", flush=True)
+        report.succeed(diagnostic=not args.jailed)
+        print(f"PASS: {len(report['checks'])} private-network checks", flush=True)
 
 
 def main():
@@ -948,13 +954,8 @@ def main():
             map_root=not args.jailed,
         )
         return subprocess.run(argv, env=env).returncode
-    lab(args)
-    return 0
+    return lab(args)
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except (Exception, KeyboardInterrupt):
-        traceback.print_exc()
-        raise SystemExit(1) from None
+    raise SystemExit(main())

@@ -6,102 +6,98 @@ import os
 import shutil
 import subprocess
 import traceback
-from pathlib import Path
-from types import SimpleNamespace
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import free_endpoint, join, start_worker
+from cluster_fixture import Cluster, free_endpoint
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    output = args.report_dir.resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    root = Path(scratch.mkdtemp(prefix="capsid-snapshots-", default_dir="/var/tmp"))
-    capsid = root / "capsid"
-    shutil.copyfile(args.capsid.resolve(), capsid)
-    capsid.chmod(0o700)
-    os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-    seal = root / "seal.key"
-    state = root / "s"
-    state.mkdir(mode=0o700)
-    worker = SimpleNamespace(root=root / "w", daemon=None)
-    report = Report(output, capsid=capsid, state_root=str(root))
-    session = None
-    agent = None
-    second = None
-
-    def sandbox(name, node):
-        session.command(
-            "run",
-            "-d",
-            "--node",
-            node,
-            "--name",
-            name,
-            "--memory-mib",
-            "128",
-            "--writable-mib",
-            "32",
-            "--entrypoint",
-            "/bin/busybox",
-            "base",
-            "--",
-            "sleep",
-            "3600",
-        )
-        session.wait(
-            lambda: session.inspect(name)["observed"]["kind"] == "running", 120
-        )
-        return session.inspect(name)
-
-    # Inspecting and restoring a snapshot run on this host, without a daemon.
-    def offline(*argv, expected=0):
-        result = subprocess.run(
-            [capsid, "--json", *map(str, argv)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            env=session.environment,
-        )
-        assert result.returncode == expected, (argv, result.stdout, result.stderr)
-        return json.loads(result.stdout) if expected == 0 else result.stderr
-
-    def runtime(attempt):
-        path = worker.root / "attempts" / attempt / "status.json"
-        if not path.exists():
-            return None
-        return json.loads(path.read_bytes()).get("runtime", {}).get("kind")
-
-    try:
-        subprocess.run(
-            [capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=30,
-        )
+    with suite(args, "capsid-snapshots-") as report:
+        root, output = report.root, report.directory
+        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
+        seal = root / "seal.key"
+        state = root / "s"
+        state.mkdir(mode=0o700)
         session = CliSession(
-            capsid,
+            args.capsid.resolve(),
             state,
             output,
             True,
             args.assets.resolve(),
             daemon_args=("--seal-file", seal),
         )
+        capsid = session.capsid
+        cluster = Cluster(report, session, 1, cpus=None)
+        worker = cluster.workers[0]
+
+        @report.defer
+        def diagnose():
+            if report.passed:
+                return
+            for key, argv in (("instances", ("ps",)), ("nodes", ("cluster", "nodes"))):
+                try:
+                    report[key] = session.json(*argv)
+                except Exception:
+                    report[key] = traceback.format_exc()
+
+        def sandbox(name, node):
+            session.command(
+                "run",
+                "-d",
+                "--node",
+                node,
+                "--name",
+                name,
+                "--memory-mib",
+                "128",
+                "--writable-mib",
+                "32",
+                "--entrypoint",
+                "/bin/busybox",
+                "base",
+                "--",
+                "sleep",
+                "3600",
+            )
+            session.wait(
+                lambda: session.inspect(name)["observed"]["kind"] == "running", 120
+            )
+            return session.inspect(name)
+
+        # Inspecting and restoring a snapshot run on this host, without a daemon.
+        def offline(*argv, expected=0):
+            result = subprocess.run(
+                [capsid, "--json", *map(str, argv)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=session.environment,
+            )
+            assert result.returncode == expected, (argv, result.stdout, result.stderr)
+            return json.loads(result.stdout) if expected == 0 else result.stderr
+
+        def runtime(attempt):
+            path = worker.root / "attempts" / attempt / "status.json"
+            if not path.exists():
+                return None
+            return json.loads(path.read_bytes()).get("runtime", {}).get("kind")
+
+        subprocess.run(
+            [capsid, "keyring", "keygen", "--output", seal],
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
         session.start()
         session.initialize_cluster(f"127.0.0.1:{unused_port()}")
         session.json("secret", "put", "kept", input="before the snapshot")
-        grant = root / "grant.json"
-        session.command("cluster", "token", "--output", grant)
-        node = join(session, worker.root, grant, timeout=30)
-        agent = start_worker(
-            session, worker.root, output / "agent.log", node=node, timeout=120
-        )
+        node = cluster.join(0)
+        cluster.start(0)
         session.command(
             "image", "import", args.layout.resolve(), "--name", "base", timeout=300
         )
@@ -208,6 +204,7 @@ def main():
             timeout=30,
             env=second.environment,
         )
+        report.defer(second.stop_daemon)
         second.start()
         session.wait(
             lambda: len(session.json("cluster", "controllers")["voters"]) == 2, 120
@@ -216,34 +213,7 @@ def main():
         assert {s["name"] for s in second.json("secret", "ls")} == {"kept"}
         report.check("a_controller_joins_the_restored_one")
         report.succeed()
-    except Exception:
-        report["error"] = traceback.format_exc()
-        if session is not None:
-            for key, argv in (("instances", ("ps",)), ("nodes", ("cluster", "nodes"))):
-                try:
-                    report[key] = session.json(*argv)
-                except Exception:
-                    report[key] = traceback.format_exc()
-    finally:
-        try:
-            if agent is not None and agent.poll() is None:
-                agent.terminate()
-                agent.wait(timeout=30)
-            for daemon in (second, session):
-                if daemon is not None:
-                    daemon.stop_daemon()
-            if report.passed:
-                shutil.rmtree(root)
-                report["state_removed"] = True
-        except Exception:
-            report["cleanup_error"] = traceback.format_exc()
-            report.fail()
-        report.save()
-    if not report.passed:
-        print(report.get("error", report.get("cleanup_error", "test failed")))
-        return 1
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

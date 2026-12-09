@@ -11,7 +11,6 @@ back, and move off a draining worker.
 """
 
 import contextlib
-import shutil
 import subprocess
 import sys
 import time
@@ -21,12 +20,10 @@ import scratch
 from acceptance_arguments import suite_parser
 from acceptance_network import stop
 from acceptance_process import terminal, wait_until
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import start_cluster
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 import capsid  # noqa: E402
@@ -251,22 +248,23 @@ def main():
         help="make the daemon a controller with two workers and run and fork sandboxes on them",
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="csb", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid, image=args.image)
-    workers = []
+    with suite(args, "csb", image=args.image) as report:
+        root, output = report.root, report.directory
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+        )
+        report.defer(session.stop_daemon)
+        workers = []
 
-    try:
+        @report.defer
+        def stop_workers():
+            for worker in workers:
+                stop(worker)
+
         session.start()
         session.command("pull", args.image, timeout=900)
         cli = capsid.Cli(binary=str(session.capsid), socket=str(session.socket_path))
@@ -297,7 +295,7 @@ def main():
             session.wait(lambda: terminal(root), 60)
             report.check("no sandbox outlives the suite")
             report.succeed()
-            return 0
+            return
 
         def create(**options):
             return capsid.Sandbox.create(
@@ -500,15 +498,7 @@ def main():
         session.wait(lambda: terminal(root), 60)
         report.check("no sandbox outlives the suite")
         report.succeed()
-    finally:
-        for worker in workers:
-            stop(worker)
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

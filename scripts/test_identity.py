@@ -12,13 +12,10 @@ import base64
 import json
 import subprocess
 import time
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 
 ISSUER = "https://issuer.example"
 AUDIENCE = "sts.example"
@@ -36,53 +33,58 @@ def kid(token):
 def main():
     parser = suite_parser(__doc__, "capsid", "prepared", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
     # Short enough for the guest channel sockets of a jailed attempt.
-    base = Path(scratch.mkdtemp(prefix="capsid-i-", default_dir="/var/tmp"))
-    root = base / "s"
-    root.mkdir(mode=0o700)
-    key = base / "seal.key"
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        daemon_args=["--seal-file", key],
-    )
-    subprocess.run(
-        [session.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
+    with suite(args, "capsid-i-") as report:
+        base = report.root
+        root = base / "s"
+        root.mkdir(mode=0o700)
+        key = base / "seal.key"
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            daemon_args=["--seal-file", key],
+        )
+        report.defer(session.stop_daemon)
 
-    def keys():
-        time.sleep(1)
-        status = session.json("identity", "inspect")
-        return {(key["kind"], key["state"]) for key in status["keys"]}
+        @report.defer
+        def remove_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("ps"):
+                    session.command("stop", instance["id"], timeout=120)
+                    session.command("rm", instance["id"])
 
-    def read(name):
-        return session.command("exec", "app", "--", "cat", f"{DIRECTORY}/{name}")
-
-    def verify(token, expected=0):
-        return session.execute(
-            "--json",
-            "identity",
-            "verify",
-            "--audience",
-            AUDIENCE,
-            token,
-            expected=expected,
+        subprocess.run(
+            [session.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
         )
 
-    def renewed(previous):
-        time.sleep(1)
-        return read("aws.jwt") != previous
+        def keys():
+            time.sleep(1)
+            status = session.json("identity", "inspect")
+            return {(key["kind"], key["state"]) for key in status["keys"]}
 
-    try:
+        def read(name):
+            return session.command("exec", "app", "--", "cat", f"{DIRECTORY}/{name}")
+
+        def verify(token, expected=0):
+            return session.execute(
+                "--json",
+                "identity",
+                "verify",
+                "--audience",
+                AUDIENCE,
+                token,
+                expected=expected,
+            )
+
+        def renewed(previous):
+            time.sleep(1)
+            return read("aws.jwt") != previous
+
         session.start()
         session.wait(
             lambda: {("token", "active"), ("certificate", "active")} <= keys(), 60
@@ -168,20 +170,7 @@ def main():
         assert expired.returncode != 0 and "expired" in expired.stderr, expired.stderr
         report.check("credentials_end_with_the_attempt")
         report.succeed()
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"], timeout=120)
-                    session.command("rm", instance["id"])
-        except Exception:
-            report.fail()
-            raise
-        finally:
-            session.stop_daemon()
-            report.save()
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

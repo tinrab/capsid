@@ -2,7 +2,6 @@
 """Qualify private TCP services across two disposable worker network namespaces."""
 
 import argparse
-import http.client
 import json
 import os
 import shutil
@@ -12,20 +11,15 @@ import struct
 import subprocess
 import traceback
 import uuid
-from pathlib import Path
-from types import SimpleNamespace
 
-import scratch
-from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, REPO, suite_parser
+from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, suite_parser
 from acceptance_capture import TcpCapture
 from acceptance_http import unused_port
 from acceptance_network import POSTGRES, command, host_namespace, namespaced
-from acceptance_process import process, wait_until
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from cluster_fixture import join
+from cluster_fixture import Cluster
 from guest_images import PROTOCOL_VERSION, digest
-from node_observer import NodeObserver
 
 
 def frame(stream, value):
@@ -84,191 +78,183 @@ def lab(args):
     original = host_namespace()
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError("worker acceptance requires a disposable namespace")
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    shutil.copyfile(__file__, args.report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="capsid-pw-", default_dir="/var/tmp"))
-    state = root / "c"
-    state.mkdir(mode=0o700)
-    session = CliSession(args.capsid, state, args.report_dir, True, args.assets)
-    workers = [SimpleNamespace(root=root / f"w{i}", daemon=None) for i in range(2)]
-    holders, agents, terminals = [], [], []
-    observers = [NodeObserver(owner) for owner in [session, *workers]]
-    namespaces, ids, contexts = [], [], []
-    control_port, ingress_port = unused_port(), unused_port()
-    control_host, backend_host = "10.44.1.1", "10.44.2.2"
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
+    with suite(
+        args,
+        "capsid-pw-",
         scope="two routed isolated worker namespaces on one kernel; real Firecracker and worker mTLS; diagnostic unjailed",
-        probe_sha256=digest(REPO / "guest/private-network.rs"),
-        guest_assets=json.loads(args.assets.read_bytes()),
-        postgres_manifest=json.loads(
+    ) as report:
+        root = report.root
+        shutil.copyfile(__file__, args.report_dir / "driver.py")
+        report["probe_sha256"] = digest(REPO / "guest/private-network.rs")
+        report["guest_assets"] = json.loads(args.assets.read_bytes())
+        report["postgres_manifest"] = json.loads(
             (args.postgres_layout / "index.json").read_bytes()
-        )["manifests"][0]["digest"],
-        state_root=str(root),
-    )
-    assert report["postgres_manifest"] == POSTGRES, (
-        "select the pinned PostgreSQL fixture"
-    )
-
-    def wait(predicate, timeout=90):
-        return wait_until(
-            predicate,
-            timeout,
-            0.1,
-            description="expected private worker state",
-            ignored=(OSError, http.client.HTTPException),
+        )["manifests"][0]["digest"]
+        assert report["postgres_manifest"] == POSTGRES, (
+            "select the pinned PostgreSQL fixture"
         )
+        state = root / "c"
+        state.mkdir(mode=0o700)
+        session = CliSession(args.capsid, state, args.report_dir, True, args.assets)
+        holders, namespaces, ids, contexts = [], [], [], []
+        control_port, ingress_port = unused_port(), unused_port()
+        control_host, backend_host = "10.44.1.1", "10.44.2.2"
 
-    # cluster_fixture.start_worker cannot run the worker inside its own network
-    # namespace through nsenter, so this suite keeps its own launcher.
-    def start_agent(index, ingress=True):
-        worker = workers[index]
-        path = args.report_dir / f"worker-{index}-{len(agents)}.log"
-        with path.open("wb") as log:
-            child = subprocess.Popen(
-                [
-                    "nsenter",
-                    f"--net={namespaces[index]}",
-                    "taskset",
-                    "-c",
-                    ",".join(map(str, sorted(os.sched_getaffinity(0))[:2])),
-                    str(session.capsid),
-                    "worker",
-                    "--state-dir",
-                    str(worker.root),
-                    "--diagnostic-unjailed",
-                    "--label",
-                    f"pool=worker{index}",
-                    *(
-                        [
-                            "--ingress-endpoint",
-                            f"10.44.{index + 1}.2:{ingress_port}",
-                        ]
-                        if ingress
-                        else []
-                    ),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                env=session.environment,
-            )
-        worker.daemon = child
-        agents.append(child)
+        # Runs after the cluster closes, once no worker uses the namespaces.
+        @report.defer
+        def remove_namespaces():
+            for child in holders:
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait(timeout=10)
+            for index in range(len(namespaces)):
+                links = json.loads(command("ip", "-j", "link"))
+                if any(v["ifname"] == f"control{index}" for v in links):
+                    command("ip", "link", "del", f"control{index}")
 
-        def online():
-            assert child.poll() is None, f"worker exited; inspect {path}"
-            for node in session.json("cluster", "nodes"):
-                if node["id"] == ids[index] and node["availability"] == "online":
-                    record = json.loads(
-                        (worker.root / "agent-status.json").read_bytes()
+        cluster = Cluster(report, session, 2, cpus=2, shared=True)
+        workers = cluster.workers
+
+        @report.defer
+        def remove_instances(diagnose=True):
+            if session.daemon is None or session.daemon.poll() is not None:
+                return
+            instances = session.json("ps")
+            if diagnose:
+                report["instances_at_failure"] = instances
+                for instance in instances:
+                    diagnostic = session.execute(
+                        "logs", instance["id"], expected=None, timeout=10
                     )
-                    if (
-                        record["process"]["pid"] == child.pid
-                        and node["agent"] == record["agent"]
-                    ):
-                        return node
-            return None
+                    (args.report_dir / f"failed-{instance['id']}.log").write_text(
+                        (diagnostic.stdout + diagnostic.stderr)[-32768:]
+                    )
+            for instance in instances:
+                session.command("stop", instance["id"])
+                session.command("rm", instance["id"])
 
-        return wait(online)
-
-    def ready(name):
-        def inspect():
-            instance = session.inspect(name)
-            assert instance["observed"]["kind"] != "failed", instance
-            return instance if instance["observed"]["kind"] == "running" else None
-
-        return wait(inspect)
-
-    def run(name, index, image, *options, argv=(), network="app"):
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--node",
-            ids[index],
-            "--egress",
-            "none",
-            "--memory-mib",
-            "256",
-            "--writable-mib",
-            "128",
-            "--network",
-            network,
-            *options,
-            image,
-            "--",
-            *argv,
-        )
-        return ready(name)
-
-    def probe(name, mode="query", address="db:5432", expected=0):
-        return session.command(
-            "exec", name, "--", "/app/private-network", mode, address, expected=expected
-        )
-
-    def fetch(instance):
-        # Trusted inspection reaches the API over vsock even while the controller is down.
-        path = workers[0].root / "attempts" / instance["attempt"] / "vm/vsock.sock"
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-            stream.settimeout(10)
-            stream.connect(str(path))
-            stream.sendall(b"CONNECT 1026\n")
-            line = bytearray()
-            while not line.endswith(b"\n"):
-                line.extend(exact(stream, 1))
-            assert line.startswith(b"OK "), line
-            frame(
-                stream,
-                {
-                    "version": PROTOCOL_VERSION,
-                    "attempt": instance["attempt"],
-                    "port": 8080,
-                },
+        def start_agent(index):
+            cluster.start(
+                index,
+                [f"pool=worker{index}"],
+                ingress=f"10.44.{index + 1}.2:{ingress_port}",
+                namespace=namespaces[index],
+                timeout=90,
             )
-            assert receive(stream)["accepted"]
-            request = b"GET /query HTTP/1.1\r\nHost: api\r\nConnection: close\r\n\r\n"
-            stream.sendall(
-                struct.pack("!I", len(request)) + request + struct.pack("!I", 0)
+            return next(
+                node
+                for node in session.json("cluster", "nodes")
+                if node["id"] == workers[index].node
             )
-            response = bytearray()
-            while size := struct.unpack("!I", exact(stream, 4))[0]:
-                assert size <= 16384
-                response.extend(exact(stream, size))
-            stream.sendall(b"DONE")
-            assert exact(stream, 4) == b"DONE"
-            header, body = response.split(b"\r\n\r\n", 1)
-            return int(header.split(b" ")[1]), body.decode()
 
-    # Sends the backend's worker a call as worker INDEX's gateway would.
-    def call(body, index=0):
-        try:
-            with socket.create_connection(
-                (backend_host, ingress_port), timeout=5
-            ) as raw:
-                with contexts[index].wrap_socket(
-                    raw, server_hostname=f"worker-{ids[1]}.capsid.invalid"
-                ) as stream:
-                    frame(stream, body)
-                    return receive(stream)["accepted"]
-        except (OSError, ConnectionError):
-            return False
+        def ready(name):
+            def inspect():
+                instance = session.inspect(name)
+                assert instance["observed"]["kind"] != "failed", instance
+                return instance if instance["observed"]["kind"] == "running" else None
 
-    def refused_call(body, index=0):
-        assert not call(body, index), f"private call was accepted: {body}"
+            return session.wait(inspect, timeout=90)
 
-    # Whether the backend at ADDRESS answers NAME with any HTTP response; the
-    # gate below has no database, so it answers 503.
-    def answered(name, address):
-        result = session.execute(
-            "exec", name, "--", "/app/private-network", "http", address, expected=None
-        )
-        return "HTTP/1.1 " in result.stdout + result.stderr
+        def run(name, index, image, *options, argv=(), network="app"):
+            session.command(
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--node",
+                ids[index],
+                "--egress",
+                "none",
+                "--memory-mib",
+                "256",
+                "--writable-mib",
+                "128",
+                "--network",
+                network,
+                *options,
+                image,
+                "--",
+                *argv,
+            )
+            return ready(name)
 
-    clean, cleanup_complete = False, False
-    try:
+        def probe(name, mode="query", address="db:5432", expected=0):
+            return session.command(
+                "exec",
+                name,
+                "--",
+                "/app/private-network",
+                mode,
+                address,
+                expected=expected,
+            )
+
+        def fetch(instance):
+            # Trusted inspection reaches the API over vsock even while the controller is down.
+            path = workers[0].root / "attempts" / instance["attempt"] / "vm/vsock.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+                stream.settimeout(10)
+                stream.connect(str(path))
+                stream.sendall(b"CONNECT 1026\n")
+                line = bytearray()
+                while not line.endswith(b"\n"):
+                    line.extend(exact(stream, 1))
+                assert line.startswith(b"OK "), line
+                frame(
+                    stream,
+                    {
+                        "version": PROTOCOL_VERSION,
+                        "attempt": instance["attempt"],
+                        "port": 8080,
+                    },
+                )
+                assert receive(stream)["accepted"]
+                request = (
+                    b"GET /query HTTP/1.1\r\nHost: api\r\nConnection: close\r\n\r\n"
+                )
+                stream.sendall(
+                    struct.pack("!I", len(request)) + request + struct.pack("!I", 0)
+                )
+                response = bytearray()
+                while size := struct.unpack("!I", exact(stream, 4))[0]:
+                    assert size <= 16384
+                    response.extend(exact(stream, size))
+                stream.sendall(b"DONE")
+                assert exact(stream, 4) == b"DONE"
+                header, body = response.split(b"\r\n\r\n", 1)
+                return int(header.split(b" ")[1]), body.decode()
+
+        # Sends the backend's worker a call as worker INDEX's gateway would.
+        def call(body, index=0):
+            try:
+                with socket.create_connection(
+                    (backend_host, ingress_port), timeout=5
+                ) as raw:
+                    with contexts[index].wrap_socket(
+                        raw, server_hostname=f"worker-{ids[1]}.capsid.invalid"
+                    ) as stream:
+                        frame(stream, body)
+                        return receive(stream)["accepted"]
+            except (OSError, ConnectionError):
+                return False
+
+        def refused_call(body, index=0):
+            assert not call(body, index), f"private call was accepted: {body}"
+
+        # Whether the backend at ADDRESS answers NAME with any HTTP response; the
+        # gate below has no database, so it answers 503.
+        def answered(name, address):
+            result = session.execute(
+                "exec",
+                name,
+                "--",
+                "/app/private-network",
+                "http",
+                address,
+                expected=None,
+            )
+            return "HTTP/1.1 " in result.stdout + result.stderr
+
         command("ip", "link", "set", "lo", "up")
         command("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
         assert {v["ifname"] for v in json.loads(command("ip", "-j", "link"))} == {"lo"}
@@ -276,7 +262,11 @@ def lab(args):
             holder = subprocess.Popen(["unshare", "--net", "sleep", "3600"])
             holders.append(holder)
             namespace = f"/proc/{holder.pid}/ns/net"
-            wait(lambda: os.readlink(namespace) != os.readlink("/proc/self/ns/net"))
+            session.wait(
+                lambda: os.readlink(namespace) != os.readlink("/proc/self/ns/net"),
+                timeout=90,
+                daemon=False,
+            )
             namespaces.append(namespace)
             prefix = ["nsenter", f"--net={namespace}"]
             command(
@@ -321,11 +311,9 @@ def lab(args):
                 f"10.44.{index + 1}.1",
             )
         session.start()
-        cluster = session.initialize_cluster(f"{control_host}:{control_port}")
+        initialized = session.initialize_cluster(f"{control_host}:{control_port}")
         for index, worker in enumerate(workers):
-            grant = root / f"grant{index}.json"
-            session.command("cluster", "token", "--output", grant)
-            ids.append(join(session, worker.root, grant))
+            ids.append(cluster.join(index))
             node = start_agent(index)
             assert "private_networks" in node["report"]["capabilities"]
             membership = json.loads((worker.root / "membership.json").read_bytes())
@@ -333,7 +321,7 @@ def lab(args):
                 root / f"worker{index}.{suffix}" for suffix in ("ca", "crt", "key")
             ]
             for path, value in [
-                (ca, cluster["ca_certificate"]),
+                (ca, initialized["ca_certificate"]),
                 (certificate, membership["certificate"]["certificate"]),
                 (key, membership["key"]),
             ]:
@@ -386,11 +374,12 @@ def lab(args):
                 "mkdir -p /dev/shm; chmod 1777 /dev/shm; exec /usr/local/bin/docker-entrypoint.sh postgres",
             ),
         )
-        wait(
+        session.wait(
             lambda: (
                 "database system is ready to accept connections"
                 in session.command("logs", "db")
-            )
+            ),
+            timeout=90,
         )
         api = run(
             "api",
@@ -404,11 +393,11 @@ def lab(args):
             "/app/private-network",
             argv=("serve", "db:5432"),
         )
-        wait(lambda: fetch(api)[0] == 503)
+        session.wait(lambda: fetch(api)[0] == 503, timeout=90)
         session.command(
             "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.capsid-ready"
         )
-        wait(lambda: fetch(api) == (200, "capsid-private\n"))
+        session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         assert probe("api", "resolve").strip() == vip
         assert session.inspect("db")["spec"].get("published_ports", []) == []
         report.check(
@@ -468,13 +457,16 @@ def lab(args):
         session.command(
             "exec", "db", "--", "/bin/rm", "/var/lib/postgresql/data/.capsid-ready"
         )
-        wait(lambda: not session.inspect("db")["observed"].get("application_ready"))
+        session.wait(
+            lambda: not session.inspect("db")["observed"].get("application_ready"),
+            timeout=90,
+        )
         # Each worker learns of the change at its next poll.
-        wait(lambda: fetch(api)[0] == 503)
+        session.wait(lambda: fetch(api)[0] == 503, timeout=90)
         session.command(
             "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.capsid-ready"
         )
-        wait(lambda: fetch(api) == (200, "capsid-private\n"))
+        session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         report.check(
             "remote_readiness_changes_withdraw_and_restore_private_connections"
         )
@@ -484,14 +476,14 @@ def lab(args):
         for _ in range(5):
             assert fetch(api) == (200, "capsid-private\n")
         session.start()
-        wait(lambda: fetch(api) == (200, "capsid-private\n"))
+        session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         refused_call({**db_call, "attempt": str(uuid.uuid4())})
         report.check("new_private_connections_keep_working_while_no_controller_answers")
         workers[1].daemon.terminate()
         workers[1].daemon.wait(timeout=20)
         assert fetch(api)[0] == 503
         start_agent(1)
-        wait(lambda: fetch(api) == (200, "capsid-private\n"))
+        session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         assert session.inspect("db")["attempt"] == backend["attempt"]
         report.check(
             "destination_worker_restart_recovers_live_backend_and_rejects_stale_sessions"
@@ -499,7 +491,7 @@ def lab(args):
 
         command("ip", "link", "set", "control1", "down")
         try:
-            wait(
+            session.wait(
                 lambda: (
                     json.loads((workers[1].root / "agent-status.json").read_bytes())[
                         "state"
@@ -512,7 +504,7 @@ def lab(args):
             assert fetch(api)[0] == 503
         finally:
             command("ip", "link", "set", "control1", "up")
-        wait(lambda: fetch(api) == (200, "capsid-private\n"))
+        session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         assert session.inspect("db")["attempt"] == backend["attempt"]
         report.check(
             "worker_network_partition_denies_new_connections_and_recovers_without_restarting_the_vm"
@@ -523,7 +515,7 @@ def lab(args):
         session.command("start", "db")
         backend2 = ready("db")
         assert backend2["attempt"] != backend["attempt"]
-        wait(lambda: fetch(api) == (200, "capsid-private\n"))
+        session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         assert probe("api", "resolve").strip() == vip
         refused_call(db_call)
         report.check(
@@ -539,7 +531,7 @@ def lab(args):
         workers[0].daemon.wait(timeout=20)
         assert fetch(api)[0] == 503
         start_agent(0)
-        wait(lambda: fetch(api) == (200, "capsid-private\n"))
+        session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         session.command("stop", "api")
         session.command("start", "api")
         restarted_api = ready("api")
@@ -551,7 +543,7 @@ def lab(args):
             {**db_call, "backend": backend2["id"], "attempt": backend2["attempt"]}
         )
         api = restarted_api
-        wait(lambda: fetch(api) == (200, "capsid-private\n"))
+        session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         report.check(
             "source_worker_recovery_and_retained_restart_deny_obsolete_caller_attempts"
         )
@@ -609,7 +601,7 @@ def lab(args):
                 argv=("3600",),
                 network="rules",
             )
-        wait(lambda: answered("allowed", "gate:8080"))
+        session.wait(lambda: answered("allowed", "gate:8080"), timeout=90)
         assert not answered("refused", "gate:8080")
         members = session.json("network", "inspect", "rules")["members"]
         refused = next(m for m in members if m["name"] == "refused")
@@ -658,8 +650,11 @@ def lab(args):
                 path,
             ).strip()
 
-        wait(
-            lambda: request("GET", "/v1/orders") == "200 GET /v1/orders instance/client"
+        session.wait(
+            lambda: (
+                request("GET", "/v1/orders") == "200 GET /v1/orders instance/client"
+            ),
+            timeout=90,
         )
         assert request("POST", "/v1/orders").startswith("403 ")
         assert request("GET", "/v1/%2e%2e/admin").startswith("400 ")
@@ -679,72 +674,23 @@ def lab(args):
         report.check(
             "retained_members_block_removal_and_network_name_reuse_allocates_new_identity_and_address"
         )
-        clean = True
-    finally:
-        try:
-            for terminal in terminals:
-                terminal.close()
-            if session.daemon is not None and session.daemon.poll() is None:
-                instances = session.json("ps")
-                if not clean:
-                    report["instances_at_failure"] = instances
-                    for instance in instances:
-                        diagnostic = session.execute(
-                            "logs", instance["id"], expected=None, timeout=10
-                        )
-                        (args.report_dir / f"failed-{instance['id']}.log").write_text(
-                            (diagnostic.stdout + diagnostic.stderr)[-32768:]
-                        )
-                for instance in instances:
-                    session.command("stop", instance["id"])
-                    session.command("rm", instance["id"])
-            for child in agents:
-                if child.poll() is None:
-                    child.terminate()
-                    child.wait(timeout=20)
-            session.stop_daemon()
-            identities = [
-                identity for observer in observers for identity in observer.stop()
-            ]
-            wait(
-                lambda: all(not process(identity) for identity in identities),
-                timeout=30,
+        remove_instances(diagnose=False)
+        cluster.close()
+        report["process_cleanup"] = "all recorded processes stopped"
+        for index, namespace in enumerate(namespaces):
+            links = json.loads(
+                command("nsenter", f"--net={namespace}", "ip", "-j", "link")
             )
-            report["process_identities"] = identities
-            report["process_cleanup"] = "all recorded processes stopped"
-            for index, namespace in enumerate(namespaces):
-                links = json.loads(
-                    command("nsenter", f"--net={namespace}", "ip", "-j", "link")
-                )
-                assert {v["ifname"] for v in links} == {
-                    "lo",
-                    f"worker{index}",
-                }
-                assert not (workers[index].root / "private.sock").exists()
-            report.check(
-                "worker_shutdown_reclaims_private_listeners_and_all_guest_attachments"
-            )
-            cleanup_complete = True
-        finally:
-            network_clean = False
-            try:
-                for child in holders:
-                    if child.poll() is None:
-                        child.terminate()
-                        child.wait(timeout=10)
-                for index in range(len(namespaces)):
-                    links = json.loads(command("ip", "-j", "link"))
-                    if any(v["ifname"] == f"control{index}" for v in links):
-                        command("ip", "link", "del", f"control{index}")
-                network_clean = True
-            finally:
-                success = clean and cleanup_complete and network_clean
-                if success:
-                    report.succeed(diagnostic=True)
-                report.save()
-                if success:
-                    shutil.rmtree(root)
-    print(f"PASS: {len(report['checks'])} private worker checks", flush=True)
+            assert {v["ifname"] for v in links} == {
+                "lo",
+                f"worker{index}",
+            }
+            assert not (workers[index].root / "private.sock").exists()
+        report.check(
+            "worker_shutdown_reclaims_private_listeners_and_all_guest_attachments"
+        )
+        report.succeed(diagnostic=True)
+        print(f"PASS: {len(report['checks'])} private worker checks", flush=True)
 
 
 def main():

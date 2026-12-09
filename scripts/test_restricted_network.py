@@ -20,40 +20,23 @@ import proxy_fixture as fixture
 import restricted_agents
 import restricted_scripts
 import restricted_workloads
-import scratch
 from acceptance_http import unused_port
 from acceptance_process import process as process_alive
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import STATE_RECORD_VERSION, build_guest_packages, digest
 from registry_fixture import RegistryFixture
 from restricted_peer_path import PeerPath
-
-REPO = Path(__file__).resolve().parent.parent
-
-
-@contextlib.contextmanager
-def state_directory(directory="/tmp"):
-    root = Path(scratch.mkdtemp(prefix="capsid-rn-", default_dir=directory))
-    try:
-        yield root
-    except BaseException:
-        # A failed stop/removal is not permission to delete a live VM's files.
-        print(f"Retained diagnostic state: {root}", file=sys.stderr)
-        raise
-    else:
-        shutil.rmtree(root)
 
 
 def emit(value):
     print(json.dumps(value), flush=True)
 
 
-def save(directory, summary, options):
-    """Write a completed run's summary as the suite report and print it."""
-    report = Report(directory, **summary)
+def save(report, summary, options):
+    """Record a completed run's summary in the suite report and print it."""
+    report.update(summary)
     report.succeed(diagnostic=not options.jailed)
-    report.save()
     emit(report)
 
 
@@ -1169,368 +1152,349 @@ def inside(report, options):
     broker = options.broker
     enrolled = options.enrolled
     agents = options.agents
-    report.mkdir(parents=True, exist_ok=False)
+    directory = report.directory
     processes = []
     owner = client = None
     checks = []
-    # Docker bind-mounts state paths, so its daemon must see the state directory.
-    with state_directory(
-        "/var/tmp" if options.runtime == "docker" or options.jailed else "/tmp"
-    ) as temporary:
-        root = Path(temporary)
-        root.chmod(0o700)
-        certificate, key = root / "fixture.pem", root / "fixture.key"
+    # The suite's scratch directory is under /var/tmp, which Docker can bind-mount.
+    root = report.root
+    certificate, key = root / "fixture.pem", root / "fixture.key"
+    fixture.command(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=page.fixture.test",
+            "-addext",
+            "subjectAltName=DNS:page.fixture.test",
+            "-keyout",
+            str(key),
+            "-out",
+            str(certificate),
+        ]
+    )
+    fixture_options = {}
+    if broker:
+        certificate.rename(root / "ca.pem")
+        key.rename(root / "ca.key")
+        signing = root / "server.ext"
+        signing.write_text(
+            "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:page.fixture.test\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+        )
         fixture.command(
             [
                 "openssl",
                 "req",
-                "-x509",
                 "-newkey",
                 "rsa:2048",
                 "-nodes",
-                "-days",
-                "1",
-                "-subj",
-                "/CN=page.fixture.test",
-                "-addext",
-                "subjectAltName=DNS:page.fixture.test",
                 "-keyout",
                 str(key),
+                "-out",
+                str(root / "server.csr"),
+                "-subj",
+                "/CN=page.fixture.test",
+            ]
+        )
+        fixture.command(
+            [
+                "openssl",
+                "x509",
+                "-req",
+                "-in",
+                str(root / "server.csr"),
+                "-CA",
+                str(root / "ca.pem"),
+                "-CAkey",
+                str(root / "ca.key"),
+                "-CAcreateserial",
+                "-days",
+                "1",
+                "-extfile",
+                str(signing),
                 "-out",
                 str(certificate),
             ]
         )
-        fixture_options = {}
-        if broker:
-            certificate.rename(root / "ca.pem")
-            key.rename(root / "ca.key")
-            signing = root / "server.ext"
-            signing.write_text(
-                "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:page.fixture.test\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
-            )
-            fixture.command(
-                [
-                    "openssl",
-                    "req",
-                    "-newkey",
-                    "rsa:2048",
-                    "-nodes",
-                    "-keyout",
-                    str(key),
-                    "-out",
-                    str(root / "server.csr"),
-                    "-subj",
-                    "/CN=page.fixture.test",
-                ]
-            )
-            fixture.command(
-                [
-                    "openssl",
-                    "x509",
-                    "-req",
-                    "-in",
-                    str(root / "server.csr"),
-                    "-CA",
-                    str(root / "ca.pem"),
-                    "-CAkey",
-                    str(root / "ca.key"),
-                    "-CAcreateserial",
-                    "-days",
-                    "1",
-                    "-extfile",
-                    str(signing),
-                    "-out",
-                    str(certificate),
-                ]
-            )
-            (root / "broker.token").write_text(secrets.token_hex(24))
-            (root / "broker.token").chmod(0o600)
-            fixture_options["broker_token_file"] = str(root / "broker.token")
-        config = root / "fixture.json"
-        config.write_text(
-            json.dumps(
-                {
-                    "root": str(root),
-                    "certificate": str(certificate),
-                    "key": str(key),
-                    **fixture_options,
-                }
-            )
+        (root / "broker.token").write_text(secrets.token_hex(24))
+        (root / "broker.token").chmod(0o600)
+        fixture_options["broker_token_file"] = str(root / "broker.token")
+    config = root / "fixture.json"
+    config.write_text(
+        json.dumps(
+            {
+                "root": str(root),
+                "certificate": str(certificate),
+                "key": str(key),
+                **fixture_options,
+            }
         )
-        binary = REPO / "target/debug/examples/egress_proxy"
-        with (
-            (report / "processes.log").open("wb") as log,
-            contextlib.ExitStack() as cleanup,
-        ):
+    )
+    binary = REPO / "target/debug/examples/egress_proxy"
+    with (
+        (directory / "processes.log").open("wb") as log,
+        contextlib.ExitStack() as cleanup,
+    ):
 
-            def start(arguments):
-                process = subprocess.Popen(
-                    arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log
-                )
-                cleanup.callback(fixture.end, process)
-                processes.append(process)
-                return process
+        def start(arguments):
+            process = subprocess.Popen(
+                arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log
+            )
+            cleanup.callback(fixture.end, process)
+            processes.append(process)
+            return process
 
-            try:
-                fixture.command(["ip", "link", "set", "lo", "up"])
-                fixture.command(["sysctl", "-qw", "net.ipv4.ip_forward=1"])
-                upstream = start(
-                    [
-                        "unshare",
-                        "--net",
-                        sys.executable,
-                        __file__,
-                        "--fixture",
-                        str(config),
-                    ]
+        try:
+            fixture.command(["ip", "link", "set", "lo", "up"])
+            fixture.command(["sysctl", "-qw", "net.ipv4.ip_forward=1"])
+            upstream = start(
+                [
+                    "unshare",
+                    "--net",
+                    sys.executable,
+                    __file__,
+                    "--fixture",
+                    str(config),
+                ]
+            )
+            fixture.wait_for(lambda: (root / "namespace-ready").exists())
+            fixture.command(
+                [
+                    "ip",
+                    "link",
+                    "add",
+                    "fixture0",
+                    "type",
+                    "veth",
+                    "peer",
+                    "name",
+                    "fixture1",
+                ]
+            )
+            fixture.command(
+                ["ip", "link", "set", "fixture1", "netns", str(upstream.pid)]
+            )
+            fixture.command(["ip", "addr", "add", "10.44.0.1/30", "dev", "fixture0"])
+            fixture.command(["ip", "link", "set", "fixture0", "up"])
+            enter(
+                upstream.pid,
+                ["ip", "addr", "add", "10.44.0.2/30", "dev", "fixture1"],
+            )
+            enter(upstream.pid, ["ip", "link", "set", "fixture1", "up"])
+            enter(upstream.pid, ["ip", "link", "set", "lo", "up"])
+            for address in ["1.2.3.4/32", "1.2.3.53/32"]:
+                enter(upstream.pid, ["ip", "addr", "add", address, "dev", "lo"])
+            fixture.command(["ip", "route", "add", "1.2.3.0/24", "via", "10.44.0.2"])
+            (root / "configured").touch()
+            fixture.wait_for(lambda: (root / "serving").exists())
+            if agents:
+                summary = restricted_agents.run(
+                    root,
+                    directory,
+                    agents,
+                    REPO / "fixtures/builder/builder.json",
+                    enrolled,
                 )
-                fixture.wait_for(lambda: (root / "namespace-ready").exists())
-                fixture.command(
-                    [
-                        "ip",
-                        "link",
-                        "add",
-                        "fixture0",
-                        "type",
-                        "veth",
-                        "peer",
-                        "name",
-                        "fixture1",
-                    ]
-                )
-                fixture.command(
-                    ["ip", "link", "set", "fixture1", "netns", str(upstream.pid)]
-                )
-                fixture.command(
-                    ["ip", "addr", "add", "10.44.0.1/30", "dev", "fixture0"]
-                )
-                fixture.command(["ip", "link", "set", "fixture0", "up"])
-                enter(
-                    upstream.pid,
-                    ["ip", "addr", "add", "10.44.0.2/30", "dev", "fixture1"],
-                )
-                enter(upstream.pid, ["ip", "link", "set", "fixture1", "up"])
-                enter(upstream.pid, ["ip", "link", "set", "lo", "up"])
-                for address in ["1.2.3.4/32", "1.2.3.53/32"]:
-                    enter(upstream.pid, ["ip", "addr", "add", address, "dev", "lo"])
-                fixture.command(
-                    ["ip", "route", "add", "1.2.3.0/24", "via", "10.44.0.2"]
-                )
-                (root / "configured").touch()
-                fixture.wait_for(lambda: (root / "serving").exists())
-                if agents:
-                    summary = restricted_agents.run(
-                        root,
-                        report,
-                        agents,
-                        REPO / "fixtures/builder/builder.json",
-                        enrolled,
-                    )
-                    fixture.end(upstream)
-                    assert upstream.returncode == 0
-                    save(report, summary, options)
-                    return
-                if vm:
-                    summary = native_guest(root, report, options)
-                    fixture.end(upstream)
-                    assert upstream.returncode == 0
-                    save(report, summary, options)
-                    return
-                api_socket = root / "authority.sock"
-                authority_config = root / "authority.json"
-                authority_config.write_text(
-                    json.dumps(
-                        {
-                            "root": str(root / "authority"),
-                            "listen": "127.0.0.1:3128",
-                            "dns_upstream": "1.2.3.53",
-                            "protected": [],
-                            "authority_socket": str(api_socket),
-                            "limits": {
-                                "concurrent": 2,
-                                "requests": 64,
-                                "bytes": 262144,
-                                "lifetime_seconds": 60,
-                                "idle_seconds": 3,
-                            },
-                        }
-                    )
-                )
-                authority = start([binary, authority_config])
-                grant = fixture.line(authority)["grant"]
-                network_config = root / "network.json"
-                state = root / "network"
-                network_config.write_text(
-                    json.dumps(
-                        {
-                            "root": str(state),
-                            "network": {
-                                "dns_upstream": "1.2.3.53",
-                                "protected_addresses": [],
-                            },
-                            "context": {
-                                "api_socket": str(api_socket),
-                                "handle": {
-                                    "grant": grant["id"],
-                                    "scope": grant["scope"],
-                                },
-                            },
-                        }
-                    )
-                )
-                owner = start([binary, "--network", network_config])
-                ready = fixture.line(owner, timeout=15)
-                assert ready["event"] == "network_ready"
-                lease_path = (
-                    state / "attempts" / grant["scope"]["attempt"] / "network.json"
-                )
-                lease = json.loads(lease_path.read_text())
-                assert (
-                    lease["schema_version"] == STATE_RECORD_VERSION
-                    and "restricted" in lease["uplink"]
-                )
-                client = start(
-                    ["unshare", "--net", sys.executable, __file__, "--guest"]
-                )
-                assert fixture.line(client)["event"] == "guest_ready"
-                enter(
-                    owner.pid,
-                    [
-                        "ip",
-                        "link",
-                        "add",
-                        "relay0",
-                        "type",
-                        "veth",
-                        "peer",
-                        "name",
-                        "eth0",
-                    ],
-                )
-                enter(
-                    owner.pid, ["ip", "link", "set", "eth0", "netns", str(client.pid)]
-                )
-                enter(owner.pid, ["ip", "link", "set", "relay0", "up"])
-                for arguments in [
-                    ["ip", "link", "set", "lo", "up"],
-                    ["ip", "link", "set", "eth0", "address", "02:fc:00:00:00:02"],
-                    ["ip", "addr", "add", "172.30.0.2/30", "dev", "eth0"],
-                    ["ip", "link", "set", "eth0", "up"],
-                    ["ip", "route", "add", "default", "via", "172.30.0.1"],
-                ]:
-                    enter(client.pid, arguments)
-                wire = start(
-                    [
-                        "nsenter",
-                        f"--net=/proc/{owner.pid}/ns/net",
-                        "--",
-                        sys.executable,
-                        __file__,
-                        "--bridge",
-                    ]
-                )
-                assert fixture.line(wire)["event"] == "bridge_ready"
-                for url, extra in [
-                    ("http://page.fixture.test/", []),
-                    ("https://page.fixture.test/", ["--cacert", str(certificate)]),
-                ]:
-                    response = send(client, {"url": url, "extra": extra})
-                    assert (
-                        response["code"] == 0 and response["body"] == "allowed-page\n"
-                    ), response
-                checks.append("http_and_verified_https_through_real_tap")
-                response = send(
-                    client, {"url": "http://denied.fixture.test/", "extra": ["--fail"]}
-                )
-                assert response["code"] == 22, response
-                for url in [
-                    "http://1.2.3.4/",
-                    "http://10.44.0.2/",
-                    "http://172.30.0.1:3129/",
-                ]:
-                    response = send(client, {"url": url, "proxy": False})
-                    assert response["code"] != 0, response
-                checks.append("denied_authority_and_direct_forwarding")
-                # Rewrite an allowed public upstream after userspace validation.
-                # The owned node forward chain must reject its private target.
-                subprocess.run(
-                    ["nft", "-f", "-"],
-                    input=(
-                        b"table ip fixture_dnat {\n chain prerouting {\n type nat hook prerouting priority -110;\n"
-                        b"ip daddr 1.2.3.4 tcp dport 80 dnat to 10.44.0.2:80;\n }\n}\n"
-                    ),
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    timeout=5,
-                )
-                response = send(
-                    client, {"url": "http://page.fixture.test/", "extra": ["--fail"]}
-                )
-                assert response["code"] != 0, response
-                fixture.command(["nft", "delete", "table", "ip", "fixture_dnat"])
-                checks.append("post_dnat_private_destination_denied")
-                fixture.end(client)
-                fixture.end(wire)
-                owner.stdin.write(b"stop\n")
-                owner.stdin.flush()
-                assert fixture.line(owner)["event"] == "network_stopped"
-                assert owner.wait(timeout=5) == 0
-                assert (
-                    fixture.control(authority, "inspect")["grant"]["usage"]["active"]
-                    == 0
-                )
-                fixture.control(authority, "stop")
-                assert authority.wait(timeout=5) == 0
                 fixture.end(upstream)
                 assert upstream.returncode == 0
-                table = "capsid_" + grant["scope"]["attempt"].replace("-", "")
-                tables = fixture.command(
-                    ["nft", "-j", "list", "tables"]
-                ).stdout.decode()
-                assert table not in tables
-                links = fixture.command(["ip", "-j", "link", "show"]).stdout.decode()
-                assert (
-                    "ce" + grant["scope"]["attempt"].replace("-", "")[:12] not in links
-                )
-                checks.append("owned_helpers_interfaces_and_rules_collected")
-                summary = {
-                    "scope": "real_network_lease_with_tap_guest_stack",
-                    "vms_started": 0,
-                    "firecracker_guest_qualified": False,
-                    "checks": checks,
-                    "all_processes_ended": all(
-                        process.poll() is not None for process in processes
-                    ),
-                    "binary_sha256": digest(binary),
-                }
                 save(report, summary, options)
-            finally:
-                diagnostics = {}
-                for label, process in [("owner", owner), ("guest", client)]:
-                    if process is not None and process.poll() is None:
-                        for name, arguments in [
-                            ("rules", ["nft", "list", "ruleset"]),
-                            ("links", ["ip", "-s", "link", "show"]),
-                            ("neighbors", ["ip", "neigh", "show"]),
-                        ]:
-                            result = subprocess.run(
-                                [
-                                    "nsenter",
-                                    f"--net=/proc/{process.pid}/ns/net",
-                                    "--",
-                                    *arguments,
-                                ],
-                                capture_output=True,
-                                timeout=5,
-                            )
-                            diagnostics[f"{label}_{name}"] = result.stdout.decode(
-                                errors="replace"
-                            )
-                (report / "diagnostic.json").write_text(
-                    json.dumps(diagnostics, indent=2) + "\n"
+                return
+            if vm:
+                summary = native_guest(root, directory, options)
+                fixture.end(upstream)
+                assert upstream.returncode == 0
+                save(report, summary, options)
+                return
+            api_socket = root / "authority.sock"
+            authority_config = root / "authority.json"
+            authority_config.write_text(
+                json.dumps(
+                    {
+                        "root": str(root / "authority"),
+                        "listen": "127.0.0.1:3128",
+                        "dns_upstream": "1.2.3.53",
+                        "protected": [],
+                        "authority_socket": str(api_socket),
+                        "limits": {
+                            "concurrent": 2,
+                            "requests": 64,
+                            "bytes": 262144,
+                            "lifetime_seconds": 60,
+                            "idle_seconds": 3,
+                        },
+                    }
                 )
-                for process in reversed(processes):
-                    fixture.end(process)
+            )
+            authority = start([binary, authority_config])
+            grant = fixture.line(authority)["grant"]
+            network_config = root / "network.json"
+            state = root / "network"
+            network_config.write_text(
+                json.dumps(
+                    {
+                        "root": str(state),
+                        "network": {
+                            "dns_upstream": "1.2.3.53",
+                            "protected_addresses": [],
+                        },
+                        "context": {
+                            "api_socket": str(api_socket),
+                            "handle": {
+                                "grant": grant["id"],
+                                "scope": grant["scope"],
+                            },
+                        },
+                    }
+                )
+            )
+            owner = start([binary, "--network", network_config])
+            ready = fixture.line(owner, timeout=15)
+            assert ready["event"] == "network_ready"
+            lease_path = state / "attempts" / grant["scope"]["attempt"] / "network.json"
+            lease = json.loads(lease_path.read_text())
+            assert (
+                lease["schema_version"] == STATE_RECORD_VERSION
+                and "restricted" in lease["uplink"]
+            )
+            client = start(["unshare", "--net", sys.executable, __file__, "--guest"])
+            assert fixture.line(client)["event"] == "guest_ready"
+            enter(
+                owner.pid,
+                [
+                    "ip",
+                    "link",
+                    "add",
+                    "relay0",
+                    "type",
+                    "veth",
+                    "peer",
+                    "name",
+                    "eth0",
+                ],
+            )
+            enter(owner.pid, ["ip", "link", "set", "eth0", "netns", str(client.pid)])
+            enter(owner.pid, ["ip", "link", "set", "relay0", "up"])
+            for arguments in [
+                ["ip", "link", "set", "lo", "up"],
+                ["ip", "link", "set", "eth0", "address", "02:fc:00:00:00:02"],
+                ["ip", "addr", "add", "172.30.0.2/30", "dev", "eth0"],
+                ["ip", "link", "set", "eth0", "up"],
+                ["ip", "route", "add", "default", "via", "172.30.0.1"],
+            ]:
+                enter(client.pid, arguments)
+            wire = start(
+                [
+                    "nsenter",
+                    f"--net=/proc/{owner.pid}/ns/net",
+                    "--",
+                    sys.executable,
+                    __file__,
+                    "--bridge",
+                ]
+            )
+            assert fixture.line(wire)["event"] == "bridge_ready"
+            for url, extra in [
+                ("http://page.fixture.test/", []),
+                ("https://page.fixture.test/", ["--cacert", str(certificate)]),
+            ]:
+                response = send(client, {"url": url, "extra": extra})
+                assert response["code"] == 0 and response["body"] == "allowed-page\n", (
+                    response
+                )
+            checks.append("http_and_verified_https_through_real_tap")
+            response = send(
+                client, {"url": "http://denied.fixture.test/", "extra": ["--fail"]}
+            )
+            assert response["code"] == 22, response
+            for url in [
+                "http://1.2.3.4/",
+                "http://10.44.0.2/",
+                "http://172.30.0.1:3129/",
+            ]:
+                response = send(client, {"url": url, "proxy": False})
+                assert response["code"] != 0, response
+            checks.append("denied_authority_and_direct_forwarding")
+            # Rewrite an allowed public upstream after userspace validation.
+            # The owned node forward chain must reject its private target.
+            subprocess.run(
+                ["nft", "-f", "-"],
+                input=(
+                    b"table ip fixture_dnat {\n chain prerouting {\n type nat hook prerouting priority -110;\n"
+                    b"ip daddr 1.2.3.4 tcp dport 80 dnat to 10.44.0.2:80;\n }\n}\n"
+                ),
+                check=True,
+                stdout=subprocess.PIPE,
+                timeout=5,
+            )
+            response = send(
+                client, {"url": "http://page.fixture.test/", "extra": ["--fail"]}
+            )
+            assert response["code"] != 0, response
+            fixture.command(["nft", "delete", "table", "ip", "fixture_dnat"])
+            checks.append("post_dnat_private_destination_denied")
+            fixture.end(client)
+            fixture.end(wire)
+            owner.stdin.write(b"stop\n")
+            owner.stdin.flush()
+            assert fixture.line(owner)["event"] == "network_stopped"
+            assert owner.wait(timeout=5) == 0
+            assert (
+                fixture.control(authority, "inspect")["grant"]["usage"]["active"] == 0
+            )
+            fixture.control(authority, "stop")
+            assert authority.wait(timeout=5) == 0
+            fixture.end(upstream)
+            assert upstream.returncode == 0
+            table = "capsid_" + grant["scope"]["attempt"].replace("-", "")
+            tables = fixture.command(["nft", "-j", "list", "tables"]).stdout.decode()
+            assert table not in tables
+            links = fixture.command(["ip", "-j", "link", "show"]).stdout.decode()
+            assert "ce" + grant["scope"]["attempt"].replace("-", "")[:12] not in links
+            checks.append("owned_helpers_interfaces_and_rules_collected")
+            summary = {
+                "scope": "real_network_lease_with_tap_guest_stack",
+                "vms_started": 0,
+                "firecracker_guest_qualified": False,
+                "checks": checks,
+                "all_processes_ended": all(
+                    process.poll() is not None for process in processes
+                ),
+                "binary_sha256": digest(binary),
+            }
+            save(report, summary, options)
+        finally:
+            diagnostics = {}
+            for label, process in [("owner", owner), ("guest", client)]:
+                if process is not None and process.poll() is None:
+                    for name, arguments in [
+                        ("rules", ["nft", "list", "ruleset"]),
+                        ("links", ["ip", "-s", "link", "show"]),
+                        ("neighbors", ["ip", "neigh", "show"]),
+                    ]:
+                        result = subprocess.run(
+                            [
+                                "nsenter",
+                                f"--net=/proc/{process.pid}/ns/net",
+                                "--",
+                                *arguments,
+                            ],
+                            capture_output=True,
+                            timeout=5,
+                        )
+                        diagnostics[f"{label}_{name}"] = result.stdout.decode(
+                            errors="replace"
+                        )
+            (directory / "diagnostic.json").write_text(
+                json.dumps(diagnostics, indent=2) + "\n"
+            )
+            for process in reversed(processes):
+                fixture.end(process)
 
 
 def main():
@@ -1707,7 +1671,18 @@ def main():
     elif args.guest:
         guest()
     elif args.inside:
-        inside(args.report_dir.resolve(), args)
+        # The suite never checked the host itself: some scenarios boot no VM.
+        # Docker bind-mounts state paths, so its daemon must see the state directory.
+        with suite(
+            args,
+            "capsid-rn-",
+            unjailed=not args.jailed,
+            requires=None,
+            scratch_dir="/var/tmp"
+            if args.runtime == "docker" or args.jailed
+            else "/tmp",
+        ) as report:
+            inside(report, args)
     else:
         if args.report_dir is None:
             parser.error("--report-dir is required")
@@ -1722,7 +1697,7 @@ def main():
         host_user = args.jailed or args.runtime == "docker"
         private = [] if host_user else ["--user", "--map-root-user", "--mount"]
         separate_pids = not args.jailed and args.runtime != "docker"
-        subprocess.run(
+        return subprocess.run(
             [
                 "unshare",
                 *private,
@@ -1794,9 +1769,8 @@ def main():
                     else []
                 ),
             ],
-            check=True,
             timeout=900 if args.workloads else 420,
-        )
+        ).returncode
 
 
 if __name__ == "__main__":

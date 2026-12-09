@@ -7,12 +7,10 @@ exposes and exits 0.
 """
 
 import json
-import sys
 from pathlib import Path
 
-import scratch
-from acceptance_arguments import REPO, suite_parser
-from acceptance_report import Report
+from acceptance_arguments import suite_parser
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 
 IMAGE = "docker.io/library/python:3.13-alpine"
@@ -26,47 +24,54 @@ def main():
     parser.add_argument("--isolation", choices=["standard", "gvisor"], default="gvisor")
     parser.add_argument("--gvisor-runtime", default="runsc")
     args = parser.parse_args()
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     gvisor = args.isolation == "gvisor"
-    base = Path(scratch.mkdtemp(prefix="capsid-gvisor-", default_dir="/var/tmp"))
-    root = base / "state"
-    root.mkdir(mode=0o700)
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        diagnostic_unjailed=True,
-        guest_assets=args.assets,
-        daemon_args=[
-            "--docker-socket",
-            args.docker_socket,
-            *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
-        ],
-    )
-    program = CHECKS.read_text()
-    report = Report(args.report_dir, capsid=session.capsid, isolation=args.isolation)
-    # Each entry records one containment check and whether it held.
-    results = report.checks
-    completed = False
-
-    def run(*argv, detach=False):
-        return session.execute(
-            "run",
-            "--runtime",
-            "docker",
-            "--isolation",
-            args.isolation,
-            "--egress",
-            "none",
-            "--memory-mib",
-            "256",
-            *(["-d"] if detach else ["--rm"]),
-            *argv,
-            expected=None,
-            timeout=600,
+    with suite(
+        args, "capsid-gvisor-", requires=None, isolation=args.isolation
+    ) as report:
+        root = report.root / "state"
+        root.mkdir(mode=0o700)
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            diagnostic_unjailed=True,
+            guest_assets=args.assets,
+            daemon_args=[
+                "--docker-socket",
+                args.docker_socket,
+                *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
+            ],
         )
+        report.defer(session.stop_daemon)
+        program = CHECKS.read_text()
+        # Each entry records one containment check and whether it held.
+        results = report.checks
 
-    try:
+        @report.defer
+        def print_results():
+            for result in results:
+                print(
+                    f"{'PASS' if result['ok'] else 'FAIL'}: {result['check']} ({result['detail']})",
+                    flush=True,
+                )
+
+        def run(*argv, detach=False):
+            return session.execute(
+                "run",
+                "--runtime",
+                "docker",
+                "--isolation",
+                args.isolation,
+                "--egress",
+                "none",
+                "--memory-mib",
+                "256",
+                *(["-d"] if detach else ["--rm"]),
+                *argv,
+                expected=None,
+                timeout=600,
+            )
+
         session.start()
         session.command("pull", "--runtime", "docker", IMAGE, timeout=600)
         run("--name", "canary", IMAGE, "--", "sleep", "3600", detach=True)
@@ -99,23 +104,11 @@ def main():
         )
         session.command("stop", "canary", timeout=120)
         session.command("rm", "canary", timeout=120)
-        completed = True
-    finally:
-        session.stop_daemon()
         failed = [result["check"] for result in results if not result["ok"]]
-        if completed and not (gvisor and failed):
-            report.succeed()
-        report.save()
-    for result in results:
-        print(
-            f"{'PASS' if result['ok'] else 'FAIL'}: {result['check']} ({result['detail']})",
-            flush=True,
-        )
-    if gvisor and failed:
-        print(f"containment failed: {', '.join(failed)}", file=sys.stderr)
-        return 1
-    return 0
+        if gvisor and failed:
+            raise AssertionError(f"containment failed: {', '.join(failed)}")
+        report.succeed()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

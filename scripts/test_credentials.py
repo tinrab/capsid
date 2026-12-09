@@ -8,18 +8,12 @@ A restart replaces the user, a revocation the database refuses shows on the
 instance until it succeeds, and removing the sandbox drops its last user.
 """
 
-import shutil
 import subprocess
-import sys
-import traceback
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import POSTGRES_LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 
 DIRECTORY = "/run/capsid/credentials/db"
 
@@ -47,63 +41,71 @@ def main():
         postgres_layout=POSTGRES_LAYOUT,
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    base = Path(scratch.mkdtemp(prefix="capsid-k-", default_dir="/var/tmp"))
-    root = base / "s"
-    root.mkdir(mode=0o700)
-    key = base / "seal.key"
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        args.assets,
-        daemon_args=["--seal-file", key],
-    )
-    subprocess.run(
-        [session.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
-    clean = False
-    port = unused_port()
-    admin = f"postgres://postgres:{ADMIN_PASSWORD}@127.0.0.1:{port}/postgres"
-
-    def sql(query, *, url=None, expected=0):
-        target = ["-U", "postgres"] if url is None else [url]
-        return session.execute(
-            "exec", "db", "--", "psql", *target, "-tAc", query, expected=expected
+    with suite(args, "capsid-k-") as report:
+        base = report.root
+        root = base / "s"
+        root.mkdir(mode=0o700)
+        key = base / "seal.key"
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets,
+            daemon_args=["--seal-file", key],
         )
+        report.defer(session.stop_daemon)
 
-    def users():
-        names = sql("SELECT rolname FROM pg_roles WHERE rolname LIKE 'capsid_%'")
-        return set(names.stdout.split())
+        # Leave no VM behind when a check failed midway.
+        @report.defer
+        def remove_sandboxes():
+            if not report.passed and session.daemon and session.daemon.poll() is None:
+                for name in ("app", "db"):
+                    remove(name, expected=None)
 
-    def credentials(name):
-        return session.json("inspect", name, "--credentials")
+        subprocess.run(
+            [session.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        port = unused_port()
+        admin = f"postgres://postgres:{ADMIN_PASSWORD}@127.0.0.1:{port}/postgres"
 
-    def read(name, part):
-        return session.command("exec", name, "--", "cat", f"{DIRECTORY}/{part}").strip()
+        def sql(query, *, url=None, expected=0):
+            target = ["-U", "postgres"] if url is None else [url]
+            return session.execute(
+                "exec", "db", "--", "psql", *target, "-tAc", query, expected=expected
+            )
 
-    def running(name):
-        observed = session.json("inspect", name)["observed"]
-        return observed["kind"] == "running"
+        def users():
+            names = sql("SELECT rolname FROM pg_roles WHERE rolname LIKE 'capsid_%'")
+            return set(names.stdout.split())
 
-    def remove(name, expected=0):
-        session.execute("stop", name, expected=expected, timeout=120)
-        session.execute("rm", name, expected=expected, timeout=120)
+        def credentials(name):
+            return session.json("inspect", name, "--credentials")
 
-    def put_admin(value, expect=None):
-        options = ["--expect", expect] if expect else []
-        stored = session.json("secret", "put", "orders-admin", *options, input=value)
-        reference = stored["reference"]
-        return f"{reference['id']}:{reference['revision']}"
+        def read(name, part):
+            return session.command(
+                "exec", name, "--", "cat", f"{DIRECTORY}/{part}"
+            ).strip()
 
-    try:
+        def running(name):
+            observed = session.json("inspect", name)["observed"]
+            return observed["kind"] == "running"
+
+        def remove(name, expected=0):
+            session.execute("stop", name, expected=expected, timeout=120)
+            session.execute("rm", name, expected=expected, timeout=120)
+
+        def put_admin(value, expect=None):
+            options = ["--expect", expect] if expect else []
+            stored = session.json(
+                "secret", "put", "orders-admin", *options, input=value
+            )
+            reference = stored["reference"]
+            return f"{reference['id']}:{reference['revision']}"
+
         session.start()
         session.command(
             "image", "import", args.postgres_layout, "--name", "postgres", timeout=300
@@ -218,28 +220,7 @@ def main():
 
         remove("db")
         report.succeed(diagnostic=args.diagnostic_unjailed)
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        try:
-            # Leave no VM behind when a check failed midway.
-            if not clean and session.daemon and session.daemon.poll() is None:
-                for name in ("app", "db"):
-                    remove(name, expected=None)
-        except Exception:
-            report["cleanup_error"] = traceback.format_exc()
-        finally:
-            session.stop_daemon()
-        report["state_root"] = None if clean else str(base)
-        report.save()
-        if clean:
-            shutil.rmtree(base)
-        else:
-            print(f"RETAINED: {base}", file=sys.stderr)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

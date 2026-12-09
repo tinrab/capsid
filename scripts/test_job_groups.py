@@ -4,21 +4,18 @@
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import time
 import tomllib
 import traceback
 import uuid
-from pathlib import Path
 from types import SimpleNamespace
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
 from acceptance_network import namespaced, stop
 from acceptance_process import process, resources, terminate_owned, wait_until
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import digest
 from job_group_cases import (
@@ -32,8 +29,6 @@ from job_group_observer import GroupObserver
 from node_observer import NodeObserver
 from outbound_network import OutboundNetwork
 from source_identity import source_identity
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def cleanup_fixture(session, instances, processes, observers):
@@ -75,11 +70,11 @@ def cleanup_fixture(session, instances, processes, observers):
 
 
 class Lab:
-    def __init__(self, args):
+    def __init__(self, args, report):
         self.args = args
-        self.output = args.report_dir
-        self.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-        self.root = Path(scratch.mkdtemp(prefix="capsid-jg-", default_dir="/var/tmp"))
+        self.report = report
+        self.output = report.directory
+        self.root = report.root
         os.environ["CAPSID_CONFIG_DIR"] = str(self.root / "client")
         state = self.root / "c"
         state.mkdir(mode=0o700)
@@ -94,10 +89,9 @@ class Lab:
         self.network = None
         self.monitor = None
         self.groups = []
-        self.report = Report(
-            self.output,
-            capsid=self.session.capsid,
-            state_root=str(self.root),
+        self.closed = False
+        report.defer(self.cleanup)
+        report.update(
             scope="two outbound-only worker namespaces on one Linux kernel; real KVM; diagnostic unjailed",
             source_sha256=source_identity(),
             observer_sha256=digest(REPO / "scripts/job_group_observer.py"),
@@ -298,6 +292,11 @@ class Lab:
         return self.wait(current)
 
     def cleanup(self):
+        """Stop every group, instance, worker, and owned process; raise if any
+        cleanup step failed or a process had to be forced."""
+        if self.closed:
+            return
+        self.closed = True
         errors = []
         instances = []
         if self.session.daemon and self.session.daemon.poll() is not None:
@@ -354,11 +353,9 @@ class Lab:
                 self.network.close()
             except Exception as error:
                 cleanup["errors"].append(f"namespace cleanup: {error}")
-        if cleanup["errors"] or cleanup["forced_processes"]:
-            self.report.fail()
         self.save()
-        if self.report.passed:
-            shutil.rmtree(self.root)
+        if cleanup["errors"] or cleanup["forced_processes"]:
+            raise RuntimeError(f"job group cleanup failed: {cleanup}")
 
 
 def qualify_batch(lab):
@@ -539,58 +536,43 @@ class InjectedFailure(RuntimeError):
 
 
 def lab(args):
-    fixture = Lab(args)
-    injected = False
-    try:
-        fixture.start()
-        cases = {
-            "core": qualify_batch,
-            "recovery": recovery_and_cancel,
-            "retries": retries_and_timeouts,
-            "batches": repeated_batches,
-            "unknown": restore_unknown,
-            "receipts": receipt_limits,
-        }
-        fixture.report["selected_case"] = args.case
-        fixture.report["skipped_cases"] = (
-            [] if args.case == "all" else [name for name in cases if name != args.case]
-        )
-        for name, case in cases.items():
-            if args.case in {"all", name}:
-                case(fixture)
-        assert source_identity() == fixture.report["source_sha256"], (
-            "source changed during qualification"
-        )
-        fixture.report.succeed()
-    # With --inject-failure the driver stops with four VMs running; cleanup must
-    # still stop every one of them without forcing processes.
-    except InjectedFailure:
-        injected = True
-        fixture.report.fail()
-        fixture.report["error"] = traceback.format_exc()
-    except (Exception, KeyboardInterrupt):
-        fixture.report.fail()
-        fixture.report["error"] = traceback.format_exc()
-        fixture.save()
-        raise
-    finally:
+    # The suite frame ends the process with the suite's exit code.
+    with suite(args, "capsid-jg-") as report:
+        fixture = Lab(args, report)
         try:
+            fixture.start()
+            cases = {
+                "core": qualify_batch,
+                "recovery": recovery_and_cancel,
+                "retries": retries_and_timeouts,
+                "batches": repeated_batches,
+                "unknown": restore_unknown,
+                "receipts": receipt_limits,
+            }
+            report["selected_case"] = args.case
+            report["skipped_cases"] = (
+                []
+                if args.case == "all"
+                else [name for name in cases if name != args.case]
+            )
+            for name, case in cases.items():
+                if args.case in {"all", name}:
+                    case(fixture)
+            assert source_identity() == report["source_sha256"], (
+                "source changed during qualification"
+            )
+        # With --inject-failure the driver stops with four VMs running; cleanup must
+        # still stop every one of them without forcing processes.
+        except InjectedFailure:
+            report["error"] = traceback.format_exc()
             fixture.cleanup()
-        finally:
-            fixture.save()
-    if injected:
-        cleanup = fixture.report["cleanup"]
-        observations = fixture.report["observations"]
-        assert cleanup["errors"] == cleanup["forced_processes"] == [], cleanup
-        assert observations["error"] is None, observations["error"]
-        assert max(observations["peak_application_vms"].values()) == 4
-        fixture.report.succeed()
-        fixture.check(
-            "an_injected_driver_failure_with_four_live_vms_cleans_up_without_force"
-        )
-        fixture.save()
-    assert fixture.report.passed, fixture.report["cleanup"]
-    return 0
+            observations = report["observations"]
+            assert observations["error"] is None, observations["error"]
+            assert max(observations["peak_application_vms"].values()) == 4
+            fixture.check(
+                "an_injected_driver_failure_with_four_live_vms_cleans_up_without_force"
+            )
+        report.succeed()
 
 
 def main():
@@ -650,8 +632,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except (Exception, KeyboardInterrupt):
-        traceback.print_exc()
-        raise SystemExit(1) from None
+    raise SystemExit(main())

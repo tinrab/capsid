@@ -8,18 +8,14 @@ workers as children, which measure each item, so the scenario needs no egress.
 import json
 import re
 import shutil
-import sys
-import traceback
 from pathlib import Path
 
-import scratch
-from acceptance_arguments import REPO, suite_parser
+from acceptance_arguments import suite_parser
 from acceptance_process import process, remember
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import enroll
 from guest_images import digest
-from host_prerequisites import block, prerequisites
 
 EXAMPLES = REPO / "examples/ledgers"
 ITEMS = ["https://example.com", "https://example.org", "https://example.net"]
@@ -40,10 +36,6 @@ def main():
     )
     parser.add_argument("--gvisor-runtime", default="runsc")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    shutil.copyfile(__file__, args.report_dir / "driver.py")
     docker_args = (
         [
             "--docker-socket",
@@ -58,53 +50,73 @@ def main():
         else []
     )
     header = f'runtime = "{args.runtime}"\nisolation = "{args.isolation}"\n'
-    root = Path(scratch.mkdtemp(prefix="capsid-gp-", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        args.assets,
-        daemon_args=docker_args,
-    )
-    # Jailed VM sockets live below the state directory; keep it short.
-    execution = root / "w" if args.enrolled else root
-    worker = None
-    identities = {}
-    clean = False
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
+    with suite(
+        args,
+        "capsid-gp-",
         execution="enrolled_tcp" if args.enrolled else "local",
         runtime=args.runtime,
         isolation=args.isolation,
-        image_sha256=digest(args.image),
-        guest_assets=json.loads(args.assets.read_bytes()),
-    )
+    ) as report:
+        root = report.root
+        shutil.copyfile(__file__, report.directory / "driver.py")
+        report["image_sha256"] = digest(args.image)
+        report["guest_assets"] = json.loads(args.assets.read_bytes())
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets,
+            daemon_args=docker_args,
+        )
+        # Jailed VM sockets live below the state directory; keep it short.
+        execution = root / "w" if args.enrolled else root
+        worker = None
+        identities = {}
 
-    def definition(source, name):
-        text = header + (EXAMPLES / source).read_text()
-        if args.enrolled:
-            text += '\n[placement]\nmode = "cluster"\n'
-        path = root / name
-        path.write_text(text)
-        return path
+        @report.defer
+        def observed_processes_end():
+            report["observed_processes"] = list(identities.values())
+            live = [record for record in identities.values() if process(record)]
+            assert not live, f"observed processes outlive the suite: {live}"
 
-    def entries(ledger):
-        output = session.command("ledger", "read", ledger)
-        return [json.loads(line) for line in output.splitlines() if line.strip()]
+        report.defer(session.stop_daemon)
 
-    def logs(name):
-        instance = session.json("workload", "inspect", name)
-        return session.command("logs", instance["instance"]["id"])
+        @report.defer
+        def stop_worker():
+            if worker is not None:
+                worker.terminate()
+                worker.wait(timeout=30)
 
-    def wait(name):
-        return session.json("workload", "wait", name, timeout=300)
+        @report.defer
+        def remove_workloads():
+            if session.daemon is not None and session.daemon.poll() is None:
+                remember(execution, identities, ("attempts",))
+                for workload in session.json("workload", "ls"):
+                    session.command("workload", "rm", workload["id"])
 
-    try:
+        def definition(source, name):
+            text = header + (EXAMPLES / source).read_text()
+            if args.enrolled:
+                text += '\n[placement]\nmode = "cluster"\n'
+            path = root / name
+            path.write_text(text)
+            return path
+
+        def entries(ledger):
+            output = session.command("ledger", "read", ledger)
+            return [json.loads(line) for line in output.splitlines() if line.strip()]
+
+        def logs(name):
+            instance = session.json("workload", "inspect", name)
+            return session.command("logs", instance["instance"]["id"])
+
+        def wait(name):
+            return session.json("workload", "wait", name, timeout=300)
+
         session.start()
         if args.enrolled:
-            worker = enroll(
+            worker, _ = enroll(
                 session,
                 root,
                 execution,
@@ -268,37 +280,8 @@ def main():
             lambda: all(not process(record) for record in identities.values()), 30
         )
         report.check("all_owned_instances_and_observed_processes_are_removed")
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                remember(execution, identities, ("attempts",))
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"])
-        except Exception:
-            clean = False
-            report["cleanup_error"] = traceback.format_exc()
-        finally:
-            if worker is not None:
-                worker.terminate()
-                worker.wait(timeout=30)
-            session.stop_daemon()
-        if any(process(record) for record in identities.values()):
-            clean = False
-        report["observed_processes"] = list(identities.values())
-        report["state_root"] = None if clean else str(root)
-        if clean:
-            report.succeed(diagnostic=args.diagnostic_unjailed)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-    return 0 if clean else 1
+        report.succeed(diagnostic=args.diagnostic_unjailed)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

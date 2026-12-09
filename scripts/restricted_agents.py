@@ -8,18 +8,16 @@ Runs inside test_restricted_network's namespace, whose fixture upstream serves
 """
 
 import json
-import os
 import signal
 import subprocess
 import time
-from pathlib import Path
 
+from acceptance_process import kill, remember
 from acceptance_process import process as process_alive
-from acceptance_process import remember
+from acceptance_suite import REPO
 from cli_session import CliSession
 from cluster_fixture import enroll
 
-REPO = Path(__file__).resolve().parent.parent
 QUESTIONS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
 ANSWERERS = 3
 
@@ -46,8 +44,7 @@ def answerer_vm(execution, ordinal):
         except (FileNotFoundError, json.JSONDecodeError):
             continue
         if status.get("runtime", {}).get("kind") == "running":
-            pid = status["runtime"]["process"]["pid"]
-            return {"pid": pid, "attempt": path.parent.name}
+            return {**status["runtime"]["process"], "attempt": path.parent.name}
     return None
 
 
@@ -92,7 +89,7 @@ def run(root, report, image, assets, enrolled):
     try:
         session.start()
         if enrolled:
-            worker = enroll(
+            worker, _ = enroll(
                 session,
                 root,
                 execution,
@@ -172,7 +169,7 @@ def run(root, report, image, assets, enrolled):
         # Kill one answerer's VM as soon as it runs. The planner can finish only
         # if that answerer restarts as the same replica and does its share.
         killed = session.wait(lambda: answerer_vm(execution, 1), 300)
-        os.kill(killed["pid"], signal.SIGKILL)
+        assert kill(killed, signal.SIGKILL), killed
         attempts = {killed["attempt"]}
 
         def finished():

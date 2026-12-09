@@ -9,16 +9,15 @@ import fcntl
 import json
 import os
 import pty
-import signal
 import struct
 import subprocess
 import termios
 import urllib.request
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_process import kill
+from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import free_endpoint
 
@@ -188,45 +187,53 @@ def main():
     )
     args = parser.parse_args()
     gvisor = args.isolation == "gvisor"
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     before = containers()
     # Docker bind-mounts state below this root, so the daemon must see it.
-    base = Path(scratch.mkdtemp(prefix="capsid-docker-", default_dir="/var/tmp"))
-    root = base / "state"
-    root.mkdir(mode=0o700)
-    key = base / "seal.key"
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        diagnostic_unjailed=True,
-        guest_assets=args.assets,
-        daemon_args=[
-            "--docker-socket",
-            args.docker_socket,
-            "--seal-file",
-            key,
-            *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
-            *(
-                ["--gvisor-gpu-runtime", args.gvisor_gpu_runtime]
-                if gvisor and args.gpu
-                else []
-            ),
-        ],
-    )
-    subprocess.run(
-        [session.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
-    completed = False
+    with suite(args, "capsid-docker-", requires=None) as report:
+        base = report.root
 
-    def run(session, *argv, **options):
-        return launch(session, *argv, isolation=args.isolation, **options)
+        @report.defer
+        def remove_leaked():
+            leaked = containers() - before
+            if leaked:
+                subprocess.run(["docker", "rm", "-f", *leaked], check=False)
+            report["leaked_containers"] = sorted(leaked)
+            if leaked:
+                raise RuntimeError(f"containers outlived the suite: {sorted(leaked)}")
 
-    try:
+        root = base / "state"
+        root.mkdir(mode=0o700)
+        key = base / "seal.key"
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            diagnostic_unjailed=True,
+            guest_assets=args.assets,
+            daemon_args=[
+                "--docker-socket",
+                args.docker_socket,
+                "--seal-file",
+                key,
+                *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
+                *(
+                    ["--gvisor-gpu-runtime", args.gvisor_gpu_runtime]
+                    if gvisor and args.gpu
+                    else []
+                ),
+            ],
+        )
+        report.defer(session.stop_daemon)
+        subprocess.run(
+            [session.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+
+        def run(session, *argv, **options):
+            return launch(session, *argv, isolation=args.isolation, **options)
+
         session.start()
         if gvisor:
             node = session.json("node", "inspect")
@@ -454,7 +461,7 @@ def main():
 
         attempt = session.inspect("web")["attempt"]
         status = json.loads((root / "attempts" / attempt / "status.json").read_text())
-        os.kill(status["supervisor"]["pid"], signal.SIGKILL)
+        assert kill(status["supervisor"])
         session.wait(lambda: not running("web", session), timeout=60)
         session.wait(
             lambda: observed(session, "web") not in ("running", "pending"), timeout=60
@@ -494,18 +501,8 @@ def main():
         session.start()
         session.wait(lambda: not image_loaded(manifest), timeout=60)
         report.check("pruned_images_leave_docker")
-        completed = True
-    finally:
-        session.stop_daemon()
-        leaked = containers() - before
-        if leaked:
-            subprocess.run(["docker", "rm", "-f", *leaked], check=False)
-        report["leaked_containers"] = sorted(leaked)
-        if completed and not leaked:
-            report.succeed()
-        report.save()
-    return 0 if report.passed else 1
+        report.succeed()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -5,140 +5,149 @@ import http.client
 import json
 import shutil
 import sqlite3
-import sys
 import threading
-import traceback
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process, remember
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
 from service_programs import SERVER
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-updates-", default_dir="/var/tmp"))
-    registry = RegistryFixture(
-        REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
-    )
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        args.assets,
-        daemon_args=("--registry-http-loopback", registry.authority),
-    )
-    current = root / "test-bin/current"
-    shutil.copyfile(args.capsid, current)
-    current.chmod(0o700)
-    faults = root / "faults"
-    faults.mkdir(mode=0o700)
-    identities, clients = {}, []
-    clean = False
-    report = Report(
-        args.report_dir,
-        capsid=current,
-        faults_injected=args.faults,
-        guest_assets=json.loads(args.assets.read_bytes()),
-    )
-    checks = report.checks
-
-    def inspect(name):
-        return session.json("workload", "inspect", name)
-
-    def definition(
-        name,
-        value,
-        port,
-        *,
-        image=None,
-        missing=False,
-        volume=None,
-        strategy="rolling",
-        include_update=True,
-        drain=15000,
-    ):
-        path = root / f"{name}.toml"
-        program = SERVER
-        if volume:
-            program = 'echo "$VALUE" >> /data/history; ' + program
-        text = (
-            f'name = "{name}"\nkind = "service"\nimage = "{image or registry.authority + "/test/app:latest"}"\n'
-            f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(program)}]\n'
-            f'published_ports = ["{port}:8080"]\nuser = "0:0"\negress = "none"\nrestart = "never"\n'
-            f'[environment]\nVALUE = "{value}"\n'
-            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-            '[readiness]\nkind = "http"\nport = 8080\n'
-            f'path = "{"/absent" if missing else "/data"}"\ninterval_ms = 100\ntimeout_ms = 100\n'
+    with suite(args, "capsid-updates-", faults_injected=args.faults) as report:
+        root = report.root
+        report["guest_assets"] = json.loads(args.assets.read_bytes())
+        registry = RegistryFixture(
+            REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
         )
-        if include_update:
-            text += f'[update]\nstrategy = "{strategy}"\nready_timeout_ms = {10000 if missing else 30000}\ndrain_timeout_ms = {drain}\n'
-        if volume:
-            text += f'[[mounts]]\nvolume = "{volume}"\ntarget = "/data"\n'
-        path.write_text(text)
-        return path
+        report.defer(registry.close)
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets,
+            daemon_args=("--registry-http-loopback", registry.authority),
+        )
+        current = root / "test-bin/current"
+        shutil.copyfile(args.capsid, current)
+        current.chmod(0o700)
+        faults = root / "faults"
+        faults.mkdir(mode=0o700)
+        identities, clients = {}, []
 
-    def deploy(path, *argv):
-        return session.json("deploy", path, *argv)
+        @report.defer
+        def no_process_remains():
+            report["observed_processes"] = list(identities.values())
+            live = [record for record in identities.values() if process(record)]
+            assert not live, f"observed processes outlived the suite: {live}"
 
-    def phase(name, wanted):
-        value = inspect(name)
-        if (value["workload"]["replicas"][0].get("rollout") or {}).get("phase", {}).get(
-            "kind"
-        ) == wanted:
-            return value
-        return None
+        report.defer(session.stop_daemon)
 
-    def blocked_phase(name):
-        value = inspect(name)
-        rollout = value["workload"]["replicas"][0].get("rollout") or {}
-        return value if rollout.get("phase", {}).get("blocked") else None
+        @report.defer
+        def remove_workloads():
+            if session.daemon is None or session.daemon.poll() is not None:
+                session.capsid = current
+                session.start()
+            remember(root, identities)
+            for workload in session.json("workload", "ls"):
+                session.command("workload", "rm", workload["id"])
 
-    def pause(name):
-        flag = faults / name
-        flag.with_suffix(".reached").unlink(missing_ok=True)
-        flag.touch()
-        return flag
+        @report.defer
+        def release():
+            for client in clients:
+                client.close()
+            for flag in faults.iterdir():
+                if not flag.name.endswith(".reached"):
+                    flag.unlink()
 
-    def unready_http(name):
-        value = inspect(name)
-        status = (value.get("candidate") or {}).get("observed", {}).get(
-            "readiness"
-        ) or {}
-        if status.get("last_result") == {"kind": "http_status", "code": 404}:
-            return value
-        return None
+        def inspect(name):
+            return session.json("workload", "inspect", name)
 
-    def stream(port):
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        connection.request("GET", "/cgi-bin/stream")
-        response = connection.getresponse()
-        assert response.status == 200 and response.read(5) == b"tick\n"
-        clients.extend([response, connection])
-        return response, connection
+        def definition(
+            name,
+            value,
+            port,
+            *,
+            image=None,
+            missing=False,
+            volume=None,
+            strategy="rolling",
+            include_update=True,
+            drain=15000,
+        ):
+            path = root / f"{name}.toml"
+            program = SERVER
+            if volume:
+                program = 'echo "$VALUE" >> /data/history; ' + program
+            text = (
+                f'name = "{name}"\nkind = "service"\nimage = "{image or registry.authority + "/test/app:latest"}"\n'
+                f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(program)}]\n'
+                f'published_ports = ["{port}:8080"]\nuser = "0:0"\negress = "none"\nrestart = "never"\n'
+                f'[environment]\nVALUE = "{value}"\n'
+                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+                '[readiness]\nkind = "http"\nport = 8080\n'
+                f'path = "{"/absent" if missing else "/data"}"\ninterval_ms = 100\ntimeout_ms = 100\n'
+            )
+            if include_update:
+                text += f'[update]\nstrategy = "{strategy}"\nready_timeout_ms = {10000 if missing else 30000}\ndrain_timeout_ms = {drain}\n'
+            if volume:
+                text += f'[[mounts]]\nvolume = "{volume}"\ntarget = "/data"\n'
+            path.write_text(text)
+            return path
 
-    def close_stream(pair):
-        for client in pair:
-            client.close()
-            clients.remove(client)
+        def deploy(path, *argv):
+            return session.json("deploy", path, *argv)
 
-    try:
+        def phase(name, wanted):
+            value = inspect(name)
+            if (value["workload"]["replicas"][0].get("rollout") or {}).get(
+                "phase", {}
+            ).get("kind") == wanted:
+                return value
+            return None
+
+        def blocked_phase(name):
+            value = inspect(name)
+            rollout = value["workload"]["replicas"][0].get("rollout") or {}
+            return value if rollout.get("phase", {}).get("blocked") else None
+
+        def pause(name):
+            flag = faults / name
+            flag.with_suffix(".reached").unlink(missing_ok=True)
+            flag.touch()
+            return flag
+
+        def unready_http(name):
+            value = inspect(name)
+            status = (value.get("candidate") or {}).get("observed", {}).get(
+                "readiness"
+            ) or {}
+            if status.get("last_result") == {"kind": "http_status", "code": 404}:
+                return value
+            return None
+
+        def stream(port):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            connection.request("GET", "/cgi-bin/stream")
+            response = connection.getresponse()
+            assert response.status == 200 and response.read(5) == b"tick\n"
+            clients.extend([response, connection])
+            return response, connection
+
+        def close_stream(pair):
+            for client in pair:
+                client.close()
+                clients.remove(client)
+
         session.start()
         session.stop_daemon()
         session.capsid = current
@@ -666,45 +675,9 @@ def main():
         report.check(
             "all_workload_instances_publishers_and_observed_processes_are_removed"
         )
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        for client in clients:
-            client.close()
-        for flag in faults.iterdir():
-            if not flag.name.endswith(".reached"):
-                flag.unlink()
-        try:
-            if session.daemon is None or session.daemon.poll() is not None:
-                session.capsid = current
-                session.start()
-            remember(root, identities)
-            for workload in session.json("workload", "ls"):
-                session.command("workload", "rm", workload["id"])
-        except Exception:
-            clean = False
-            report["cleanup_error"] = traceback.format_exc()
-        finally:
-            session.stop_daemon()
-            registry.close()
-        if any(process(record) for record in identities.values()):
-            clean = False
-        report["observed_processes"] = list(identities.values())
-        report["state_root"] = None if clean else str(root)
-        if clean:
-            report.succeed(diagnostic=args.diagnostic_unjailed)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-    print(
-        f"{'PASS' if clean else 'FAIL'}: {len(checks)} update checks through real CLI and KVM"
-    )
-    return 0 if clean else 1
+        report.succeed(diagnostic=args.diagnostic_unjailed)
+        print(f"PASS: {len(report.checks)} update checks through real CLI and KVM")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
