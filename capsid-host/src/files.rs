@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::{Category, Failure, IgnoreNotFound, files};
 use capsid_protocol::read_bounded;
 use rustix::{
     fs::{
@@ -184,7 +184,18 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let bytes = read_bounded(File::open(path)?, MAX_STATE_FILE_BYTES)?;
+    let bytes = read_bounded(File::open(path)?, MAX_STATE_FILE_BYTES).map_err(|error| {
+        if error.kind() == io::ErrorKind::FileTooLarge {
+            // Damaged stored state, as `corrupt` reports it.
+            Failure::new(
+                Category::Internal,
+                format!("{} exceeds {MAX_STATE_FILE_BYTES} bytes", path.display()),
+            )
+            .into_io()
+        } else {
+            error
+        }
+    })?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 

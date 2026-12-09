@@ -103,20 +103,16 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
 
     context.store.check_bindings(&template.launch.secrets)?;
 
-    if !template.launch.published_ports.is_empty() {
-        match context.store.find_workload(&template.name) {
-            Ok(_) => {}
-            Err(error) if error.is_not_found() => {
-                context
-                    .worker
-                    .reserve_publications(context.store.publication_memory_mib()?);
-                context.worker.admit_publication(
-                    &context.store.all_instances()?,
-                    template.http.as_ref().map_or(0, Http::memory_mib),
-                )?;
-            }
-            Err(error) => return Err(error.into()),
-        }
+    if !template.launch.published_ports.is_empty()
+        && context.store.get_workload(&template.name)?.is_none()
+    {
+        context
+            .worker
+            .reserve_publications(context.store.publication_memory_mib()?);
+        context.worker.admit_publication(
+            &context.store.all_instances()?,
+            template.http.as_ref().map_or(0, Http::memory_mib),
+        )?;
     }
     Ok(())
 }

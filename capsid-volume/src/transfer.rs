@@ -12,7 +12,7 @@ use capsid_model::{
 use capsid_protocol::reason;
 use capsid_transfer::{
     Part, Retention, StagingPurpose, Step, inspect_artifact, read_extent, read_manifest,
-    staging_path, sweep_staging,
+    staging_path,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task;
@@ -143,7 +143,6 @@ where
     if !task::block_in_place(|| data.try_exists())? {
         let imported = folder.import();
         task::block_in_place(|| -> Result<()> {
-            sweep_staging(&root.volumes())?;
             files::private_directory(&folder)?;
             fs::remove_dir_all(&imported).ignore_not_found()?;
             Ok(())

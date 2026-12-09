@@ -363,6 +363,10 @@ impl ControllerStore {
         named::find_named::<Workload>(&self.connection, self.scope, target)
     }
 
+    pub fn get_workload(&self, target: impl Into<Target<WorkloadId>>) -> Result<Option<Workload>> {
+        named::get_named::<Workload>(&self.connection, self.scope, &target.into())
+    }
+
     pub fn find_workload_revision(&self, id: RevisionId) -> Result<Revision> {
         revision(&self.connection, id)
     }

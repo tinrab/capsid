@@ -136,7 +136,13 @@ impl StoreError {
 
     pub fn is_infrastructure(&self) -> bool {
         match self {
-            Self::Sqlite(rusqlite::Error::ToSqlConversionFailure(_)) => false,
+            // A stored value that does not fit its type is damaged state,
+            // which retrying cannot fix.
+            Self::Sqlite(
+                rusqlite::Error::ToSqlConversionFailure(_)
+                | rusqlite::Error::IntegralValueOutOfRange(..)
+                | rusqlite::Error::FromSqlConversionFailure(..),
+            ) => false,
             Self::Io(_) | Self::Sqlite(_) | Self::Json(_) | Self::Authority(_) => true,
             _ => false,
         }

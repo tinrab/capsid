@@ -12,7 +12,7 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_core::{Category, category_of, named_enum, sync::lock};
+use capsid_core::{Category, Failure, find, named_enum, sync::lock};
 use capsid_host::{
     net::{self, Activity, ErrorLog, Tracked},
     secret::Value,
@@ -492,7 +492,9 @@ async fn exchange(
     *request.headers_mut() = prepared.headers;
     let request = request.map(|incoming| body(incoming, None));
     let mut upstream = sender.send_request(request).await.map_err(|error| {
-        let category = category_of(&error).unwrap_or(Category::Internal);
+        // Only a category this side gave; an upstream I/O or TLS error is not
+        // the guest's request failing.
+        let category = find::<Failure>(&error).map_or(Category::Internal, Failure::category);
         Error::failure(category, "upstream request outcome uncertain").with_source(error)
     })?;
     if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {

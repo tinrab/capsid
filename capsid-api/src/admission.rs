@@ -298,10 +298,11 @@ async fn call(
     })
 }
 
-// The first address of `host` outside the cluster's blocked ranges.
+// The first IPv4 address of `host` outside the cluster's blocked ranges.
+// IPv6 is refused: 6to4 and Teredo addresses can embed a blocked IPv4 one.
 async fn public_address(host: &str, port: u16) -> Result<SocketAddr> {
     for address in lookup_host((host, port)).await? {
-        if network::is_public(address.ip())? {
+        if address.is_ipv4() && network::is_public(address.ip())? {
             return Ok(address);
         }
     }

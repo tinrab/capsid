@@ -466,6 +466,7 @@ async fn fetch_checkpoint(
     instance: InstanceId,
     id: CheckpointId,
 ) -> Result<()> {
+    let member = &load_membership(root, Role::Worker)?;
     let fetched = checkpoints::fetch(root, id, None, Retention::Sweep, |part, offset| {
         let request = Artifact::Checkpoint(CheckpointChunk {
             session,
@@ -474,7 +475,7 @@ async fn fetch_checkpoint(
             part,
             offset,
         });
-        async move { request_artifact(root, &request).await }
+        async move { request_artifact(root, member, &request).await }
     })
     .await;
     match fetched {
@@ -550,6 +551,7 @@ async fn back_up_volume(root: &StateRoot, session: WorkerSession, volume: &Volum
 // answers Busy until the old worker exported it; data that cannot match
 // fails the allocation.
 async fn import_volume(root: &StateRoot, session: WorkerSession, volume: &Volume) -> Result<()> {
+    let member = &load_membership(root, Role::Worker)?;
     let imported = volumes::import(root, volume, |part, offset| {
         let request = Artifact::Volume(VolumeChunk {
             session,
@@ -557,7 +559,7 @@ async fn import_volume(root: &StateRoot, session: WorkerSession, volume: &Volume
             part,
             offset,
         });
-        async move { request_artifact(root, &request).await }
+        async move { request_artifact(root, member, &request).await }
     })
     .await;
     match imported {
@@ -583,13 +585,20 @@ async fn fetch_bundle(
             bundle: id.clone(),
             offset,
         });
-        async move { request_artifact(root, &request).await }
+        async move {
+            // A cached image or bundle requests nothing and needs no membership.
+            let member = load_membership(root, Role::Worker)?;
+            request_artifact(root, &member, &request).await
+        }
     })
     .await
 }
 
-async fn request_artifact(root: &StateRoot, request: &Artifact) -> Result<Vec<u8>> {
-    let member = load_membership(root, Role::Worker)?;
+async fn request_artifact(
+    root: &StateRoot,
+    member: &Membership,
+    request: &Artifact,
+) -> Result<Vec<u8>> {
     capsid_cluster_protocol::request_bytes(
         root,
         &member.cluster,
@@ -627,7 +636,11 @@ async fn install(root: &StateRoot, session: WorkerSession, image: &Image) -> Res
             digest: object.clone(),
             offset,
         });
-        async move { request_artifact(root, &request).await }
+        async move {
+            // A cached image or bundle requests nothing and needs no membership.
+            let member = load_membership(root, Role::Worker)?;
+            request_artifact(root, &member, &request).await
+        }
     })
     .await
 }

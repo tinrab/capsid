@@ -26,6 +26,7 @@ use crate::{
         instances::{self, update_instance},
         management, retention,
     },
+    conversion::to_i64,
 };
 
 const REFERENCED_IMAGES: &str = "
@@ -349,6 +350,7 @@ impl ControllerStore {
 
     pub fn worker_observation(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
         let id = observation.instance.id;
+        check_sequences(observation)?;
         check_accepted(&self.connection, node, observation)?;
         let current = match instances::find(&self.connection, id) {
             // The reaper deleted the instance a day after its removal; a
@@ -764,6 +766,17 @@ fn collected_attempts(
         });
     }
     Ok(collected)
+}
+
+// A sequence is never bound to SQL, so nothing else refuses one past the range
+// the stored assignments and their comparisons support.
+fn check_sequences(observation: &Observation) -> Result<()> {
+    to_i64(observation.sequence.get(), "worker observation sequence")?;
+    to_i64(
+        observation.command_sequence.get(),
+        "worker observation command sequence",
+    )?;
+    Ok(())
 }
 
 // Keep the original message digest for replay; tails live in the bounded log store.

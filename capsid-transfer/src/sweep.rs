@@ -15,7 +15,7 @@ pub enum Retention {
     Keep,
 }
 
-// Removes the staging that failed transfers and imports left in directory
+// Removes the staging that failed transfers left in directory
 // once STAGING_GRACE has passed since it was made.
 pub fn sweep_staging(directory: &Path) -> Result<()> {
     let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
@@ -29,13 +29,11 @@ pub fn sweep_staging(directory: &Path) -> Result<()> {
             .strip_prefix('.')
             .and_then(|name| name.rsplit_once('.'))
             .is_some_and(|(_, purpose)| {
-                [
-                    StagingPurpose::Fetch,
-                    StagingPurpose::Receive,
-                    StagingPurpose::Import,
-                ]
-                .iter()
-                .any(|kind| kind.as_str() == purpose)
+                // An import's staging is not swept: a long import writes into
+                // it without touching the directory's time.
+                [StagingPurpose::Fetch, StagingPurpose::Receive]
+                    .iter()
+                    .any(|kind| kind.as_str() == purpose)
             });
         if staged && capsid_host::older_than(&entry.path(), STAGING_GRACE)? {
             fs::remove_dir_all(entry.path()).ignore_not_found()?;

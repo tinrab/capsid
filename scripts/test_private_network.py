@@ -435,6 +435,10 @@ def lab(args):
             expected=1,
         )
         report.check("a_backend_admits_only_the_callers_it_lists")
+        # The test VM has 8 CPUs; free these before the HTTP rule instances.
+        for name in ("gate", "allowed", "refused"):
+            cli("stop", name)
+            cli("rm", name)
 
         cli("network", "create", "filtered", "--service", "api:8080")
         run(
