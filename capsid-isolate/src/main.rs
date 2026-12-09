@@ -1,4 +1,5 @@
 mod catalog;
+mod conversion;
 mod error;
 mod executor;
 mod invocation;

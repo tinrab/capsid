@@ -15,11 +15,12 @@ use capsid_protocol::{
         validate_environment_value,
     },
 };
-use nix::{sys::signal, unistd::Pid};
+use nix::{sys::signal::killpg, unistd::Pid};
 
 use crate::{
     credentials::{RETRY, call, guest_directory, open_directory, prepare, replace},
     identity::Identity,
+    process::to_signal,
 };
 
 // How long the host may hold a call until a followed secret changes; it
@@ -214,8 +215,8 @@ fn signal(main: Option<Pid>, signals: &[Signal]) {
         return;
     };
     for signal in signals {
-        if let Ok(signal) = signal::Signal::try_from(signal.number()) {
-            let _ = signal::killpg(main, signal);
+        if let Ok(signal) = to_signal(signal.number()) {
+            let _ = killpg(main, signal);
         }
     }
 }

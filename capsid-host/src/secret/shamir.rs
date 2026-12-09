@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, str::FromStr};
 
 use zeroize::Zeroizing;
 
@@ -39,8 +39,12 @@ impl Share {
         }
         text
     }
+}
 
-    pub fn parse(text: &str) -> Result<Self> {
+impl FromStr for Share {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
         let text = text.trim();
         if text.len() < 4 || !text.len().is_multiple_of(2) || text.len() > MAX_SHARE_TEXT {
             return Err(Error::invalid("a share is an even number of hex digits"));

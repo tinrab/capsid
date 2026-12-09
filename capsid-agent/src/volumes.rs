@@ -12,13 +12,11 @@ use std::{
 use capsid_core::{files, poll_until};
 use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::volume::{Mount, validate_mounts};
-use nix::{
-    errno::Errno,
-    mount::{MntFlags, MsFlags, mount, umount2},
-};
 use rustix::{
     fs::{Mode, OFlags},
+    io::Errno,
     ioctl::{Opcode, Updater, ioctl, opcode},
+    mount::{MountFlags, UnmountFlags, mount, unmount},
 };
 
 use crate::platform;
@@ -67,19 +65,13 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
                 return Err(Error::invalid("attached volume is not a block device"));
             }
 
-            let mut flags = MsFlags::MS_NODEV | MsFlags::MS_NOSUID;
+            let mut flags = MountFlags::NODEV | MountFlags::NOSUID;
             if binding.read_only {
-                flags |= MsFlags::MS_RDONLY;
+                flags |= MountFlags::RDONLY;
             }
 
             let pinned = fd_path(target);
-            mount(
-                Some(device.as_str()),
-                &pinned,
-                Some("ext4"),
-                flags,
-                None::<&str>,
-            )?;
+            mount(device.as_str(), &pinned, "ext4", flags, None)?;
             let visible = platform::application_root().join(binding.target.trim_start_matches('/'));
             mounted.push(visible.clone());
             roots.push(fs::File::from(rustix::fs::open(
@@ -93,7 +85,7 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
     if let Err(error) = result {
         drop(roots);
         for target in mounted.into_iter().rev() {
-            let _ = umount2(&target, MntFlags::empty());
+            let _ = unmount(&target, UnmountFlags::empty());
         }
         return Err(error);
     }
@@ -190,14 +182,14 @@ impl Mounted {
             let target = fs::read_link(fd_path(&root))?;
             drop(root);
             let unmounted = poll_until(UNMOUNT_TIMEOUT, UNMOUNT_RETRY, || {
-                match umount2(&target, MntFlags::empty()) {
+                match unmount(&target, UnmountFlags::empty()) {
                     Ok(()) => Ok(Some(())),
-                    Err(Errno::EBUSY) => Ok(None),
+                    Err(Errno::BUSY) => Ok(None),
                     Err(error) => Err(unmount_failure(&target, error)),
                 }
             })?;
             if unmounted.is_none() {
-                return Err(unmount_failure(&target, Errno::EBUSY));
+                return Err(unmount_failure(&target, Errno::BUSY));
             }
         }
         Ok(())
@@ -207,7 +199,7 @@ impl Mounted {
 fn unmount_failure(target: &Path, error: Errno) -> Error {
     let message = format!("volume unmount at {} failed", target.display());
     // A volume still in use after the wait may unmount on a later try.
-    let failure = if error == Errno::EBUSY {
+    let failure = if error == Errno::BUSY {
         Error::busy(message)
     } else {
         Error::internal(message)

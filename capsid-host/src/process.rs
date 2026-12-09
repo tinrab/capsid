@@ -5,14 +5,17 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{IgnoreNotFound, procfs};
+use capsid_core::{IgnoreNotFound, millis, procfs};
 use capsid_model::{
     ProcessIdentity,
     time::{BootId, BootTime},
 };
 use rustix::process::{Resource, Rlimit};
 
-use crate::error::{Error, Result};
+use crate::{
+    conversion::to_i32,
+    error::{Error, Result},
+};
 
 // A helper waits for this byte on its stdin before it acts, so that its parent
 // can record the helper's identity first.
@@ -54,9 +57,7 @@ pub fn detach_supervisor_session() -> io::Result<()> {
 }
 
 pub fn terminate_process(identity: &ProcessIdentity) -> Result<()> {
-    let pid = i32::try_from(identity.pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
+    let pid = rustix::process::Pid::from_raw(to_i32(identity.pid, "process identity PID")?)
         .ok_or_else(|| Error::invalid("invalid process identity"))?;
     let fd = match rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) {
         Ok(fd) => fd,
@@ -118,12 +119,9 @@ pub fn receive_start_token(reader: &mut impl Read) -> io::Result<bool> {
 
 pub fn boot_time() -> Result<BootTime> {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
-    let ms = u64::try_from(now.tv_sec)?
-        .saturating_mul(1000)
-        .saturating_add(u64::try_from(now.tv_nsec)? / 1_000_000);
     Ok(BootTime {
         boot_id: boot_id()?,
-        ms,
+        ms: millis(Duration::try_from(now)?),
     })
 }
 

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, files};
+use capsid_core::{Category, files, len_u64};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{guest::PATH_PREFIX, ports};
 use rustix::fs::{Mode, OFlags, open, openat};
@@ -91,7 +91,7 @@ fn call<T: DeserializeOwned>(
     stream.write_all(&body)?;
     let mut reply = Vec::new();
     stream.take(MAX_REPLY_BYTES + 1).read_to_end(&mut reply)?;
-    if reply.len() as u64 > MAX_REPLY_BYTES {
+    if len_u64(reply.len()) > MAX_REPLY_BYTES {
         return Err(Error::invalid("guest API reply is too large"));
     }
 

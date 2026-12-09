@@ -14,8 +14,9 @@ static NEXT: AtomicU16 = AtomicU16::new(0);
 pub fn free_address() -> io::Result<SocketAddr> {
     // Starts that differ per process, and by more than one port for
     // consecutive process IDs, keep concurrent test binaries apart.
-    let span = u32::from(LAST_PORT - FIRST_PORT);
-    let start = FIRST_PORT + (process::id().wrapping_mul(97) % span) as u16;
+    let [low, high, ..] = process::id().to_le_bytes();
+    let start =
+        FIRST_PORT + u16::from_le_bytes([low, high]).wrapping_mul(97) % (LAST_PORT - FIRST_PORT);
     let _ = NEXT.compare_exchange(0, start, Ordering::Relaxed, Ordering::Relaxed);
     for _ in FIRST_PORT..LAST_PORT {
         let port = NEXT.fetch_add(1, Ordering::Relaxed);

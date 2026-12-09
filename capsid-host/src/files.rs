@@ -13,6 +13,7 @@ use capsid_protocol::read_bounded;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
+    conversion::to_usize,
     copy::create_private,
     error::{Error, Result},
 };
@@ -113,7 +114,7 @@ pub fn present(path: &Path) -> io::Result<bool> {
 
 // Shares the source's extents where the filesystem supports reflinks, and
 // otherwise copies only its data extents, so holes stay holes.
-pub fn clone_file(source: &File, target: &File) -> io::Result<()> {
+pub fn clone_file(source: &File, target: &File) -> Result<()> {
     match rustix::fs::ioctl_ficlone(target, source) {
         Ok(()) => return Ok(()),
         Err(
@@ -138,7 +139,7 @@ pub fn clone_file(source: &File, target: &File) -> io::Result<()> {
         let end = rustix::fs::seek(source, rustix::fs::SeekFrom::Hole(start))?.min(size);
         let (mut input, mut output) = (start, start);
         while input < end {
-            let length = usize::try_from(end - input).unwrap_or(usize::MAX);
+            let length = to_usize(end - input, "copy length")?;
             let copied = rustix::fs::copy_file_range(
                 source,
                 Some(&mut input),
@@ -147,7 +148,7 @@ pub fn clone_file(source: &File, target: &File) -> io::Result<()> {
                 length,
             )?;
             if copied == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
             }
         }
 

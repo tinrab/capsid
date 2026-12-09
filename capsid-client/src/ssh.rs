@@ -6,6 +6,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use capsid_host::net::Framed;
 use capsid_model::api;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -13,7 +14,7 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
-use crate::{Error, Framed, Result};
+use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -159,9 +159,7 @@ fn renew(
 fn wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
+        .map_or(0, capsid_core::millis)
 }
 
 // Half the time a credential has left, so a missed renewal still leaves the

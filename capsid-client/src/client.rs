@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, io_category, sync::lock};
+use capsid_core::{Category, io_category, len_u64, sync::lock};
 use capsid_host::with_deadline;
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
@@ -27,7 +27,9 @@ use tokio::{io::AsyncWriteExt, net::UnixStream};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    Attachment, Delegate, Error, Result, exchange,
+    Attachment, Delegate, Error, Result,
+    conversion::to_u32,
+    exchange,
     https::{self, Credentials},
     ssh,
 };
@@ -199,7 +201,8 @@ impl Client {
                     let actual = stream
                         .peer_cred()?
                         .pid()
-                        .and_then(|pid| u32::try_from(pid).ok());
+                        .map(|pid| to_u32(pid, "peer PID"))
+                        .transpose()?;
                     if actual != Some(expected.get()) {
                         let actual = actual
                             .map_or_else(|| "an unavailable PID".to_owned(), |pid| pid.to_string());
@@ -413,7 +416,7 @@ impl Client {
         };
         let mut attempt = 1;
         loop {
-            let length = bytes.len() as u64;
+            let length = len_u64(bytes.len());
             let body = Full::new(bytes.clone())
                 .map_err(|never| match never {})
                 .boxed_unsync();

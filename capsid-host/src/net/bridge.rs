@@ -6,7 +6,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::with_deadline;
+use crate::{Error, with_deadline};
 
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -44,7 +44,7 @@ pub async fn serve_bridged<T, F, E>(
 where
     T: AsyncRead + AsyncWrite + Unpin,
     F: Future<Output = Result<(), E>>,
-    E: From<io::Error>,
+    E: From<io::Error> + From<Error>,
 {
     let (socket, mut bridge) = UnixStream::pair()?;
     let finished = CancellationToken::new();
@@ -72,7 +72,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::testing::Result;
+    use capsid_core::{Category, testing::Result};
     use tokio::io::AsyncReadExt as _;
 
     use super::*;
@@ -83,13 +83,13 @@ mod tests {
         let result = tokio::time::timeout(
             Duration::from_secs(4),
             serve_bridged(transport, |mut socket| async move {
-                socket.write_all(&[0x5a; 16 * 1024]).await
+                Ok::<_, Error>(socket.write_all(&[0x5a; 16 * 1024]).await?)
             }),
         )
         .await?;
         assert_eq!(
-            result.err().map(|error| error.kind()),
-            Some(io::ErrorKind::TimedOut)
+            result.err().map(|error| error.category()),
+            Some(Category::TimedOut)
         );
         drop(client);
         Ok(())
@@ -101,7 +101,7 @@ mod tests {
         let server = tokio::time::timeout(
             Duration::from_secs(1),
             serve_bridged(transport, |mut socket| async move {
-                socket.write_all(b"finished").await
+                Ok::<_, Error>(socket.write_all(b"finished").await?)
             }),
         );
         let receive = async {
@@ -121,13 +121,13 @@ mod tests {
         let result = tokio::time::timeout(
             Duration::from_secs(1),
             serve_bridged(transport, |_socket| async {
-                Err(io::Error::from(io::ErrorKind::InvalidData))
+                Err::<(), _>(Error::invalid("handler failed"))
             }),
         )
         .await?;
         assert_eq!(
-            result.err().map(|error| error.kind()),
-            Some(io::ErrorKind::InvalidData)
+            result.err().map(|error| error.category()),
+            Some(Category::InvalidInput)
         );
         drop(client);
         Ok(())
@@ -140,7 +140,7 @@ mod tests {
         let (mut client, transport) = tokio::io::duplex(32);
         let server = serve_bridged(transport, |mut socket| async move {
             socket.write_all(response).await?;
-            socket.shutdown().await
+            Ok::<_, Error>(socket.shutdown().await?)
         });
         let receive = async {
             client.shutdown().await?;

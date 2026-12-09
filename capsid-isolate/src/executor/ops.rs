@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 use tokio::sync::mpsc;
 
 use crate::{
+    conversion::{to_u16, to_usize},
     executor::{
         failure::{FetchError, NotBytes},
         state::{Completion, MAX_TIMERS, Settled, Signal, State},
@@ -163,7 +164,7 @@ fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8:
     let status = args
         .get(1)
         .uint32_value(scope)
-        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| to_u16(status, "response status").ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR.as_u16());
     let headers = text(scope, args.get(2));
     let Ok(headers) = serde_json::from_str::<Vec<(String, String)>>(&headers) else {
@@ -385,14 +386,13 @@ fn decode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
 }
 
 fn random(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let length = args
-        .get(0)
-        .uint32_value(scope)
-        .and_then(|length| usize::try_from(length).ok())
-        .unwrap_or_default();
-    if length > MAX_RANDOM_BYTES {
+    let length = args.get(0).uint32_value(scope).unwrap_or_default();
+    let Some(length) = to_usize(length, "random length")
+        .ok()
+        .filter(|length| *length <= MAX_RANDOM_BYTES)
+    else {
         return throw(scope, "too many random bytes");
-    }
+    };
 
     let mut data = vec![0; length];
     let mut filled = 0;

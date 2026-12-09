@@ -7,10 +7,9 @@ use std::{
 use capsid_core::files::ensure_directory_at;
 use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::{read_bounded, workspace};
-use nix::mount::MsFlags;
 use rustix::{
     fs::{Mode, OFlags, ResolveFlags},
-    mount::{MoveMountFlags, OpenTreeFlags},
+    mount::{MountFlags, MoveMountFlags, OpenTreeFlags, mount, mount_bind, mount_remount},
 };
 
 use crate::{
@@ -57,12 +56,12 @@ impl Tree {
     pub(crate) fn prepare() -> Result<Self> {
         // /run belongs to init, not the application overlay or its quotas.
         fs::create_dir(RUNTIME)?;
-        nix::mount::mount(
-            Some("tmpfs"),
+        mount(
+            "tmpfs",
             RUNTIME,
-            Some("tmpfs"),
-            MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-            Some("size=8m,nr_inodes=8192,mode=0700"),
+            "tmpfs",
+            MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC,
+            Some(c"size=8m,nr_inodes=8192,mode=0700"),
         )?;
         fs::create_dir(TREE)?;
         fs::create_dir(SESSIONS)?;
@@ -77,13 +76,7 @@ impl Tree {
             ));
         }
 
-        nix::mount::mount(
-            Some(TREE),
-            &destination_path,
-            None::<&str>,
-            MsFlags::MS_BIND,
-            None::<&str>,
-        )?;
+        mount_bind(TREE, &destination_path)?;
         // Reopen through the application root to obtain the new bind mount,
         // rather than the descriptor for the covered overlay directory.
         let visible = rustix::fs::openat2(
@@ -93,17 +86,14 @@ impl Tree {
             Mode::empty(),
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
         )?;
-        nix::mount::mount(
-            None::<&str>,
-            &fd_path(&visible),
-            None::<&str>,
-            MsFlags::MS_BIND
-                | MsFlags::MS_REMOUNT
-                | MsFlags::MS_RDONLY
-                | MsFlags::MS_NODEV
-                | MsFlags::MS_NOSUID
-                | MsFlags::MS_NOEXEC,
-            None::<&str>,
+        mount_remount(
+            fd_path(&visible),
+            MountFlags::BIND
+                | MountFlags::RDONLY
+                | MountFlags::NODEV
+                | MountFlags::NOSUID
+                | MountFlags::NOEXEC,
+            "",
         )?;
         Ok(Self { writable, visible })
     }

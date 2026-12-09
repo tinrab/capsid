@@ -122,7 +122,7 @@ fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not()
     assert_ne!(combine(&shares[..2])?.as_slice(), secret.expose());
     let parsed: Vec<_> = shares
         .iter()
-        .map(|share| Share::parse(&share.encode()))
+        .map(|share| share.encode().parse::<Share>())
         .collect::<Result<_>>()?;
     assert_eq!(combine(&parsed[2..])?.as_slice(), secret.expose());
     assert!(combine(&[shares[0].clone(), shares[0].clone()]).is_err());
@@ -130,7 +130,7 @@ fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not()
     assert!(split(secret.expose(), MAX_SHARES + 1, 2).is_err());
     assert!(split(secret.expose(), 3, 0).is_err());
     for invalid in ["", "00ab", "1", "zz00", "01abc"] {
-        assert!(Share::parse(invalid).is_err(), "{invalid}");
+        assert!(invalid.parse::<Share>().is_err(), "{invalid}");
     }
     assert_eq!(format!("{:?}", shares[0]), "Share(1, [redacted])");
     Ok(())

@@ -14,6 +14,7 @@ use std::{
 };
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
+use capsid_core::len_u64;
 use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -254,7 +255,7 @@ impl SealingKey {
 
     pub fn load(path: &Path) -> Result<Self> {
         let (directory, name) = key_parent(path)?;
-        let bytes = read_private_at(&directory, Path::new(&name), KEY_BYTES as u64)?;
+        let bytes = read_private_at(&directory, Path::new(&name), len_u64(KEY_BYTES))?;
         Self::from_bytes(&bytes)
     }
 

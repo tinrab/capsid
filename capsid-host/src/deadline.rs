@@ -1,6 +1,6 @@
-use std::{io, time::Duration};
+use std::time::Duration;
 
-use crate::error::Error;
+use crate::error::{Error, Result};
 
 pub fn timed_out(what: &str) -> Error {
     Error::timed_out(format!("{what} timed out"))
@@ -33,8 +33,8 @@ pub async fn with_deadline<T>(
     timeout: Duration,
     what: &str,
     future: impl Future<Output = T>,
-) -> io::Result<T> {
+) -> Result<T> {
     tokio::time::timeout(timeout, future)
         .await
-        .map_err(|_| timed_out(what).into_io())
+        .map_err(|_| timed_out(what))
 }

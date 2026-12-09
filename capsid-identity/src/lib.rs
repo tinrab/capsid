@@ -1,5 +1,6 @@
 mod authority;
 mod cluster;
+mod conversion;
 mod credentials;
 mod digest;
 mod error;

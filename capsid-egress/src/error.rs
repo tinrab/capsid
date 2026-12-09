@@ -77,12 +77,6 @@ impl From<capsid_client::Error> for Error {
     }
 }
 
-impl From<std::num::TryFromIntError> for Error {
-    fn from(error: std::num::TryFromIntError) -> Self {
-        Self::internal("integer is out of range").with_source(error)
-    }
-}
-
 impl From<hyper::http::Error> for Error {
     fn from(error: hyper::http::Error) -> Self {
         Self::internal("HTTP response construction failed").with_source(error)

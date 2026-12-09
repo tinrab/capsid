@@ -76,7 +76,7 @@ impl Service {
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
             .open(metadata.join("service.lock"))?;
         lock.try_lock()
             .map_err(|_| Error::conflict("another storage service owns this root"))?;

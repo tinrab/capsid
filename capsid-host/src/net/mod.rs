@@ -10,7 +10,7 @@ mod socket;
 pub use accept::{Accept, ErrorLog, serve_connections, serve_with_permits};
 pub use bridge::{DRAIN_TIMEOUT, serve_bridged, splice};
 pub use frame::{read_frame, write_frame};
-pub use framed::relay_framed;
+pub use framed::{Framed, relay_framed};
 pub use http_rules::{Policy, serve_rules, serve_rules_framed, serve_rules_to_guest};
 pub use relay::{
     Activity, RELAY_BUFFER_BYTES, SESSION_LIFETIME, Tracked, copy, relay, relay_until_eof,
