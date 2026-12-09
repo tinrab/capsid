@@ -1,4 +1,4 @@
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 
 use super::*;
 
@@ -90,7 +90,7 @@ fn test_unsupported_metadata_is_rejected_instead_of_silently_dropped() -> Result
         let error = verify(&layer(&[(key, b"required")], b'0', 5)?)
             .err()
             .ok_or("unsupported metadata was accepted")?;
-        assert!(matches!(error, Error::Invalid(_)), "{key}: {error}");
+        assert_eq!(error.category(), Category::InvalidInput, "{key}: {error}");
         assert!(error.to_string().contains(key), "{key}: {error}");
     }
     Ok(())
@@ -166,7 +166,7 @@ fn test_unsupported_entry_types_fail_before_materialization() -> Result {
         let error = verify(&layer(&[], kind, 0)?)
             .err()
             .ok_or("unsupported type was accepted")?;
-        assert!(matches!(error, Error::Invalid(_)), "{kind}: {error}");
+        assert_eq!(error.category(), Category::InvalidInput, "{kind}: {error}");
     }
     Ok(())
 }

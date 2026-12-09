@@ -349,7 +349,7 @@ async fn subscribe(stream: &mut UnixStream, handle: &Handle, topic: String) -> R
         let event = events
             .recv()
             .await
-            .map_err(|_| Error::Protocol("subscriber lagged or runtime closed"))?;
+            .map_err(|_| Error::internal("subscriber lagged or runtime closed"))?;
         if let Event::Gossip(message) = event
             && message.topic == topic
         {
@@ -396,7 +396,7 @@ pub async fn receive_local<T: DeserializeOwned>(
     let bytes = frame::read_prefixed(stream, MAX_LOCAL_FRAME_BYTES).await?;
     let envelope: Envelope<T> = serde_json::from_slice(&bytes)?;
     if envelope.version != LOCAL_API_VERSION {
-        return Err(Error::Protocol("unsupported local API version"));
+        return Err(Error::unsupported("unsupported local API version"));
     }
     Ok(envelope.body)
 }
@@ -429,7 +429,7 @@ impl Endpoint {
         let metadata = fs::symlink_metadata(directory)?;
         let user = rustix::process::getuid().as_raw();
         if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
-            return Err(Error::Invalid("local peer directory must be private"));
+            return Err(Error::invalid("local peer directory must be private"));
         }
 
         let lock = IdentityStore::open(directory)?;

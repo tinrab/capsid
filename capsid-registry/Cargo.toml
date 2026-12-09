@@ -14,6 +14,7 @@ include.workspace = true
 
 [dependencies]
 base64.workspace = true
+capsid-core.workspace = true
 capsid-image.workspace = true
 capsid-model.workspace = true
 capsid-oci-spec = { workspace = true, features = ["image", "distribution"] }

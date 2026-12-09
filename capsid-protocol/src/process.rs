@@ -40,7 +40,7 @@ pub fn validate_process_input(
                 || value.contains('\0')
         })
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "invalid application arguments or environment",
         ));
     }
@@ -78,7 +78,7 @@ impl TryFrom<u8> for Signal {
         if (1..=31).contains(&value) {
             Ok(Self(value))
         } else {
-            Err(Error::Invalid(
+            Err(Error::invalid(
                 "unsupported signal; use a Linux signal from 1 to 31",
             ))
         }
@@ -112,7 +112,7 @@ impl FromStr for Signal {
             Some((number, _)) => number,
             None => value
                 .parse::<u8>()
-                .map_err(|_| Error::Invalid("unsupported signal name or number"))?,
+                .map_err(|_| Error::invalid("unsupported signal name or number"))?,
         };
         Self::try_from(number)
     }
@@ -243,7 +243,7 @@ impl Timing {
         range::check("success_threshold", self.success_threshold, 1..=10)?;
         range::check("failure_threshold", self.failure_threshold, 1..=10)?;
         if self.timeout_ms > self.interval_ms {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "a check's timeout_ms must not exceed its interval_ms",
             ));
         }
@@ -279,11 +279,11 @@ impl Probe {
     pub fn http(input: &str) -> Result<Self> {
         let (port, path) = input
             .split_once(':')
-            .ok_or(Error::Invalid("HTTP readiness expects PORT:/path"))?;
+            .ok_or(Error::invalid("HTTP readiness expects PORT:/path"))?;
         let probe = Self::Http(HttpProbe {
             port: port
                 .parse()
-                .map_err(|_| Error::Invalid("HTTP readiness port must be 1..65535"))?,
+                .map_err(|_| Error::invalid("HTTP readiness port must be 1..65535"))?,
             path: path.into(),
             interval_ms: default_interval(),
             timeout_ms: default_timeout(),
@@ -310,7 +310,7 @@ impl Probe {
             Self::Tcp(_) => {}
             Self::Command(probe) => {
                 if probe.argv.first().is_none_or(String::is_empty) {
-                    return Err(Error::Invalid("command checks require an executable"));
+                    return Err(Error::invalid("command checks require an executable"));
                 }
 
                 validate_process_input(&probe.argv, &BTreeMap::new())?;
@@ -322,7 +322,7 @@ impl Probe {
     // A liveness check needs something to ask the running application.
     pub fn validate_liveness(&self) -> Result<()> {
         if matches!(self, Self::File { .. }) {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "liveness checks are http, tcp, or command checks; a file only says the application started",
             ));
         }
@@ -338,7 +338,7 @@ fn validate_http_path(path: &str) -> Result<()> {
             .bytes()
             .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "HTTP readiness and liveness checks require an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
         ));
     }
@@ -440,7 +440,7 @@ impl ExecOverrides {
 
 fn validate_path(path: &str) -> Result<()> {
     if !is_absolute(path.as_bytes()) {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "process paths must be absolute guest paths of at most 4096 bytes",
         ));
     }
@@ -459,7 +459,7 @@ fn validate_user(user: &str) -> Result<()> {
                     && part.parse::<u32>().map_or(true, |id| id == u32::MAX))
         })
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "user must be USER[:GROUP] with valid names or numeric IDs below 4294967295",
         ));
     }

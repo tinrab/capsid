@@ -22,11 +22,11 @@ pub fn validate_targets<'a>(targets: impl IntoIterator<Item = &'a str>) -> Resul
     let mut selected = BTreeSet::<&str>::new();
     for target in targets {
         if !path::is_guest_target(target, &RESERVED) {
-            return Err(Error::Invalid("invalid or reserved guest volume target"));
+            return Err(Error::invalid("invalid or reserved guest volume target"));
         }
 
         if selected.len() == MAX_MOUNTS || selected.iter().any(|old| path::overlap(old, target)) {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "local block volumes require at most eight distinct, non-overlapping targets",
             ));
         }
@@ -41,7 +41,7 @@ pub fn validate_mounts(mounts: &[Mount]) -> Result<()> {
     let mut devices = BTreeSet::new();
     for mount in mounts {
         if usize::from(mount.device) >= MAX_MOUNTS || !devices.insert(mount.device) {
-            return Err(Error::Invalid("invalid or duplicate attached block device"));
+            return Err(Error::invalid("invalid or duplicate attached block device"));
         }
     }
     Ok(())

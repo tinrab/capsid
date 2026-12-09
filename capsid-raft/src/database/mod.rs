@@ -200,8 +200,8 @@ impl Database {
         frame::write_prefixed(out, self.name.as_bytes(), MAX_NAME_BYTES)?;
         out.write_all(&size.to_be_bytes())?;
         if io::copy(&mut copy, out)? != size {
-            return Err(Error::InvalidSnapshot(
-                "database copy changed while copying",
+            return Err(Error::corrupt(
+                "invalid snapshot: database copy changed while copying",
             ));
         }
         Ok(())
@@ -211,7 +211,9 @@ impl Database {
         let scratch = self.scratch();
         let mut file = File::create_new(scratch.path())?;
         if io::copy(&mut input.take(size), &mut file)? != size {
-            return Err(Error::InvalidSnapshot("database copy is truncated"));
+            return Err(Error::corrupt(
+                "invalid snapshot: database copy is truncated",
+            ));
         }
 
         drop(file);
@@ -226,7 +228,7 @@ fn read_copies(
 ) -> Result<()> {
     while let Some(name) = frame::read_prefixed_or_end(input, MAX_NAME_BYTES)? {
         let name = String::from_utf8(name)
-            .map_err(|_| Error::InvalidSnapshot("database name is not UTF-8"))?;
+            .map_err(|_| Error::corrupt("invalid snapshot: database name is not UTF-8"))?;
         let mut size = [0; 8];
         input.read_exact(&mut size)?;
         let size = u64::from_be_bytes(size);
@@ -234,7 +236,9 @@ fn read_copies(
         visit(&name, size, &mut copy)?;
         io::copy(&mut copy, &mut io::sink())?;
         if copy.limit() != 0 {
-            return Err(Error::InvalidSnapshot("database copy is truncated"));
+            return Err(Error::corrupt(
+                "invalid snapshot: database copy is truncated",
+            ));
         }
     }
     Ok(())
@@ -254,7 +258,9 @@ impl DatabaseStore {
             .map(|(name, path)| Database::open(name, path))
             .collect::<Result<Vec<_>>>()?;
         if databases.is_empty() {
-            return Err(Error::NoDatabases);
+            return Err(Error::invalid(
+                "a database store needs at least one database",
+            ));
         }
 
         let snapshots = Files::new(log);
@@ -291,10 +297,9 @@ impl DatabaseStore {
     }
 
     fn restore_from_snapshot(&self, database: &Database) -> Result<u64> {
-        let (meta, mut file) = self
-            .snapshots
-            .current()?
-            .ok_or(Error::InvalidSnapshot("purged entries have no snapshot"))?;
+        let (meta, mut file) = self.snapshots.current()?.ok_or(Error::corrupt(
+            "invalid snapshot: purged entries have no snapshot",
+        ))?;
         snapshot::read_meta(&mut file)?;
         let mut found = false;
         read_copies(&mut file, |name, size, copy| {
@@ -305,7 +310,10 @@ impl DatabaseStore {
             Ok(())
         })?;
         if !found {
-            return Err(Error::MissingDatabase(database.name.clone()));
+            return Err(Error::corrupt(format!(
+                "snapshot lacks database {}",
+                database.name
+            )));
         }
         Ok(meta.last_log_id.map_or(0, |log_id| log_id.index))
     }
@@ -385,7 +393,10 @@ impl DatabaseStore {
             .iter()
             .find(|database| !restored.contains(&database.name))
         {
-            return Err(Error::MissingDatabase(missing.name.clone()));
+            return Err(Error::corrupt(format!(
+                "snapshot lacks database {}",
+                missing.name
+            )));
         }
         write_meta(
             &lock(&self.log),

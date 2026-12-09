@@ -124,7 +124,7 @@ impl Error {
             },
             Self::Docker(_) => Category::Internal,
             Self::Image(capsid_image::Error::Io(error)) => Category::from_io_kind(error.kind()),
-            Self::Image(error) => Category::from(error.category()),
+            Self::Image(error) => error.category(),
         }
     }
 

@@ -71,16 +71,16 @@ impl BootConfig {
         let encoded = cmdline
             .split_whitespace()
             .find_map(|argument| argument.strip_prefix(&prefix))
-            .ok_or(Error::Invalid("missing boot configuration"))?;
+            .ok_or(Error::invalid("missing boot configuration"))?;
         if encoded.len() > MAX_CONFIG_BYTES.div_ceil(3) * 4 {
-            return Err(Error::Invalid("boot configuration is too large"));
+            return Err(Error::invalid("boot configuration is too large"));
         }
         Self::decode(&URL_SAFE_NO_PAD.decode(encoded)?)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAX_CONFIG_BYTES {
-            return Err(Error::Invalid("boot configuration is too large"));
+            return Err(Error::invalid("boot configuration is too large"));
         }
 
         let config: Self = serde_json::from_slice(bytes)?;
@@ -90,7 +90,7 @@ impl BootConfig {
 
     pub fn validate(&self) -> Result<()> {
         if self.tcp_ports.contains(&0) {
-            return Err(Error::Invalid("invalid boot TCP port"));
+            return Err(Error::invalid("invalid boot TCP port"));
         }
         Ok(())
     }

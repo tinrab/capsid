@@ -7,7 +7,7 @@ use capsid_oci_spec::{
 };
 use capsid_protocol::ContentDigest;
 
-use crate::{Result, blob_path, error::invalid, layout::Layout, layout_files, selection};
+use crate::{Error, Result, blob_path, layout::Layout, layout_files, selection};
 
 const HISTORY: &str = "capsid commit";
 
@@ -138,7 +138,7 @@ fn selected(
 ) -> Result<Descriptor> {
     let descriptor = selection::select(layout, &layout.roots(reference)?)?;
     if ContentDigest::try_from(&descriptor.digest)? != *manifest {
-        return Err(invalid(
+        return Err(Error::invalid(
             "the source archive no longer selects the image's manifest",
         ));
     }

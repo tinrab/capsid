@@ -1,11 +1,11 @@
-use capsid_core::{Category, range::OutOfRange};
+use capsid_core::{Categorized, Category, Failure, range::OutOfRange};
 
 use crate::digest::DigestError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{0}")]
-    Invalid(&'static str),
+    #[error(transparent)]
+    Failure(Failure),
 
     #[error("invalid digest")]
     Digest(#[from] DigestError),
@@ -16,35 +16,26 @@ pub enum Error {
     #[error("invalid protocol JSON")]
     Json(#[from] serde_json::Error),
 
-    #[error("guest rejected the forwarding handshake")]
-    Rejected,
-
-    #[error("input exceeds {max} bytes")]
-    InputSize { max: u64 },
-
-    #[error("oversized TCP data frame")]
-    DataFrameSize,
-
-    #[error("invalid TCP completion receipt")]
-    Receipt,
-
     #[error(transparent)]
     OutOfRange(#[from] OutOfRange),
 }
 
 impl Error {
-    // Every failure but a refused handshake describes bad input from a peer or
-    // a caller; a guest that refuses a forward is an internal fault.
-    pub fn is_invalid_input(&self) -> bool {
-        !matches!(self, Self::Rejected)
-    }
+    capsid_core::failure_constructors!();
 
     pub fn category(&self) -> Category {
-        if self.is_invalid_input() {
-            Category::InvalidInput
-        } else {
-            Category::Internal
+        match self {
+            Self::Failure(failure) => failure.category(),
+            Self::Digest(_) | Self::BootEncoding(_) | Self::Json(_) | Self::OutOfRange(_) => {
+                Category::InvalidInput
+            }
         }
+    }
+}
+
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
     }
 }
 

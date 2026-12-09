@@ -289,7 +289,7 @@ impl Handle {
     pub async fn request(&self, peer: PeerId, protocol: &str, bytes: &[u8]) -> Result<Vec<u8>> {
         if bytes.len() > self.config.config.limits.frame_bytes {
             self.failures.record(FailureKind::Protocol);
-            return Err(Error::Protocol("request exceeds frame limit"));
+            return Err(Error::invalid("request exceeds frame limit"));
         }
 
         let mut stream = self.open(peer, protocol).await?;
@@ -330,7 +330,7 @@ impl Handle {
 
         if bytes.len() > self.config.config.limits.gossip_bytes {
             self.failures.record(FailureKind::Protocol);
-            return Err(Error::Protocol("gossip payload exceeds limit"));
+            return Err(Error::invalid("gossip payload exceeds limit"));
         }
 
         let (reply, response) = oneshot::channel();
@@ -370,7 +370,7 @@ impl Runtime {
         let validated = Arc::new(config.validated()?);
         let peer = identity.peer_id();
         if validated.peers.contains_key(&peer) {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "local identity cannot be a configured remote peer",
             ));
         }
@@ -450,7 +450,7 @@ impl Runtime {
     pub fn take_incoming(&mut self) -> Result<mpsc::Receiver<Incoming>> {
         self.incoming
             .take()
-            .ok_or(Error::Protocol("incoming handler already taken"))
+            .ok_or(Error::conflict("incoming handler already taken"))
     }
 
     pub async fn shutdown(mut self) -> Result<()> {

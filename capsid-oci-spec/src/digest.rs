@@ -2,7 +2,7 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{Validate, ValidationError, ValidationKind};
+use crate::{Validate, ValidationError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigestAlgorithm<'a> {
@@ -44,7 +44,7 @@ impl FromStr for Digest {
     type Err = ValidationError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let invalid = || ValidationError::new(ValidationKind::Invalid, "invalid OCI digest");
+        let invalid = || ValidationError::invalid("invalid OCI digest");
         let (algorithm, encoded) = value.split_once(':').ok_or_else(invalid)?;
         if algorithm.split(['+', '.', '_', '-']).any(|part| {
             part.is_empty()
@@ -127,8 +127,7 @@ impl TryFrom<u64> for DescriptorSize {
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         if value > i64::MAX as u64 {
-            return Err(ValidationError::new(
-                ValidationKind::OutOfRange,
+            return Err(ValidationError::out_of_range(
                 "descriptor size exceeds int64",
             ));
         }

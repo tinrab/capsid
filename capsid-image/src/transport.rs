@@ -13,8 +13,7 @@ use rustix::{
 };
 
 use crate::{
-    BLOBS_DIR, Error, INDEX_FILE, ImageLimits, LAYOUT_FILE, Result, archive,
-    error::{Limit, input_error, invalid},
+    BLOBS_DIR, Error, INDEX_FILE, ImageLimits, LAYOUT_FILE, Result, archive, error::Limit,
 };
 
 // Packs an OCI layout directory into the tar transport that `unpack_transport`
@@ -38,8 +37,8 @@ pub fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<()> {
             return Err(Error::Limit(Limit::LayoutFiles));
         }
 
-        let name =
-            std::str::from_utf8(name).map_err(|_| invalid("OCI layout blob name is not UTF-8"))?;
+        let name = std::str::from_utf8(name)
+            .map_err(|_| Error::invalid("OCI layout blob name is not UTF-8"))?;
         ContentDigest::from_hex(name)?;
         names.push(name.to_owned());
     }
@@ -82,7 +81,9 @@ fn append(
     let mut file = File::from(fd);
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > limit {
-        return Err(invalid("OCI layout inputs must be bounded regular files"));
+        return Err(Error::invalid(
+            "OCI layout inputs must be bounded regular files",
+        ));
     }
 
     let mut header = tar::Header::new_ustar();
@@ -142,14 +143,14 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
 
         let path = normalized(Path::new(OsStr::from_bytes(&entry.path)))?;
         if path == Path::new("manifest.json") {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "Docker-save archives are unsupported; export an OCI layout archive",
             ));
         }
 
         if entry.header.entry_type().is_dir() {
             if !matches!(path.to_str(), Some("" | "blobs" | BLOBS_DIR)) {
-                return Err(invalid("unexpected transport directory"));
+                return Err(Error::invalid("unexpected transport directory"));
             }
 
             fs::create_dir_all(destination.join(path))?;
@@ -157,7 +158,9 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
         }
 
         if !entry.header.entry_type().is_file() {
-            return Err(invalid("transport links and special files are unsupported"));
+            return Err(Error::invalid(
+                "transport links and special files are unsupported",
+            ));
         }
 
         let valid = matches!(path.to_str(), Some(LAYOUT_FILE | INDEX_FILE))
@@ -167,7 +170,7 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
                 .and_then(|path| path.to_str())
                 .is_some_and(|hash| ContentDigest::from_hex(hash).is_ok());
         if !valid {
-            return Err(invalid("unexpected OCI transport path"));
+            return Err(Error::invalid("unexpected OCI transport path"));
         }
 
         total = total
@@ -185,7 +188,7 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
         loop {
             let count = match body.read(&mut buffer) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                result => result.map_err(input_error)?,
+                result => result.map_err(Error::input)?,
             };
             if count == 0 {
                 break;
@@ -195,7 +198,7 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
         }
         Ok(())
     })?;
-    io::copy(&mut source, &mut io::sink()).map_err(input_error)?;
+    io::copy(&mut source, &mut io::sink()).map_err(Error::input)?;
     if maximum - source.limit() > limits.source_bytes {
         return Err(Error::Limit(Limit::TransportBytes));
     }
@@ -208,7 +211,7 @@ fn normalized(path: &Path) -> Result<PathBuf> {
         match component {
             Component::Normal(value) => result.push(value),
             Component::CurDir => {}
-            _ => return Err(invalid("transport path escapes its layout")),
+            _ => return Err(Error::invalid("transport path escapes its layout")),
         }
     }
     Ok(result)

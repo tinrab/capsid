@@ -62,7 +62,7 @@ impl ImageError {
                 io_category(source)
             }
             Self::Model(error) => error.category(),
-            Self::Archive(error) => Category::from(error.category()),
+            Self::Archive(error) => error.category(),
             Self::Failure(failure) => Category::from(failure.category),
             _ => Category::InvalidInput,
         }

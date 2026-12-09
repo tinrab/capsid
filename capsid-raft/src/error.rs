@@ -1,5 +1,6 @@
 use std::io;
 
+use capsid_core::{Categorized, Category, Failure};
 use openraft::{
     BasicNode, ConfigError, StorageError, StorageIOError,
     error::{
@@ -15,6 +16,9 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Failure(Failure),
+
     #[error("this member is not the leader")]
     NotLeader { leader: Option<String> },
 
@@ -50,21 +54,29 @@ pub enum Error {
 
     #[error("raft storage I/O")]
     Io(#[from] io::Error),
+}
 
-    #[error("invalid snapshot: {0}")]
-    InvalidSnapshot(&'static str),
+impl Error {
+    capsid_core::failure_constructors!();
 
-    #[error("a restore writes only new files; {0} exists")]
-    Exists(std::path::PathBuf),
+    pub fn category(&self) -> Category {
+        match self {
+            Self::Failure(failure) => failure.category(),
+            Self::NotLeader { .. } | Self::NoLeader | Self::NoQuorum => Category::Busy,
+            Self::Membership(_) | Self::Initialize(_) => Category::Conflict,
+            Self::Config(_) => Category::InvalidInput,
+            Self::Io(error) => capsid_core::io_category(error),
+            Self::Wait(_) | Self::Fatal(_) | Self::Storage(_) | Self::Sqlite(_) | Self::Json(_) => {
+                Category::Internal
+            }
+        }
+    }
+}
 
-    #[error("snapshot lacks database {0}")]
-    MissingDatabase(String),
-
-    #[error("a database store needs at least one database")]
-    NoDatabases,
-
-    #[error("raft peer returned a mismatched response")]
-    MismatchedResponse,
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
+    }
 }
 
 impl From<ConfigError> for Error {

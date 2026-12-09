@@ -106,7 +106,7 @@ pub async fn read_index<T: Transport>(raft: &Raft, transport: &T) -> Result<()> 
 
     let index = match transport.call(leader, &node, Request::ReadIndex).await? {
         Response::ReadIndex(result) => result?,
-        _ => return Err(Error::MismatchedResponse),
+        _ => return Err(Error::internal("raft peer returned a mismatched response")),
     };
     if index.is_some() {
         raft.wait(None)

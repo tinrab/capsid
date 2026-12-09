@@ -1374,6 +1374,7 @@ dependencies = [
 name = "capsid-issuer"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-model",
  "futures-util",
  "postgres-protocol",
@@ -1666,6 +1667,7 @@ name = "capsid-registry"
 version = "0.1.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
+ "capsid-core",
  "capsid-image",
  "capsid-model",
  "capsid-oci-spec",

@@ -174,7 +174,7 @@ fn gossip_behaviour(config: &Config, key: &Keypair) -> Result<Option<Gossip>> {
         filter,
         gossip::Admission::new(config),
     )
-    .map_err(Error::Invalid)?;
+    .map_err(Error::invalid)?;
     for peer in config.peers.iter().filter(|peer| peer.gossip) {
         gossip.add_explicit_peer(&peer.id);
     }

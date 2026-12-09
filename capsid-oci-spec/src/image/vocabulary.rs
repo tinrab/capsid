@@ -1,8 +1,5 @@
 // Derived from oci-spec-rs 7333834; Apache-2.0.
-use crate::{
-    Validate, ValidationError,
-    validation::{identifier, invalid},
-};
+use crate::{Validate, ValidationError, validation::identifier};
 
 const MAX_MEDIA_TYPE_PART_BYTES: usize = 127;
 
@@ -110,7 +107,7 @@ impl Validate for Arch {
 
 fn media_type(value: &str) -> Result<(), ValidationError> {
     let Some((kind, subtype)) = value.split_once('/') else {
-        return Err(invalid("expected a media type"));
+        return Err(ValidationError::invalid("expected a media type"));
     };
     let valid = |part: &str| {
         !part.is_empty()
@@ -121,7 +118,7 @@ fn media_type(value: &str) -> Result<(), ValidationError> {
             && part.as_bytes()[0].is_ascii_alphanumeric()
     };
     if !valid(kind) || !valid(subtype) {
-        return Err(invalid("invalid media type"));
+        return Err(ValidationError::invalid("invalid media type"));
     }
     Ok(())
 }

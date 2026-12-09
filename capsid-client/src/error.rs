@@ -114,8 +114,8 @@ impl Error {
             Self::Model(error) => error.category(),
             Self::Protocol(error) => error.category(),
             Self::Digest(_) => Category::InvalidInput,
-            Self::Files(error) => files_category(error),
-            Self::Image(error) => Category::from(error.category()),
+            Self::Files(error) => error.category(),
+            Self::Image(error) => error.category(),
         }
     }
 
@@ -140,17 +140,6 @@ fn io_category(error: &io::Error) -> Category {
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<Error>())
         .map_or_else(|| Category::from_io_kind(error.kind()), Error::category)
-}
-
-fn files_category(error: &capsid_file::Error) -> Category {
-    match error {
-        capsid_file::Error::Io(error) => io_category(error),
-        capsid_file::Error::Json(_)
-        | capsid_file::Error::Nul(_)
-        | capsid_file::Error::Invalid(_) => Category::InvalidInput,
-        capsid_file::Error::Source(_) => Category::Internal,
-        capsid_file::Error::Interrupted { source, .. } => files_category(source),
-    }
 }
 
 impl From<io::Error> for Error {

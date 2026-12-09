@@ -4,10 +4,7 @@ use std::{
     io::{self, Read},
 };
 
-use crate::{
-    Error,
-    error::{input_error, invalid},
-};
+use crate::Error;
 
 pub(crate) const MAX_HEADER_BYTES: u64 = 1024 * 1024;
 const BLOCK: u64 = 512;
@@ -63,25 +60,27 @@ pub(crate) fn visit(
             return if pending.is_empty() {
                 Ok(())
             } else {
-                Err(invalid("tar extensions have no following member"))
+                Err(Error::invalid("tar extensions have no following member"))
             };
         }
 
         verify_checksum(&header)?;
         let extension = matches!(header.entry_type().as_byte(), b'x' | b'g' | b'L' | b'K');
-        let mut size = header.entry_size().map_err(input_error)?;
+        let mut size = header.entry_size().map_err(Error::input)?;
         if extension && size > MAX_HEADER_BYTES {
-            return Err(invalid("tar extension header exceeds metadata byte limit"));
+            return Err(Error::invalid(
+                "tar extension header exceeds metadata byte limit",
+            ));
         }
 
         if let Some(slot) = pending.slot(&header) {
             if slot.is_some() {
-                return Err(invalid("duplicate tar extension header"));
+                return Err(Error::invalid("duplicate tar extension header"));
             }
 
             // The ceiling is checked before allocating or reading the payload.
             let mut bytes = vec![0; size as usize];
-            source.read_exact(&mut bytes).map_err(input_error)?;
+            source.read_exact(&mut bytes).map_err(Error::input)?;
             drain(source, (BLOCK - size % BLOCK) % BLOCK)?;
             offset = next_offset(offset, size)?;
             *slot = Some(bytes);
@@ -124,8 +123,8 @@ fn verify_checksum(header: &tar::Header) -> Result<(), Error> {
         .map(|&byte| u32::from(byte))
         .sum::<u32>()
         + 8 * 32;
-    if checksum != header.cksum().map_err(input_error)? {
-        return Err(invalid("archive header checksum mismatch"));
+    if checksum != header.cksum().map_err(Error::input)? {
+        return Err(Error::invalid("archive header checksum mismatch"));
     }
     Ok(())
 }
@@ -149,7 +148,7 @@ fn next_offset(offset: u64, size: u64) -> Result<u64, Error> {
     offset
         .checked_add(BLOCK)
         .and_then(|offset| offset.checked_add(padded?))
-        .ok_or_else(|| invalid("tar size overflow"))
+        .ok_or_else(|| Error::invalid("tar size overflow"))
 }
 
 fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool, Error> {
@@ -158,38 +157,38 @@ fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool, Er
             Ok(0) => return Ok(false),
             Ok(_) => break,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(input_error(error)),
+            Err(error) => return Err(Error::input(error)),
         }
     }
 
-    source.read_exact(&mut bytes[1..]).map_err(input_error)?;
+    source.read_exact(&mut bytes[1..]).map_err(Error::input)?;
     Ok(true)
 }
 
 fn drain(source: &mut impl Read, size: u64) -> Result<(), Error> {
-    let copied = io::copy(&mut source.take(size), &mut io::sink()).map_err(input_error)?;
+    let copied = io::copy(&mut source.take(size), &mut io::sink()).map_err(Error::input)?;
     if copied != size {
-        return Err(invalid("truncated tar member or padding"));
+        return Err(Error::invalid("truncated tar member or padding"));
     }
     Ok(())
 }
 
 pub(crate) fn decimal(value: &[u8]) -> Result<u64, Error> {
-    let value =
-        std::str::from_utf8(value).map_err(|_| invalid("invalid numeric OCI PAX metadata"))?;
+    let value = std::str::from_utf8(value)
+        .map_err(|_| Error::invalid("invalid numeric OCI PAX metadata"))?;
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(invalid("invalid numeric OCI PAX metadata"));
+        return Err(Error::invalid("invalid numeric OCI PAX metadata"));
     }
     value
         .parse()
-        .map_err(|_| invalid("numeric OCI PAX metadata overflows"))
+        .map_err(|_| Error::invalid("numeric OCI PAX metadata overflows"))
 }
 
 fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>, Error> {
     let mut records = Vec::new();
     let mut keys = BTreeSet::new();
     while !bytes.is_empty() {
-        let malformed = || invalid("malformed pax extension");
+        let malformed = || Error::invalid("malformed pax extension");
         let space = bytes
             .iter()
             .position(|&byte| byte == b' ')
@@ -222,7 +221,7 @@ fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>, Error> {
         }
 
         if !keys.insert(key) {
-            return Err(invalid("duplicate OCI PAX metadata key"));
+            return Err(Error::invalid("duplicate OCI PAX metadata key"));
         }
 
         records.push(Pax {

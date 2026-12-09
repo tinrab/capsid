@@ -95,13 +95,17 @@ fn test_unparsable_json_is_invalid_input() -> Result {
 
 #[test]
 fn test_failure_keeps_the_category_of_an_image_or_registry_error() {
-    let registry = Error::from(capsid_registry::Error::Limit("the manifest limit"));
+    let registry = Error::from(capsid_registry::Error::Limit(
+        capsid_image::Limit::DescriptorBytes,
+    ));
     assert_eq!(
         registry.failure(FailureCategory::Unclassified).category,
         FailureCategory::ResourceLimit
     );
-    let image =
-        Error::from(capsid_image::Error::UnsupportedPlatform("arm")).context("image import failed");
+    let image = Error::from(capsid_image::Error::unsupported(
+        "image has no Linux amd64 variant",
+    ))
+    .context("image import failed");
     assert_eq!(
         image.failure(FailureCategory::Unclassified).category,
         FailureCategory::GuestIncompatible

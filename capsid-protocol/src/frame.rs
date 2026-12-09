@@ -1,9 +1,7 @@
 use std::io::{self, Read, Write};
 
-use capsid_core::frame;
+use capsid_core::{Category, Failure, frame};
 use serde::{Serialize, de::DeserializeOwned};
-
-use crate::Error;
 
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 
@@ -37,7 +35,7 @@ pub fn read_bounded(reader: impl Read, max: u64) -> io::Result<Vec<u8>> {
     if bytes.len() as u64 > max {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
-            Error::InputSize { max },
+            Failure::new(Category::InvalidInput, format!("input exceeds {max} bytes")),
         ));
     }
     Ok(bytes)

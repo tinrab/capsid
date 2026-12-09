@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use capsid_image::Limit;
 use capsid_oci_spec::image::MediaType;
 use capsid_protocol::ContentDigest;
 use reqwest::{Method, Response, StatusCode, Url, header};
@@ -48,7 +49,7 @@ impl RegistrySession {
         media_type: &MediaType,
     ) -> Result<ContentDigest> {
         if self.reference.digest().is_some() {
-            return Err(Error::Invalid("push an image to a tag, not a digest"));
+            return Err(Error::invalid("push an image to a tag, not a digest"));
         }
 
         let url = self.url(Endpoint::Manifests, self.reference.selector())?;
@@ -77,10 +78,10 @@ fn location(response: &Response) -> Result<Url> {
     let value = response
         .headers()
         .get(header::LOCATION)
-        .ok_or(Error::Invalid("blob upload has no location"))?
+        .ok_or(Error::invalid("blob upload has no location"))?
         .to_str()?;
     if value.len() > MAX_LOCATION_BYTES {
-        return Err(Error::Limit("the upload location byte limit"));
+        return Err(Error::Limit(Limit::UploadLocationBytes));
     }
     Ok(response.url().join(value)?)
 }

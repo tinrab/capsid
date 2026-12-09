@@ -56,7 +56,7 @@ pub struct CredentialBinding {
 
 pub(crate) fn validate(credentials: &BTreeMap<String, CredentialBinding>) -> Result<()> {
     if credentials.len() > MAX_CREDENTIALS {
-        return Err(Error::Invalid("an attempt takes at most 4 credentials"));
+        return Err(Error::invalid("an attempt takes at most 4 credentials"));
     }
 
     for (name, binding) in credentials {
@@ -66,7 +66,7 @@ pub(crate) fn validate(credentials: &BTreeMap<String, CredentialBinding>) -> Res
             || issuer.len() > MAX_ISSUER_NAME_BYTES
             || issuer.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "a credential names an issuer of the project",
             ));
         }

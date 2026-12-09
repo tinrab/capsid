@@ -53,7 +53,7 @@ impl Traffic {
         let id = state.next_id;
         state.next_id = id
             .checked_add(1)
-            .ok_or_else(|| Error::Accounting("relay I/O generation exhausted"))?;
+            .ok_or_else(|| Error::internal("relay I/O generation exhausted"))?;
         state.directions.insert(
             id,
             Demand {
@@ -90,7 +90,7 @@ impl Ticket {
         let demand = state
             .directions
             .get_mut(&self.id)
-            .ok_or_else(|| Error::Accounting("relay I/O lease lost"))?;
+            .ok_or_else(|| Error::internal("relay I/O lease lost"))?;
         demand.active = true;
         demand.seen = now;
         // A completed write cannot reserve a share forever while its owner waits
@@ -112,14 +112,14 @@ impl Ticket {
                     demand.active && now.duration_since(demand.seen) <= QUANTUM * 4
                 })
                 .position(|(id, _)| *id == self.id)
-                .ok_or_else(|| Error::Accounting("relay I/O demand lost"))?
+                .ok_or_else(|| Error::internal("relay I/O demand lost"))?
                 as u64;
             u64::from((rank + active - state.turn % active) % active < self.traffic.capacity)
         };
         let demand = state
             .directions
             .get(&self.id)
-            .ok_or_else(|| Error::Accounting("relay I/O lease lost"))?;
+            .ok_or_else(|| Error::internal("relay I/O lease lost"))?;
         let count = share
             .saturating_sub(demand.used)
             .min(state.remaining)

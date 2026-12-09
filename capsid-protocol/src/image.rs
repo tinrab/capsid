@@ -92,6 +92,23 @@ impl From<FailureCategory> for Category {
     }
 }
 
+impl From<Category> for FailureCategory {
+    fn from(category: Category) -> Self {
+        match category {
+            Category::InvalidInput => Self::InvalidInput,
+            Category::Unsupported => Self::GuestIncompatible,
+            Category::TimedOut => Self::DeadlineExceeded,
+            Category::QuotaExceeded | Category::StorageFull => Self::ResourceLimit,
+            Category::NotFound => Self::ContentUnavailable,
+            Category::Conflict
+            | Category::Busy
+            | Category::PermissionDenied
+            | Category::Unauthenticated
+            | Category::Internal => Self::Unclassified,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
 #[serde(deny_unknown_fields)]
 #[error("[{}] {}", .category.as_str(), .reason)]

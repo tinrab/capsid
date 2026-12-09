@@ -104,17 +104,6 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
     }
 }
 
-pub(crate) fn files_category(error: &capsid_file::Error) -> Category {
-    match error {
-        capsid_file::Error::Io(error) => io_category(error),
-        capsid_file::Error::Json(_)
-        | capsid_file::Error::Nul(_)
-        | capsid_file::Error::Invalid(_) => Category::InvalidInput,
-        capsid_file::Error::Source(_) => Category::Internal,
-        capsid_file::Error::Interrupted { source, .. } => files_category(source),
-    }
-}
-
 pub fn find<'a, T: StdError + 'static>(error: &'a (dyn StdError + 'static)) -> Option<&'a T> {
     chain(error).find_map(|error| error.downcast_ref::<T>())
 }

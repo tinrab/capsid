@@ -57,7 +57,7 @@ impl Reader {
                 if !valid {
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        Error::Protocol("invalid local stream frame"),
+                        Error::invalid("invalid local stream frame"),
                     )));
                 }
 
@@ -118,7 +118,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
         if !self.read_closed || !self.write_closed {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                Error::Protocol("local stream directions are still open"),
+                Error::invalid("local stream directions are still open"),
             ));
         }
 
@@ -135,7 +135,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
             FAILED => Err(failed()),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                Error::Protocol("missing local stream completion"),
+                Error::invalid("missing local stream completion"),
             )),
         }
     }
@@ -192,7 +192,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tunnel<T> {
                 _ => {
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        Error::Protocol("unexpected local stream completion"),
+                        Error::invalid("unexpected local stream completion"),
                     )));
                 }
             }
@@ -286,7 +286,7 @@ where
                     _ => {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
-                            Error::Protocol("unexpected local upload frame"),
+                            Error::invalid("unexpected local upload frame"),
                         ));
                     }
                 }

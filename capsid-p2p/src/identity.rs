@@ -36,7 +36,7 @@ impl IdentityStore {
             || metadata.mode() & 0o7777 != 0o600
             || metadata.nlink() != 1
         {
-            return Err(Error::Identity(
+            return Err(Error::denied(
                 "peer identity lock must be an owned private regular file",
             ));
         }
@@ -55,7 +55,7 @@ impl IdentityStore {
         }
 
         if current != expected {
-            return Err(Error::Identity(
+            return Err(Error::conflict(
                 "retained peer key differs from the expected identity",
             ));
         }
@@ -158,7 +158,7 @@ impl Identity {
             || metadata.nlink() != 1
             || metadata.len() > 8192
         {
-            return Err(Error::Identity(
+            return Err(Error::denied(
                 "peer identity must be an owned regular file with one link, mode 0600, and at most 8192 bytes",
             ));
         }
@@ -166,12 +166,12 @@ impl Identity {
         let mut encoded = Zeroizing::new(Vec::new());
         file.take(8193).read_to_end(&mut encoded)?;
         let record: Record = serde_json::from_slice(&encoded)
-            .map_err(|_| Error::Identity("invalid peer identity"))?;
+            .map_err(|_| Error::corrupt("invalid peer identity"))?;
         let secret = Zeroizing::new(record.secret);
         let key = Keypair::from_protobuf_encoding(&secret)
-            .map_err(|_| Error::Identity("invalid peer key"))?;
+            .map_err(|_| Error::corrupt("invalid peer key"))?;
         if record.version != IDENTITY_VERSION || key.public().to_peer_id() != record.peer {
-            return Err(Error::Identity("unsupported or inconsistent peer identity"));
+            return Err(Error::corrupt("unsupported or inconsistent peer identity"));
         }
         Ok(Self { key })
     }
@@ -190,13 +190,15 @@ impl Identity {
 
     pub fn verify(peer: PeerId, public_key: &[u8], bytes: &[u8], signature: &[u8]) -> Result<()> {
         if public_key.len() > 256 || signature.len() > 256 {
-            return Err(Error::Protocol("peer proof exceeds limit"));
+            return Err(Error::invalid("peer proof exceeds limit"));
         }
 
         let key = libp2p::identity::PublicKey::try_decode_protobuf(public_key)
-            .map_err(|_| Error::Identity("invalid public peer key"))?;
+            .map_err(|_| Error::invalid("invalid public peer key"))?;
         if key.to_peer_id() != peer || !key.verify(bytes, signature) {
-            return Err(Error::Identity("peer binding possession proof failed"));
+            return Err(Error::unauthenticated(
+                "peer binding possession proof failed",
+            ));
         }
         Ok(())
     }
@@ -208,7 +210,7 @@ fn check_directory(directory: &Path) -> Result<()> {
         || metadata.permissions().mode() & 0o077 != 0
         || metadata.uid() != rustix::process::geteuid().as_raw()
     {
-        return Err(Error::Identity(
+        return Err(Error::denied(
             "peer identity directory must be private and owned by this user",
         ));
     }

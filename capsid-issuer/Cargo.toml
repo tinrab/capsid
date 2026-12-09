@@ -13,6 +13,7 @@ categories = ["database"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-model.workspace = true
 futures-util.workspace = true
 postgres-protocol.workspace = true

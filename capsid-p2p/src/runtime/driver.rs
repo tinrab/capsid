@@ -158,7 +158,7 @@ impl Driver {
             .ok_or(Error::Unauthorized)?;
         gossip
             .subscribe(&wire)
-            .map_err(|_| Error::Protocol("topic subscription failed"))?;
+            .map_err(|_| Error::internal("topic subscription failed"))?;
         self.status.send_modify(|status| {
             status.subscriptions.insert(topic);
         });
@@ -417,7 +417,7 @@ impl Driver {
         }
 
         if !relay {
-            return Err(Error::Protocol("TCP listener closed"));
+            return Err(Error::internal("TCP listener closed"));
         }
 
         self.failure(
@@ -693,15 +693,15 @@ fn relay_peers(address: &Multiaddr) -> impl Iterator<Item = PeerId> + '_ {
 
 fn publish_error(error: gossipsub::PublishError) -> Error {
     match error {
-        gossipsub::PublishError::Duplicate => Error::Protocol("duplicate gossip message"),
+        gossipsub::PublishError::Duplicate => Error::conflict("duplicate gossip message"),
         gossipsub::PublishError::NoPeersSubscribedToTopic => {
-            Error::Protocol("no peers subscribed to topic")
+            Error::busy("no peers subscribed to topic")
         }
         gossipsub::PublishError::AllQueuesFull(_) => Error::Overloaded,
-        gossipsub::PublishError::MessageTooLarge => Error::Protocol("gossip message too large"),
-        gossipsub::PublishError::SigningError(_) => Error::Protocol("gossip signing failed"),
+        gossipsub::PublishError::MessageTooLarge => Error::invalid("gossip message too large"),
+        gossipsub::PublishError::SigningError(_) => Error::internal("gossip signing failed"),
         gossipsub::PublishError::TransformFailed(_) => {
-            Error::Protocol("gossip publication rejected")
+            Error::invalid("gossip publication rejected")
         }
     }
 }

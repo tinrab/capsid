@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::Category;
 use capsid_p2p::{
     Error, Event, GossipMessage, Identity, Limits, Management, Multiaddr, PeerId, RelayLimits,
     Runtime, Validator,
@@ -294,12 +295,12 @@ fn test_relay_server_requires_an_advertised_reservation_address() -> Result {
     let mut config = config("test", vec![]);
     config.validate()?;
     config.relay_server = Some(RelayLimits::default());
-    assert!(matches!(
-        config.validate(),
-        Err(Error::Invalid(
-            "relay server requires an advertised reservation address"
-        ))
-    ));
+    let error = config.validate().err().ok_or("validation passed")?;
+    assert_eq!(error.category(), Category::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "relay server requires an advertised reservation address"
+    );
     config.advertise = vec!["/ip4/127.0.0.1/tcp/19000".parse()?];
     config.validate()?;
     Ok(())

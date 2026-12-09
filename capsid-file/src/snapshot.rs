@@ -48,7 +48,7 @@ impl CaptureDirectory {
     fn create(root: Root, path: Vec<u8>, remaining: usize) -> Result<Self> {
         let names = names(&root)?;
         if names.len() > remaining {
-            return Err(Error::Invalid("copy tree exceeds its entry limit"));
+            return Err(Error::invalid("copy tree exceeds its entry limit"));
         }
 
         let names = names.into_iter();
@@ -138,7 +138,7 @@ impl Snapshot {
     pub fn verify_source(&self, path: &[u8]) -> Result<()> {
         let selected = Selection::of(path)?;
         if self.tree.name != selected.name || self.tree.contents != selected.contents {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "received copy does not match the selected source",
             ));
         }
@@ -148,7 +148,7 @@ impl Snapshot {
     fn add_entry(&mut self, entry: Entry) -> Result<()> {
         self.metadata += entry.metadata_bytes();
         if self.metadata > MAX_METADATA {
-            return Err(Error::Invalid("copy metadata exceeds its limit"));
+            return Err(Error::invalid("copy metadata exceeds its limit"));
         }
 
         self.tree.entries.push(entry);
@@ -228,7 +228,7 @@ impl Snapshot {
             .stat(&name)?
             .is_some_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink)
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "selected copy destination is a symbolic link",
             ));
         }
@@ -269,16 +269,16 @@ fn preflight_entry(parent: &Root, name: &CStr, node: &Node) -> Result<Option<Roo
         kind,
         FileType::Directory | FileType::RegularFile | FileType::Symlink
     ) {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "copy cannot replace a special destination entry",
         ));
     }
     match (node, kind) {
         (Node::Directory { .. }, FileType::Directory) => Ok(Some(parent.pin_directory(name)?)),
-        (Node::Directory { .. }, _) => Err(Error::Invalid(
+        (Node::Directory { .. }, _) => Err(Error::invalid(
             "copy directory conflicts with a destination entry",
         )),
-        (_, FileType::Directory) => Err(Error::Invalid(
+        (_, FileType::Directory) => Err(Error::invalid(
             "copy file conflicts with a destination directory",
         )),
         _ => Ok(None),
@@ -328,7 +328,7 @@ impl Capture {
     ) -> Result<Option<Root>> {
         let entries = &self.snapshot.tree.entries;
         if entries.len() >= MAX_ENTRIES || depth > MAX_DEPTH {
-            return Err(Error::Invalid("copy tree exceeds its entry or depth limit"));
+            return Err(Error::invalid("copy tree exceeds its entry or depth limit"));
         }
 
         relative(&path, entries.is_empty())?;
@@ -349,7 +349,7 @@ impl Capture {
             FileType::RegularFile => (self.file(&pinned, &stat, mode)?, None),
             FileType::Symlink => (symlink(parent, name)?, None),
             _ => {
-                return Err(Error::Invalid(
+                return Err(Error::invalid(
                     "copy supports regular files, directories, and symbolic links only",
                 ));
             }
@@ -364,14 +364,14 @@ impl Capture {
         let remaining = MAX_BYTES.saturating_sub(self.total);
         let metadata = input.metadata()?;
         if !metadata.is_file() || metadata.len() > remaining {
-            return Err(Error::Invalid("copy payload exceeds its byte limit"));
+            return Err(Error::invalid("copy payload exceeds its byte limit"));
         }
 
         let index = self.snapshot.tree.entries.len();
         let mut output = HashingWriter::new(self.snapshot.create_payload(index)?);
         io::copy(&mut input.take(remaining.saturating_add(1)), &mut output)?;
         if output.length() > remaining {
-            return Err(Error::Invalid("copy source grew beyond its byte limit"));
+            return Err(Error::invalid("copy source grew beyond its byte limit"));
         }
 
         self.total += output.length();
@@ -387,7 +387,7 @@ fn symlink(parent: &Root, name: &CStr) -> Result<Node> {
     let mut target = vec![0; MAX_PATH + 1];
     let length = fs::readlinkat_raw(&parent.fd, name, &mut target)?;
     if length > MAX_PATH {
-        return Err(Error::Invalid("copy link exceeds its limit"));
+        return Err(Error::invalid("copy link exceeds its limit"));
     }
 
     target.truncate(length);
@@ -421,7 +421,7 @@ impl Publisher<'_> {
             let selected = self
                 .selected
                 .as_ref()
-                .ok_or(Error::Invalid("missing destination root directory"))?;
+                .ok_or(Error::invalid("missing destination root directory"))?;
             let (path, name) = entry.split();
             (selected.directory(path)?, cstring(name)?)
         };
@@ -484,7 +484,7 @@ impl Publisher<'_> {
         let mut output = AtomicEntry::file(parent)?;
         io::copy(&mut input, output.output()?)?;
         if input.length() != bytes || input.digest() != *digest {
-            return Err(Error::Invalid("staged copy payload checksum mismatch"));
+            return Err(Error::invalid("staged copy payload checksum mismatch"));
         }
 
         output.commit(name, self.owner, mode, self.durability)
@@ -499,7 +499,7 @@ impl Publisher<'_> {
         let root = self
             .selected
             .as_ref()
-            .ok_or(Error::Invalid("missing copied directory root"))?;
+            .ok_or(Error::invalid("missing copied directory root"))?;
         let mut failure = None;
         for (path, mode) in directories.into_iter().rev() {
             if let Err(error) = finish_directory(root, &path, mode, self.owner, self.durability) {
@@ -534,7 +534,7 @@ fn same_inode(expected: &fs::Stat, actual: &fs::Stat) -> Result<()> {
         || expected.st_ino != actual.st_ino
         || FileType::from_raw_mode(expected.st_mode) != FileType::from_raw_mode(actual.st_mode)
     {
-        return Err(Error::Invalid("copy source changed during selection"));
+        return Err(Error::invalid("copy source changed during selection"));
     }
     Ok(())
 }

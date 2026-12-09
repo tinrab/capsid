@@ -1,7 +1,9 @@
+use capsid_core::{Categorized, Category, Failure};
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{0}")]
-    Invalid(&'static str),
+    #[error(transparent)]
+    Failure(Failure),
 
     #[error("peer or protocol is not authorized")]
     Unauthorized,
@@ -20,9 +22,6 @@ pub enum Error {
 
     #[error("request outcome is uncertain")]
     Uncertain(#[source] std::io::Error),
-
-    #[error("peer protocol failure: {0}")]
-    Protocol(&'static str),
 
     #[error("gossip admission rejected")]
     GossipRejected,
@@ -51,9 +50,6 @@ pub enum Error {
     #[error("relay substream idle deadline expired")]
     RelayIdle,
 
-    #[error("peer byte accounting failed: {0}")]
-    Accounting(&'static str),
-
     #[error("peer task stopped")]
     Task(#[from] tokio::task::JoinError),
 
@@ -65,9 +61,6 @@ pub enum Error {
 
     #[error("gossip configuration")]
     Gossip(#[from] libp2p::gossipsub::ConfigBuilderError),
-
-    #[error("{0}")]
-    Identity(&'static str),
 
     #[error("peer key encoding")]
     Key(#[from] libp2p::identity::DecodingError),
@@ -86,6 +79,42 @@ pub enum Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl Error {
+    capsid_core::failure_constructors!();
+
+    pub fn category(&self) -> Category {
+        match self {
+            Self::Failure(failure) => failure.category(),
+            Self::Unauthorized | Self::GossipRejected | Self::SocketNotOwned => {
+                Category::PermissionDenied
+            }
+            Self::Overloaded | Self::GossipRateExhausted | Self::StreamBudget => Category::Busy,
+            Self::Unsupported => Category::Unsupported,
+            Self::Timeout | Self::RelayIdle => Category::TimedOut,
+            Self::Gossip(_) | Self::Key(_) | Self::Message(_) | Self::OutOfRange(_) => {
+                Category::InvalidInput
+            }
+            Self::Io(error) => capsid_core::io_category(error),
+            Self::Closed
+            | Self::Uncertain(_)
+            | Self::SocketReplaced
+            | Self::StreamCancelled
+            | Self::StreamClosed
+            | Self::StreamFailed
+            | Self::Task(_)
+            | Self::Listen(_)
+            | Self::Noise(_)
+            | Self::Signing(_) => Category::Internal,
+        }
+    }
+}
+
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
+    }
+}
 
 impl From<rustix::io::Errno> for Error {
     fn from(error: rustix::io::Errno) -> Self {

@@ -78,7 +78,7 @@ impl Action {
             return Ok(());
         };
         if !is_absolute(path) || path.split(|byte| *byte == b'/').any(|part| part == b"..") {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "copy requires an absolute guest path without parent traversal",
             ));
         }

@@ -18,7 +18,7 @@ use serde::{Serialize, Serializer};
 
 use crate::{
     ImageError, Result,
-    chain::{files_category, find, io_category},
+    chain::{find, io_category},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -284,10 +284,10 @@ impl Error {
             Self::Json(_) => Category::InvalidInput,
             Self::Store(error) => error.category(),
             Self::Image(error) => error.category(),
-            Self::Registry(error) => Category::from(error.category()),
+            Self::Registry(error) => error.category(),
             Self::Protocol(error) => error.category(),
             Self::Digest(_) => Category::InvalidInput,
-            Self::Files(error) => files_category(error),
+            Self::Files(error) => error.category(),
             Self::Raft(capsid_raft::Error::NotLeader { .. }) => Category::Busy,
             Self::Raft(_) | Self::Peer(_) => Category::Internal,
             Self::Client(error) => error.category(),
@@ -334,12 +334,12 @@ impl Error {
         if let Some(registry) = find::<capsid_registry::Error>(self) {
             return match registry {
                 capsid_registry::Error::Io(error) => ImageFailure::from_io(error, fallback),
-                registry => ImageFailure::new(registry.category(), registry.report()),
+                registry => ImageFailure::new(registry.image_category(), registry.report()),
             };
         }
 
         if let Some(image) = find::<capsid_image::Error>(self) {
-            return ImageFailure::new(image.category(), image.report());
+            return ImageFailure::new(image.image_category(), image.report());
         }
 
         if let Self::Io(error) = self {

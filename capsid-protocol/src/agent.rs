@@ -314,7 +314,7 @@ impl GuestResult {
                     .checked_add(bytes.len() as u64)
                     .is_none_or(|end| end > *size) =>
             {
-                Err(Error::Invalid("invalid result chunk bounds"))
+                Err(Error::invalid("invalid result chunk bounds"))
             }
             Self::Logs {
                 offset,
@@ -324,12 +324,12 @@ impl GuestResult {
             } if bytes.len() > MAX_LOG_CHUNK
                 || offset.checked_add(bytes.len() as u64) != Some(*next_offset) =>
             {
-                Err(Error::Invalid("invalid guest log bounds"))
+                Err(Error::invalid("invalid guest log bounds"))
             }
             Self::Exec {
                 state: ExecState::Exited { stdout, stderr, .. },
             } if stdout.len() > MAX_EXEC_OUTPUT || stderr.len() > MAX_EXEC_OUTPUT => {
-                Err(Error::Invalid("guest exec output exceeds retention bound"))
+                Err(Error::invalid("guest exec output exceeds retention bound"))
             }
             _ => Ok(()),
         }

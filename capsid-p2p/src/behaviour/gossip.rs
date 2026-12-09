@@ -91,7 +91,7 @@ impl DataTransform for Admission {
         if !self.topics.contains(topic) || data.len() > self.maximum_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                Error::Protocol("gossip publication rejected"),
+                Error::invalid("gossip publication rejected"),
             ));
         }
         Ok(data)

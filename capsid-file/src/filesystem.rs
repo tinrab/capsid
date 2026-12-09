@@ -125,7 +125,7 @@ pub struct Owner {
 impl Owner {
     pub fn create(uid: u32, gid: u32) -> Result<Self> {
         if uid == u32::MAX || gid == u32::MAX {
-            return Err(Error::Invalid("invalid copy ownership"));
+            return Err(Error::invalid("invalid copy ownership"));
         }
         Ok(Self { uid, gid })
     }
@@ -208,7 +208,7 @@ pub(crate) fn reopen_pinned(file: &OwnedFd) -> Result<File> {
 
 pub(crate) fn selection(path: &[u8]) -> Result<Vec<u8>> {
     if path.len() > MAX_PATH || path.contains(&0) {
-        return Err(Error::Invalid("invalid selected copy path"));
+        return Err(Error::invalid("invalid selected copy path"));
     }
 
     let mut result = Vec::new();
@@ -238,7 +238,7 @@ pub(crate) fn names(directory: &Root) -> Result<Vec<Vec<u8>>> {
 
         component(name)?;
         if names.len() == MAX_ENTRIES {
-            return Err(Error::Invalid("copy directory exceeds entry limit"));
+            return Err(Error::invalid("copy directory exceeds entry limit"));
         }
 
         names.push(name.to_vec());
@@ -288,7 +288,7 @@ impl AtomicEntry {
     pub(crate) fn output(&mut self) -> Result<&mut File> {
         self.file
             .as_mut()
-            .ok_or(Error::Invalid("not a regular-file publication"))
+            .ok_or(Error::invalid("not a regular-file publication"))
     }
 
     pub(crate) fn commit(

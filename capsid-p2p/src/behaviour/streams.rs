@@ -314,7 +314,7 @@ impl ConnectionHandler for Handler {
                 info,
             }) => {
                 let result = if actual != info.protocol {
-                    Err(Error::Protocol("negotiated protocol changed"))
+                    Err(Error::invalid("negotiated protocol changed"))
                 } else if self.cancellation.is_cancelled() {
                     Err(Error::Closed)
                 } else {

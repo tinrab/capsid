@@ -2,7 +2,7 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{Digest, Validate, ValidationError, validation::invalid};
+use crate::{Digest, Validate, ValidationError};
 
 macro_rules! checked_string {
     ($name:ident, $validate:ident) => {
@@ -67,14 +67,16 @@ fn tag_valid(value: &str) -> Result<(), ValidationError> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
     {
-        return Err(invalid("invalid ASCII distribution tag"));
+        return Err(ValidationError::invalid("invalid ASCII distribution tag"));
     }
     Ok(())
 }
 
 fn repository_valid(value: &str) -> Result<(), ValidationError> {
     if value.is_empty() || value.len() > 255 {
-        return Err(invalid("repository path must contain 1 through 255 bytes"));
+        return Err(ValidationError::invalid(
+            "repository path must contain 1 through 255 bytes",
+        ));
     }
 
     for part in value.split('/') {
@@ -82,7 +84,9 @@ fn repository_valid(value: &str) -> Result<(), ValidationError> {
         let mut index = 0;
         let atom = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
         if bytes.first().is_none_or(|c| !atom(*c)) {
-            return Err(invalid("invalid lowercase repository component"));
+            return Err(ValidationError::invalid(
+                "invalid lowercase repository component",
+            ));
         }
         while index < bytes.len() {
             if atom(bytes[index]) {
@@ -103,10 +107,12 @@ fn repository_valid(value: &str) -> Result<(), ValidationError> {
                         index += 1;
                     }
                 }
-                _ => return Err(invalid("invalid repository separator")),
+                _ => return Err(ValidationError::invalid("invalid repository separator")),
             }
             if bytes.get(index).is_none_or(|c| !atom(*c)) {
-                return Err(invalid("repository separator must precede a name"));
+                return Err(ValidationError::invalid(
+                    "repository separator must precede a name",
+                ));
             }
         }
     }
@@ -119,16 +125,18 @@ fn explicit_registry(value: &str) -> bool {
 
 fn registry_valid(value: &str) -> Result<(), ValidationError> {
     if !explicit_registry(value) || !value.is_ascii() {
-        return Err(invalid("registry requires a domain, port, or localhost"));
+        return Err(ValidationError::invalid(
+            "registry requires a domain, port, or localhost",
+        ));
     }
 
     let (host, port) = if value.starts_with('[') {
         let end = value
             .find(']')
-            .ok_or_else(|| invalid("invalid bracketed registry address"))?;
+            .ok_or_else(|| ValidationError::invalid("invalid bracketed registry address"))?;
         value[1..end]
             .parse::<std::net::Ipv6Addr>()
-            .map_err(|_| invalid("invalid IPv6 registry address"))?;
+            .map_err(|_| ValidationError::invalid("invalid IPv6 registry address"))?;
         let suffix = &value[end + 1..];
         (
             &value[..=end],
@@ -138,7 +146,7 @@ fn registry_valid(value: &str) -> Result<(), ValidationError> {
                 Some(
                     suffix
                         .strip_prefix(':')
-                        .ok_or_else(|| invalid("invalid registry port"))?,
+                        .ok_or_else(|| ValidationError::invalid("invalid registry port"))?,
                 )
             },
         )
@@ -149,7 +157,7 @@ fn registry_valid(value: &str) -> Result<(), ValidationError> {
         }
     };
     if port.is_some_and(|port| port.is_empty() || !port.bytes().all(|c| c.is_ascii_digit())) {
-        return Err(invalid("invalid registry port"));
+        return Err(ValidationError::invalid("invalid registry port"));
     }
 
     if !host.starts_with('[')
@@ -168,7 +176,7 @@ fn registry_valid(value: &str) -> Result<(), ValidationError> {
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-')
         })
     {
-        return Err(invalid("invalid registry domain"));
+        return Err(ValidationError::invalid("invalid registry domain"));
     }
     Ok(())
 }

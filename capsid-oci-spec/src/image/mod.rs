@@ -6,10 +6,7 @@ pub use annotations::*;
 pub use models::*;
 pub use vocabulary::*;
 
-use crate::{
-    ValidationError,
-    validation::{invalid, timestamp},
-};
+use crate::{ValidationError, validation::timestamp};
 
 pub const SPEC_VERSION: &str = "1.1.1";
 
@@ -128,7 +125,7 @@ fn validate_descriptor(value: &Descriptor) -> Result<(), ValidationError> {
     if let Some(urls) = &value.urls {
         for (index, uri) in urls.iter().enumerate() {
             if fluent_uri::Uri::parse(uri.as_str()).is_err() {
-                return Err(invalid("expected an RFC 3986 URI")
+                return Err(ValidationError::invalid("expected an RFC 3986 URI")
                     .at(index.to_string())
                     .at("urls"));
             }
@@ -139,9 +136,11 @@ fn validate_descriptor(value: &Descriptor) -> Result<(), ValidationError> {
         use base64::Engine;
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(data)
-            .map_err(|_| invalid("expected RFC 4648 base64").at("data"))?;
+            .map_err(|_| ValidationError::invalid("expected RFC 4648 base64").at("data"))?;
         if decoded.len() as u64 != value.size.get() {
-            return Err(invalid("embedded data differs from descriptor size").at("data"));
+            return Err(
+                ValidationError::invalid("embedded data differs from descriptor size").at("data"),
+            );
         }
         // Cryptographic verification remains the consumer's responsibility.
     }
@@ -156,7 +155,9 @@ fn annotations_valid(
     value: &std::collections::BTreeMap<String, String>,
 ) -> Result<(), ValidationError> {
     if value.keys().any(String::is_empty) {
-        return Err(invalid("annotation keys must not be empty").at("annotations"));
+        return Err(
+            ValidationError::invalid("annotation keys must not be empty").at("annotations"),
+        );
     }
     Ok(())
 }
@@ -177,20 +178,20 @@ fn validate_history(value: &History) -> Result<(), ValidationError> {
 
 fn validate_root_fs(value: &RootFs) -> Result<(), ValidationError> {
     if value.kind != "layers" {
-        return Err(invalid("rootfs type must be layers").at("type"));
+        return Err(ValidationError::invalid("rootfs type must be layers").at("type"));
     }
     Ok(())
 }
 
 fn validate_image_index(value: &ImageIndex) -> Result<(), ValidationError> {
     if value.schema_version != SCHEMA_VERSION {
-        return Err(invalid("schemaVersion must be 2").at("schemaVersion"));
+        return Err(ValidationError::invalid("schemaVersion must be 2").at("schemaVersion"));
     }
 
     if value.media_type.as_ref().is_some_and(|media| {
         !matches!(media, MediaType::ImageIndex | MediaType::DockerManifestList)
     }) {
-        return Err(invalid("unexpected index media type").at("mediaType"));
+        return Err(ValidationError::invalid("unexpected index media type").at("mediaType"));
     }
 
     if let Some(annotations) = &value.annotations {
@@ -201,7 +202,7 @@ fn validate_image_index(value: &ImageIndex) -> Result<(), ValidationError> {
 
 fn validate_image_manifest(value: &ImageManifest) -> Result<(), ValidationError> {
     if value.schema_version != SCHEMA_VERSION {
-        return Err(invalid("schemaVersion must be 2").at("schemaVersion"));
+        return Err(ValidationError::invalid("schemaVersion must be 2").at("schemaVersion"));
     }
 
     if value
@@ -209,7 +210,7 @@ fn validate_image_manifest(value: &ImageManifest) -> Result<(), ValidationError>
         .as_ref()
         .is_some_and(|media| !matches!(media, MediaType::ImageManifest | MediaType::DockerManifest))
     {
-        return Err(invalid("unexpected manifest media type").at("mediaType"));
+        return Err(ValidationError::invalid("unexpected manifest media type").at("mediaType"));
     }
 
     if let Some(annotations) = &value.annotations {
@@ -220,7 +221,9 @@ fn validate_image_manifest(value: &ImageManifest) -> Result<(), ValidationError>
 
 fn validate_oci_layout(value: &OciLayout) -> Result<(), ValidationError> {
     if value.version != LAYOUT_VERSION {
-        return Err(invalid("unsupported image layout version").at("imageLayoutVersion"));
+        return Err(
+            ValidationError::invalid("unsupported image layout version").at("imageLayoutVersion")
+        );
     }
     Ok(())
 }

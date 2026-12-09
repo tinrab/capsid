@@ -86,14 +86,14 @@ impl Files {
         // Writes to a tokio file may still be in flight.
         file.flush().await?;
         let mut file = file.into_std().await;
-        let partial = lock(&self.receiving)
-            .take()
-            .ok_or(Error::InvalidSnapshot("no snapshot is being received"))?;
+        let partial = lock(&self.receiving).take().ok_or(Error::corrupt(
+            "invalid snapshot: no snapshot is being received",
+        ))?;
         file.seek(SeekFrom::Start(0))?;
         let received = read_meta(&mut file)?;
         if received.snapshot_id != meta.snapshot_id || received.last_log_id != meta.last_log_id {
-            return Err(Error::InvalidSnapshot(
-                "received snapshot differs from its metadata",
+            return Err(Error::corrupt(
+                "invalid snapshot: received snapshot differs from its metadata",
             ));
         }
 

@@ -318,7 +318,7 @@ impl Config {
         if let Some(relay) = &self.relay_server {
             relay.validate()?;
             if self.advertise.is_empty() {
-                return Err(Error::Invalid(
+                return Err(Error::invalid(
                     "relay server requires an advertised reservation address",
                 ));
             }
@@ -353,7 +353,7 @@ impl Config {
             || self.protocols.len() > MAX_PROTOCOLS
             || self.topics.len() > MAX_TOPICS
         {
-            return Err(Error::Invalid("too many configured peer entries"));
+            return Err(Error::invalid("too many configured peer entries"));
         }
         Ok(())
     }
@@ -373,7 +373,7 @@ impl Config {
             || !management.priority_protocols.is_empty()
                 && (reserved == 0 || reserved > self.limits.management_streams)
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "invalid or overlapping management protocols",
             ));
         }
@@ -387,7 +387,7 @@ impl Config {
             if peer.addresses.len() > MAX_PEER_ADDRESSES
                 || peer.protocols.len() > MAX_PEER_PROTOCOLS
             {
-                return Err(Error::Invalid("too many peer addresses or permissions"));
+                return Err(Error::invalid("too many peer addresses or permissions"));
             }
 
             for address in &peer.addresses {
@@ -395,11 +395,11 @@ impl Config {
             }
 
             if !peer.protocols.is_subset(&known) {
-                return Err(Error::Invalid("peer permission names an unknown protocol"));
+                return Err(Error::invalid("peer permission names an unknown protocol"));
             }
 
             if peers.insert(peer.id, peer.clone()).is_some() {
-                return Err(Error::Invalid("duplicate peer identity"));
+                return Err(Error::invalid("duplicate peer identity"));
             }
         }
         Ok(peers)
@@ -408,12 +408,12 @@ impl Config {
     fn check_relays(&self, peers: &BTreeMap<PeerId, Peer>) -> Result<()> {
         for address in &self.relays {
             let Some(Protocol::P2p(peer)) = address.iter().last() else {
-                return Err(Error::Invalid("relay address requires expected PeerId"));
+                return Err(Error::invalid("relay address requires expected PeerId"));
             };
             dial_address(address, peer)?;
             if address.iter().any(|part| part == Protocol::P2pCircuit) || !peers.contains_key(&peer)
             {
-                return Err(Error::Invalid("relay must be a configured direct peer"));
+                return Err(Error::invalid("relay must be a configured direct peer"));
             }
         }
         Ok(())
@@ -439,7 +439,7 @@ impl Config {
             .map(|(protocol, wire)| {
                 name(protocol)?;
                 let wire = StreamProtocol::try_from_owned(wire)
-                    .map_err(|_| Error::Invalid("invalid peer protocol name"))?;
+                    .map_err(|_| Error::invalid("invalid peer protocol name"))?;
                 Ok((protocol.clone(), wire))
             })
             .collect()
@@ -468,7 +468,7 @@ fn name(value: &str) -> Result<()> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "names require 1 to 64 ASCII letters, digits, hyphens, or underscores",
         ));
     }
@@ -481,7 +481,7 @@ fn tcp_address(address: &Multiaddr, port: Port) -> Result<()> {
         || !matches!(parts.next(), Some(Protocol::Tcp(number)) if matches!(port, Port::AnyOrZero) || number != 0)
         || parts.next().is_some()
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "only explicit IP/TCP addresses are supported",
         ));
     }
@@ -491,7 +491,7 @@ fn tcp_address(address: &Multiaddr, port: Port) -> Result<()> {
 fn dial_address(address: &Multiaddr, expected: PeerId) -> Result<()> {
     let mut address = address.clone();
     if address.pop() != Some(Protocol::P2p(expected)) {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "dial address must end with the expected PeerId",
         ));
     }
@@ -499,7 +499,7 @@ fn dial_address(address: &Multiaddr, expected: PeerId) -> Result<()> {
     if address.iter().last() == Some(Protocol::P2pCircuit) {
         address.pop();
         if !matches!(address.pop(), Some(Protocol::P2p(_))) {
-            return Err(Error::Invalid("relay path requires relay PeerId"));
+            return Err(Error::invalid("relay path requires relay PeerId"));
         }
     }
     tcp_address(&address, Port::Explicit)

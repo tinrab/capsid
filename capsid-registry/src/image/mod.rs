@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_image::{
-    BLOBS_DIR, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
+    BLOBS_DIR, Limit, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
     descriptor_matches, layout_files,
     selection::{self, Document, Documents},
 };
@@ -66,7 +66,7 @@ impl Documents for Collected<'_> {
             .0
             .iter()
             .find(|entry| entry.descriptor.digest == descriptor.digest)
-            .ok_or(Error::Invalid("resolution is missing metadata"))?;
+            .ok_or(Error::invalid("resolution is missing metadata"))?;
         verify(descriptor, &entry.bytes)?;
         Ok(entry.bytes.clone())
     }
@@ -86,13 +86,13 @@ impl TryFrom<ResolutionWire> for ResolvedImage {
             .digest()
             .is_some_and(|digest| digest != value.root.digest.as_str())
         {
-            return Err(Error::Integrity);
+            return Err(Error::integrity());
         }
 
         let collected = Collected(&value.metadata);
         let manifest = selection::select(&collected, slice::from_ref(&value.root))?;
         if manifest != value.manifest {
-            return Err(Error::Integrity);
+            return Err(Error::integrity());
         }
 
         let image: ImageManifest = selection::decode(&collected, &manifest)?;
@@ -178,7 +178,7 @@ impl RegistrySession {
             .is_some_and(|expected| expected != digest)
             || header_digest.is_some_and(|expected| expected != digest)
         {
-            return Err(Error::Integrity);
+            return Err(Error::integrity());
         }
 
         let document: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -186,10 +186,10 @@ impl RegistrySession {
             .get("mediaType")
             .and_then(|value| value.as_str())
             .or(header_type.as_deref())
-            .ok_or(Error::Invalid("manifest has no media type"))?
+            .ok_or(Error::invalid("manifest has no media type"))?
             .parse::<MediaType>()?;
         if Document::of(&media).is_none() {
-            return Err(Error::Invalid("unsupported registry manifest media type"));
+            return Err(Error::invalid("unsupported registry manifest media type"));
         }
 
         let descriptor = Descriptor::new(
@@ -205,7 +205,7 @@ impl RegistrySession {
         let mut remaining = MAX_INDEX_DESCRIPTORS;
         while let Some((descriptor, depth)) = pending.pop() {
             if remaining == 0 || depth > MAX_INDEX_DEPTH {
-                return Err(Error::Limit("the index depth or descriptor budget"));
+                return Err(Error::Limit(Limit::IndexDepth));
             }
 
             remaining -= 1;
@@ -234,7 +234,7 @@ impl RegistrySession {
                     self.fetch_missing(Endpoint::Blobs, &manifest.config, metadata)
                         .await?;
                 }
-                None => return Err(Error::Invalid("unsupported nested manifest media type")),
+                None => return Err(Error::invalid("unsupported nested manifest media type")),
             }
 
             check_metadata_budget(metadata)?;
@@ -285,28 +285,28 @@ impl RegistrySession {
         while let Some(chunk) = self.next_chunk(&mut stream).await? {
             hasher.update(&chunk);
             if hasher.length() > descriptor.size.get() {
-                return Err(Error::Integrity);
+                return Err(Error::integrity());
             }
 
             tokio::time::timeout_at(self.deadline, file.write_all(&chunk))
                 .await
-                .map_err(|_| Error::Timeout)??;
+                .map_err(|_| Error::deadline())??;
         }
 
         if hasher.length() != descriptor.size.get() || hasher.digest() != expected {
-            return Err(Error::Integrity);
+            return Err(Error::integrity());
         }
 
         tokio::time::timeout_at(self.deadline, file.sync_all())
             .await
-            .map_err(|_| Error::Timeout)??;
+            .map_err(|_| Error::deadline())??;
         partial.0 = None;
         Ok(())
     }
 
     pub async fn fetch_layout(&mut self, image: &ResolvedImage, root: &Path) -> Result<()> {
         if &self.reference != image.reference() {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "resolution belongs to a different reference",
             ));
         }
@@ -349,7 +349,7 @@ impl Drop for Partial {
 fn verify(descriptor: &Descriptor, bytes: &[u8]) -> Result<()> {
     let digest = selection::check_descriptor(descriptor, MAX_DOCUMENT_BYTES)?;
     if bytes.len() as u64 != descriptor.size.get() || ContentDigest::of(bytes) != digest {
-        return Err(Error::Integrity);
+        return Err(Error::integrity());
     }
     Ok(())
 }
@@ -357,7 +357,7 @@ fn verify(descriptor: &Descriptor, bytes: &[u8]) -> Result<()> {
 fn check_metadata_budget(metadata: &[Metadata]) -> Result<()> {
     let bytes: usize = metadata.iter().map(|entry| entry.bytes.len()).sum();
     if bytes > MAX_METADATA_BYTES || metadata.len() > MAX_METADATA_OBJECTS {
-        return Err(Error::Limit("the metadata collection limit"));
+        return Err(Error::Limit(Limit::MetadataEntries));
     }
     Ok(())
 }
@@ -372,13 +372,13 @@ fn check_source_budget(metadata: &[Metadata], image: &ImageManifest) -> Result<(
     for descriptor in descriptors {
         let size = descriptor.size.get();
         match sizes.insert(descriptor.digest.as_str(), size) {
-            Some(old) if old != size => return Err(Error::Integrity),
+            Some(old) if old != size => return Err(Error::integrity()),
             Some(_) => {}
             None => {
                 total = total
                     .checked_add(size)
                     .filter(|total| *total <= MAX_SOURCE_BYTES)
-                    .ok_or(Error::Limit("the image source byte limit"))?;
+                    .ok_or(Error::Limit(Limit::SourceBytes))?;
             }
         }
     }

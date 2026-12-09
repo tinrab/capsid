@@ -1,7 +1,12 @@
 use std::{ffi::NulError, io};
 
+use capsid_core::{Categorized, Category, Failure};
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Failure(Failure),
+
     #[error("copy I/O")]
     Io(#[from] io::Error),
 
@@ -10,12 +15,6 @@ pub enum Error {
 
     #[error("copy path contains a null byte")]
     Nul(#[from] NulError),
-
-    #[error("{0}")]
-    Invalid(&'static str),
-
-    #[error("copy source failed: {0}")]
-    Source(String),
 
     // The entry's failure is the source; a failure to finish the new
     // directories afterwards stays in its own field.
@@ -33,6 +32,25 @@ pub enum Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl Error {
+    capsid_core::failure_constructors!();
+
+    pub fn category(&self) -> Category {
+        match self {
+            Self::Failure(failure) => failure.category(),
+            Self::Io(error) => capsid_core::io_category(error),
+            Self::Json(_) | Self::Nul(_) => Category::InvalidInput,
+            Self::Interrupted { source, .. } => source.category(),
+        }
+    }
+}
+
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
+    }
+}
 
 impl From<rustix::io::Errno> for Error {
     fn from(error: rustix::io::Errno) -> Self {

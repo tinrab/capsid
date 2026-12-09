@@ -21,7 +21,9 @@ pub const RECEIPT: &[u8; 4] = b"DONE";
 // then sends `RECEIPT` once both directions have ended.
 pub fn data_header(count: usize) -> Result<[u8; DATA_HEADER_BYTES]> {
     if count > MAX_DATA_BYTES {
-        return Err(Error::DataFrameSize);
+        return Err(Error::invalid(format!(
+            "TCP data frame exceeds {MAX_DATA_BYTES} bytes"
+        )));
     }
     Ok((count as u32).to_be_bytes())
 }
@@ -30,14 +32,16 @@ pub fn data_header(count: usize) -> Result<[u8; DATA_HEADER_BYTES]> {
 pub fn data_length(header: [u8; DATA_HEADER_BYTES]) -> Result<Option<usize>> {
     match u32::from_be_bytes(header) as usize {
         0 => Ok(None),
-        count if count > MAX_DATA_BYTES => Err(Error::DataFrameSize),
+        count if count > MAX_DATA_BYTES => Err(Error::invalid(format!(
+            "TCP data frame exceeds {MAX_DATA_BYTES} bytes"
+        ))),
         count => Ok(Some(count)),
     }
 }
 
 pub fn verify_receipt(receipt: [u8; RECEIPT.len()]) -> Result<()> {
     if receipt != *RECEIPT {
-        return Err(Error::Receipt);
+        return Err(Error::invalid("TCP completion receipt does not match"));
     }
     Ok(())
 }
@@ -87,7 +91,7 @@ impl Response {
 
     pub fn verify(&self, attempt: AttemptId) -> Result<()> {
         if self.version != VERSION || self.attempt != attempt || !self.accepted {
-            return Err(Error::Rejected);
+            return Err(Error::internal("guest rejected the forwarding handshake"));
         }
         Ok(())
     }

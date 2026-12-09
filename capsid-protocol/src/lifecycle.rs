@@ -55,7 +55,7 @@ impl InitStep {
             .timeout_ms
             .is_some_and(|timeout| timeout == 0 || timeout > MAX_STEP_TIMEOUT_MS)
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "an init step's timeout is between 1 ms and 24 hours",
             ));
         }
@@ -134,7 +134,7 @@ pub(crate) fn validate(
     stop_grace_ms: u64,
 ) -> Result<()> {
     if init.len() > MAX_INIT_STEPS || sidecars.len() > MAX_SIDECARS {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "an instance takes at most 8 init steps and 8 sidecars",
         ));
     }
@@ -146,7 +146,7 @@ pub(crate) fn validate(
         .chain(sidecars.iter().map(|sidecar| &sidecar.name))
     {
         if !valid_name(name) || !names.insert(name) {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "init steps and sidecars need distinct names of lowercase letters, digits, and hyphens",
             ));
         }
@@ -165,7 +165,7 @@ pub(crate) fn validate(
     }
 
     if stop_grace_ms > MAX_STOP_GRACE_MS {
-        return Err(Error::Invalid("the stop grace is at most 5 minutes"));
+        return Err(Error::invalid("the stop grace is at most 5 minutes"));
     }
     Ok(())
 }
@@ -182,7 +182,7 @@ fn valid_name(name: &str) -> bool {
 
 fn validate_command(argv: &[String], overrides: &ExecOverrides) -> Result<()> {
     if argv.first().is_none_or(String::is_empty) {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "init steps, sidecars, and the pre-stop hook need a command",
         ));
     }

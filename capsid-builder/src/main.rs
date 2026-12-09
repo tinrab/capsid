@@ -328,7 +328,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
     let failure = match &error {
-        Error::Image(error) => ImageFailure::new(error.category(), error.report()),
+        Error::Image(error) => ImageFailure::new(error.image_category(), error.report()),
         Error::Io(error) => ImageFailure::from_io(error, FailureCategory::ConversionFailed),
         error => ImageFailure::new(FailureCategory::ConversionFailed, error.report()),
     };

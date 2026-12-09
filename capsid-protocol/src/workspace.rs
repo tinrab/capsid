@@ -272,7 +272,7 @@ impl Quota {
             || !self.bytes.is_multiple_of(4096)
             || !(16..=65536).contains(&self.inodes)
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "workspace quota requires 64 KiB to 256 MiB in whole 4 KiB blocks and 16 to 65536 inodes",
             ));
         }
@@ -296,7 +296,7 @@ pub fn validate_target(target: &str) -> Result<()> {
             })
     });
     if !valid || target.len() > 1024 {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "workspace target must be a normal path below /workspaces with at most eight components",
         ));
     }

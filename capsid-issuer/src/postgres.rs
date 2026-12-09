@@ -163,7 +163,7 @@ fn quote_ident(name: &str) -> String {
 // values are written as literals.
 fn quote_literal(value: &str) -> Result<String> {
     if value.contains(['\\', '\0']) {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "a PostgreSQL literal here holds no backslash or NUL",
         ));
     }
