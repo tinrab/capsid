@@ -164,9 +164,49 @@ fn main() -> io::Result<()> {
                 );
             }
         }
+        // Answers each request with its method, target, and the caller its
+        // worker named, so a caller can see what the HTTP rules passed on.
+        [mode] if mode == "reflect" => {
+            let listener = TcpListener::bind("0.0.0.0:8080")?;
+            for incoming in listener.incoming() {
+                let mut stream = incoming?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut request = [0; 4096];
+                let Ok(size) = stream.read(&mut request) else {
+                    continue;
+                };
+                let request = String::from_utf8_lossy(&request[..size]);
+                let line = request.lines().next().unwrap_or_default();
+                let target: Vec<_> = line.split(' ').take(2).collect();
+                let caller = request
+                    .lines()
+                    .find_map(|header| header.strip_prefix("capsid-caller: "))
+                    .unwrap_or("none");
+                let body = format!("{} {caller}\n", target.join(" "));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        }
+        // Sends one request with a forged caller header and prints the
+        // response status and body.
+        [mode, method, address, path] if mode == "request" => {
+            let mut stream = connect(address)?;
+            write!(
+                stream,
+                "{method} {path} HTTP/1.1\r\nHost: api\r\ncapsid-caller: workload/forged\r\nConnection: close\r\n\r\n"
+            )?;
+            let mut response = String::new();
+            stream.read_to_string(&mut response)?;
+            let status = response.split(' ').nth(1).unwrap_or("none");
+            let body = response.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+            print!("{status} {body}");
+        }
         _ => {
             return Err(io::Error::other(
-                "expected resolve, connect, query, or serve and HOST:PORT, or echo and a variable",
+                "expected resolve, connect, query, or serve and HOST:PORT, echo and a variable, reflect, or request METHOD HOST:PORT PATH",
             ));
         }
     }

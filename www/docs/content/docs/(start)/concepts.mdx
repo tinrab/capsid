@@ -324,6 +324,41 @@ The caller's worker tries the backends starting from a random one, and moves to 
 Each has an address of its own and reaches only the replica of the workload with that ordinal, which is how the replicas of a stateful workload find one another.
 A service has at most 16 ordinal names, and a replica past them is reached only through `db`.
 
+### HTTP rules
+
+A backend can admit HTTP requests instead of whole connections, so one port can serve a public API to every caller and an admin API to one.
+Each rule names a provided port and a path, exact or a prefix ending in `/*`, and may narrow the methods, the callers, and the headers a request must carry:
+
+```toml
+[private_network]
+network = "app"
+provide = ["api:8080"]
+
+[[private_network.http]]
+service = "api:8080"
+path = "/v1/*"
+methods = ["GET", "POST"]
+
+[[private_network.http]]
+service = "api:8080"
+path = "/admin/*"
+callers = ["workload/ops"]
+headers = { "x-tenant" = "*" }
+```
+
+`capsid run` takes the same as `--http-rule 'api:8080 GET,POST /v1/*'`, with the callers after the path: `--http-rule 'api:8080 /admin/* workload/ops'`.
+A port with rules speaks HTTP/1.1 only, and a request that no rule admits gets `403` without reaching the backend; a port without rules passes any TCP stream as before.
+`*` admits any value of a header, and any other value must match exactly.
+An attachment has at most 32 rules.
+
+The path is checked as the backend will see it.
+Encoded unreserved characters are decoded, so `/v1/%7Euser` arrives as `/v1/~user`.
+A path with a `.` or `..` segment, an empty segment such as `/v1//x`, an encoded `/`, `\`, or NUL, or a byte outside printable ASCII gets `400`, as do absolute-form targets and `CONNECT`.
+An `Upgrade` request needs a rule with `upgrade = true`, after which the connection is passed through unchanged.
+
+Every request a rule admits carries `capsid-caller: workload/NAME`, or `instance/NAME` for an instance outside a workload, and a `capsid-caller` header from the caller is replaced.
+In a cluster, the backend's worker checks the rules, so a caller's worker cannot skip them; on a host without workers, the caller's private gateway does.
+
 ## Projects
 
 Projects form a tree.

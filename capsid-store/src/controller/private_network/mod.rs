@@ -6,8 +6,8 @@ use capsid_model::{
     ServiceId, Valid,
     private_network::{
         self, Addressed, Attachment, CallRoute, Canary, ConnectRequest, ConnectionStatus, Denial,
-        Endpoint, Inspection, Member, Network, NetworkSpec, Routes, ServeRoute, Service,
-        ServicePort,
+        Endpoint, HttpRule, Identity, Inspection, Member, Network, NetworkSpec, Routes, ServeRoute,
+        Service, ServicePort,
     },
     project::Limit,
     publication::{self, Split},
@@ -129,6 +129,9 @@ pub(crate) fn validate_attachment(
 pub struct Backend {
     pub service: ServiceId,
     pub instance: Instance,
+    // The port's HTTP rules, and the caller as they name it.
+    pub http: Vec<HttpRule>,
+    pub caller: Identity,
 }
 
 // The canaries among `backends` and their share, from the first backend
@@ -226,6 +229,20 @@ impl Party {
             .attachment()
             .is_some_and(|a| a.admits(&caller.instance.spec.name, caller.role.workload.as_deref()));
         (!admits).then_some(Refusal::NotACaller)
+    }
+
+    fn identity(&self) -> Identity {
+        Identity {
+            instance: self.instance.spec.name.clone(),
+            workload: self.role.workload.clone(),
+        }
+    }
+
+    // The HTTP rules of the provided `binding`.
+    fn rules(&self, binding: &ServicePort) -> Vec<HttpRule> {
+        self.attachment()
+            .map(|attachment| attachment.rules(binding))
+            .unwrap_or_default()
     }
 
     fn endpoint(&self) -> Option<Endpoint> {
@@ -461,6 +478,8 @@ impl ControllerStore {
             (Some(backend), _) => Ok(Backend {
                 service: service.id,
                 instance: backend.instance.clone(),
+                http: backend.rules(&binding),
+                caller: caller.identity(),
             }),
             (None, Some(reason)) => Err(reason.error()),
             (None, None) => Err(StoreError::conflict(
@@ -533,19 +552,34 @@ impl ControllerStore {
                 let Ok(service) = network.service(binding) else {
                     continue;
                 };
+                let callers: Vec<&Party> = parties
+                    .iter()
+                    .filter(|caller| {
+                        caller.calling()
+                            && caller.allows(network.id, binding)
+                            && backend.refusal(caller).is_none()
+                    })
+                    .collect();
+                let http = attachment.rules(binding);
+                // Only a port with rules names its callers to the backend.
+                let identities = if http.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    callers
+                        .iter()
+                        .map(|caller| (caller.instance.id, caller.identity()))
+                        .collect()
+                };
                 routes.serves.push(ServeRoute {
                     backend: endpoint,
                     service: service.id,
                     port: binding.port,
-                    callers: parties
+                    callers: callers
                         .iter()
-                        .filter(|caller| {
-                            caller.calling()
-                                && caller.allows(network.id, binding)
-                                && backend.refusal(caller).is_none()
-                        })
-                        .filter_map(Party::endpoint)
+                        .filter_map(|caller| caller.endpoint())
                         .collect(),
+                    http,
+                    identities,
                 });
             }
         }

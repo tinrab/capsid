@@ -613,12 +613,62 @@ def lab(args):
         assert refused["connections"][0]["denial"] == "not_a_caller", refused
         checked("a_backend_on_another_worker_admits_only_the_callers_it_lists")
 
+        # Make room on both workers for an HTTP backend and its caller.
+        for name in ("gate", "refused"):
+            session.command("stop", name)
+            session.command("rm", name)
+        session.json("network", "create", "filtered", "--service", "api:8080")
+        run(
+            "reflector",
+            1,
+            "api",
+            "--private-service",
+            "api:8080",
+            "--http-rule",
+            "api:8080 GET /v1/*",
+            "--entrypoint",
+            "/app/private-network",
+            argv=("reflect",),
+            network="filtered",
+        )
+        run(
+            "client",
+            0,
+            "api",
+            "--allow-service",
+            "api:8080",
+            "--entrypoint",
+            "/bin/sleep",
+            argv=("3600",),
+            network="filtered",
+        )
+
+        def request(method, path):
+            return session.command(
+                "exec",
+                "client",
+                "--",
+                "/app/private-network",
+                "request",
+                method,
+                "api:8080",
+                path,
+            ).strip()
+
+        wait(
+            lambda: request("GET", "/v1/orders") == "200 GET /v1/orders instance/client"
+        )
+        assert request("POST", "/v1/orders").startswith("403 ")
+        assert request("GET", "/v1/%2e%2e/admin").startswith("400 ")
+        checked("http_rules_on_the_backends_worker_refuse_requests_across_workers")
+
         session.command("network", "rm", "app", expected=1)
         for instance in session.json("ps"):
             session.command("stop", instance["id"])
             session.command("rm", instance["id"])
         session.command("network", "rm", "app")
         session.command("network", "rm", "rules")
+        session.command("network", "rm", "filtered")
         replacement = session.json("network", "create", "app", "--service", "db:5432")
         assert replacement["id"] != network["id"]
         assert replacement["services"][0]["address"] != vip

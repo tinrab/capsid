@@ -414,6 +414,68 @@ def lab(args):
             expected=1,
         )
         checked("a_backend_admits_only_the_callers_it_lists")
+
+        cli("network", "create", "filtered", "--service", "api:8080")
+        run(
+            "reflector",
+            "api",
+            "--network",
+            "filtered",
+            "--private-service",
+            "api:8080",
+            "--http-rule",
+            "api:8080 GET /v1/*",
+            "--http-rule",
+            "api:8080 /admin/* instance/trusted",
+            "--entrypoint",
+            "/app/private-network",
+            argv=("reflect",),
+        )
+        for name in ("client", "trusted"):
+            run(
+                name,
+                "api",
+                "--network",
+                "filtered",
+                "--allow-service",
+                "api:8080",
+                "--entrypoint",
+                "/bin/sleep",
+                argv=("3600",),
+            )
+
+        def request(name, method, path):
+            return session.command(
+                "exec",
+                name,
+                "--",
+                "/app/private-network",
+                "request",
+                method,
+                "api:8080",
+                path,
+            ).strip()
+
+        # The backend sees the normalized path and the caller its host
+        # named, never the forged header the caller sent.
+        assert request("client", "GET", "/v1/orders") == (
+            "200 GET /v1/orders instance/client"
+        )
+        assert request("client", "GET", "/v1/%7Euser") == (
+            "200 GET /v1/~user instance/client"
+        )
+        assert request("client", "POST", "/v1/orders").startswith("403 ")
+        assert request("client", "GET", "/admin/users").startswith("403 ")
+        assert request("trusted", "DELETE", "/admin/users") == (
+            "200 DELETE /admin/users instance/trusted"
+        )
+        for path in ("/v1/%2e%2e/admin", "/v1//x", "/v1/%2fadmin"):
+            assert request("client", "GET", path).startswith("400 "), path
+        checked("http_rules_admit_by_path_method_and_caller_and_name_the_caller")
+        for name in ("reflector", "client", "trusted"):
+            cli("stop", name)
+            cli("rm", name)
+        cli("network", "rm", "filtered")
         for address in (
             "1.1.1.1:80",
             "169.254.169.254:80",

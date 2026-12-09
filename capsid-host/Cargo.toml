@@ -19,7 +19,9 @@ testing = []
 aws-lc-rs.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
-hyper.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 rustix = { workspace = true, features = ["fs", "process", "time"] }
 serde.workspace = true
 serde_json.workspace = true

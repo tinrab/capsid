@@ -3,7 +3,10 @@ use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Durat
 use capsid_attempt::private_network::{Context, GatewayKind, Route};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_host::{net, with_deadline};
+use capsid_host::{
+    net::{self, Policy},
+    with_deadline,
+};
 use capsid_model::{AttemptId, api::route, private_network::ConnectRequest};
 use capsid_network::owned_lease;
 use capsid_protocol::{forwarding, network};
@@ -92,7 +95,15 @@ async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> R
                 .channel
                 .connect_forwarding(route.attempt, port)
                 .await?;
-            Ok(net::relay_framed(&mut stream, &mut guest).await?)
+            if route.http.is_empty() {
+                return Ok(net::relay_framed(&mut stream, &mut guest).await?);
+            }
+
+            let policy = Policy {
+                rules: route.http,
+                caller: route.caller,
+            };
+            Ok(net::serve_rules_to_guest(stream, guest, policy).await?)
         }
     }
 }

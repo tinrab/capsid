@@ -314,6 +314,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
         provide: vec![],
         allow: vec![],
         callers: vec![],
+        http: Vec::new(),
     });
     let mut worker = candidate(2);
     {

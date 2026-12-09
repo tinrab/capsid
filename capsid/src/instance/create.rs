@@ -19,7 +19,7 @@ use capsid_model::{
     cluster::Labels,
     ledger::Binding,
     placement::{Priority, Rules},
-    private_network::{Attachment, Caller, ServicePort},
+    private_network::{Attachment, Caller, HttpRule, ServicePort},
     restart::Policy,
     run::{self, RunResponse, RunStage},
     validate_secrets, volume, workspace,
@@ -153,6 +153,11 @@ pub(crate) struct RunArgs {
     // instance/NAME; without one, every caller that allows them may.
     #[arg(long = "allow-caller", requires = "network")]
     allowed_callers: Vec<Caller>,
+
+    // An HTTP rule for a provided port, as 'SERVICE:PORT [METHOD,…] PATH
+    // [CALLER,…]'; a port with rules admits only the requests they match.
+    #[arg(long = "http-rule", requires = "network", value_parser = HttpRule::parse_flag)]
+    http_rules: Vec<HttpRule>,
 
     // `none` unless --local, which shares this machine's network.
     #[arg(long, env = "CAPSID_EGRESS")]
@@ -387,6 +392,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         args.private_services,
         args.allowed_services,
         args.allowed_callers,
+        args.http_rules,
     )
     .await?;
     let environment = environment(args.environment)?;
