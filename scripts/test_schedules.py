@@ -90,10 +90,6 @@ def main():
     report = Report(output, capsid=session.capsid, image=args.image)
     project = root / "project"
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def deploy(version):
         (project / "jobs.py").write_text(JOBS.format(version=version))
         (project / "deploy.py").write_text(DEPLOY)
@@ -142,13 +138,13 @@ def main():
         session.wait(lambda: all(finished(run) for run in runs("timer-tick")), 60)
         tick_runs = runs("timer-tick")
         report["tick_runs"] = len(tick_runs)
-        check(
+        report.check(
             "a scheduled job runs at its slots after the deploy run",
             len(tick_runs) >= 3
             and all(run["state"]["result"]["kind"] == "exited" for run in tick_runs),
         )
         state = schedule("timer-tick")
-        check(
+        report.check(
             "inspect shows the last and next slots",
             state["next_slot"] > state["last_slot"],
         )
@@ -156,7 +152,7 @@ def main():
         session.wait(lambda: (schedule("timer-slow") or {}).get("skipped", 0) >= 3, 120)
         slow = schedule("timer-slow")
         report["slow"] = slow
-        check(
+        report.check(
             "skip drops slots that come while the last run is still going",
             slow["skipped"] >= 3 and len(runs("timer-slow")) <= slow["started"] + 1,
         )
@@ -168,7 +164,7 @@ def main():
         )
         endless = runs("timer-endless")
         report["endless"] = [run["state"] for run in endless]
-        check(
+        report.check(
             "replace stops a run that is still going when the next slot comes",
             len(endless) >= 3
             and all(finished(run) for run in endless[:-1])
@@ -181,14 +177,14 @@ def main():
         session.wait(lambda: finished(runs("timer-tick")[-1]), 60)
         before = len(runs("timer-tick"))
         session.command("workload", "retry", "timer-tick", "--detach", timeout=60)
-        check(
+        report.check(
             "capsid workload retry starts a run at once",
             len(runs("timer-tick")) == before + 1,
         )
 
         deploy("v2")
         session.wait(lambda: "tick v2" in logs("timer-tick"), 120)
-        check("a redeploy replaces the job and runs the new code")
+        report.check("a redeploy replaces the job and runs the new code")
 
         # The v2 deploy declared `slow` and `endless` again.
         session.command("workload", "rm", "timer-tick", timeout=120)
@@ -202,7 +198,7 @@ def main():
 
         session.wait(gone, 120)
         session.wait(lambda: terminal(root), 60)
-        check("no scheduled job outlives the suite")
+        report.check("no scheduled job outlives the suite")
         report.succeed()
     finally:
         session.stop_daemon()

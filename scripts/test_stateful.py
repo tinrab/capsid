@@ -50,7 +50,6 @@ def main():
         daemon_args=("--registry-http-loopback", registry.authority),
     )
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
     clean = False
 
     def manifest(name, *, replicas=2, delay=0, value="one"):
@@ -135,7 +134,7 @@ def main():
                 "ordinal": ordinal,
             }, volume
             assert read(live[ordinal], "/data/ordinal") == str(ordinal)
-        checked("ordered_replicas_start_in_turn_and_each_owns_its_volume")
+        report.check("ordered_replicas_start_in_turn_and_each_owns_its_volume")
 
         session.command(
             "exec",
@@ -153,7 +152,7 @@ def main():
         session.command("--json", "scale", "db", "--replicas", "2")
         live = ready("db", 2)
         assert read(live[1], "/data/marker") == "kept"
-        checked("volumes_outlive_scale_down_and_return_with_their_ordinal")
+        report.check("volumes_outlive_scale_down_and_return_with_their_ordinal")
 
         updated = session.json("deploy", manifest("db", value="two"), timeout=300)
         revision = updated["workload"]["revision"]
@@ -169,7 +168,7 @@ def main():
         assert preparing and preparing[0] == 1, preparing
         live = ready("db", 2)
         assert read(live[1], "/data/marker") == "kept"
-        checked("an_update_replaces_the_highest_ordinal_first_and_keeps_its_data")
+        report.check("an_update_replaces_the_highest_ordinal_first_and_keeps_its_data")
 
         session.command("workload", "rm", "db", timeout=300)
         assert {v["state"]["kind"] for v in volumes().values()} == {"ready"}
@@ -178,7 +177,7 @@ def main():
         assert read(live[1], "/data/marker") == "kept"
         session.command("workload", "rm", "db", "--volumes", timeout=300)
         session.wait(lambda: not volumes(), 60)
-        checked("workload_rm_keeps_the_volumes_and_a_redeploy_adopts_them")
+        report.check("workload_rm_keeps_the_volumes_and_a_redeploy_adopts_them")
 
         session.command("volume", "create", "web-data-0", "--size", "32MiB")
         refused = session.execute(
@@ -186,7 +185,7 @@ def main():
         )
         assert "is not this workload's" in refused.stderr, refused.stderr
         session.command("volume", "rm", "web-data-0")
-        checked("a_volume_with_a_claimed_name_and_another_owner_is_refused")
+        report.check("a_volume_with_a_claimed_name_and_another_owner_is_refused")
 
         report.succeed(diagnostic=args.diagnostic_unjailed)
         clean = True

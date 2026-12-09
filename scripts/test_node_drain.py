@@ -59,7 +59,6 @@ def main():
         actual_separate_machine=False,
         scope="one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; diagnostic unjailed",
     )
-    checked = report.checked
 
     # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=90):
@@ -227,7 +226,7 @@ def main():
         session.command("deploy", definition("waiting"), "-d")
         wait(lambda: workload("waiting")["replicas"][0]["replica"].get("blocked"))
         assert workload("waiting")["instance"] is None
-        checked(
+        report.check(
             "drain_disables_explicit_and_scheduled_admission_and_exposes_retained_volume_and_instance"
         )
 
@@ -243,7 +242,7 @@ def main():
         # With no other worker online the sandbox that mounts the volume has
         # nowhere to go, so it keeps running.
         assert session.json("inspect", "held")["attempt"] == held["attempt"]
-        checked(
+        report.check(
             "controller_loss_preserves_drain_receipt_candidate_identity_publisher_and_captured_stream"
         )
 
@@ -303,7 +302,7 @@ def main():
             )
         )
         wait(lambda: status()["phase"] == "drained", timeout=120)
-        checked(
+        report.check(
             "drain_moves_the_service_and_the_sandbox_with_its_volume_and_keeps_listener_stream_and_data"
         )
 
@@ -323,7 +322,7 @@ def main():
         assert workload("job")["instance"]["attempt"] == job["attempt"]
         assert workload("job")["instance"]["observed"]["kind"] == "running"
         assert "retained-data" in shell("held", "/bin/busybox cat /data/marker")
-        checked(
+        report.check(
             "old_drain_replay_cannot_undo_resume_and_deadline_expiry_never_discards_jobs_or_volume_data"
         )
 
@@ -336,7 +335,7 @@ def main():
         direct("resumed")
         session.command("stop", "resumed")
         session.command("rm", "resumed")
-        checked(
+        report.check(
             "drained_requires_worker_removal_proof_and_only_explicit_resume_reenables_admission"
         )
 
@@ -357,7 +356,7 @@ def main():
         assert detached["worker"] == nodes[1]
         session.command("volume", "rm", "data")
         session.command("workload", "rm", "web")
-        checked(
+        report.check(
             "capsid_move_takes_a_sandbox_and_its_volume_back_and_moves_a_detached_volume"
         )
 
@@ -393,7 +392,7 @@ def main():
         )
         session.command("workload", "rm", "stateful")
         session.command("volume", "rm", "state")
-        checked("drain_and_workload_move_take_a_service_with_its_volume_and_data")
+        report.check("drain_and_workload_move_take_a_service_with_its_volume_and_data")
 
         # A drain moves a durable sandbox with its volume; the sandbox follows
         # its new instance and volume, and the next request reaches it there.
@@ -443,7 +442,7 @@ def main():
         session.json("durable", "rm", "rooms/r1")
         wait(lambda: session.json("durable", "ls", "rooms") == [], timeout=180)
         session.json("durable", "class", "rm", "rooms")
-        checked("drain_moves_a_durable_sandbox_with_its_volume_and_it_follows")
+        report.check("drain_moves_a_durable_sandbox_with_its_volume_and_it_follows")
         report.succeed()
     except Exception:
         report["error"] = traceback.format_exc()

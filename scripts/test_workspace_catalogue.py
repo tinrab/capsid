@@ -49,7 +49,6 @@ def main():
         prepared=json.loads(args.prepared.read_bytes()),
         cleanup_errors=[],
     )
-    checked = report.checked
 
     try:
         session.start()
@@ -100,7 +99,7 @@ def main():
             )
             == "0 0\n"
         )
-        checked(
+        report.check(
             "quota volume is formatted through the CLI and kernel accounting is active in its owning VM"
         )
 
@@ -124,7 +123,7 @@ def main():
         inspection = session.json("workspace", "inspect", "result")
         assert_pending_replay(inspection["workspace"], workspace)
         assert inspection["attachments"] == []
-        checked(
+        report.check(
             "workspace create and inspect preserve accepted identity without claiming storage materialization"
         )
 
@@ -134,7 +133,7 @@ def main():
         assert json.loads(status_path.read_bytes())["runtime"][
             "process"
         ] == original and process(original)
-        checked(
+        report.check(
             "controller crash preserves catalogue receipts and the original live storage VM"
         )
 
@@ -153,7 +152,7 @@ def main():
         session.execute("rm", "storage", expected=1)
         session.execute("volume", "rm", "data", expected=1)
         assert not process(original)
-        checked(
+        report.check(
             "pending workspace deletion protects the storage job and backing volume after VM shutdown"
         )
         report["workspace"] = removing

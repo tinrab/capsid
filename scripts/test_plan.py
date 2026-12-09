@@ -42,7 +42,6 @@ def main():
         args.assets.resolve(),
     )
     report = Report(output, capsid=session.capsid)
-    checked = report.checked
     workers = []
     manifest = root / "web.toml"
 
@@ -78,7 +77,7 @@ def main():
         placed = {replica.get("worker") for replica in planned["replicas"]}
         assert placed == set(nodes), planned
         assert session.json("workload", "ls") == []
-        checked("a_plan_spreads_a_new_service_over_the_workers_and_writes_nothing")
+        report.check("a_plan_spreads_a_new_service_over_the_workers_and_writes_nothing")
 
         write(TOO_LARGE_MIB)
         refused = plan()
@@ -93,7 +92,7 @@ def main():
         human = session.command("deploy", "--plan", manifest)
         assert "not enough unreserved memory" in human, human
         assert f"capsid deploy --expect new {manifest}" in human, human
-        checked("a_plan_names_why_each_worker_refuses_a_replica")
+        report.check("a_plan_names_why_each_worker_refuses_a_replica")
 
         created = deploy("new")["workload"]
         session.refused(
@@ -118,7 +117,7 @@ def main():
         session.wait(blocked, 120)
         inspected = session.command("workload", "inspect", "web")
         assert "lack unreserved memory" in inspected, inspected
-        checked("a_replica_no_worker_has_room_for_says_why")
+        report.check("a_replica_no_worker_has_room_for_says_why")
 
         write(128)
         update = plan()
@@ -134,7 +133,7 @@ def main():
             manifest,
             contains="changed since the plan",
         )
-        checked("a_deploy_against_a_stale_plan_fails")
+        report.check("a_deploy_against_a_stale_plan_fails")
 
         def serving():
             replicas = [
@@ -150,7 +149,7 @@ def main():
             )
 
         session.wait(serving, 300)
-        checked("a_smaller_revision_places_the_replicas_and_clears_the_reason")
+        report.check("a_smaller_revision_places_the_replicas_and_clears_the_reason")
         session.command("workload", "rm", "web", timeout=300)
         session.wait(lambda: session.json("ps") == [], 120)
         report.succeed()

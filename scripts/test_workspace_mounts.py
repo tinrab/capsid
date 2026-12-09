@@ -178,7 +178,6 @@ def main():
         configured_guest_memory_mib=1024,
         cleanup_errors=[],
     )
-    checked = report.checked
 
     try:
         disk = work / "workspaces.ext4"
@@ -240,7 +239,7 @@ def main():
         assert result["state"]["outcome"] == {"kind": "code", "value": 0}, result
         assert base64.b64decode(result["state"]["stdout"]) == b"first", result
         execute(parent, "echo forbidden > /workspaces/alpha/denied", success=False)
-        checked(
+        report.check(
             "init-owned dynamic mounts publish live data without application client tooling"
         )
         assert (
@@ -267,7 +266,7 @@ def main():
                 child.request({"kind": "workspace_mount", "binding": bad})["kind"]
                 == "error"
             )
-        checked(
+        report.check(
             "conflicting replay, overlapping targets, traversal, and reserved paths are rejected"
         )
         hold = parent.request(
@@ -297,7 +296,7 @@ def main():
         replay = parent.request({"kind": "workspace_mount", "binding": reader_mount})
         assert replay["status"]["state"] == "detached", replay
         execute(parent, "echo forbidden > /workspaces/alpha/local", success=False)
-        checked(
+        report.check(
             "busy detach preserves ownership; completed cleanup is terminal and exposes a read-only directory"
         )
         rpc(storage, {"kind": "revoke", "grant": writer})
@@ -308,7 +307,7 @@ def main():
         unmount(child, writer_mount, force=True)
         wait_mount(child, writer["id"], "detached")
         execute(child, "echo forbidden > /workspaces/alpha/local", success=False)
-        checked(
+        report.check(
             "revocation leaves failed FUSE I/O until explicit cleanup and reaps owned clients"
         )
         rpc(storage, {"kind": "revoke", "grant": reader})
@@ -319,7 +318,7 @@ def main():
         assert execute(child, "cat /workspaces/alpha/result") == "first"
         unmount(child, mount_binding(replacement))
         wait_mount(child, replacement["id"], "detached")
-        checked("fresh grants reuse cleaned targets and preserve stored files")
+        report.check("fresh grants reuse cleaned targets and preserve stored files")
         for generation in range(3, 8):
             rpc(storage, {"kind": "revoke", "grant": replacement})
             replacement = {**writer, "id": identity(), "generation": generation}
@@ -342,7 +341,7 @@ def main():
             child.request({"kind": "workspace_mount", "binding": stale})["kind"]
             == "error"
         )
-        checked(
+        report.check(
             "repeated target reuse releases pinned descriptors and rejects stale generations"
         )
         for guest in guests:

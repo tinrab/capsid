@@ -1041,14 +1041,8 @@ def native_guest(root, report, options):
             assert (
                 json.loads((root / "broker-observed.json").read_text())["requests"] == 3
             )
-            for process in helpers:
-                fields = (
-                    Path(f"/proc/{process['pid']}/stat")
-                    .read_text()
-                    .rsplit(")", 1)[1]
-                    .split()
-                )
-                assert fields[0] != "Z" and int(fields[19]) == process["start_ticks"]
+            for helper in helpers:
+                assert process_alive(helper), helper
             broker_checks += [
                 "revocation_aborts_dispatched_stream_without_replay",
                 "revoked_cleanup_releases_slots_and_retains_charges",
@@ -1070,19 +1064,8 @@ def native_guest(root, report, options):
         )
         grant = session.json("egress", "grant", context["handle"]["grant"])
         assert grant["state"]["kind"] == "revoked"
-        for process in helpers:
-            try:
-                fields = (
-                    Path(f"/proc/{process['pid']}/stat")
-                    .read_text()
-                    .rsplit(")", 1)[1]
-                    .split()
-                )
-            except FileNotFoundError:
-                continue
-            assert fields[0] == "Z" or int(fields[19]) != process["start_ticks"], (
-                process
-            )
+        for helper in helpers:
+            assert not process_alive(helper), helper
         table = "capsid_" + attempt.replace("-", "")
         assert (
             table

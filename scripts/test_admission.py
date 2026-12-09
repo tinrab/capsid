@@ -97,10 +97,6 @@ def main():
     )
     report = Report(output, capsid=session.capsid, image=args.image)
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def host(project):
         pushed = session.json(
             "--project", project, "bundle", "push", args.isolate.resolve(), timeout=300
@@ -202,7 +198,7 @@ def main():
             )
             for event in events
         ), events
-        check("a_validating_hook_refuses_and_an_admission_event_names_it")
+        report.check("a_validating_hook_refuses_and_an_admission_event_names_it")
 
         web = manifest("web", args.image)
         plan = session.json("--project", TEAM, "deploy", "--plan", web)
@@ -215,7 +211,7 @@ def main():
             (TEAM, "order", {"kind": "changed", "paths": ["environment"]}),
             (PLATFORM, "order", {"kind": "changed", "paths": ["environment.ORDER"]}),
         ], plan["admission"]
-        check("a_plan_shows_each_hooks_change")
+        report.check("a_plan_shows_each_hooks_change")
 
         request_id = str(uuid.uuid4())
         deploy(web, "--request-id", request_id)
@@ -225,13 +221,15 @@ def main():
             "--project", TEAM, "exec", instance, "--", "printenv", "ORDER"
         ).strip()
         assert seen == "team,platform", seen
-        check("mutating_hooks_run_from_the_project_up_and_the_replica_sees_the_result")
+        report.check(
+            "mutating_hooks_run_from_the_project_up_and_the_replica_sees_the_result"
+        )
 
         calls = policy_calls(request_id)
         assert calls == 1, calls
         deploy(web, "--request-id", request_id)
         assert policy_calls(request_id) == 1
-        check("a_retry_under_the_same_request_id_calls_no_hook")
+        report.check("a_retry_under_the_same_request_id_calls_no_hook")
 
         session.command("--project", PLATFORM, "stop", platform_host, timeout=120)
         unreachable = deploy(manifest("late", args.image), expected=1)
@@ -258,7 +256,7 @@ def main():
         assert any(
             event["name"] == "late" and event["state"] == "admitted" for event in events
         ), events
-        check("an_unanswered_hook_refuses_with_deny_and_admits_with_allow")
+        report.check("an_unanswered_hook_refuses_with_deny_and_admits_with_allow")
         report.succeed(diagnostic=args.diagnostic_unjailed)
     except Exception:
         report["error"] = traceback.format_exc()

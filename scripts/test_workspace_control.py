@@ -51,8 +51,6 @@ def main():
             timeout=20,
         )
 
-    checked = report.checked
-
     try:
         session.start()
         session.command(
@@ -99,7 +97,7 @@ def main():
         session.command(
             "exec", "storage", "--", "/bin/sh", "-c", f"echo retained > {path}/result"
         )
-        checked(
+        report.check(
             "CLI creation becomes ready only after matching storage materialization"
         )
         session.crash_daemon()
@@ -114,7 +112,7 @@ def main():
             session.command("exec", "storage", "--", "cat", f"{path}/result")
             == "retained\n"
         )
-        checked(
+        report.check(
             "controller crash preserves the storage VM, materialized identity, and original receipt"
         )
         session.command("stop", "storage")
@@ -127,7 +125,7 @@ def main():
         )
         assert removing["state"] == {"kind": "deleting", "request": deletion}
         assert workspace(ready["id"])["state"]["kind"] == "deleting"
-        checked(
+        report.check(
             "stopped storage leaves deletion pending and keeps the backing volume protected"
         )
         session.command("start", "storage")
@@ -137,7 +135,7 @@ def main():
         assert removed["state"] == {"kind": "removed", "request": deletion}
         session.command("exec", "storage", "--", "/bin/sh", "-c", f"test ! -e {path}")
         assert session.json(*command) == removed
-        checked(
+        report.check(
             "replacement storage execution resumes deletion without resurrecting the old creation"
         )
         second = session.json("workspace", "create", "result", "--storage", "storage")
@@ -152,7 +150,7 @@ def main():
         session.wait(lambda: not process(replacement_process), timeout=15)
         session.command("rm", "storage")
         session.command("volume", "rm", "data")
-        checked(
+        report.check(
             "explicit deletion releases storage references; name reuse preserves UID lineage"
         )
         report.succeed()

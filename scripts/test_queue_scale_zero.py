@@ -117,10 +117,6 @@ def main():
     capacity = root / "faults/service_capacity_busy"
     port = unused_port()
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def wait(predicate, *, reports=True, timeout=90, coordinator=None):
         owner = coordinator or queue
         return session.wait(
@@ -225,7 +221,9 @@ def main():
         disk_digest = digest(disk)
         lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
-        check("the committed image's source is removed before the queue workflow")
+        report.check(
+            "the committed image's source is removed before the queue workflow"
+        )
         spec = definition(port, "python")
         spec["replicas"] = 0
         spec["autoscale"]["min_replicas"] = 0
@@ -238,7 +236,7 @@ def main():
         queue.register()
         wait(lambda value: asleep(value) and fresh_after_restart(value))
         report["initial"] = queue.inspect()
-        check(
+        report.check(
             "zero workers accept reporter registration and fresh complete empty-worker reports",
             not live_vmms(),
         )
@@ -259,12 +257,14 @@ def main():
             {**queue.last_report, "sequence": queue.sequence + 1, "active": 1},
             expected=1,
         )
-        check(
+        report.check(
             "connection-based zero minimum and inconsistent zero-worker activity are rejected"
         )
         no_connection_wake()
         hold(1.2, lambda value: bool(asleep(value)))
-        check("a bound publication at zero does not buffer requests or wake workers")
+        report.check(
+            "a bound publication at zero does not buffer requests or wake workers"
+        )
         if args.faults:
             capacity.parent.mkdir(exist_ok=True)
             capacity.touch()
@@ -281,7 +281,7 @@ def main():
             )
             launch = blocked["replicas"][0]["replica"]["run_request"]
             decision = blocked["autoscale"]["last_decision"]["request_id"]
-            check(
+            report.check(
                 "capacity pressure leaves one durable activation without an instance or VMM",
                 blocked["replicas"][0]["instance"] is None
                 and not live_vmms()
@@ -298,7 +298,7 @@ def main():
                 ),
             )
             recovered = queue.inspect()
-            check(
+            report.check(
                 "daemon recovery and repeated reports retain the same capacity-blocked activation",
                 recovered["autoscale"]["last_decision"]["request_id"] == decision,
             )
@@ -316,7 +316,7 @@ def main():
         )
         first_targets = queue.ready(scaled)
         report["scaled"] = scaled
-        check(
+        report.check(
             "queued demand activates one worker and scales to two from the pinned image",
             scaled["source"]["state"]["resolved"]["image"] == image
             and any(
@@ -329,14 +329,14 @@ def main():
         wait(lambda value: not queue.pending and len(queue.active) == 2)
         report["first_task_seconds"] = time.monotonic() - started
         hold(4.5, lambda value: value["workload"]["desired_replicas"] == 2)
-        check("an empty queue does not retire workers with active tasks")
+        report.check("an empty queue does not retire workers with active tasks")
         idle = next(iter(queue.active))
         collect(idle)
         operation = wait(lambda value: queue.retirement(value, "quiescing"))
         assert operation["target"]["instance"] == idle
         queue.enqueue()
         cancelling = wait(lambda value: queue.retirement(value, "cancelling"))
-        check(
+        report.check(
             "new demand cancels quiescence while the selected worker keeps its claim barrier",
             idle not in queue.active and len(queue.pending) == 1,
         )
@@ -352,7 +352,7 @@ def main():
         )
         queue.acknowledge(operation, "acknowledge_idle", expected=1)
         busy = next(iter(queue.active))
-        check(
+        report.check(
             "only the acknowledged idle worker retires and its busy sibling continues",
             busy != idle and queue.task_state(queue.active[busy])["kind"] == "running",
         )
@@ -367,14 +367,14 @@ def main():
         recovered = queue.inspect()
         assert recovered["autoscale"]["queue"]["retirement"]["id"] == final["id"]
         wait(fresh_after_restart)
-        check(
+        report.check(
             "final retirement recovers its exact identity after daemon restart",
             recovered["source"] == before,
         )
         queue.acknowledge(final, "acknowledge_idle")
         sleeping = wait(asleep)
         report["first_sleep"] = sleeping
-        check(
+        report.check(
             "the final acknowledged worker reaches zero only after VMM termination and cleanup",
             not live_vmms()
             and len(queue.results) == 5
@@ -385,7 +385,7 @@ def main():
         updated_spec["environment"]["APP_REVISION"] = "updated-while-asleep"
         _, updated = deploy(updated_spec)
         updated_revision = updated["workload"]["revision"]
-        check(
+        report.check(
             "an asleep service accepts a new pinned revision without creating a worker",
             updated_revision != original_revision and bool(asleep(queue.inspect())),
         )
@@ -396,7 +396,7 @@ def main():
         queue.enqueue()
         hold(1.2, lambda value: bool(asleep(value)), reports=False)
         current = queue.inspect()
-        check(
+        report.check(
             "expired observations and identical report retries cannot wake a worker or refresh freshness",
             current["autoscale"]["queue"]["observation"]["received_at"] == receipt
             and current["autoscale"]["progress"]["kind"] == "blocked",
@@ -416,7 +416,7 @@ def main():
         report["second_task_seconds"] = time.monotonic() - second_started
         report["second_ready"] = second
         queue.acknowledge(final, "acknowledge_idle", expected=1)
-        check(
+        report.check(
             "a second batch wakes a fresh worker from the updated revision despite cache pruning",
             second["workload"]["revision"] == updated_revision
             and second["source"]["state"]["resolved"]["image"] == image
@@ -456,18 +456,18 @@ def main():
             ),
             reports=False,
         )
-        check(
+        report.check(
             "manual zero stays paused and rejects reports from the old policy authority"
         )
         session.command("--json", "workload", "rollback", "workers", original_revision)
-        check(
+        report.check(
             "rollback while asleep preserves zero and selects the original pinned source",
             queue.inspect()["workload"]["revision"] == original_revision
             and not live_vmms(),
         )
         if args.faults:
             capacity.touch()
-        check(
+        report.check(
             "worker tasks leave the committed image's disk unchanged",
             digest(disk) == disk_digest,
         )
@@ -487,14 +487,14 @@ def main():
             report["removed_activation"] = pending
             target = remove()
             capacity.unlink()
-            check(
+            report.check(
                 "removal cancels a pending activation without executing its retained application task",
                 queue.pending == removed_pending and not live_vmms(),
             )
         else:
             wait(lambda value: len(queue.ready(value)) == 1 and len(queue.active) == 1)
             collect(next(iter(queue.active)))
-            check(
+            report.check(
                 "explicit resume and renewed reporter authority wake the rolled-back revision",
                 queue.inspect()["workload"]["revision"] == original_revision,
             )
@@ -505,7 +505,7 @@ def main():
             queue.last_report,
             expected=409,
         )
-        check("workload removal rejects later reports")
+        report.check("workload removal rejects later reports")
         report["wake_timing_note"] = (
             "First-batch timings include controlled task holds and optional injected capacity wait. Second-batch timings start when fresh demand reporting resumes."
         )
@@ -541,7 +541,7 @@ def main():
         image_queue.enqueue()
         wait(lambda value: len(image_queue.active) == 1, coordinator=image_queue)
         image_second = image_queue.inspect()
-        check(
+        report.check(
             "registry image workers acquire lazily, sleep, and wake from their retained image pin",
             image_second["source"] == pinned_image
             and image_second["replicas"][0]["instance"]["id"]
@@ -556,7 +556,7 @@ def main():
             "elapsed_seconds": time.monotonic() - image_started,
         }
         remove(image_queue)
-        check(
+        report.check(
             "all source types finish without retaining application VMMs",
             not live_vmms(),
         )

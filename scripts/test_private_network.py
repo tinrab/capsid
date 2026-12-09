@@ -42,7 +42,6 @@ def lab(args):
         state_root=str(root),
     )
     identities, clean = [], False
-    checked = report.checked
 
     def cli(*argv):
         return session.command(*argv, timeout=300)
@@ -152,7 +151,7 @@ def lab(args):
         }
         assert session.json("network", "ls", timeout=300) == [network]
         vip = network["services"][0]["address"]
-        checked("network_catalogue_and_create_replay")
+        report.check("network_catalogue_and_create_replay")
         cli("image", "import", args.layout, "--name", "api")
         cli("image", "import", args.postgres_layout, "--name", "postgres")
         if args.fault_injection:
@@ -221,7 +220,7 @@ def lab(args):
                         report.setdefault("failed_setup", []).append(
                             {"checkpoint": point, "snapshot": snapshot, "lease": lease}
                         )
-                        checked(
+                        report.check(
                             point + "_crash_releases_helpers_namespace_and_reservation"
                         )
                     finally:
@@ -238,7 +237,7 @@ def lab(args):
             .read_bytes()
         )
         assert "network-interfaces" not in config
-        checked("isolated_vm_has_no_nic")
+        report.check("isolated_vm_has_no_nic")
         db = run(
             "db",
             "postgres",
@@ -308,7 +307,7 @@ def lab(args):
         assert db["spec"].get("published_ports", []) == []
         report["instances"] = {"api": api["id"], "db": db["id"]}
         report["service_address"] = vip
-        checked(
+        report.check(
             "http_api_writes_and_reads_postgres_by_service_name_without_internet_or_db_publication"
         )
         session.command(
@@ -323,7 +322,9 @@ def lab(args):
         )
         session.wait(lambda: session.inspect("db")["observed"].get("application_ready"))
         assert fetch_api(port) == (200, "capsid-private\n")
-        checked("configured_readiness_withdraws_and_restores_new_private_connections")
+        report.check(
+            "configured_readiness_withdraws_and_restores_new_private_connections"
+        )
         assert probe("api", "query", f"{vip}:5432") == "capsid-private\n"
         probe("api", "query", f"{vip}:5433", expected=1)
         connection = session.send(
@@ -340,7 +341,7 @@ def lab(args):
             assert denied.status == 409 and b"access denied" in denied.read()
         finally:
             connection.close()
-        checked("direct_service_address_obeys_destination_port_policy")
+        report.check("direct_service_address_obeys_destination_port_policy")
         run(
             "outsider",
             "api",
@@ -353,7 +354,7 @@ def lab(args):
         probe("outsider", "resolve", "db:5432", expected=1)
         probe("outsider", "query", f"{vip}:5432", expected=1)
         probe("isolated", "query", f"{vip}:5432", expected=1)
-        checked("network_membership_and_known_service_address_do_not_grant_access")
+        report.check("network_membership_and_known_service_address_do_not_grant_access")
         other = session.json("network", "create", "other", "--service", "db:5432")
         run(
             "other",
@@ -371,7 +372,7 @@ def lab(args):
             == other["services"][0]["address"]
         )
         probe("other", "query", f"{vip}:5432", expected=1)
-        checked("same_service_name_in_another_network_cannot_reach_this_backend")
+        report.check("same_service_name_in_another_network_cannot_reach_this_backend")
         session.json("network", "create", "rules", "--service", "gate:8080")
         run(
             "gate",
@@ -414,7 +415,7 @@ def lab(args):
             "api",
             expected=1,
         )
-        checked("a_backend_admits_only_the_callers_it_lists")
+        report.check("a_backend_admits_only_the_callers_it_lists")
 
         cli("network", "create", "filtered", "--service", "api:8080")
         run(
@@ -472,7 +473,7 @@ def lab(args):
         )
         for path in ("/v1/%2e%2e/admin", "/v1//x", "/v1/%2fadmin"):
             assert request("client", "GET", path).startswith("400 "), path
-        checked("http_rules_admit_by_path_method_and_caller_and_name_the_caller")
+        report.check("http_rules_admit_by_path_method_and_caller_and_name_the_caller")
         for name in ("reflector", "client", "trusted"):
             cli("stop", name)
             cli("rm", name)
@@ -487,7 +488,7 @@ def lab(args):
         assert "default" not in session.command(
             "exec", "api", "--", "/bin/busybox", "ip", "route"
         )
-        checked("private_only_routes_block_internet_metadata_and_host_management")
+        report.check("private_only_routes_block_internet_metadata_and_host_management")
         session.command(
             "exec",
             "api",
@@ -514,7 +515,7 @@ def lab(args):
             "02:fc:00:00:00:02",
         )
         assert fetch_api(port) == (200, "capsid-private\n")
-        checked("spoofed_source_mac_is_blocked_and_management_still_works")
+        report.check("spoofed_source_mac_is_blocked_and_management_still_works")
         session.command(
             "exec",
             "api",
@@ -626,11 +627,13 @@ def lab(args):
                 v.get("counter", {}).get("packets", 0) > 0 for v in result["nftables"]
             ), result
         assert fetch_api(port) == (200, "capsid-private\n")
-        checked("source_ip_and_mac_drops_have_packet_counter_evidence")
+        report.check("source_ip_and_mac_drops_have_packet_counter_evidence")
         session.command("network", "rm", "app", expected=1)
         session.command("stop", "db")
         probe("api", "query", f"{vip}:5432", expected=1)
-        checked("stopped_backend_is_ineligible_and_in_use_network_removal_is_refused")
+        report.check(
+            "stopped_backend_is_ineligible_and_in_use_network_removal_is_refused"
+        )
         session.command("start", "db")
         restarted = ready("db")
         new_status = json.loads(
@@ -649,7 +652,7 @@ def lab(args):
         )
         session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         assert probe("api", "resolve", "db:5432").strip() == vip
-        checked(
+        report.check(
             "backend_attempt_replacement_preserves_service_address_and_restores_sql_connections"
         )
         members = session.json("network", "inspect", "app", timeout=300)["members"]
@@ -662,7 +665,9 @@ def lab(args):
             next(m for m in members if m["name"] == "outsider")["denial"]
             == "no_service_permission"
         )
-        checked("network_inspection_reports_membership_permissions_and_ready_backends")
+        report.check(
+            "network_inspection_reports_membership_permissions_and_ready_backends"
+        )
 
         session.crash_daemon()
         assert all(process(identity) for identity in identities[-4:])
@@ -672,7 +677,7 @@ def lab(args):
         assert session.inspect("api")["attempt"] == api["attempt"]
         assert session.inspect("db")["attempt"] == restarted["attempt"]
         assert probe("api", "resolve", "db:5432").strip() == vip
-        checked(
+        report.check(
             "daemon_restart_adopts_live_attachments_without_changing_attempts_or_dns"
         )
 
@@ -696,13 +701,13 @@ def lab(args):
         finally:
             connection.close()
         session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
-        checked(
+        report.check(
             "retained_caller_restart_preserves_permissions_and_rejects_the_old_attempt"
         )
         assert probe("api", "saturate", "db:5432").strip() == (
             "saturated-and-recovered: capsid-private"
         )
-        checked("saturated_private_connections_recover_after_clients_close")
+        report.check("saturated_private_connections_recover_after_clients_close")
 
         # Both service replacement and finite jobs consume the same attachment contract.
         manifest = root / "client.toml"
@@ -764,7 +769,7 @@ def lab(args):
         finished = session.json("workload", "wait", "private-client")
         assert finished["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         session.command("workload", "rm", "private-client")
-        checked(
+        report.check(
             "declarative_replay_replica_replacement_and_jobs_preserve_private_intent"
         )
 
@@ -802,7 +807,7 @@ def lab(args):
                 assert answer == f"{ordinal}\n", answer
         answers = {probe(caller, "http", "echo:8080") for _ in range(16)}
         assert answers == {"0\n", "1\n"}, answers
-        checked("an_ordinal_name_reaches_only_the_replica_with_that_ordinal")
+        report.check("an_ordinal_name_reaches_only_the_replica_with_that_ordinal")
 
         def api(path):
             status, _, body = probe(caller, "api", path).partition(" ")
@@ -839,7 +844,7 @@ def lab(args):
         assert status == 200, changed
         assert changed["version"] != view["version"], changed
         assert changed["ready"] == 1, changed
-        checked("a_guest_discovers_its_services_and_reads_its_projects_events")
+        report.check("a_guest_discovers_its_services_and_reads_its_projects_events")
         session.command("workload", "rm", "named", timeout=300)
         session.command("network", "rm", "named")
         command("ip", "link", "add", "wan0", "type", "dummy")
@@ -860,7 +865,7 @@ def lab(args):
             egress="public",
         )
         assert probe("public-private", "query", "db:5432") == "capsid-private\n"
-        checked("private_services_also_work_with_explicit_public_egress")
+        report.check("private_services_also_work_with_explicit_public_egress")
         session.command("stop", "public-private")
         session.command("rm", "public-private")
         command("ip", "link", "del", "wan0")
@@ -879,7 +884,7 @@ def lab(args):
             v["ifname"] for v in json.loads(command("ip", "-json", "link", "show"))
         } == {"lo"}
         assert command("nft", "list", "tables").strip() == ""
-        checked(
+        report.check(
             "stop_and_remove_reap_processes_and_release_network_resources_without_address_reuse"
         )
         clean = True

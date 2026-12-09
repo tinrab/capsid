@@ -54,7 +54,6 @@ def main():
         daemon_args=("--registry-http-loopback", registry.authority),
     )
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
     clean = False
     names = []
 
@@ -103,7 +102,7 @@ def main():
         data = session.command("exec", "init-ok", "--", "/bin/cat", "/tmp/www/data")
         assert data.strip() == "from-init", data
         session.wait(lambda: "[init-2] second step" in logs("init-ok"), 30)
-        checked("init_steps_run_in_order_before_the_application")
+        report.check("init_steps_run_in_order_before_the_application")
 
         refused = run(
             "init-bad", "exec sleep 600", "--init", "echo failing; exit 3", expected=1
@@ -113,7 +112,7 @@ def main():
         assert failed["stage"] == "init", failed
         assert "init step init-1 ended with exit status 3" in failed["reason"], failed
         assert "[init-1] failing" in logs("init-bad")
-        checked("a_failing_init_step_fails_the_start_at_the_init_stage")
+        report.check("a_failing_init_step_fails_the_start_at_the_init_stage")
 
         manifest = root / "ticker.toml"
         manifest.write_text(
@@ -147,7 +146,7 @@ def main():
         assert "[ticker] tick" in output, output
         assert "[ticker] ended with signal 15; starting again in 1 s" in output, output
         assert observed(instance)["kind"] == "running"
-        checked("a_sidecar_gates_the_application_and_starts_again_when_it_exits")
+        report.check("a_sidecar_gates_the_application_and_starts_again_when_it_exits")
 
         run("graceful", SLOW_EXIT, "--stop-grace-seconds", "10")
         run("hurried", SLOW_EXIT)
@@ -165,7 +164,7 @@ def main():
         )
         assert hurried["outcome"] != {"kind": "code", "value": 0}, hurried
         assert "finished" not in logs("hurried")
-        checked("the_stop_grace_decides_whether_the_application_finishes")
+        report.check("the_stop_grace_decides_whether_the_application_finishes")
 
         run(
             "hooked",
@@ -181,7 +180,7 @@ def main():
         output = logs("hooked")
         drained = output.index("[pre-stop] drained")
         assert drained < output.index("got-term"), output
-        checked("the_pre_stop_hook_runs_before_the_stop_signal")
+        report.check("the_pre_stop_hook_runs_before_the_stop_signal")
 
         session.command("workload", "rm", "ticker", timeout=300)
         for name in names:

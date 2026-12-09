@@ -85,7 +85,6 @@ def main():
         ),
     )
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
     clean = False
 
     def token(name, role):
@@ -117,14 +116,14 @@ def main():
         assert greeted.stdout.strip() == "hi from /tmp", greeted.stdout
         failed = session.execute("workload", "action", "web", "fail", expected=3)
         assert "broken" in failed.stderr, failed.stderr
-        checked("an_action_runs_with_its_manifest_settings_and_exit_status")
+        report.check("an_action_runs_with_its_manifest_settings_and_exit_status")
 
         session.command("workload", "action", "web", "greet", "--replica", "1")
         ran = actions()
         assert [d["ordinal"] for d in ran] == [0, 0, 1], ran
         assert [d["action"] for d in ran] == ["greet", "fail", "greet"], ran
         session.refused("workload", "action", "web", "nope", contains="not found")
-        checked("replica_picks_the_replica_and_each_run_is_an_event")
+        report.check("replica_picks_the_replica_and_each_run_is_an_event")
 
         session.command(
             "role",
@@ -145,7 +144,7 @@ def main():
         actor.refused("exec", replica, "--", "/bin/true", contains="may not")
         viewer.refused("workload", "action", "web", "greet", contains="may not")
         assert actions()[-1]["by"].startswith("token actor"), actions()
-        checked("workload_act_runs_actions_without_exec")
+        report.check("workload_act_runs_actions_without_exec")
 
         session.command("workload", "rm", "web", timeout=300)
         report.succeed(diagnostic=args.diagnostic_unjailed)

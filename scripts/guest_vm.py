@@ -10,6 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
+from acceptance_process import identity
 from guest_images import (
     FIXTURE_PROCESS,
     PROTOCOL_VERSION,
@@ -150,10 +151,7 @@ class Guest:
             self.process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
             )
-        fields = (
-            Path(f"/proc/{self.process.pid}/stat").read_text().rsplit(")", 1)[1].split()
-        )
-        self.identity = {"pid": self.process.pid, "start_ticks": int(fields[19])}
+        self.identity = identity(self.process.pid)
 
     def request(self, action, request_id=None, lose_response=False):
         request = {

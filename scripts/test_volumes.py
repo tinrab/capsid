@@ -41,7 +41,6 @@ def main():
         host_kernel=os.uname().release,
     )
     checks = report.checks
-    checked = report.checked
 
     def create(name, *options, request=None):
         request = request or str(uuid.uuid4())
@@ -110,7 +109,7 @@ def main():
         assert info("data")["instances"] == []
         assert len(session.json("volume", "ls")) == 1
         report["allocated_bytes"] = metadata.st_blocks * 512
-        checked(
+        report.check(
             "creation_is_idempotent_and_ready_disks_retain_their_full_physical_allocation"
         )
 
@@ -147,7 +146,7 @@ def main():
         session.execute("volume", "create", "oversize", "--size", "1TiB", expected=1)
         assert session.json("ps") == []
         assert len(session.json("volume", "ls")) == 1
-        checked(
+        report.check(
             "unsupported_sharing_host_paths_escaping_targets_and_capacity_fail_before_workload_side_effects"
         )
 
@@ -184,7 +183,7 @@ def main():
             "kind": "running",
             "attempt": writer["attempt"],
         }
-        checked(
+        report.check(
             "empty_volume_is_mounted_before_launch_and_shares_one_owner_receipt_with_the_private_disk"
         )
 
@@ -197,7 +196,7 @@ def main():
             session.command("exec", "writer", "--", "cat", "/data/marker")
             == "persisted\n"
         )
-        checked(
+        report.check(
             "competing_writable_and_read_only_attachments_are_rejected_before_vmm_creation"
         )
 
@@ -212,7 +211,7 @@ def main():
             session.command("exec", "writer", "--", "cat", "/data/marker")
             == "persisted\n"
         )
-        checked("controller_restart_preserves_the_same_vm_volume_owner_and_data")
+        report.check("controller_restart_preserves_the_same_vm_volume_owner_and_data")
 
         session.command("stop", "writer")
         assert (
@@ -232,7 +231,7 @@ def main():
         stop_remove("writer")
         assert info("data")["instances"] == []
         assert backing.stat().st_ino == metadata.st_ino
-        checked(
+        report.check(
             "stopped_references_block_deletion_and_management_copy_and_start_preserve_volume_data"
         )
 
@@ -243,7 +242,7 @@ def main():
             == "managed\n"
         )
         stop_remove("replacement")
-        checked("instance_removal_preserves_the_volume_for_a_replacement_instance")
+        report.check("instance_removal_preserves_the_volume_for_a_replacement_instance")
 
         run("reader", ["volume=data,target=/data,mode=ro"])
         assert (
@@ -259,7 +258,7 @@ def main():
             == "managed\n"
         )
         stop_remove("reader")
-        checked(
+        report.check(
             "sole_read_only_attachment_reads_committed_data_and_rejects_writes_even_as_guest_root"
         )
 
@@ -285,7 +284,7 @@ def main():
         )
         assert "was removed" in old.stderr
         session.command("volume", "rm", "data")
-        checked(
+        report.check(
             "creation_and_removal_tombstones_prevent_name_reuse_from_retargeting_old_requests"
         )
 
@@ -325,7 +324,7 @@ def main():
         )
         stop_remove("nonroot")
         session.command("volume", "rm", "owned")
-        checked(
+        report.check(
             "explicit_numeric_volume_ownership_supports_converted_nonroot_images_across_restart"
         )
 
@@ -355,7 +354,7 @@ def main():
         report["maximum_attempt"] = maximum["attempt"]
         for index in range(8):
             session.command("volume", "rm", f"disk-{index}")
-        checked(
+        report.check(
             "eight_distinct_volumes_map_to_their_drives_and_cleanly_remount_read_only_after_shutdown"
         )
 
@@ -369,7 +368,7 @@ def main():
         session.command(
             "exec", "writer", "--", "sh", "-c", "echo second > /data/marker"
         )
-        checked("a_backup_of_a_volume_a_running_guest_writes_freezes_it_briefly")
+        report.check("a_backup_of_a_volume_a_running_guest_writes_freezes_it_briefly")
 
         copy = session.json(
             "volume", "create", "copy", "--from-backup", "kept-1", timeout=200
@@ -382,7 +381,7 @@ def main():
         )
         stop_remove("reader")
         session.command("volume", "rm", "copy")
-        checked("a_new_volume_from_a_backup_holds_the_data_at_the_backup")
+        report.check("a_new_volume_from_a_backup_holds_the_data_at_the_backup")
 
         old = info("kept")["volume"]["id"]
         session.execute("volume", "restore", "kept", "--backup", "kept-1", expected=1)
@@ -397,7 +396,7 @@ def main():
             session.command("exec", "writer", "--", "cat", "/data/marker") == "first\n"
         )
         stop_remove("writer")
-        checked("a_restore_replaces_a_stopped_sandbox_volume_and_remaps_its_mount")
+        report.check("a_restore_replaces_a_stopped_sandbox_volume_and_remaps_its_mount")
 
         session.command(
             "volume",
@@ -435,7 +434,7 @@ def main():
             item["id"] == backup["id"]
             for item in session.json("volume", "backup", "ls", "kept")
         )
-        checked("scheduled_backups_rotate_and_keep_manual_ones")
+        report.check("scheduled_backups_rotate_and_keep_manual_ones")
 
         session.command("volume", "rm", "kept")
         for item in session.json("volume", "backup", "ls"):

@@ -58,7 +58,6 @@ def main():
         guest_assets=json.loads(args.assets.read_bytes()),
     )
     checks = report.checks
-    checked = report.checked
 
     def inspect(name):
         return session.json("workload", "inspect", name)
@@ -181,7 +180,7 @@ def main():
             old_snapshot["runtime"]["process"]
         )
         assert not (root / "instances" / original["id"]).exists()
-        checked(
+        report.check(
             "rolling_update_switches_ready_traffic_keeps_old_stream_and_vm_until_drain_and_recovers_after_controller_loss"
         )
 
@@ -194,7 +193,7 @@ def main():
         assert receipt["submission"]["revision"] == first["revision"]["id"]
         assert receipt["workload"]["revision"] == selected["revision"]
         assert fetch(port) == b"v2\n"
-        checked(
+        report.check(
             "lost_response_retries_and_old_deploy_receipts_preserve_selection_without_reapplying_historical_input"
         )
 
@@ -222,7 +221,7 @@ def main():
         assert "release=broken" in session.command("logs", failed["candidate"]["id"])
         assert fetch(port) == b"v2\n"
         remember(root, identities)
-        checked(
+        report.check(
             "failed_candidate_readiness_removes_only_candidate_and_preserves_healthy_serving_attempt"
         )
 
@@ -271,7 +270,7 @@ def main():
         )
         revisions = session.json("workload", "revisions", "web")
         assert len(revisions) == 3
-        checked(
+        report.check(
             "explicit_rollback_after_tag_refresh_and_prune_uses_original_pinned_image_and_new_private_instance_without_registry_access"
         )
 
@@ -296,7 +295,7 @@ def main():
             session.wait(lambda: phase("web", "succeeded"), timeout=40)
             assert fetch(port) == b"capacity\n"
             remember(root, identities)
-            checked(
+            report.check(
                 "replacement_capacity_wait_is_visible_persists_across_recovery_and_allocates_one_candidate_after_release"
             )
 
@@ -351,7 +350,7 @@ def main():
             )
             remember(root, identities)
             registry.manifest_gate = None
-            checked(
+            report.check(
                 "completed_acquisition_cannot_bypass_parent_creation_gate_and_prepared_selection_survives_prune_and_controller_loss"
             )
 
@@ -411,7 +410,7 @@ def main():
             )
             assert len(registry.records) == requests_before
             assert fetch(port) == b"pinned-before-vm\n"
-            checked(
+            report.check(
                 "revision_pin_survives_cancelled_first_launch_alias_change_prune_and_restart_then_rollback_without_original_vm"
             )
 
@@ -447,7 +446,7 @@ def main():
                 assert len(session.json("ps")) == 1
                 remember(root, identities)
                 flag.with_suffix(".reached").unlink()
-            checked(
+            report.check(
                 "all_five_rollout_boundaries_recover_without_duplicate_candidate_or_lost_serving_selection"
             )
 
@@ -466,7 +465,7 @@ def main():
             session.command("start", before["instance"]["id"])
             session.wait(lambda: fetch(port) is not None)
             remember(root, identities)
-            checked(
+            report.check(
                 "manual_stop_during_candidate_readiness_cancels_update_and_remains_stopped_across_recovery"
             )
         held = stream(port)
@@ -477,7 +476,7 @@ def main():
         close_stream(held)
         assert fetch(port) == b"forced-drain\n"
         remember(root, identities)
-        checked(
+        report.check(
             "bounded_drain_deadline_terminates_old_execution_and_streams_without_rebinding_service_port"
         )
         if args.faults:
@@ -501,7 +500,7 @@ def main():
             deleted = inspect(first["workload"]["id"])
             assert deleted["instance"]["observed"]["kind"] == "removed"
             assert deleted["candidate"]["observed"]["kind"] == "removed"
-            checked(
+            report.check(
                 "removal_atomically_stops_serving_and_candidate_instances_and_finishes_both_after_controller_loss"
             )
 
@@ -651,12 +650,12 @@ def main():
             == "one\ntwo\nbroken\none\none\n"
         )
         remember(root, identities)
-        checked(
+        report.check(
             "rollback_to_exclusive_volume_rejects_count_two_without_mutation_then_same_request_succeeds_after_scale_down_and_retains_data"
         )
         session.command("workload", "rm", "writer")
         session.command("volume", "rm", "data")
-        checked(
+        report.check(
             "stateful_updates_require_explicit_stop_before_start_and_rollback_retains_same_volume_identity_and_committed_data"
         )
 
@@ -664,7 +663,9 @@ def main():
         assert session.json("ps") == []
         remember(root, identities)
         session.wait(lambda: all(not process(record) for record in identities.values()))
-        checked("all_workload_instances_publishers_and_observed_processes_are_removed")
+        report.check(
+            "all_workload_instances_publishers_and_observed_processes_are_removed"
+        )
         clean = True
     except Exception:
         report["error"] = traceback.format_exc()

@@ -208,7 +208,7 @@ def lab(args):
                 v.get("table", {}).get("name", "").startswith("capsid_")
                 for v in tables["nftables"]
             )
-            report.checked(point + "_crash_recovers_without_replay_or_resource_leak")
+            report.check(point + "_crash_recovers_without_replay_or_resource_leak")
         if not args.boundaries_only:
             for action in ("cancel", "foreign_interface", "foreign_table"):
                 point = "network_dns_ready"
@@ -337,7 +337,7 @@ def lab(args):
                     v["ifname"].startswith("ce")
                     for v in json.loads(command("ip", "-json", "link", "show"))
                 )
-                report.checked(action + "_preserves_ownership_and_converges")
+                report.check(action + "_preserves_ownership_and_converges")
             foreign = json.loads(command("ip", "-json", "link", "show", "foreign0"))
             assert foreign[0]["ifalias"] == "fixture foreign interface"
         sentinel = json.loads(
@@ -345,7 +345,7 @@ def lab(args):
         )
         counter = [v["counter"] for v in sentinel["nftables"] if "counter" in v][0]
         assert counter["packets"] == 7 and counter["bytes"] == 777
-        report.checked("unrelated_host_rules_and_counters_are_unchanged")
+        report.check("unrelated_host_rules_and_counters_are_unchanged")
         clean = True
     finally:
         if session.daemon is not None and session.daemon.poll() is None:

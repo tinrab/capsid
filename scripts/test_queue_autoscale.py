@@ -52,10 +52,6 @@ def main():
     capacity = root / "faults/service_capacity_busy"
     coordinator = Coordinator(session, root)
 
-    def check(name, condition=True):
-        assert condition, name
-        result.checked(name)
-
     def wait(predicate, timeout=40, reports=True):
         try:
             return wait_until(
@@ -97,7 +93,7 @@ def main():
             reports=False,
         )[0]
         coordinator.register()
-        check(
+        result.check(
             "queue policy starts an unpublished local worker",
             not coordinator.inspect()["revision"]["spec"].get("published_ports"),
         )
@@ -115,7 +111,7 @@ def main():
         if args.faults:
             pending = coordinator.inspect()["workload"]["replicas"]
             hold(3, lambda value: value["workload"]["replicas"] == pending)
-            check(
+            result.check(
                 "capacity wait preserves one busy worker and the accepted pending replica"
             )
         replicas_before_restart = [
@@ -123,7 +119,7 @@ def main():
         ]
         session.crash_daemon()
         session.start()
-        check(
+        result.check(
             "accepted scale-up retains its decision identity after daemon restart",
             coordinator.inspect()["autoscale"]["last_decision"]["request_id"]
             == decision["request_id"]
@@ -143,7 +139,7 @@ def main():
                 and len(coordinator.active) == 2
             ),
         )
-        check(
+        result.check(
             "empty queue with two active tasks preserves both busy attempts",
             not coordinator.pending,
         )
@@ -151,13 +147,13 @@ def main():
         # Deliberately retire the lower ordinal. Generic scale-down picks the other worker.
         coordinator.release(first["instance"])
         retirement = wait(lambda value: coordinator.retirement(value, "quiescing"))
-        check(
+        result.check(
             "retirement selects the completed worker while its sibling stays busy",
             retirement["target"]["instance"] == first["instance"],
         )
         session.crash_daemon()
         session.start()
-        check(
+        result.check(
             "daemon restart retains the same quiescence operation",
             coordinator.inspect()["autoscale"]["queue"]["retirement"]["id"]
             == retirement["id"],
@@ -171,7 +167,7 @@ def main():
             )
         )
         busy = next(iter(coordinator.active))
-        check(
+        result.check(
             "only the acknowledged idle worker retires and the busy sibling continues",
             busy != first["instance"]
             and coordinator.task_state(coordinator.active[busy])["kind"] == "running",
@@ -190,7 +186,7 @@ def main():
         cancelled = wait(
             lambda value: coordinator.retirement(value, "cancelling"), timeout=15
         )
-        check(
+        result.check(
             "idle acknowledgement timeout preserves both workers and useful work",
             coordinator.inspect()["workload"]["desired_replicas"] == 2
             and coordinator.task_state(coordinator.active[busy])["kind"] == "running",
@@ -199,14 +195,14 @@ def main():
         coordinator.enqueue()
         coordinator.acknowledge(cancelled, "acknowledge_cancellation")
         wait(lambda value: len(coordinator.active) == 2)
-        check(
+        result.check(
             "fenced cancellation returns the preserved idle worker to useful task dispatch"
         )
 
         coordinator.release(other)
         wait(lambda value: len(coordinator.active) == 1)
         hold(6, lambda value: value["workload"]["desired_replicas"] == 2, reports=False)
-        check(
+        result.check(
             "expired reporting holds the count instead of treating missing demand as zero",
             "expired"
             in coordinator.inspect()["autoscale"]["progress"].get("reason", ""),
@@ -217,14 +213,14 @@ def main():
         conflict = {**old, "queued": 1, "oldest_waiting_ms": 0}
         coordinator.submit(conflict, expected=1)
         coordinator.submit({**old, "sequence": old["sequence"] - 1}, expected=1)
-        check("conflicting and reordered report retries are rejected")
+        result.check("conflicting and reordered report retries are rejected")
         previous_authority = coordinator.authority
         coordinator.replace()
         coordinator.submit(
             {**old, "authority": previous_authority, "sequence": old["sequence"] + 10},
             expected=1,
         )
-        check("reporter replacement fences the previous epoch")
+        result.check("reporter replacement fences the previous epoch")
 
         session.command("--json", "workload", "autoscale", "pause", "workers")
         hold(
@@ -241,7 +237,7 @@ def main():
         session.command(
             "--json", "scale", "workers", "--replicas", "2", "--request-id", manual
         )
-        check(
+        result.check(
             "manual scale pauses queue autoscaling",
             coordinator.inspect()["autoscale"]["mode"]["kind"] == "paused",
         )
@@ -250,7 +246,7 @@ def main():
         session.command(
             "--json", "scale", "workers", "--replicas", "2", "--request-id", manual
         )
-        check(
+        result.check(
             "historical manual scale replay cannot pause a resumed queue policy",
             coordinator.inspect()["autoscale"]["mode"]["kind"] == "active",
         )
@@ -264,7 +260,7 @@ def main():
                 and len(coordinator.ready(value)) == 1
             )
         )
-        check(
+        result.check(
             "all four dispatched tasks complete before the final idle retirement",
             len(coordinator.completed) == 4,
         )

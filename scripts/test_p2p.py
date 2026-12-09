@@ -148,7 +148,7 @@ class Fixture:
                 **evidence,
             }
         )
-        self.summary.checked(name)
+        self.summary.check(name)
 
     def exchange(self, mode, source="a", destination="b"):
         connected = wait(

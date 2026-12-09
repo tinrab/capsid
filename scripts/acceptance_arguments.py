@@ -7,7 +7,8 @@ runs with only `--report-dir`, the way `test_all.py` runs it.
 import argparse
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+from acceptance_suite import REPO
+
 CAPSID = REPO / "target/debug/capsid"
 ASSETS = REPO / "fixtures/builder/builder.json"
 LAYOUT = REPO / "fixtures/oci/hello"

@@ -227,10 +227,6 @@ def main():
     project = root / "project"
     workers = []
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def write_site(version):
         (project / "site_app.py").write_text(SITE.format(version=version))
 
@@ -278,50 +274,50 @@ def main():
             (project / "packages.flag").write_text("")
             ran = script("packaged", PACKAGED)
             report["packaged"] = ran
-            check(
+            report.check(
                 "an endpoint calls a function with packages as a child from its committed image",
                 ran["packaged"]["version"] == "1.17.0"
                 and ran["packaged"]["instance"] not in ran["replicas"],
             )
             session.wait(lambda: "site-serve" not in workloads(), 120)
-            check("the service is gone after app.run() exits")
+            report.check("the service is gone after app.run() exits")
             report.succeed()
             return 0
 
         started = time.monotonic()
         ran = script("run", RUN)
         report["run"] = {**ran, "seconds": round(time.monotonic() - started, 3)}
-        check("app.run() serves the endpoint at its URL", len(ran["seen"]) >= 1)
+        report.check("app.run() serves the endpoint at its URL", len(ran["seen"]) >= 1)
         if args.cluster:
-            check(
+            report.check(
                 "the replicas run on the cluster's workers",
                 all(worker in report["nodes"] for worker in ran["workers"]),
             )
         squared = ran["squared"]
-        check(
+        report.check(
             "an endpoint calls an app function and maps over it as child jobs",
             squared["one"]["value"] == 49
             and [item["value"] for item in squared["many"]] == [1, 4, 9]
             and squared["one"]["instance"] not in ran["replicas"],
         )
-        check(
+        report.check(
             "requests reach both replicas",
             len(ran["seen"]) == 2 and set(ran["seen"]) == set(ran["replicas"]),
         )
-        check(
+        report.check(
             "the endpoint answers after one replica stops",
             all(version == "v1" for version in ran["after"][-10:]),
         )
         session.wait(lambda: "site-serve" not in workloads(), 120)
-        check("the service is gone after app.run() exits")
+        report.check("the service is gone after app.run() exits")
 
         deployed = script("deploy", DEPLOY)
         url = deployed["serve"]
-        check(
+        report.check(
             "app.deploy() leaves the endpoint serving after the script exits",
             get(url)["version"] == "v1",
         )
-        check(
+        report.check(
             "App.lookup finds the URL from another process",
             script("lookup", LOOKUP) == {"serve": url},
         )
@@ -330,7 +326,7 @@ def main():
         redeployed = script("deploy", DEPLOY)
         versions = {get(url)["version"] for _ in range(10)}
         report["redeploy"] = {"url": redeployed["serve"], "versions": sorted(versions)}
-        check(
+        report.check(
             "a redeploy with changed code serves the new code at the same URL",
             redeployed["serve"] == url and versions == {"v2"},
         )
@@ -338,7 +334,7 @@ def main():
         session.command("workload", "rm", "site-serve", timeout=120)
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
-        check("no endpoint outlives the suite")
+        report.check("no endpoint outlives the suite")
         report.succeed()
     finally:
         for worker in workers:

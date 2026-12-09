@@ -53,7 +53,6 @@ def main():
     cpus = [available[0:2], available[2:4]]
     agents, nodes = [], []
     report = Report(output, capsid=capsid, state_root=str(root))
-    checked = report.checked
 
     # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=120):
@@ -128,7 +127,7 @@ def main():
             assert shell(instance, "/bin/busybox cat /data/ordinal").strip() == str(
                 ordinal
             )
-        checked("each_replica_and_its_volume_are_placed_together_and_spread")
+        report.check("each_replica_and_its_volume_are_placed_together_and_spread")
 
         drained = next(o for o, i in live.items() if i["worker"] == nodes[0])
         shell(live[drained], "echo kept > /data/marker; /bin/busybox sync")
@@ -153,7 +152,7 @@ def main():
             ),
             timeout=120,
         )
-        checked("a_drain_moves_the_replica_with_its_volume_and_keeps_its_ordinal")
+        report.check("a_drain_moves_the_replica_with_its_volume_and_keeps_its_ordinal")
 
         session.command("workload", "rm", "db", "--volumes", timeout=300)
         wait(

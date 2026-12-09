@@ -48,7 +48,7 @@ def machine(sandbox):
 
 
 def cluster(
-    cli, nodes, image, check, report, *, workers, wait_online, root, output, environment
+    cli, nodes, image, report, *, workers, wait_online, root, output, environment
 ):
     """Run a sandbox on a worker: commands, files, background processes, forks, and its lifetime."""
     box = capsid.Sandbox.create(
@@ -59,18 +59,18 @@ def cluster(
         node=nodes[0],
         cli=cli,
     )
-    check(
+    report.check(
         "a sandbox starts on the worker it names", box.inspect()["worker"] == nodes[0]
     )
     box.exec("sh", "-c", "echo remote > note.txt", check=True)
     mixed = box.exec("sh", "-c", "cat note.txt; echo err >&2; exit 4")
-    check(
+    report.check(
         "commands on a worker share files and keep their streams apart",
         mixed.stdout == b"remote\n"
         and mixed.stderr == b"err\n"
         and mixed.returncode == 4,
     )
-    check(
+    report.check(
         "standard input reaches a command on a worker",
         box.exec("cat", input="piped\n").text == "piped\n",
     )
@@ -83,9 +83,11 @@ def cluster(
             answer = probe.text.strip()
             break
         time.sleep(0.2)
-    check("a background server on a worker answers a later command", answer == "served")
+    report.check(
+        "a background server on a worker answers a later command", answer == "served"
+    )
     server.kill()
-    check(
+    report.check(
         "files copy in and out of a sandbox on a worker",
         box.read("served.txt") == b"served\n",
     )
@@ -97,15 +99,15 @@ def cluster(
     started = time.monotonic()
     forks = box.fork(2, spread=False)
     report["cluster_fork_seconds"] = round(time.monotonic() - started, 3)
-    check(
+    report.check(
         "forks of a sandbox kept beside it start on the same worker",
         all(fork.inspect()["worker"] == nodes[0] for fork in forks),
     )
-    check(
+    report.check(
         "a process started before the fork runs in every fork on the worker",
         all(ticking(fork) for fork in [box, *forks]),
     )
-    check(
+    report.check(
         "a file written before the fork is in every fork on the worker",
         all(fork.read("before.txt") == b"written before the fork\n" for fork in forks),
     )
@@ -113,14 +115,14 @@ def cluster(
     started = time.monotonic()
     [away] = box.fork(1, node=nodes[1])
     report["cluster_away_fork_seconds"] = round(time.monotonic() - started, 3)
-    check(
+    report.check(
         "a fork starts on the other worker from a checkpoint exported to the controller",
         away.inspect()["worker"] == nodes[1]
         and ticking(away)
         and away.read("before.txt") == b"written before the fork\n",
     )
     machines = {machine(fork) for fork in [*forks, away]}
-    check(
+    report.check(
         "each fork has its own machine identity on either worker",
         len(machines) == 3 and "" not in machines,
     )
@@ -130,19 +132,19 @@ def cluster(
     started = time.monotonic()
     box.move()
     report["cluster_move_seconds"] = round(time.monotonic() - started, 3)
-    check(
+    report.check(
         "a moved sandbox runs on the other worker under its name, with its files and a running process",
         box.inspect()["worker"] == nodes[1]
         and ticking(box)
         and box.read("before.txt") == b"written before the fork\n",
     )
     box.move(node=nodes[0])
-    check(
+    report.check(
         "a sandbox moves back to the worker a move names",
         box.inspect()["worker"] == nodes[0] and ticking(box),
     )
     moves = cli.json("moves")
-    check(
+    report.check(
         "both moves finished and removed their checkpoints",
         len(moves) == 2
         and all(move["state"]["kind"] == "moved" for move in moves)
@@ -158,7 +160,7 @@ def cluster(
     report["cluster_spread_fork_seconds"] = round(time.monotonic() - started, 3)
     placed = [fork.inspect()["worker"] for fork in spread]
     report["cluster_spread_workers"] = placed
-    check(
+    report.check(
         "forks of a sandbox on a worker spread over both workers by default",
         set(placed) == set(nodes),
     )
@@ -167,7 +169,7 @@ def cluster(
 
     checkpoint.export()
     record = cli.json("checkpoint", "inspect", checkpoint.id)
-    check(
+    report.check(
         "an exported checkpoint is held by the controllers",
         record.get("export") == "ready",
     )
@@ -176,7 +178,7 @@ def cluster(
     stop(source)
     try:
         [orphan] = checkpoint.fork(1, node=nodes[1])
-        check(
+        report.check(
             "an exported checkpoint forks while its source worker is stopped",
             orphan.inspect()["worker"] == nodes[1]
             and orphan.read("before.txt") == b"written before the fork\n",
@@ -193,7 +195,7 @@ def cluster(
     copy = root / "checkpoints" / checkpoint.id
     with contextlib.suppress(TimeoutError):
         wait_until(lambda: not copy.exists(), 30, 0.5)
-    check(
+    report.check(
         "removing the checkpoint removes the copy on the controller", not copy.exists()
     )
 
@@ -209,7 +211,7 @@ def cluster(
     started = time.monotonic()
     cli.output("cluster", "drain", nodes[1], "--timeout-seconds", 600, timeout=660)
     report["cluster_drain_seconds"] = round(time.monotonic() - started, 3)
-    check(
+    report.check(
         "a drain moves a sandbox to the other worker",
         drained.inspect()["worker"] == nodes[0]
         and drained.read("kept.txt") == b"kept\n",
@@ -233,7 +235,7 @@ def cluster(
         description="a lifetime stopping the sandbox",
     )
     report["cluster_lifetime_seconds"] = round(time.monotonic() - started, 3)
-    check(
+    report.check(
         "a lifetime stops a sandbox on a worker",
         short.inspect()["observed"]["kind"] == "stopped",
     )
@@ -264,10 +266,6 @@ def main():
     report = Report(output, capsid=session.capsid, image=args.image)
     workers = []
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     try:
         session.start()
         session.command("pull", args.image, timeout=900)
@@ -288,7 +286,6 @@ def main():
                 cli,
                 nodes,
                 args.image,
-                check,
                 report,
                 workers=workers,
                 wait_online=wait_online,
@@ -298,7 +295,7 @@ def main():
             )
             session.wait(lambda: session.json("ps") == [], 120)
             session.wait(lambda: terminal(root), 60)
-            check("no sandbox outlives the suite")
+            report.check("no sandbox outlives the suite")
             report.succeed()
             return 0
 
@@ -315,17 +312,17 @@ def main():
         started = time.monotonic()
         box = create(name="main")
         report["create_seconds"] = round(time.monotonic() - started, 3)
-        check("a sandbox starts and waits for commands")
+        report.check("a sandbox starts and waits for commands")
 
         box.exec("sh", "-c", "echo first > note.txt", check=True)
         second = box.exec("sh", "-c", "pwd; cat note.txt", check=True)
-        check(
+        report.check(
             "commands share the working directory and its files",
             second.text.split() == ["/root", "first"],
         )
 
         mixed = box.exec("sh", "-c", "echo out; echo err >&2; exit 3")
-        check(
+        report.check(
             "stdout, stderr, and the exit status stay apart",
             mixed.stdout == b"out\n"
             and mixed.stderr == b"err\n"
@@ -335,18 +332,20 @@ def main():
             box.exec("false", check=True)
             raise AssertionError("check=True did not raise")
         except capsid.ExecError as error:
-            check(
+            report.check(
                 "check=True raises on a failure status", error.process.returncode == 1
             )
 
         echoed = box.exec("cat", input="from the caller\n")
-        check("standard input reaches the command", echoed.text == "from the caller\n")
+        report.check(
+            "standard input reaches the command", echoed.text == "from the caller\n"
+        )
 
         large = box.exec(
             "python3", "-c", "import sys; sys.stdout.write('x' * 1_000_000)"
         )
         report["large"] = {"bytes": len(large.stdout), "gaps": large.gaps}
-        check(
+        report.check(
             "a megabyte of output arrives whole",
             len(large.stdout) == 1_000_000 and large.gaps == 0,
         )
@@ -358,7 +357,7 @@ def main():
             env={"GREETING": "hello"},
             workdir="/tmp",
         )
-        check(
+        report.check(
             "a command takes its own environment and directory",
             environment.text.split() == ["hello", "/tmp"],
         )
@@ -370,7 +369,7 @@ def main():
         except TimeoutError:
             elapsed = time.monotonic() - started
         report["timeout_seconds"] = round(elapsed, 3)
-        check("a timeout ends a command", elapsed < 20)
+        report.check("a timeout ends a command", elapsed < 20)
 
         box.write("served.txt", "served\n")
         server = box.spawn("python3", "-m", "http.server", "8000")
@@ -381,19 +380,21 @@ def main():
                 answer = probe.text.strip()
                 break
             time.sleep(0.2)
-        check("a background server answers a later command", answer == "served")
+        report.check("a background server answers a later command", answer == "served")
         server.kill()
-        check("a background process can be stopped", server.returncode is not None)
+        report.check(
+            "a background process can be stopped", server.returncode is not None
+        )
 
         later = box.spawn("sh", "-c", "sleep 1; echo done")
-        check(
+        report.check(
             "a spawned command's output is collected when it is waited for",
             later.wait(timeout=30) == 0 and later.text == "done\n",
         )
 
         box.exec("mkdir", "-p", "/root/data", check=True)
         box.write("/root/data/blob.bin", bytes(range(256)) * 64)
-        check(
+        report.check(
             "files written into a sandbox read back the same",
             box.read("/root/data/blob.bin") == bytes(range(256)) * 64,
         )
@@ -405,7 +406,7 @@ def main():
             box.upload(str(local / "tree"), "/root/tree")
             listing = box.exec("sh", "-c", "cat tree/inner/a.txt tree/b.txt").text
             box.download("/root/tree", str(local / "back"))
-            check(
+            report.check(
                 "directories copy in and out",
                 listing == "ab"
                 and (local / "back/inner/a.txt").read_text() == "a"
@@ -416,10 +417,10 @@ def main():
         for _ in range(300):
             box.exec("true", check=True)
         report["many_commands_seconds"] = round(time.monotonic() - started, 3)
-        check("a sandbox runs more commands than the guest retains")
+        report.check("a sandbox runs more commands than the guest retains")
 
         again = capsid.Sandbox.attach("main", workdir="/root", cli=cli)
-        check(
+        report.check(
             "a sandbox reopens by name",
             again.exec("cat", "note.txt").text == "first\n",
         )
@@ -432,11 +433,11 @@ def main():
         started = time.monotonic()
         forks = box.fork(2)
         report["fork_seconds"] = round(time.monotonic() - started, 3)
-        check(
+        report.check(
             "a process started before the fork runs in every fork",
             all(ticking(fork) for fork in forks),
         )
-        check(
+        report.check(
             "a file written before the fork is in every fork",
             all(
                 fork.read("before.txt") == b"written before the fork\n"
@@ -446,7 +447,7 @@ def main():
         for fork in forks:
             fork.write("after.txt", fork.name)
         box.write("after.txt", "source")
-        check(
+        report.check(
             "files written after the fork stay in their own sandbox",
             [fork.read("after.txt").decode() for fork in forks]
             == [fork.name for fork in forks]
@@ -459,19 +460,21 @@ def main():
             for sandbox in [box, *forks]
         }
         report["fork_machines"] = sorted(machines)
-        check(
+        report.check(
             "each fork has its own machine identity and entropy",
             len(machines) == 3 and "" not in machines and len(randoms) == 3,
         )
-        check(
+        report.check(
             "the source keeps running after the fork",
             ticking(box) and box.exec("cat", "note.txt").text == "first\n",
         )
         names = {fork.inspect()["spec"]["name"] for fork in forks}
-        check("each fork is its own instance", names == {fork.name for fork in forks})
+        report.check(
+            "each fork is its own instance", names == {fork.name for fork in forks}
+        )
         ticker.kill()
         box.remove()
-        check(
+        report.check(
             "forks keep working after the source is removed",
             all(fork.exec("cat", "before.txt").returncode == 0 for fork in forks),
         )
@@ -487,7 +490,7 @@ def main():
             description="a lifetime stopping the sandbox",
         )
         report["lifetime_seconds"] = round(time.monotonic() - started, 3)
-        check(
+        report.check(
             "a lifetime stops a forgotten sandbox",
             short.inspect()["observed"]["kind"] == "stopped",
         )
@@ -495,7 +498,7 @@ def main():
 
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
-        check("no sandbox outlives the suite")
+        report.check("no sandbox outlives the suite")
         report.succeed()
     finally:
         for worker in workers:

@@ -32,7 +32,6 @@ def main():
     state.mkdir(mode=0o700)
     worker = SimpleNamespace(root=root / "w", daemon=None)
     report = Report(output, capsid=capsid, state_root=str(root))
-    checked = report.checked
     session = None
     agent = None
     second = None
@@ -114,7 +113,7 @@ def main():
         assert header["index"] == saved["header"]["index"] > 0, (saved, header)
         assert header["root_seal"], "a keyring with a seal file puts it in the snapshot"
         assert b"before the snapshot" not in snapshot.read_bytes()
-        checked("the_leader_saves_an_encrypted_snapshot")
+        report.check("the_leader_saves_an_encrypted_snapshot")
 
         # Changes after the snapshot: the restore loses them.
         session.json("secret", "put", "later", input="after the snapshot")
@@ -153,7 +152,7 @@ def main():
             expected=1,
         )
         assert "already holds a controller" in refused, refused
-        checked("a_restore_writes_only_into_an_empty_controller")
+        report.check("a_restore_writes_only_into_an_empty_controller")
 
         session.start()
         session.wait(lambda: not session.json("keyring", "inspect")["sealed"], 60)
@@ -161,7 +160,7 @@ def main():
         assert controllers["voters"] == [1] and controllers["leader"] == 1, controllers
         names = {secret["name"] for secret in session.json("secret", "ls")}
         assert names == {"kept"}, names
-        checked("the_restored_controller_holds_the_snapshot_state")
+        report.check("the_restored_controller_holds_the_snapshot_state")
 
         # The worker outlived the restore: it keeps the instance the snapshot
         # knew, and stops the one made after it.
@@ -172,13 +171,13 @@ def main():
         current = session.inspect("before")
         assert current["observed"]["kind"] == "running", current
         assert current["attempt"] == before["attempt"], current
-        checked("the_worker_stops_instances_the_snapshot_never_held")
+        report.check("the_worker_stops_instances_the_snapshot_never_held")
 
         session.command("stop", "before")
         session.wait(
             lambda: session.inspect("before")["observed"]["kind"] == "stopped", 120
         )
-        checked("the_worker_takes_new_commands_from_the_restored_controller")
+        report.check("the_worker_takes_new_commands_from_the_restored_controller")
 
         # The restored controller grows back into a group with the usual join.
         (root / "c2").mkdir(mode=0o700)
@@ -215,7 +214,7 @@ def main():
         )
         second.wait(lambda: not second.json("keyring", "inspect")["sealed"], 60)
         assert {s["name"] for s in second.json("secret", "ls")} == {"kept"}
-        checked("a_controller_joins_the_restored_one")
+        report.check("a_controller_joins_the_restored_one")
         report.succeed()
     except Exception:
         report["error"] = traceback.format_exc()

@@ -56,10 +56,6 @@ def main():
     report = Report(output, capsid=session.capsid, image=args.image)
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def definition(name, *, greeting=None, resume=False):
         text = EXAMPLE.read_text()
         text = text.replace("idle_ms = 30000", f"idle_ms = {IDLE_MS}")
@@ -109,30 +105,32 @@ def main():
         session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
         created = session.json("durable", "class", "create", definition("counter.toml"))
-        check("a class is created from the example", created["revision"] == 1)
+        report.check("a class is created from the example", created["revision"] == 1)
 
-        check("the first request creates the sandbox", fetch("room-1") == "1")
+        report.check("the first request creates the sandbox", fetch("room-1") == "1")
         first = inspect("room-1")
-        check(
+        report.check(
             "the second request reaches the same sandbox with its state",
             fetch("room-1") == "2"
             and inspect("room-1")["instance"]["id"] == first["instance"]["id"],
         )
-        check("another key has its own state", fetch("room-2") == "1")
-        check(
+        report.check("another key has its own state", fetch("room-2") == "1")
+        report.check(
             "each key owns a volume named for its instance",
             {first["durable"]["instance_name"]} <= set(volumes()),
         )
 
         stopped("room-1")
-        check(
+        report.check(
             "an idle sandbox stops its instance",
             kind(session.inspect(first["durable"]["instance_name"])["observed"])
             == "stopped",
         )
-        check("the next request starts it with its state", fetch("room-1") == "3")
+        report.check(
+            "the next request starts it with its state", fetch("room-1") == "3"
+        )
         woken = inspect("room-1")
-        check(
+        report.check(
             "a restart from idle keeps the instance",
             woken["instance"]["id"] == first["instance"]["id"]
             and woken["durable"]["generation"] == 1
@@ -146,19 +144,19 @@ def main():
             "counter",
             definition("counter-v2.toml", greeting="v2"),
         )
-        check("an update makes a new revision", updated["revision"] == 2)
-        check(
+        report.check("an update makes a new revision", updated["revision"] == 2)
+        report.check(
             "a running sandbox keeps its revision until it stops",
             fetch("room-1", "/greeting") == ""
             and inspect("room-1")["durable"]["revision"] == 1,
         )
         stopped("room-1")
-        check(
+        report.check(
             "a stopped sandbox starts on the new revision",
             fetch("room-1", "/greeting") == "v2",
         )
         replaced = inspect("room-1")
-        check(
+        report.check(
             "the replacement keeps the volume and moves the generation",
             fetch("room-1") == "4"
             and replaced["durable"]["revision"] == 2
@@ -173,7 +171,7 @@ def main():
             for entry in session.json("durable", "ls", "counter")
             if entry["key"] == "room-3"
         ]
-        check(
+        report.check(
             "concurrent first requests to one key reach one sandbox",
             counts == [1, 2, 3, 4] and len(rooms) == 1,
         )
@@ -190,7 +188,7 @@ def main():
             ),
             timeout=120,
         )
-        check(
+        report.check(
             "removal takes the instance and the volume",
             removed_name not in volumes()
             and all(
@@ -198,7 +196,7 @@ def main():
                 for instance in session.json("ps")
             ),
         )
-        check("a removed key starts fresh", fetch("room-1") == "1")
+        report.check("a removed key starts fresh", fetch("room-1") == "1")
 
         for key in ["room-1", "room-2", "room-3"]:
             session.json("durable", "rm", f"counter/{key}")
@@ -206,7 +204,7 @@ def main():
             lambda: session.json("durable", "ls", "counter") == [], timeout=180
         )
         session.json("durable", "class", "rm", "counter")
-        check(
+        report.check(
             "a class without sandboxes is removed",
             session.json("durable", "class", "ls") == [],
         )
@@ -225,7 +223,7 @@ def main():
             key: inspect(key, class_name="resume")["durable"].get("checkpoint")
             for key in keys
         }
-        check(
+        report.check(
             "every idle sandbox of a checkpoint class is captured",
             all(checkpoints.values())
             and all(
@@ -238,13 +236,13 @@ def main():
                 for identifier in checkpoints.values()
             ),
         )
-        check(
+        report.check(
             "a checkpointed sandbox resumes with its memory and its volume",
             fetch("room-1", "/hits", class_name="resume") == "2"
             and fetch("room-1", class_name="resume") == "2",
         )
         resumed = inspect("room-1", class_name="resume")
-        check(
+        report.check(
             "a resume keeps the instance and discards the used checkpoint",
             resumed["instance"]["id"] == before["room-1"]["instance"]["id"]
             and session.wait(
@@ -254,7 +252,7 @@ def main():
             and "checkpoint_error" not in resumed["durable"],
         )
         stopped("room-1", class_name="resume")
-        check(
+        report.check(
             "a resumed sandbox is checkpointed again when idle",
             fetch("room-1", "/hits", class_name="resume") == "3",
         )
@@ -276,7 +274,7 @@ def main():
             ),
             timeout=180,
         )
-        check(
+        report.check(
             "removing a checkpointed sandbox discards its checkpoint",
             checkpoint_state(checkpoints["room-2"]) == "deleted"
             and removed_name not in volumes(),
@@ -286,7 +284,7 @@ def main():
         session.json("durable", "class", "rm", "resume")
         session.wait(lambda: session.json("ps") == [], timeout=120)
         session.wait(lambda: terminal(root), timeout=60)
-        check("no instance or volume outlives its sandbox", volumes() == {})
+        report.check("no instance or volume outlives its sandbox", volumes() == {})
         report.succeed()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)

@@ -77,7 +77,6 @@ def main():
         worker_ingress_endpoints=endpoints,
         proxy_endpoint=f"{proxy_address}:{proxy_port}",
     )
-    checked = report.checked
 
     # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=90):
@@ -309,7 +308,7 @@ def main():
         session.command("deploy", file, "-d")
         wait(lambda: any(r["replica"].get("blocked") for r in inspect()["replicas"]))
         assert not any(r["instance"] for r in inspect()["replicas"])
-        checked(
+        report.check(
             "published_cluster_service_waits_for_a_worker_with_direct_ingress_without_binding_an_application"
         )
         control_only.terminate()
@@ -329,7 +328,7 @@ def main():
         assert not (state / "attempts" / first["attempt"]).exists()
         assert not (workers[0].root / "controller.db").exists()
         producer = publisher()["process"]
-        checked(
+        report.check(
             "agent_renewal_adds_its_scoped_server_identity_and_the_independent_publisher_serves_http_from_the_worker_vm"
             if report["worker_certificate_renewed"]
             else "existing_worker_server_identity_supports_enabled_ingress_and_the_independent_publisher_serves_http_from_the_worker_vm"
@@ -351,7 +350,7 @@ def main():
         assert {fetch(port) for _ in range(8)} == {
             (node + "\n").encode() for node in ids
         }
-        checked(
+        report.check(
             "manual_scale_spreads_two_remote_replicas_behind_one_stable_round_robin_listener"
         )
         grant = root / "proxy-grant.json"
@@ -389,7 +388,7 @@ def main():
         assert {proxy_response() for _ in range(8)} == {
             (node + "\n").encode() for node in ids
         }
-        checked(
+        report.check(
             "enrolled_proxy_on_a_distinct_loopback_address_routes_to_both_workers_using_mtls"
         )
         connection, response = new_stream()
@@ -412,13 +411,13 @@ def main():
         connection.close()
         streams.remove(response)
         streams.remove(connection)
-        checked(
+        report.check(
             "controller_sigkill_and_restart_preserve_new_http_requests_existing_streams_the_publisher_and_actual_vms"
         )
         proxy.daemon.terminate()
         proxy.daemon.wait(timeout=30)
         run("proxy", "release", "--state-dir", proxy.root)
-        checked(
+        report.check(
             "proxy_cached_routes_serve_during_controller_outage_and_release_without_losing_worker_execution"
         )
         selected = current[0]
@@ -452,7 +451,7 @@ def main():
         )
         reject(config, signed(config, guest_port=8081))
         reject(config, signed(config, attempt=str(uuid.uuid4())))
-        checked(
+        report.check(
             "worker_identity_undeclared_ports_and_stale_attempt_grants_cannot_receive_application_bytes"
         )
         held = []
@@ -477,7 +476,7 @@ def main():
                 stream.close()
                 streams.remove(stream)
         wait(lambda: direct_ready(config), timeout=10)
-        checked(
+        report.check(
             "a_saturated_worker_data_listener_rejects_excess_connections_without_blocking_exec_and_reclaims_admission_after_disconnect"
         )
         short = signed(config, seconds=5)
@@ -498,7 +497,7 @@ def main():
         assert b"tick\n" in read_data(stream)
         stream.close()
         streams.remove(stream)
-        checked(
+        report.check(
             "an_admitted_stream_survives_its_admission_certificate_expiry_while_new_channels_are_rejected"
         )
         connection, response = new_stream()
@@ -518,7 +517,7 @@ def main():
         )
         wait(lambda: len(publisher()["targets"]) == 1, timeout=120)
         assert publisher()["process"] == producer
-        checked(
+        report.check(
             "rolling_revision_replacement_advances_routes_preserves_captured_old_streams_and_keeps_the_listener"
         )
         session.command("scale", "web", "--replicas", 0, "-d")
@@ -537,7 +536,7 @@ def main():
             not list((w.root / "instances").glob("*/private.ext4")) for w in workers
         )
         assert not list((directory / "ingress").glob("*.json"))
-        checked(
+        report.check(
             "scale_to_zero_withdraws_routes_and_workload_removal_collects_workers_disks_and_the_stable_listener"
         )
         report.succeed()

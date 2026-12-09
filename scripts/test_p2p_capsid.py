@@ -201,7 +201,7 @@ def main():
 
     def checked(label):
         assert limits.valid(), "native resource budget exceeded"
-        report.checked(label)
+        report.check(label)
 
     def start(label, argv):
         with (output / f"{label}.log").open("wb") as log:

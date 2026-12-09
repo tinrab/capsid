@@ -114,10 +114,6 @@ def main():
     cleanup = root / "faults/pool_cleanup"
     reservation = root / "faults/pool_claim_reserved"
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def inspect():
         return lab.request("GET", "/v1/pools/agents")
 
@@ -229,7 +225,7 @@ path = "/tmp/pool-ready"
         lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
         report["image_disk_before"] = digest(disk)
-        check(
+        report.check(
             "the committed image's source is removed before any pool or cold comparison starts"
         )
 
@@ -276,7 +272,7 @@ path = "/tmp/pool-ready"
             session.start()
             recovered = inspect()
             report["capacity_recovery"] = {"before": blocked, "after": recovered}
-            check(
+            report.check(
                 "capacity waits recover with the same launch and no allocated instance",
                 recovered["members"][0]["member"]["run_request"]
                 == blocked["members"][0]["member"]["run_request"]
@@ -294,7 +290,7 @@ path = "/tmp/pool-ready"
         idle_instance = first_ready["members"][0]["instance"]
         session.execute("exec", idle_instance["id"], "--", "/bin/true", expected=1)
         first, first_result = claim_cli("private-caller-state")
-        check(
+        report.check(
             "a ready claim executes on the already-running member and unclaimed members reject exec",
             first["state"]["selection"]["instance"] == idle_instance["id"]
             and first_result["previous"] is None,
@@ -309,7 +305,7 @@ path = "/tmp/pool-ready"
         )
         second, second_result = claim_cli("second-caller")
         settled(0, 2, 2)
-        check(
+        report.check(
             "two exclusive leases share the total limit and use distinct private sandboxes",
             first_result["machine_id"] != second_result["machine_id"]
             and second_result["previous"] is None,
@@ -317,7 +313,7 @@ path = "/tmp/pool-ready"
         assert "private-caller-state" not in json.dumps(inspect())
         session.command("pool", "resize", "agents", "--ready", "0", "--max-total", "1")
         reduced = inspect()
-        check(
+        report.check(
             "reducing capacity preserves existing leases and reports their excess ownership",
             reduced["over_limit"] and reduced["counts"]["leased"] == 2,
         )
@@ -325,7 +321,7 @@ path = "/tmp/pool-ready"
 
         lab.request("POST", "/v1/pools/agents/claim", claim_input(), expected=503)
         timeout_claim = claim_http(claim_input(wait_ms=500))
-        check(
+        report.check(
             "exhaustion is explicit and bounded waiting expires without selecting a member",
             timeout_claim["state"]
             == {"kind": "ended", "selection": None, "reason": "timed_out"},
@@ -336,7 +332,7 @@ path = "/tmp/pool-ready"
         abandoned.close()
         session.wait(lambda: inspect()["counts"]["waiters"] == 0, timeout=8)
         cancelled = lab.request("GET", f"/v1/pool-claims/{cancellation['request_id']}")
-        check(
+        report.check(
             "disconnecting an uncommitted waiter removes it without disturbing leases",
             cancelled["state"]["reason"] == "cancelled"
             and inspect()["counts"]["leased"] == 2,
@@ -385,19 +381,19 @@ path = "/tmp/pool-ready"
             pending = executor.submit(claim_http, pending_request)
             session.wait(lambda: inspect()["counts"]["waiters"] == 1)
             cleanup.unlink()
-            check(
+            report.check(
                 "interrupted cleanup retains capacity and the same removal ownership across restart"
             )
         third = pending.result(timeout=25)
         third_result = task(third, "fresh-third-caller")
-        check(
+        report.check(
             "a waiting claim receives a fresh clone only after released resources are collected",
             third_result["previous"] is None
             and third_result["machine_id"]
             not in {first_result["machine_id"], second_result["machine_id"]},
         )
         old_replay = claim_http(first["request"])
-        check(
+        report.check(
             "replaying a released claim never allocates another sandbox",
             old_replay["id"] == first["id"]
             and old_replay["state"]["kind"] in {"retiring", "ended"},
@@ -409,12 +405,14 @@ path = "/tmp/pool-ready"
         release(second)
         release(third)
         settled(0, total=0)
-        check("pause preserves leased execution and blocks claims and replenishment")
+        report.check(
+            "pause preserves leased execution and blocks claims and replenishment"
+        )
 
         session.command("--json", "image", "prune", timeout=90)
         session.command("pool", "resume", "agents")
         report["retained_source_ready"] = settled(1, total=1)
-        check(
+        report.check(
             "an empty pool replenishes from its pinned image after cache pruning",
             report["retained_source_ready"]["pool"]["sandbox"]["image"] == image,
         )
@@ -439,7 +437,7 @@ path = "/tmp/pool-ready"
         settled(0, total=0)
         expired = lab.request("GET", f"/v1/pool-claims/{expiring['id']}")
         report["local_expiry"] = {"before": expiring, "after": expired}
-        check(
+        report.check(
             "the supervisor enforces the original lease deadline during controller outage",
             expired["state"]["reason"] == "expired"
             and expired["state"]["selection"] == expiring["state"]["selection"],
@@ -474,7 +472,7 @@ path = "/tmp/pool-ready"
             "after": ended,
             "instance": completed,
         }
-        check(
+        report.check(
             "an early application exit retains its outcome and never replaces a lease attempt",
             ended["state"]["reason"] == "exited"
             and ended["state"]["selection"] == selected
@@ -515,7 +513,7 @@ path = "/tmp/pool-ready"
             report["reserved_recovery"] = {"before": reserved, "after": cancelled}
             assert cancelled["state"]["reason"] == "cancelled"
             settled(1, total=1)
-            check(
+            report.check(
                 "a crash before deadline handoff cancels the unusable reservation and collects its member"
             )
 
@@ -551,7 +549,7 @@ path = "/tmp/pool-ready"
                 "after": ended,
                 "snapshot": snapshot,
             }
-            check(
+            report.check(
                 "supervisor loss exposes an uncertain outcome and never moves the lease to another attempt",
                 ended["state"]["reason"] == "uncertain"
                 and ended["state"]["selection"] == selected,
@@ -576,7 +574,7 @@ path = "/tmp/pool-ready"
         session.start()
         recovered = claim_http(lost_input)
         report["committed_recovery"] = {"before": committed, "after": recovered}
-        check(
+        report.check(
             "a lost response and controller restart preserve the exact committed lease and deadline",
             recovered["id"] == committed["id"]
             and recovered["state"] == committed["state"],
@@ -584,7 +582,7 @@ path = "/tmp/pool-ready"
         task(recovered, "recovered-caller")
 
         report["image_disk_after"] = digest(disk)
-        check(
+        report.check(
             "task data never enters the committed image or a later caller sandbox",
             report["image_disk_before"] == report["image_disk_after"],
         )
@@ -596,7 +594,9 @@ path = "/tmp/pool-ready"
         )
         lab.request("POST", "/v1/pools/agents/claim", claim_input(), expected=409)
         task(recovered, "graceful-removal-caller")
-        check("graceful removal fences new claims while preserving an existing lease")
+        report.check(
+            "graceful removal fences new claims while preserving an existing lease"
+        )
         release(recovered)
         session.wait(
             lambda: (
@@ -613,7 +613,7 @@ path = "/tmp/pool-ready"
             "/v1/pools",
             {"request_id": create_request, "spec": initial["pool"]["spec"]},
         )
-        check(
+        report.check(
             "pool name reuse cannot redirect an old creation or claim receipt",
             replacement_id != pool_id
             and old_create["pool"]["id"] == pool_id
@@ -635,7 +635,7 @@ path = "/tmp/pool-ready"
             ]
             == "removed"
         )
-        check(
+        report.check(
             "explicit forced removal terminates an existing lease before its deadline"
         )
         if args.faults:
@@ -664,7 +664,7 @@ path = "/tmp/pool-ready"
                 timeout=15,
             )
             report["readiness_failure"] = failed
-            check(
+            report.check(
                 "an unready application reaches its finite deadline and exposes replenishment backoff",
                 failed["counts"]["ready"] == 0
                 and failed["pool"]["blocked"] is not None
@@ -679,7 +679,9 @@ path = "/tmp/pool-ready"
                 timeout=40,
             )
         session.wait(lambda: terminal(root), timeout=40)
-        check("pool removal collects all VMMs, private disks, waiters, and names")
+        report.check(
+            "pool removal collects all VMMs, private disks, waiters, and names"
+        )
         assert limits.valid()
         report.succeed()
     except (AssertionError, RuntimeError, OSError, TimeoutError) as error:

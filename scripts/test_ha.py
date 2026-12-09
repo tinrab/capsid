@@ -100,7 +100,6 @@ def main():
         failovers=failovers,
         guest_assets=json.loads(args.assets.read_bytes()),
     )
-    checked = report.checked
 
     def running(controller):
         return controller.daemon is not None and controller.daemon.poll() is None
@@ -247,11 +246,11 @@ def main():
         first.wait(lambda: len(status(first)["voters"]) == 3, 120)
         for controller in controllers:
             status_member[controller.root] = status(controller)["member"]
-        checked("three_controllers_form_one_group")
+        report.check("three_controllers_form_one_group")
 
         for controller in controllers:
             controller.wait(lambda controller=controller: unsealed(controller), 60)
-        checked("controllers_without_a_seal_file_unseal_from_a_peer")
+        report.check("controllers_without_a_seal_file_unseal_from_a_peer")
 
         current = leader()
         follower = next(c for c in controllers if c is not current)
@@ -263,7 +262,7 @@ def main():
         assert "not the leader" in refused.stderr, refused.stderr
         assert f"the leader is {current.address}" in refused.stderr, refused.stderr
         assert current.json("workload", "ls") == []
-        checked("follower_reads_warn_and_writes_name_the_leader")
+        report.check("follower_reads_warn_and_writes_name_the_leader")
 
         # A cluster token whose credentials list every controller's network
         # API, followers first, so a change starts at a follower.
@@ -293,7 +292,9 @@ def main():
 
         with_token("project", "create", "before-failover")
         assert "before-failover" in projects(current)
-        checked("a_change_sent_to_a_follower_over_the_network_api_reaches_the_leader")
+        report.check(
+            "a_change_sent_to_a_follower_over_the_network_api_reaches_the_leader"
+        )
 
         # A context made from credentials that name one controller learns
         # the others from `whoami`.
@@ -338,7 +339,9 @@ def main():
         ), endpoints
         kept = json.loads(next((config / "credentials").glob("*.json")).read_text())
         assert len(kept["servers"]) == 3, kept["servers"]
-        checked("controllers_store_their_api_addresses_and_whoami_refreshes_a_context")
+        report.check(
+            "controllers_store_their_api_addresses_and_whoami_refreshes_a_context"
+        )
 
         worker, node = enroll(
             first,
@@ -367,10 +370,12 @@ def main():
         current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
         old, current = fail_over("workload_created")
         assert current.json("identity", "jwks") == published
-        checked("the_new_leader_publishes_the_same_identity_keys")
+        report.check("the_new_leader_publishes_the_same_identity_keys")
         with_token("project", "create", "after-failover")
         assert "after-failover" in projects(current)
-        checked("a_token_created_before_the_leader_died_works_against_the_new_leader")
+        report.check(
+            "a_token_created_before_the_leader_died_works_against_the_new_leader"
+        )
         result = current.json("workload", "wait", "dispatch", timeout=300)
         remember(execution, identities, ("attempts",))
         assert result["attempts"] == 1, result
@@ -379,8 +384,8 @@ def main():
         assert "attempt-1" in logs and "attempt-2" not in logs, logs
         rejoin(old, current)
         assert inspect(current, "dispatch")["job"]["attempts"] == 1
-        checked("job_dispatch_survives_leader_loss_with_one_execution")
-        checked("restarted_leader_follows_without_dispatching")
+        report.check("job_dispatch_survives_leader_loss_with_one_execution")
+        report.check("restarted_leader_follows_without_dispatching")
 
         current.command("deploy", definition("service", LOOP, kind="service"))
         remember(execution, identities, ("attempts",))
@@ -412,7 +417,7 @@ def main():
         assert after["instance"]["id"] != before["instance"]["id"]
         rejoin(old, current)
         assert live_vmms() == 1
-        checked("rollout_survives_leader_loss_with_one_candidate_and_old_removed")
+        report.check("rollout_survives_leader_loss_with_one_candidate_and_old_removed")
 
         pause("workload_deleting")
         removal = subprocess.Popen(
@@ -438,8 +443,8 @@ def main():
         )
         current.wait(lambda: live_vmms() == 0 or None, 60)
         rejoin(old, current)
-        checked("cleanup_survives_leader_loss_and_finishes_on_the_new_leader")
-        checked("worker_follows_each_new_leader_with_a_new_session_epoch")
+        report.check("cleanup_survives_leader_loss_and_finishes_on_the_new_leader")
+        report.check("worker_follows_each_new_leader_with_a_new_session_epoch")
 
         # A bundle that no workload names yet runs on the worker from whichever
         # controller leads next.
@@ -474,7 +479,7 @@ def main():
         )
         assert logs.split() == ["bundled"], logs
         rejoin(old, current)
-        checked("an_unnamed_bundle_runs_from_the_new_leader")
+        report.check("an_unnamed_bundle_runs_from_the_new_leader")
 
         # A durable sandbox activated before the leader dies is the one the
         # next leader reaches, and the next leader stops it when it goes idle.
@@ -537,7 +542,7 @@ def main():
         current.wait(lambda: current.json("durable", "ls", "rooms") == [], 180)
         current.json("durable", "class", "rm", "rooms")
         rejoin(old, current)
-        checked("a_durable_sandbox_serves_from_the_new_leader_and_stops_when_idle")
+        report.check("a_durable_sandbox_serves_from_the_new_leader_and_stops_when_idle")
 
         # A checkpoint exported to the controllers forks from the next leader.
         current.command(
@@ -608,7 +613,7 @@ def main():
         current.command("checkpoint", "rm", "saved", timeout=120)
         current.command("rm", "saved", timeout=120)
         rejoin(old, current)
-        checked("an_exported_checkpoint_forks_from_the_new_leader")
+        report.check("an_exported_checkpoint_forks_from_the_new_leader")
 
         # A volume backup that reached every controller restores from the
         # next leader.
@@ -691,7 +696,7 @@ def main():
         current.command("volume", "rm", "kept", timeout=300)
         current.command("volume", "backup", "rm", backup["id"], timeout=120)
         rejoin(old, current)
-        checked("a_volume_backup_restores_from_the_new_leader")
+        report.check("a_volume_backup_restores_from_the_new_leader")
 
         # A purge one leader started finishes on the next.
         current = leader()
@@ -739,7 +744,7 @@ def main():
         ]
         assert not leftover, leftover
         rejoin(old, current)
-        checked("a_purge_one_leader_started_finishes_on_the_next")
+        report.check("a_purge_one_leader_started_finishes_on_the_next")
 
         port, public = unused_port(), unused_port()
 
@@ -768,7 +773,7 @@ def main():
         remember(execution, identities, ("attempts",))
         current.wait(lambda: fetch_ready(public) == b"two\n", 120)
         assert fetch_ready(port) == b"two\n"
-        checked("published_service_keeps_serving_and_proxy_follows_the_new_leader")
+        report.check("published_service_keeps_serving_and_proxy_follows_the_new_leader")
 
         for workload in current.json("workload", "ls"):
             current.command("workload", "rm", workload["id"])
@@ -776,7 +781,7 @@ def main():
         current.wait(
             lambda: all(not process(record) for record in identities.values()), 60
         )
-        checked("all_owned_instances_and_observed_processes_are_removed")
+        report.check("all_owned_instances_and_observed_processes_are_removed")
         clean = True
     except Exception:
         report["error"] = traceback.format_exc()

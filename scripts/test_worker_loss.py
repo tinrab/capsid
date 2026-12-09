@@ -45,7 +45,6 @@ def main():
     cpus = [available[0:4], available[4:8]]
     agents, nodes = [], []
     report = Report(output, capsid=capsid, state_root=str(root))
-    checked = report.checked
 
     # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=120):
@@ -233,7 +232,7 @@ def main():
         )
         wait(lambda: serving_on(nodes[0], "batch"))
         start_agent(1)
-        checked(
+        report.check(
             "first_worker_runs_a_sandbox_and_service_with_backed_up_volumes_and_a_job"
         )
 
@@ -251,7 +250,9 @@ def main():
         )
         listed = session.json("cluster", "nodes")
         assert next(node for node in listed if node["id"] == nodes[0])["lost"]
-        checked("forget_records_the_worker_as_lost_with_its_executions_and_volumes")
+        report.check(
+            "forget_records_the_worker_as_lost_with_its_executions_and_volumes"
+        )
 
         def held_back():
             current = session.json("inspect", "held")
@@ -277,7 +278,7 @@ def main():
             and entry["volumes"][0]["restored"]["backup"] == backups["data"]["id"]
             for entry in moves
         ), moves
-        checked("a_sandbox_on_the_lost_worker_comes_back_with_its_newest_backup")
+        report.check("a_sandbox_on_the_lost_worker_comes_back_with_its_newest_backup")
 
         def durable_back():
             current = session.json("durable", "inspect", "rooms/r1")
@@ -294,7 +295,7 @@ def main():
         recovered = wait(durable_back, timeout=400)
         assert recovered["durable"]["volume"] != durable["durable"]["volume"]
         assert "durable" in shell(sandbox, "/bin/busybox cat /data/marker")
-        checked("a_durable_sandbox_on_the_lost_worker_follows_its_restored_volume")
+        report.check("a_durable_sandbox_on_the_lost_worker_follows_its_restored_volume")
 
         moved = wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
         assert moved["revision"]["id"] != service["revision"]["id"]
@@ -304,11 +305,11 @@ def main():
         state_volume = session.json("volume", "inspect", "state")
         assert state_volume["volume"]["worker"] == nodes[1]
         assert state_volume["restored_from"]["id"] == backups["state"]["id"]
-        checked("a_service_with_a_volume_comes_back_on_a_remapped_revision")
+        report.check("a_service_with_a_volume_comes_back_on_a_remapped_revision")
 
         result = session.json("workload", "wait", "batch", timeout=300)
         assert workload("batch")["instance"]["worker"] == nodes[1], result
-        checked("a_running_job_retries_on_the_other_worker_and_finishes")
+        report.check("a_running_job_retries_on_the_other_worker_and_finishes")
 
         returned = start_agent(0, expect_online=False)
         returned.wait(timeout=60)
@@ -333,7 +334,7 @@ def main():
             node["id"] == nodes[0] and node["availability"] == "online"
             for node in session.json("cluster", "nodes")
         )
-        checked("the_forgotten_worker_is_refused_and_told_to_enroll_again")
+        report.check("the_forgotten_worker_is_refused_and_told_to_enroll_again")
 
         session.command("stop", "held")
         session.command("rm", "held")

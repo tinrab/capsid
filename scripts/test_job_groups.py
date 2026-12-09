@@ -112,8 +112,8 @@ class Lab:
     def save(self):
         self.report.save()
 
-    def checked(self, name):
-        self.report.checked(name, save=True)
+    def check(self, name):
+        self.report.check(name, save=True)
 
     def wait(self, predicate, timeout=90, observe=True):
         def observed():
@@ -182,7 +182,7 @@ class Lab:
         self.session.command(
             "image", "import", self.args.layout, "--name", "group-input", timeout=300
         )
-        self.checked(
+        self.check(
             "enrolled_outbound_workers_have_no_tcp_listener_and_support_group_execution"
         )
         rejected = self.session.send(
@@ -200,7 +200,7 @@ class Lab:
         finally:
             rejected.close()
         assert self.session.json("job-group", "ls") == []
-        self.checked(
+        self.check(
             "invalid_group_concurrency_is_rejected_at_the_api_before_creating_a_group"
         )
 
@@ -398,7 +398,7 @@ def qualify_batch(lab):
     assert (
         len({member["worker"] for member in held["members"] if member["admitted"]}) == 2
     )
-    lab.checked(
+    lab.check(
         "forty_durable_jobs_queue_behind_four_application_slots_across_two_workers"
     )
     if lab.args.inject_failure:
@@ -449,7 +449,7 @@ def qualify_batch(lab):
         repeated["workload"]["id"] == replay["workload"]
         and repeated["job_submission"]["id"] == replay["run"]
     )
-    lab.checked(
+    lab.check(
         "controller_restart_preserves_queue_slots_attempts_and_original_submission_receipts"
     )
     for member in resumed["members"]:
@@ -520,7 +520,7 @@ def qualify_batch(lab):
                 else None,
             }
         )
-    lab.checked(
+    lab.check(
         "all_forty_jobs_finish_once_with_expected_outputs_while_actual_vmm_count_never_exceeds_four"
     )
     for index in (0, 39):
@@ -529,7 +529,7 @@ def qualify_batch(lab):
             "cp", f"{result['members'][index]['instance']}:/tmp/result", target
         )
         assert target.read_text() == f"result-{index}\n"
-    lab.checked(
+    lab.check(
         "completed_group_members_retain_private_files_without_holding_execution_slots"
     )
 
@@ -585,7 +585,7 @@ def lab(args):
         assert observations["error"] is None, observations["error"]
         assert max(observations["peak_application_vms"].values()) == 4
         fixture.report.succeed()
-        fixture.checked(
+        fixture.check(
             "an_injected_driver_failure_with_four_live_vms_cleans_up_without_force"
         )
         fixture.save()

@@ -75,7 +75,7 @@ def main():
                     database.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
                 )
         assert not list((root / "attempts").iterdir())
-        report.checked(
+        report.check(
             "run_and_deploy_reject_unavailable_host_capability_before_acquisition_or_allocation"
         )
         clean = True

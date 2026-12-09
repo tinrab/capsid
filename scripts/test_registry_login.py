@@ -50,7 +50,6 @@ def main():
     )
     image = f"{registry.authority}/test/app:latest"
     report = Report(args.report_dir, capsid=session.capsid)
-    check = report.checked
 
     try:
         session.start()
@@ -58,7 +57,7 @@ def main():
             "pull", "--runtime", "docker", image, expected=None, timeout=120
         )
         assert refused.returncode != 0, refused
-        check("anonymous_pull_is_refused")
+        report.check("anonymous_pull_is_refused")
 
         subprocess.run(
             [
@@ -91,7 +90,7 @@ def main():
                 "secret": "registry",
             }
         ], logins
-        check("login_names_a_secret_without_its_value")
+        report.check("login_names_a_secret_without_its_value")
 
         session.command("pull", "--runtime", "docker", image, timeout=600)
         basic = "Basic " + base64.b64encode(f"{USERNAME}:{PASSWORD}".encode()).decode()
@@ -99,18 +98,18 @@ def main():
         other = [r for r in registry.records if r["path"] != "/token"]
         assert any(r["auth"] == basic for r in token_requests), token_requests
         assert all(r["auth"] in (None, f"Bearer {TOKEN}") for r in other), other
-        check("login_authenticates_only_the_token_request")
+        report.check("login_authenticates_only_the_token_request")
 
         leaked = subprocess.run(
             ["grep", "-rla", PASSWORD, str(base)], capture_output=True, text=True
         ).stdout.split()
         assert not leaked, leaked
-        check("the_password_is_not_stored_in_plaintext")
+        report.check("the_password_is_not_stored_in_plaintext")
 
         status = session.json("keyring", "inspect")
         assert not status["sealed"], status
         assert [seal["kind"] for seal in status["seals"]] == ["file"], status
-        check("the_seal_file_creates_the_keyring")
+        report.check("the_seal_file_creates_the_keyring")
 
         shares = session.json(
             "keyring", "seal", "shamir", "--shares", "3", "--threshold", "2"
@@ -118,7 +117,7 @@ def main():
         assert len(shares) == 3, shares
         session.command("keyring", "seal", "rm", "file")
         session.refused("keyring", "seal", "rm", "shamir", contains="last seal")
-        check("a_shamir_seal_replaces_the_file_seal_and_the_last_seal_stays")
+        report.check("a_shamir_seal_replaces_the_file_seal_and_the_last_seal_stays")
 
         session.stop_daemon()
         session.start()
@@ -128,7 +127,7 @@ def main():
         assert status["sealed"] and status["shares_held"] == 1, status
         status = session.json("keyring", "unseal", input=shares[0])
         assert not status["sealed"], status
-        check("a_restarted_controller_without_a_file_seal_unseals_with_shares")
+        report.check("a_restarted_controller_without_a_file_seal_unseals_with_shares")
 
         session.command("keyring", "rotate")
         session.command("project", "rotate-key", "default")
@@ -143,11 +142,11 @@ def main():
         session.command("pull", "--runtime", "docker", image, timeout=600)
         token_requests = [r for r in registry.records if r["path"] == "/token"]
         assert any(r["auth"] == basic for r in token_requests), token_requests
-        check("rotation_reseals_keys_and_values_that_still_open")
+        report.check("rotation_reseals_keys_and_values_that_still_open")
 
         session.command("registry", "logout", registry.authority)
         assert session.json("registry", "ls") == []
-        check("logout_forgets_the_login")
+        report.check("logout_forgets_the_login")
         report.succeed()
     finally:
         session.stop_daemon()

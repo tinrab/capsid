@@ -56,10 +56,6 @@ def main():
     )
     report = Report(output, capsid=session.capsid, image=args.image, runs={})
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def run(name, *options, memory=256, source=None):
         started = time.monotonic()
         result = session.command(
@@ -110,34 +106,36 @@ def main():
         session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
         first = run("first")
-        check("the first boot of a guest shape captures it", kind(first) == "captured")
+        report.check(
+            "the first boot of a guest shape captures it", kind(first) == "captured"
+        )
         second = run("second", "--env", "MARK=second")
         third = run("third")
-        check(
+        report.check(
             "later instances of that shape restore the snapshot",
             kind(second) == "restored" and kind(third) == "restored",
         )
-        check(
+        report.check(
             "a restored instance runs its own command and environment",
             second["mark"] == "second",
         )
-        check(
+        report.check(
             "restored guests do not share their random state",
             len({first["random"], second["random"], third["random"]}) == 3,
         )
-        check(
+        report.check(
             "a restored guest's clock follows the host",
             second["clock_skew"] < 2 and third["clock_skew"] < 2,
         )
 
         larger = run("larger", memory=512)
-        check(
+        report.check(
             "another memory size captures its own snapshot", kind(larger) == "captured"
         )
         snapshots = [path for path in (root / "snapshots").iterdir() if path.is_dir()]
-        check("each guest shape keeps one snapshot", len(snapshots) == 2)
+        report.check("each guest shape keeps one snapshot", len(snapshots) == 2)
         usage = session.json("image", "usage")
-        check(
+        report.check(
             "image usage reports the boot snapshots",
             usage["snapshots"] == 2 and usage["snapshot_bytes"] > 768 * 1024 * 1024,
         )
@@ -149,7 +147,7 @@ def main():
                 with (path / "memory").open("r+b") as memory:
                     memory.truncate(1024)
         damaged = run("damaged")
-        check(
+        report.check(
             "a damaged snapshot is refused and the instance boots instead",
             kind(damaged) == "restore_failed" and len(damaged["random"]) == 16,
         )
@@ -179,11 +177,11 @@ def main():
         session.command("stop", "source", timeout=120)
         cold = run("committed-cold", source=["prepared"])
         warm = run("committed-warm", source=["prepared"])
-        check(
+        report.check(
             "a committed image's first start captures it and the next restores it",
             kind(cold) == "captured" and kind(warm) == "restored",
         )
-        check(
+        report.check(
             "sandboxes of a committed image see its files and get their own machine identity",
             cold["state"] == warm["state"] == "prepared"
             and cold["machine"]
@@ -206,7 +204,7 @@ def main():
         session.command("rm", "source", timeout=60)
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
-        check("no instance outlives its run")
+        report.check("no instance outlives its run")
         report.succeed()
     finally:
         session.stop_daemon()

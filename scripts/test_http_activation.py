@@ -150,10 +150,6 @@ def main():
         },
     )
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def inspect():
         value = lab.request("GET", "/v1/workloads/api")
         count = value["workload"]["desired_replicas"]
@@ -355,7 +351,9 @@ def main():
         report["image_disk_before"] = digest(disk)
         lab.remove(source)
         session.wait(lambda: terminal(root), timeout=45)
-        check("the committed image's source is removed before HTTP service deployment")
+        report.check(
+            "the committed image's source is removed before HTTP service deployment"
+        )
         spec = {
             "name": "api",
             "kind": "service",
@@ -395,7 +393,7 @@ def main():
             )
         )
         report["initial"] = inspect()
-        check(
+        report.check(
             "zero HTTP replicas retain a bound listener without an application reporter"
         )
         if args.faults:
@@ -420,7 +418,7 @@ def main():
                     value if value["replicas"][0]["replica"].get("blocked") else None
                 )
             )
-            check(
+            report.check(
                 "capacity-blocked activation survives controller restart with one launch and no instance",
                 recovered["replicas"][0]["replica"]["run_request"] == launch
                 and recovered["replicas"][0]["instance"] is None
@@ -441,7 +439,7 @@ def main():
             if timing["path"] == "/first"
         )
         report["first_ready"] = inspect()
-        check(
+        report.check(
             "the original request wakes one worker and receives its prepared application response",
             first_result["request"] == "/first",
         )
@@ -450,7 +448,7 @@ def main():
         held.extend(pool.submit(request, f"/hold/{index}") for index in range(4, 8))
         wait(lambda value: sum(metrics(value)["active"].values()) == 8)
         report["scaled"] = inspect()
-        check(
+        report.check(
             "concurrent HTTP requests scale to two and enforce the active upstream limit"
         )
         cancelled = socket.create_connection(("127.0.0.1", port), timeout=3)
@@ -458,17 +456,19 @@ def main():
         wait(lambda value: metrics(value)["waiting"] == 1)
         cancelled.close()
         wait(lambda value: metrics(value)["waiting"] == 0)
-        check("a disconnected waiting client releases request demand")
+        report.check("a disconnected waiting client releases request demand")
         waiting = [pool.submit(request, f"/expired/{index}") for index in range(4)]
         wait(lambda value: metrics(value)["waiting"] == 4)
         status, _ = request("/overflow")
         assert status == 429, status
         assert all(future.result(timeout=30)[0] == 504 for future in waiting)
-        check("a full request queue returns 429 and waiting deadlines return 504")
+        report.check(
+            "a full request queue returns 429 and waiting deadlines return 504"
+        )
         for instance in ready(scaled):
             lab.exec(instance, "/bin/touch", "/tmp/release-batch")
         batch = [completed(future) for future in held]
-        check(
+        report.check(
             "both prepared replicas complete distinct requests without dependency installation",
             len({result["machine_id"] for result in batch}) == 2,
         )
@@ -500,7 +500,7 @@ def main():
                 and metrics(value)["waiting"] == 0
             )
         )
-        check("keep-alive reuses a connection without retaining active demand")
+        report.check("keep-alive reuses a connection without retaining active demand")
         client.close()
         status, body = request(
             "/echo", method="POST", body=iter([b"abc", b"def"]), chunked=True
@@ -510,7 +510,9 @@ def main():
             "/oversized", method="POST", headers={"Content-Length": "65537"}
         )
         assert status == 413
-        check("chunked uploads forward correctly and oversized bodies are rejected")
+        report.check(
+            "chunked uploads forward correctly and oversized bodies are rejected"
+        )
         for raw, expected in [
             (b"GET / HTTP/1.0\r\n\r\n", b"505"),
             (
@@ -521,14 +523,14 @@ def main():
             with socket.create_connection(("127.0.0.1", port), timeout=3) as connection:
                 connection.sendall(raw)
                 assert expected in connection.recv(4096).split(b"\r\n", 1)[0]
-        check("unsupported HTTP versions and upgrades return explicit errors")
+        report.check("unsupported HTTP versions and upgrades return explicit errors")
         status, _ = request("/fail")
         assert status == 502
         logs = "".join(
             lab.exec(instance, "/bin/cat", "/work/requests.log")
             for instance in ready(inspect())
         )
-        check(
+        report.check(
             "a failed upstream request is never replayed",
             logs.splitlines().count("/fail") == 1
             and "/expired/" not in logs
@@ -559,14 +561,14 @@ def main():
             entry["replica"]["state"] == operation for entry in recovered["replicas"]
         )
         report["draining"] = recovered
-        check(
+        report.check(
             "controller restart preserves a draining stream while ready traffic continues"
         )
         lab.exec(highest, "/bin/touch", "/tmp/release-stream")
         assert response.read() == b"end\n"
         stream_client.close()
         report["first_sleep"] = wait(asleep)
-        check(
+        report.check(
             "the complete response drains before final VM termination and disk cleanup"
         )
         assert [entry["replicas"] for entry in transitions][:5] == [0, 1, 2, 1, 0]
@@ -587,7 +589,7 @@ def main():
             if timing["path"] == "/second"
         )
         report["second_ready"] = inspect()
-        check(
+        report.check(
             "an asleep update wakes a fresh replica from its retained image after cache pruning",
             second["revision"] == "v2"
             and second["count"] == 1
@@ -598,7 +600,7 @@ def main():
         session.command("--json", "scale", "api", "--replicas", 0)
         wait(lambda value: not metrics(value)["accepting"])
         status, _ = request("/paused")
-        check(
+        report.check(
             "manual zero returns unavailable and cannot be resumed by traffic",
             status == 503 and no_vms(),
         )
@@ -607,12 +609,12 @@ def main():
         session.command("--json", "workload", "autoscale", "resume", "api")
         wait(lambda value: metrics(value)["accepting"])
         resumed = completed(pool.submit(request, "/resumed"))
-        check(
+        report.check(
             "explicit resume wakes the historical pinned revision after rollback",
             resumed["revision"] == "v1",
         )
         report["image_disk_after"] = digest(disk)
-        check(
+        report.check(
             "replica work leaves the committed image's disk unchanged",
             report["image_disk_after"] == report["image_disk_before"],
         )
@@ -644,7 +646,7 @@ def main():
         status, data = request("/publisher-recovered")
         assert status == 200 and json.loads(data)["machine_id"] == resumed["machine_id"]
         report["publisher_recovery"] = {"before": before_recovery, "after": replacement}
-        check(
+        report.check(
             "publisher death closes its response and replacement preserves the worker attempt",
             replacement["replicas"][0]["instance"]["attempt"]
             == before_recovery["replicas"][0]["instance"]["attempt"],
@@ -677,7 +679,7 @@ def main():
             draining.unlink()
             result = completed(demand)
             report["retirement_recovery"] = recovered
-            check(
+            report.check(
                 "new demand during final retirement survives recovery and waits for a fresh attempt",
                 result["machine_id"] != resumed["machine_id"],
             )
@@ -700,7 +702,7 @@ def main():
                 assert status == 503
             except (http.client.HTTPException, ConnectionError):
                 pass
-            check(
+            report.check(
                 "removal fences a capacity-blocked activation and ends its waiting client",
                 terminal(root),
             )
@@ -715,7 +717,7 @@ def main():
             return False
 
         session.wait(refused, timeout=30)
-        check("workload removal releases the listener after cleanup")
+        report.check("workload removal releases the listener after cleanup")
         image_spec = copy.deepcopy(spec)
         image_spec["image"] = f"{registry.authority}/test/app:latest"
         image_spec["entrypoint"] = "/bin/sh"
@@ -737,7 +739,7 @@ def main():
         status, body = request("/")
         assert status == 200 and body == b"image-http"
         image_second = inspect()
-        check(
+        report.check(
             "ordinary image HTTP services acquire lazily and wake again from their retained image selection",
             image_first["source"] == image_second["source"]
             and image_first["replicas"][0]["instance"]["id"]
@@ -749,7 +751,7 @@ def main():
             "second": image_second,
         }
         remove(image_initial["workload"]["id"])
-        check(
+        report.check(
             "all HTTP source types finish without retaining application VMMs",
             terminal(root),
         )

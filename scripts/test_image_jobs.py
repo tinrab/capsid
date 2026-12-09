@@ -180,10 +180,6 @@ def main():
         native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
     )
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     try:
         session.start()
         import_python(session, args.python_layout)
@@ -199,7 +195,7 @@ def main():
         disk_digest = digest(disk)
         lab.remove(source)
         session.command("--json", "image", "prune", timeout=120)
-        check(
+        report.check(
             "the committed Python image survives source removal and cache pruning",
             disk.is_file(),
         )
@@ -219,7 +215,7 @@ def main():
             ),
             timeout=60,
         )
-        check(
+        report.check(
             "cancellation stops active work and never allocates the queued member",
             all(
                 m["run"]["state"]["result"]["kind"] == "cancelled"
@@ -244,7 +240,7 @@ def main():
             ),
             timeout=45,
         )
-        check(
+        report.check(
             "a local job records a confirmed timeout without retry",
             timed_result["job"]["state"]["result"]["kind"] == "timed_out"
             and timed_result["job"]["attempts"] == 1,
@@ -273,18 +269,18 @@ def main():
             },
             expected=409,
         )
-        check(
+        report.check(
             "conflicting submission replay leaves the accepted batch unchanged",
             len(lab.group(group)["members"]) == 4,
         )
-        check(
+        report.check(
             "two of four accepted jobs hold slots while the other two wait",
             before["occupied"] == 2 and before["queued"] == 2,
         )
         # A queued job resolves its image when it starts.
         active_pins = [lab.pinned(member["workload"]) for member in active]
         report["active_pins"] = active_pins
-        check(
+        report.check(
             "active jobs pin the committed image and its manifest",
             all(pinned == image and manifest for pinned, manifest in active_pins),
         )
@@ -295,14 +291,14 @@ def main():
         first, second = [session.inspect(member["instance"]) for member in active]
         lab.exec(first, "/bin/touch", "/work/only-first")
         lab.exec(second, "/bin/sh", "-c", "test ! -e /work/only-first")
-        check(
+        report.check(
             "active jobs own independent writable disks and leave the image's disk unchanged",
             digest(disk) == disk_digest,
         )
         session.crash_daemon()
         session.start()
         resumed = lab.group(group)
-        check(
+        report.check(
             "daemon restart preserves queued membership and the same active attempts",
             resumed["queued"] == 2
             and identities
@@ -355,7 +351,7 @@ def main():
         session.wait(batch_finished, timeout=120)
         pins = [lab.pinned(value[2]["workload"]["id"]) for value in submissions]
         report["pins"] = pins
-        check(
+        report.check(
             "queued jobs pin the same committed image once they start",
             all(pinned == image and manifest for pinned, manifest in pins),
         )
@@ -372,18 +368,18 @@ def main():
             results.append(json.loads(destination.read_text()))
             assert session.command("logs", member["instance"]).strip()
         report["results"] = results
-        check(
+        report.check(
             "all four tasks use saved dependencies and return their own results",
             [r["result"] for r in results] == [4, 9, 16, 25]
             and all(r["dependency"] == "1.17.0" for r in results),
         )
-        check(
+        report.check(
             "known-failure retry retains its disk marker and initial machine identity",
             [r["executions"] for r in results] == [1, 1, 2, 1]
             and all(r["machine_id"] == r["initial_machine_id"] for r in results)
             and len({r["machine_id"] for r in results}) == 4,
         )
-        check(
+        report.check(
             "successful jobs stop retrying and leave the image's disk unchanged",
             [
                 m["run"]["attempts"]
@@ -429,7 +425,7 @@ def main():
             retry_request,
             "--detach",
         )
-        check(
+        report.check(
             "explicit rerun and its replay retain the original disk and image",
             completed["instance"]["id"] == retained["instance"]
             and completed["instance"]["attempt"] != retained["attempt"]
@@ -450,7 +446,9 @@ def main():
             )
             assert replay["workload"]["id"] == value["workload"]["id"]
             assert replay["source"]["state"]["resolved"]["image"] == image
-        check("submission replay returns original removed jobs without new execution")
+        report.check(
+            "submission replay returns original removed jobs without new execution"
+        )
         report.succeed()
     finally:
         if session.daemon is not None and session.daemon.poll() is None:

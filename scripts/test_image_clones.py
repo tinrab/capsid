@@ -93,10 +93,6 @@ def main():
         dependency_sha256=digest(args.wheel),
     )
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     try:
         session.start()
         started = time.monotonic()
@@ -111,7 +107,7 @@ def main():
             "test -f /usr/local/bin/pip3 && /usr/local/bin/python3 -c 'print(1)'",
         )
         timings.append(fixture.timing(source, "imported base image", started))
-        check("a sandbox of the imported Python image executes a first command")
+        report.check("a sandbox of the imported Python image executes a first command")
 
         project = root / "project"
         project.mkdir()
@@ -134,17 +130,17 @@ def main():
         report["committed"] = committed
         image = committed["state"]["image"]["id"]
         report["prepared_image"] = image
-        check(
+        report.check(
             "the source keeps running in the same attempt after its commit",
             fixture.running(source["id"])["attempt"] == source["attempt"],
         )
-        check(
+        report.check(
             "the committed image keeps none of the source's environment values",
             "not-inherited" not in json.dumps(committed),
         )
         session.crash_daemon()
         session.start()
-        check(
+        report.check(
             "the committed image survives a daemon restart",
             "python" in {entry["name"] for entry in session.json("image", "ls")},
         )
@@ -152,7 +148,7 @@ def main():
         session.command("--json", "image", "prune", timeout=90)
         disk = image_disk(root, image)
         disk_digest = digest(disk)
-        check(
+        report.check(
             "the committed image remains after source removal and cache pruning",
             "python" in {entry["name"] for entry in session.json("image", "ls")},
         )
@@ -174,7 +170,7 @@ def main():
         second = fixture.running(second["id"])
         fixture.exec(second, "/usr/local/bin/python3", "-c", "print(1)")
         timings.append(fixture.timing(second, "committed image second clone", started))
-        check(
+        report.check(
             "an accepted clone survives daemon restart with the committed image",
             first["creation_input"]["run"]["image"] == "python"
             and first["spec"]["image"] == image,
@@ -193,18 +189,18 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(task, [first, second]))
         report["tasks"] = results
-        check(
+        report.check(
             "each clone applies its fresh environment overrides",
             [value["configuration"] for value in results] == ["clone-a", "clone-b"],
         )
-        check(
+        report.check(
             "two clones execute the installed Python dependency without installation",
             all(
                 value["dependency"] == "1.17.0" and value["result"] == 45
                 for value in results
             ),
         )
-        check(
+        report.check(
             "clone guest, attempt, and machine identities are fresh",
             first["id"] != second["id"]
             and first["attempt"] != second["attempt"]
@@ -212,7 +208,7 @@ def main():
             and results[0]["machine_id"] != results[1]["machine_id"]
             and all(value["machine_id"] != "SOURCE-MACHINE-ID" for value in results),
         )
-        check(
+        report.check(
             "filesystem metadata, source deletions, and fresh management state survive the commit",
             all(value["content"] == "prepared once" for value in results),
         )
@@ -222,7 +218,7 @@ def main():
             "-c",
             "from pathlib import Path; Path('/work/project/data').write_text('private change'); Path('/work/project/task.py').unlink()",
         )
-        check(
+        report.check(
             "clone changes leave the sibling and the image's disk unchanged",
             fixture.exec(second, "/bin/cat", "/work/project/data").strip()
             == "prepared once"
@@ -246,7 +242,7 @@ def main():
                 "import json,pathlib; print(json.dumps({'data':pathlib.Path('/work/project/data').read_text(),'task':pathlib.Path('/work/project/task.py').exists(),'machine':pathlib.Path('/etc/machine-id').read_text().strip()}))",
             )
         )
-        check(
+        report.check(
             "ordinary clone restart retains its disk changes and machine identity",
             first["attempt"] != previous_attempt
             and retained
@@ -271,12 +267,12 @@ def main():
             )
             attempts = sorted(path.name for path in (root / "attempts").iterdir())
             time.sleep(1)
-            check(
+            report.check(
                 "capacity pressure leaves one pending request without new attempts",
                 attempts == sorted(path.name for path in (root / "attempts").iterdir()),
             )
             fixture.accept_clone("conflicting", "python", pending_request, expected=409)
-            check("a pending run rejects a conflicting request replay")
+            report.check("a pending run rejects a conflicting request replay")
             capacity_flag.unlink()
             third = fixture.running(fixture.created(pending_request)["id"])
             fixture.exec(
@@ -285,17 +281,19 @@ def main():
                 "-c",
                 "import sys; sys.path.insert(0,'/work/deps'); import six; assert six.__version__ == '1.17.0'",
             )
-            check("an accepted pending clone boots once capacity returns")
+            report.check("an accepted pending clone boots once capacity returns")
             fixture.remove(third)
         session.command(*fixture.clone_arguments("clone-a", "python", first_request))
-        check(
+        report.check(
             "a replayed run request returns the original clone",
             fixture.run_status(first_request)["instance"]["id"] == first["id"],
         )
         fixture.remove(second)
         fixture.remove(first)
         session.wait(lambda: terminal(root), timeout=40)
-        check("VMM count and free storage remain within local limits", limits.valid())
+        report.check(
+            "VMM count and free storage remain within local limits", limits.valid()
+        )
         report.succeed()
     finally:
         capacity_flag.unlink(missing_ok=True)

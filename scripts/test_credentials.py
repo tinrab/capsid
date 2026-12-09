@@ -69,7 +69,6 @@ def main():
         timeout=10,
     )
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
     clean = False
     port = unused_port()
     admin = f"postgres://postgres:{ADMIN_PASSWORD}@127.0.0.1:{port}/postgres"
@@ -163,7 +162,7 @@ def main():
         assert "password authentication failed" in wrong.stderr, wrong.stderr
         refused = sql("INSERT INTO orders VALUES (2)", url=url, expected=1)
         assert "permission denied" in refused.stderr, refused.stderr
-        checked("an_attempt_logs_in_as_its_own_user_with_only_the_roles_grants")
+        report.check("an_attempt_logs_in_as_its_own_user_with_only_the_roles_grants")
 
         session.command("stop", "app", timeout=120)
         session.wait(lambda: username not in users(), 60)
@@ -177,7 +176,7 @@ def main():
             for credential in credentials("app")
         }
         assert states == {username: "revoked", replacement: "issued"}, states
-        checked("a_new_attempt_gets_a_new_user_and_the_old_one_is_dropped")
+        report.check("a_new_attempt_gets_a_new_user_and_the_old_one_is_dropped")
 
         reference = put_admin(admin.replace(ADMIN_PASSWORD, "wrong"), reference)
         session.command("stop", "app", timeout=120)
@@ -200,7 +199,7 @@ def main():
         put_admin(admin, reference)
         # The retry waits out its backoff, ten seconds after the first failure.
         session.wait(lambda: replacement not in users(), 90)
-        checked("a_refused_revocation_shows_on_the_instance_and_is_retried")
+        report.check("a_refused_revocation_shows_on_the_instance_and_is_retried")
 
         session.command("start", "app", timeout=300)
         session.wait(lambda: running("app"), 120)
@@ -215,7 +214,7 @@ def main():
             60,
         )
         assert session.json("issuer", "ls") == []
-        checked("removing_the_sandbox_drops_its_user_and_frees_the_issuer")
+        report.check("removing_the_sandbox_drops_its_user_and_frees_the_issuer")
 
         remove("db")
         report.succeed(diagnostic=args.diagnostic_unjailed)

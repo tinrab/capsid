@@ -79,10 +79,6 @@ def main():
     report = Report(output, capsid=session.capsid, image=args.image)
     port = unused_port()
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def scoped(project):
         return ["--project", project] if project else []
 
@@ -207,7 +203,7 @@ def main():
             expected=None,
             timeout=60,
         )
-        check(
+        report.check(
             "a deploy without a script host says how to start one",
             result.returncode != 0 and "capsid run --script-host" in result.stderr,
         )
@@ -219,7 +215,7 @@ def main():
             lambda: session.json("script", "inspect", "early")["script"].get("active"),
             timeout=180,
         )
-        check("a host loads a version deployed before it started")
+        report.check("a host loads a version deployed before it started")
 
         session.json("secret", "put", "script-token", input="secret-value", timeout=30)
         settings = EXAMPLE.joinpath("script.toml").read_text()
@@ -247,7 +243,7 @@ def main():
             )
         )
         first = json.loads(deploy(hello).stdout)
-        check("the example deploys and becomes ready", first["state"] == "ready")
+        report.check("the example deploys and becomes ready", first["state"] == "ready")
 
         # Hosts reread the scripts every second, so a deploy reaches them
         # shortly after it settles.
@@ -255,21 +251,21 @@ def main():
             lambda: (reply := published("/?name=capsid&lang=sl"))[0] != 404 and reply,
             timeout=10,
         )
-        check(
+        report.check(
             "a route on the published port reaches the script",
             status == 200 and json.loads(body)["message"] == "Živjo, capsid!",
         )
-        check(
+        report.check(
             "fetch by name reaches the script and its vars",
             json.loads(fetch("hello", "/?name=you").stdout)["message"] == "Hello, you!",
         )
-        check("a secret reaches env", fetch("hello", "/token").stdout == "true")
+        report.check("a secret reaches env", fetch("hello", "/token").stdout == "true")
         exposed = [
             session.command("script", "logs", "hello", timeout=60),
             json.dumps(session.json("script", "inspect", "hello")),
             json.dumps(session.json("inspect", "scripts-a")),
         ]
-        check(
+        report.check(
             "a secret never appears in logs or inspection",
             all("secret-value" not in text for text in exposed),
         )
@@ -281,7 +277,7 @@ def main():
             expected=None,
             timeout=120,
         )
-        check(
+        report.check(
             "fetch follows the host's egress policy",
             egress.returncode != 0
             and ("500" in egress.stderr or "504" in egress.stderr),
@@ -294,7 +290,7 @@ def main():
         )
         deploy(routed)
         session.wait(lambda: published("/scoped/x")[1] == "scoped", timeout=30)
-        check(
+        report.check(
             "the longest matching route wins, then a host route",
             published("/scoped/x")[1] == "scoped"
             and published("/scopedx")[0] == 200
@@ -310,7 +306,7 @@ def main():
         result = deploy(broken, expected=None)
         inspection = session.json("script", "inspect", "hello")
         failed = [v for v in inspection["versions"] if v["state"] == "failed"]
-        check(
+        report.check(
             "a version that does not load fails and the active one stays",
             result.returncode != 0
             and len(failed) == 1
@@ -325,15 +321,15 @@ def main():
         )
         second = json.loads(deploy(second_source).stdout)
         session.wait(lambda: fetch("hello").stdout == "two", timeout=30)
-        check("a new version replaces the active one", second["number"] == 3)
+        report.check("a new version replaces the active one", second["number"] == 3)
 
         session.json("script", "rollback", "hello")
         session.wait(lambda: fetch("hello", "/token").stdout == "true", timeout=30)
-        check("rollback returns to the previous ready version")
+        report.check("rollback returns to the previous ready version")
 
         redeployed = json.loads(deploy(second_source).stdout)
         session.wait(lambda: fetch("hello").stdout == "two", timeout=30)
-        check(
+        report.check(
             "redeploying an existing version activates it without a new number",
             redeployed["number"] == second["number"],
         )
@@ -360,7 +356,7 @@ def main():
         )
         session.wait(lambda: fetch("slow").stdout == "second", timeout=30)
         stdout, _ = pending.communicate(timeout=60)
-        check(
+        report.check(
             "a request in flight keeps its version after a deploy",
             pending.returncode == 0 and stdout == "first",
         )
@@ -386,7 +382,7 @@ def main():
         spin = fetch("limited", "/spin", expected=None)
         grow = fetch("limited", "/grow", expected=None)
         thrown = fetch("limited", "/throw", expected=None)
-        check(
+        report.check(
             "CPU and memory limits stop an invocation and the next one runs",
             spin.returncode != 0
             and "CPU limit" in spin.stdout
@@ -394,7 +390,7 @@ def main():
             and "memory limit" in grow.stdout
             and fetch("limited").stdout == "fine",
         )
-        check(
+        report.check(
             "an exception answers 500 without its message",
             thrown.returncode != 0
             and "500" in thrown.stderr
@@ -411,7 +407,7 @@ def main():
 
         outcomes = session.wait(every_outcome, timeout=30)
         exception = next(r for r in outcomes if r["outcome"] == "exception")
-        check(
+        report.check(
             "logs hold one record per invocation with the exception",
             "thrown on purpose" in exception["error"],
         )
@@ -428,7 +424,7 @@ def main():
         finally:
             follower.terminate()
             follower.wait(timeout=15)
-        check(
+        report.check(
             "logs --follow prints records as the hosts write them",
             followed["script"] == "limited" and followed["outcome"] == "ok",
         )
@@ -448,7 +444,7 @@ def main():
         # Give a second host time to run the same slot if it would.
         time.sleep(5)
         slots = [r["logs"][0]["message"] for r in records("ticker") if r.get("logs")]
-        check(
+        report.check(
             "a cron slot runs once across hosts",
             ticks and len(slots) == len(set(slots)),
         )
@@ -474,7 +470,7 @@ def main():
         )
         deploy(other, project="other")
         known("hello", project="other")
-        check(
+        report.check(
             "each project's hosts serve only its own scripts",
             fetch("hello", project="other").stdout == "other"
             and fetch("hello").stdout == "two"
@@ -491,7 +487,7 @@ def main():
             project="other",
         )
         refused = deploy(greedy, project="other", expected=None)
-        check(
+        report.check(
             "a version takes its profile's default and is refused above the ceiling",
             versions[-1]["limits"]["cpu_ms"] == 10
             and refused.returncode != 0
@@ -529,7 +525,7 @@ def main():
         assert "used its budget of 2 script_invocations" in refusal.stdout, refusal
         assert invocations >= 2000, usage
         session.wait(lambda: "budget" in outcomes(), timeout=30)
-        check("script meters count invocations and a used-up budget answers 429")
+        report.check("script meters count invocations and a used-up budget answers 429")
         session.command("profile", "set", "scripts-plan", "--clear-budgets")
         session.wait(
             lambda: fetch("hello", project="other", expected=None).returncode == 0,
@@ -539,20 +535,20 @@ def main():
         session.command("project", "rm", "other", "--purge", "--wait", timeout=900)
         session.refused("project", "inspect", "other", contains="not found")
         session.command("project", "create", "other")
-        check(
+        report.check(
             "purging a project removes its scripts",
             session.json("--project", "other", "script", "ls") == [],
         )
 
         session.json("script", "rm", "ticker")
-        check(
+        report.check(
             "a removed script leaves the list",
             "ticker" not in {s["name"] for s in session.json("script", "ls")},
         )
         for name in ("hello", "scoped"):
             session.json("script", "rm", name)
         session.wait(lambda: published("/")[0] == 404, timeout=30)
-        check(
+        report.check(
             "a request matching no route answers 404",
             published("/", "unknown.example")[0] == 404
             and published("/", "api.example")[0] == 404,
@@ -580,7 +576,7 @@ def main():
             lambda: [r for r in records("large") if r.get("logs")] or None,
             timeout=150,
         )
-        check(
+        report.check(
             "a host on a worker loads a large version with its secret and runs its cron",
             loaded["state"] == "ready"
             and ran[0]["outcome"] == "ok"

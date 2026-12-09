@@ -16,13 +16,8 @@ PROC_COMMAND = (
 
 
 class WorkspaceFaults:
-    def __init__(self, session, root, report, checked):
-        self.session, self.root, self.report, self.checked = (
-            session,
-            root,
-            report,
-            checked,
-        )
+    def __init__(self, session, root, report):
+        self.session, self.root, self.report = session, root, report
         self.flags = root / "faults"
         self.flags.mkdir(exist_ok=True, mode=0o700)
         self.armed = []
@@ -204,7 +199,7 @@ class WorkspaceFaults:
             grant,
         )
         assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        self.checked(
+        self.report.check(
             "lost create and grant replies replay original identities; controller crash during a dispatched mount preserves all three VMs and rejects stale authority"
         )
 
@@ -228,7 +223,7 @@ class WorkspaceFaults:
             ),
             timeout=20,
         )
-        self.checked(
+        self.report.check(
             "lost unmount and revoke responses retain pending ownership until acknowledged replay and conflicting receipt reuse is rejected"
         )
 
@@ -264,7 +259,7 @@ class WorkspaceFaults:
             timeout=20,
         )
         self.remove(replacement)
-        self.checked(
+        self.report.check(
             "lost deletion response cannot release or reuse identity early; old creation replay cannot resurrect data or retarget a reused name"
         )
         return reader, writer
@@ -359,7 +354,7 @@ class WorkspaceFaults:
         }
         self.shell("child", "echo private > /state/child-private")
         self.shell("parent", "test ! -e /state/child-private")
-        self.checked(
+        self.report.check(
             "flushed atomic file replacement and manifest-last multi-file publication are visible on reader reopen while private child files remain inaccessible"
         )
 
@@ -407,7 +402,7 @@ class WorkspaceFaults:
             self.session.inspect(name)["attempt"] == attempt
             for name, attempt in attempts.items()
         )
-        self.checked(
+        self.report.check(
             "independent mount-helper SIGKILL leaves failed FUSE I/O and a non-writable target until fenced cleanup; three recoveries preserve VM attempts and files"
         )
         return reader, writer
@@ -504,7 +499,7 @@ class WorkspaceFaults:
             "storage_attempt": attempts["storage"],
             "scope": "SIGKILL of one identity-checked SFTP session; service control and the other data session remain live; an already-open file returns failed I/O",
         }
-        self.checked(
+        self.report.check(
             "data-session loss preserves independent storage control and the reader; open and reopened writer handles fail until fencing and cleanup without a writable underlay"
         )
         return reader, writer
@@ -608,7 +603,7 @@ class WorkspaceFaults:
             "scope": "128-MiB volume reservation admission; retained-record limits are separate",
             "rejected_request_succeeds_after_cleanup": request,
         }
-        self.checked(
+        self.report.check(
             "byte, inode and metadata-reservation admission limits preserve another workspace and allow revoke, deletion and new admission after cleanup"
         )
 
@@ -693,7 +688,7 @@ class WorkspaceFaults:
                 after["guests"][name]["agent_descriptors"]
                 <= before["guests"][name]["agent_descriptors"] + 2
             )
-        self.checked(
+        self.report.check(
             "twenty attach/read/detach cycles reuse a target with stable live sessions, active grants and bounded descriptors and memory; terminal receipts are accounted separately"
         )
 
@@ -713,7 +708,7 @@ class WorkspaceFaults:
         writer = self.mounted(writer, fresh=writer["execution"]["id"])
         assert self.session.inspect("storage")["attempt"] == attempt
         assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        self.checked(
+        self.report.check(
             "storage service process restart within the same VM fences old grants, restores mounts and retains files"
         )
         return reader, writer
@@ -826,7 +821,7 @@ class WorkspaceFaults:
         evidence["read_generations"] = sorted(set(reads))
         evidence["parent_attempts"] = [old_parent["attempt"], new_parent["attempt"]]
         assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        self.checked(
+        self.report.check(
             "inspect, detach, revoke and termination-confirmed stop complete within measured deadlines while filesystem traffic continues"
         )
         return reader, writer

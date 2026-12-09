@@ -68,11 +68,6 @@ def main():
         "cat /proc/sys/kernel/random/boot_id > /tmp/www/data",
     ).replace("while :; do echo tick", "cat /tmp/www/data; while :; do echo tick")
 
-    def check(name, value=True):
-        if not value:
-            raise AssertionError(name)
-        report.checked(name)
-
     def inspect():
         nonlocal peak_application_vms
         live = 0
@@ -171,12 +166,12 @@ def main():
         original = first["replicas"][0]["instance"]
         original_revision = first["workload"]["revision"]
         original_boot = publication_body()
-        check(
+        report.check(
             "one ready service with an active local policy",
             first["autoscale"]["mode"]["kind"] == "active",
         )
         sample = session.wait(lambda: inspect()["autoscale"]["demand"], timeout=10)
-        check(
+        report.check(
             "complete demand sample identifies current serving attempts",
             sample["ready_replicas"] == 1
             and sample["targets"] == first["publication"]["targets"],
@@ -186,7 +181,7 @@ def main():
         for _ in range(3):
             stream()
         metrics = inspect()["autoscale"]
-        check(
+        report.check(
             "inspection reports a bounded sample age",
             metrics["sample_age_ms"] is not None
             and metrics["sample_age_ms"] <= metrics["sample_max_age_ms"],
@@ -224,7 +219,7 @@ def main():
                 ),
                 3,
             )
-            check(
+            report.check(
                 "capacity pressure preserves pending intent without allocating attempts",
                 len(attempts) == 1
                 and publication_body() == original_boot
@@ -236,17 +231,17 @@ def main():
         session.crash_daemon()
         session.start()
         two = session.wait(lambda: settled(2), timeout=50)
-        check(
+        report.check(
             "automatic decision survives daemon crash without duplicate replicas",
             {entry["replica"]["id"] for entry in two["replicas"]} == selected
             and two["autoscale"]["last_decision"]["request_id"] == receipt,
         )
         boots = {publication_body() for _ in range(8)}
-        check(
+        report.check(
             "second replica becomes ready and receives connections",
             len(boots) == 2 and original_boot in boots,
         )
-        check(
+        report.check(
             "automatic scaling preserves the revision and image",
             two["workload"]["revision"] == original_revision
             and len({entry["instance"]["spec"]["image"] for entry in two["replicas"]})
@@ -268,7 +263,7 @@ def main():
             ),
             3,
         )
-        check(
+        report.check(
             "active policy preserves a manually suspended replica",
             "manually suspended"
             in inspect()["autoscale"]["progress"].get("reason", ""),
@@ -290,13 +285,13 @@ def main():
                 close(item)
         session.wait(lambda: inspect()["workload"]["desired_replicas"] == 1, timeout=30)
         draining = session.wait(retiring, timeout=10)
-        check(
+        report.check(
             "scale-down keeps an existing retiring connection alive",
             keep[1].readline().strip() == b"tick" and len(draining["replicas"]) == 2,
         )
         close(keep)
         one = session.wait(lambda: settled(1), timeout=40)
-        check(
+        report.check(
             "scale-down drains back to the original healthy replica",
             one["replicas"][0]["instance"]["id"] == original["id"],
         )
@@ -313,13 +308,13 @@ def main():
             ),
             4,
         )
-        check("manual scale owns the count while demand remains high")
+        report.check("manual scale owns the count while demand remains high")
         session.command("--json", "workload", "autoscale", "resume", "web")
         generation = inspect()["autoscale"]["generation"]
         session.command(
             "--json", "scale", "web", "--replicas", 1, "--request-id", manual
         )
-        check(
+        report.check(
             "historical manual replay cannot pause a resumed policy",
             inspect()["autoscale"]["mode"]["kind"] == "active"
             and inspect()["autoscale"]["generation"] == generation,
@@ -339,7 +334,7 @@ def main():
         os.kill(held["pid"], signal.SIGSTOP)
         stable(lambda: inspect()["workload"]["desired_replicas"] == 2, 9)
         stale = inspect()["autoscale"]
-        check(
+        report.check(
             "stale zero metrics hold the current count",
             stale["progress"]["kind"] == "blocked"
             and "stale" in stale["progress"]["reason"],
@@ -347,7 +342,9 @@ def main():
         os.kill(held["pid"], signal.SIGCONT)
         held = None
         session.wait(lambda: settled(1), timeout=40)
-        check("fresh zero metrics allow scale-down after a new stabilization window")
+        report.check(
+            "fresh zero metrics allow scale-down after a new stabilization window"
+        )
         source = inspect()
         stable_revision = source["workload"]["revision"]
         session.command("--json", "deploy", definition(True), "--detach")
@@ -363,7 +360,7 @@ def main():
         for _ in range(3):
             stream()
         stable(lambda: inspect()["workload"]["desired_replicas"] == 1, 4)
-        check(
+        report.check(
             "unresolved rollout blocks autoscaling and preserves healthy serving application",
             publication_body() == original_boot
             and "rollout" in inspect()["autoscale"]["progress"].get("reason", ""),
@@ -382,7 +379,7 @@ def main():
         session.command(
             "--json", "workload", "rollback", "web", stable_revision, "--detach"
         )
-        check(
+        report.check(
             "explicit rollback pauses policy ownership",
             inspect()["autoscale"]["mode"]["kind"] == "paused",
         )

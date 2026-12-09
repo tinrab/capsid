@@ -66,7 +66,6 @@ def main():
     cpus = [available[0:2], available[2:4]]
     agents, nodes = [], []
     report = Report(output, capsid=capsid, state_root=str(root))
-    checked = report.checked
 
     # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=120):
@@ -166,7 +165,7 @@ def main():
         disruption = inspect()["disruption"]
         assert disruption["budget"] == {"min_ready": 1}, disruption
         assert (disruption["ready"], disruption["required"]) == (2, 1), disruption
-        checked("inspect_shows_the_budget_and_what_it_allows")
+        report.check("inspect_shows_the_budget_and_what_it_allows")
 
         session.json("cluster", "drain", nodes[0], "--timeout-seconds", "600", "-d")
         blockers = []
@@ -182,7 +181,7 @@ def main():
         wait(drained, timeout=900)
         assert most == 1, most
         assert blockers and blockers[0]["reason"].startswith(BUDGET_REASON), blockers
-        checked("a_drain_moves_the_replicas_one_at_a_time_within_the_budget")
+        report.check("a_drain_moves_the_replicas_one_at_a_time_within_the_budget")
 
         session.command("cluster", "resume", nodes[0])
         strict = manifest(root / "strict.toml", 2)
@@ -195,7 +194,7 @@ def main():
         session.json("workload", "move", "db", "--force", "-d")
         wait(lambda: not active_moves() and running(), timeout=600)
         assert {i["worker"] for i in running().values()} == set(nodes), running()
-        checked("a_move_past_the_budget_needs_force")
+        report.check("a_move_past_the_budget_needs_force")
 
         session.command("deploy", "-d", manifest(root / "two.toml", 2, "two"))
         marked = wait(lambda: waiting(inspect()) or None, timeout=120)
@@ -213,7 +212,7 @@ def main():
             )
 
         wait(updated, timeout=600)
-        checked("a_stop_first_update_waits_on_the_budget_until_it_is_loosened")
+        report.check("a_stop_first_update_waits_on_the_budget_until_it_is_loosened")
 
         session.command("workload", "rm", "db", "--volumes", timeout=300)
         wait(

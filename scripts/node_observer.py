@@ -3,7 +3,8 @@
 import json
 import threading
 import traceback
-from pathlib import Path
+
+from acceptance_process import identity, remember
 
 
 class NodeObserver:
@@ -15,43 +16,30 @@ class NodeObserver:
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
+    def _record(self, record):
+        self.identities[(record["pid"], record["start_ticks"])] = record
+
     def _remember(self):
-        for path in (self.session.root / "attempts").glob("*/network.json"):
+        root = self.session.root
+        for path in (root / "attempts").glob("*/network.json"):
             lease = json.loads(path.read_bytes())
             for key in ("supervisor", "dns", "gateway", "proxy"):
                 if (record := lease.get(key)) is not None:
-                    self.identities[(record["pid"], record["start_ticks"])] = record
-        for path in (self.session.root / "disk-leases/owners").glob("*.json"):
+                    self._record(record)
+        for path in (root / "disk-leases/owners").glob("*.json"):
             value = json.loads(path.read_bytes())
-            owned = [value["owner"]["supervisor"]]
+            self._record(value["owner"]["supervisor"])
             if value["phase"]["kind"] in ("formatting", "running"):
-                owned.append(value["phase"]["process"])
-            for record in owned:
-                self.identities[(record["pid"], record["start_ticks"])] = record
-        for path in (self.session.root / "preparations").glob("*/guard.json"):
+                self._record(value["phase"]["process"])
+        for path in (root / "preparations").glob("*/guard.json"):
             value = json.loads(path.read_bytes())
             for record in (value["owner"], value.get("worker")):
                 if record is not None:
-                    self.identities[(record["pid"], record["start_ticks"])] = record
-        for category in ("preparations", "attempts", "publishers"):
-            for path in (self.session.root / category).glob("*/status.json"):
-                value = json.loads(path.read_bytes())
-                owned = (
-                    [value["process"]] if "process" in value else [value["supervisor"]]
-                )
-                if value.get("runtime", {}).get("kind") == "running":
-                    owned.append(value["runtime"]["process"])
-                if value.get("formatter", {}).get("kind") == "running":
-                    owned.append(value["formatter"]["process"])
-                for record in owned:
-                    self.identities[(record["pid"], record["start_ticks"])] = record
+                    self._record(record)
+        remember(root, self.identities, ("preparations", "attempts", "publishers"))
         daemon = self.session.daemon
         if daemon is not None and daemon.poll() is None:
-            pid = daemon.pid
-            ticks = int(
-                Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
-            )
-            self.identities[(pid, ticks)] = {"pid": pid, "start_ticks": ticks}
+            self._record(identity(daemon.pid))
 
     def _run(self):
         while not self.stopped.wait(0.02):

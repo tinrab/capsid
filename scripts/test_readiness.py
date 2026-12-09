@@ -45,7 +45,6 @@ def main():
         guest_assets=json.loads(args.assets.read_bytes()),
     )
     checks = report.checks
-    checked = report.checked
 
     def state(name):
         remember(root, identities, ("attempts",))
@@ -104,7 +103,7 @@ def main():
             assert "readiness" in failed.stderr, failed.stderr
         assert session.json("ps") == []
         assert not list((root / "images").iterdir())
-        checked(
+        report.check(
             "invalid_probe_input_fails_before_artifact_transfer_or_instance_creation"
         )
 
@@ -121,14 +120,14 @@ def main():
         session.command("cp", marker, "web:/tmp/marker")
         assert shell("web", "cat /tmp/marker") == marker.read_text()
         assert session.command("logs", "web") == ""
-        checked(
+        report.check(
             "listening_application_stays_unpublished_until_probe_success_while_exec_copy_and_logs_work"
         )
         shell("web", "echo ok > /tmp/www/health")
         good = session.wait(lambda: ready("web", True))
         assert good["observed"]["readiness"]["last_result"] == {"kind": "success"}
         session.wait(lambda: fetch(port) == b"served\n")
-        checked(
+        report.check(
             "successful_http_check_opens_publication_and_reports_ready_separately_from_running"
         )
 
@@ -157,7 +156,7 @@ def main():
         shell("web", "echo recovered > /tmp/www/health")
         session.wait(lambda: ready("web", True))
         session.wait(lambda: fetch(port) == b"served\n")
-        checked(
+        report.check(
             "readiness_loss_withdraws_new_connections_preserves_existing_streams_and_recovers_in_the_same_vm"
         )
 
@@ -190,7 +189,7 @@ def main():
         session.start()
         assert state("web")["attempt"] == initial["attempt"]
         session.wait(lambda: ready("web", True))
-        checked(
+        report.check(
             "readiness_and_publication_continue_during_controller_loss_without_restarting_the_vm"
         )
         session.command("stop", "web")
@@ -202,7 +201,7 @@ def main():
             == initial["spec"]["process"]["readiness"]
         )
         remove("web")
-        checked(
+        report.check(
             "retained_start_preserves_the_probe_and_private_data_and_resets_monitor_state"
         )
         port = unused_port()
@@ -239,7 +238,7 @@ def main():
         session.wait(lambda: ready("file", False))
         assert fetch(port) is None
         remove("file")
-        checked(
+        report.check(
             "file_readiness_requires_a_regular_guest_file_and_controls_publication_without_blocking_copy"
         )
 
@@ -298,7 +297,7 @@ def main():
             shell(name, "/bin/busybox wget -qO- http://127.0.0.1:8080/data")
             == "served\n"
         )
-        checked(
+        report.check(
             "slow_http_checks_time_out_without_blocking_management_or_completing_synchronous_deploy"
         )
         shell(
@@ -320,7 +319,7 @@ def main():
         start = time.monotonic()
         session.command("workload", "rm", "slow")
         assert time.monotonic() - start < 8
-        checked(
+        report.check(
             "declarative_readiness_thresholds_reapply_and_stop_work_without_health_driven_restarts"
         )
 

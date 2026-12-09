@@ -35,7 +35,6 @@ def inside(output):
 
 def exercise(report_dir, report):
     proxy = fixture_process = stalled = None
-    checked = report.checked
     with scratch.TemporaryDirectory(
         prefix="capsid-proxy-", default_dir="/tmp"
     ) as temporary:
@@ -173,7 +172,7 @@ def exercise(report_dir, report):
                     result = curl(f"{scheme}://page.fixture.test/")
                     assert result.returncode == 0, result.stderr.decode()
                     assert result.stdout == b"allowed-page\n"
-                    checked(scheme + "_forwarding")
+                    report.check(scheme + "_forwarding")
                 for url, extra, status in [
                     ("http://denied.fixture.test/", (), b"403"),
                     (
@@ -189,13 +188,13 @@ def exercise(report_dir, report):
                     assert result.returncode != 0 and status in result.stderr, (
                         result.stderr.decode()
                     )
-                checked("denied_authority_ip_and_mixed_dns")
+                report.check("denied_authority_ip_and_mixed_dns")
                 assert curl("http://rebind.fixture.test/").returncode == 0
                 rebound = curl("http://rebind.fixture.test/")
                 assert rebound.returncode != 0 and b"403" in rebound.stderr, (
                     rebound.stderr.decode()
                 )
-                checked("dns_rebinding_denied")
+                report.check("dns_rebinding_denied")
                 wait_for(
                     lambda: control(proxy, "inspect")["grant"]["usage"]["active"] == 0
                 )
@@ -216,7 +215,7 @@ def exercise(report_dir, report):
                     "kind": "closed",
                     "outcome": "uncertain",
                 }
-                checked("truncated_content_length_retains_uncertainty")
+                report.check("truncated_content_length_retains_uncertainty")
                 losses = []
 
                 def mutations():
@@ -298,7 +297,7 @@ def exercise(report_dir, report):
                     (report_dir / "loss-recovery.json").write_text(
                         json.dumps(losses, indent=2) + "\n"
                     )
-                    checked("lost_" + stage + "_reply_reconciled_without_replay")
+                    report.check("lost_" + stage + "_reply_reconciled_without_replay")
                 stalled = subprocess.Popen(
                     [
                         "curl",
@@ -324,7 +323,7 @@ def exercise(report_dir, report):
                 wait_for(
                     lambda: control(proxy, "inspect")["grant"]["usage"]["active"] == 0
                 )
-                checked("revocation_closes_active_stream_and_releases_handlers")
+                report.check("revocation_closes_active_stream_and_releases_handlers")
                 stopped = control(proxy, "stop")
                 assert (
                     stopped["event"] == "stopped"

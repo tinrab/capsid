@@ -72,7 +72,6 @@ def main():
         if args.defer_persistent_storage
         else [],
     )
-    checked = report.checked
 
     def definition(name, command, *, settings="", extra="", volume=None):
         path = root / f"{name}.toml"
@@ -145,7 +144,7 @@ def main():
             )
         assert session.json("workload", "ls") == []
         assert not registry.records
-        checked("invalid_job_policies_fail_before_acquisition_or_declaration")
+        report.check("invalid_job_policies_fail_before_acquisition_or_declaration")
 
         path = definition(
             "survivor", COUNTER + "while [ ! -e /tmp/finish ]; do sleep 1; done; exit 0"
@@ -177,7 +176,7 @@ def main():
         assert completed["instance"]["attempt"] == instance["attempt"]
         assert completed["job_submission"]["attempts"] == 1
         remove("survivor")
-        checked(
+        report.check(
             "live_job_survives_controller_loss_and_lost_response_with_one_attempt_and_no_duplicate_execution"
         )
         if args.recovery_only:
@@ -206,7 +205,7 @@ def main():
         assert again["job_submission"] == job
         assert again["instance"]["attempt"] == instance["attempt"]
         assert len(registry.records) == requests_before
-        checked(
+        report.check(
             "successful_job_retains_exit_logs_and_identity_across_reapply_and_controller_loss"
         )
 
@@ -239,7 +238,7 @@ def main():
             ]
             == retried["job_submission"]
         )
-        checked(
+        report.check(
             "explicit_retry_retains_private_disk_and_pinned_image_with_separate_replayable_run_results"
         )
         remove("once")
@@ -250,7 +249,7 @@ def main():
         assert replay["workload"]["id"] == first["workload"]["id"]
         assert inspect("once")["job"] == replacement["job_submission"]
         remove("once")
-        checked(
+        report.check(
             "old_deploy_receipt_returns_original_result_without_retargeting_a_reused_name"
         )
 
@@ -263,7 +262,7 @@ def main():
             assert value["job_submission"]["attempts"] == 1
             wait(name, expected=code)
             remove(name)
-        checked(
+        report.check(
             "foreground_deploy_and_later_wait_preserve_nonzero_and_signal_exit_results"
         )
 
@@ -279,7 +278,7 @@ def main():
         ), failed["job_submission"]["state"]
         wait("startup", expected=125)
         remove("startup")
-        checked(
+        report.check(
             "failed_process_creation_is_retained_as_failure_without_inventing_an_application_exit"
         )
 
@@ -290,7 +289,7 @@ def main():
         assert value["job_submission"]["attempts"] == 3
         assert "attempt-3" in session.command("logs", value["instance"]["id"])
         assert len(session.json("attempts", value["instance"]["id"])) == 3
-        checked(
+        report.check(
             "known_failures_retry_to_success_with_bounded_attempts_and_retained_writable_state"
         )
         remove("eventual")
@@ -304,7 +303,7 @@ def main():
             == exhausted["job_submission"]
         )
         remove("exhausted")
-        checked("exhausted_retry_budget_is_terminal_and_reapply_never_resets_it")
+        report.check("exhausted_retry_budget_is_terminal_and_reapply_never_resets_it")
 
         timed = deploy(
             definition("timed", LOOP, settings="timeout_ms = 2000"), expected=124
@@ -319,7 +318,7 @@ def main():
         )
         assert snapshot["runtime"]["kind"] != "running"
         remove("timed")
-        checked("attempt_timeout_reports_124_only_after_actual_vm_termination")
+        report.check("attempt_timeout_reports_124_only_after_actual_vm_termination")
 
         definition_path = definition("uncertain", COUNTER + LOOP, settings=settings)
         deploy(definition_path, "-d")
@@ -387,7 +386,7 @@ def main():
         session.command("stop", replacement["instance"]["id"])
         wait("uncertain", expected=130)
         remove("uncertain")
-        checked(
+        report.check(
             "unknown_never_autoretries_stops_orphaned_vm_and_acknowledged_retry_retains_uncertainty"
         )
 
@@ -410,7 +409,7 @@ def main():
             )
             remove("reader")
             session.command("volume", "rm", "results")
-            checked(
+            report.check(
                 "finite_job_named_volume_result_survives_instance_removal_and_is_readable_by_another_job"
             )
 
@@ -441,7 +440,7 @@ def main():
             assert inspect("paused")["job"]["attempts"] == 3
             assert retry["job_submission"]["id"] == inspect("paused")["job"]["id"]
             remove("paused")
-            checked(
+            report.check(
                 "durable_backoff_manual_stop_and_capacity_wait_survive_controller_loss_without_spending_attempts"
             )
 
@@ -471,14 +470,14 @@ def main():
             wait("storage")
             assert "attempt-2" in session.command("logs", finished["instance"]["id"])
             remove("storage")
-            checked(
+            report.check(
                 "missing_retained_disk_blocks_only_its_job_without_recreating_empty_storage_or_starving_other_jobs"
             )
 
         assert session.json("workload", "ls") == []
         assert session.json("ps") == []
         session.wait(lambda: all(not process(record) for record in identities.values()))
-        checked("all_owned_instances_and_observed_processes_are_removed")
+        report.check("all_owned_instances_and_observed_processes_are_removed")
         clean = True
     except Exception:
         report["error"] = traceback.format_exc()

@@ -63,7 +63,6 @@ def main():
         guest_assets=json.loads(args.assets.read_bytes()),
     )
     checks = report.checks
-    checked = report.checked
 
     def inspect(name="web"):
         remember(root, identities)
@@ -124,7 +123,7 @@ def main():
         assert zero["replicas"] == [] and zero["source"]["state"]["kind"] == "deferred"
         assert registry.records == []
         assert fetch(port) is None
-        checked(
+        report.check(
             "zero_replica_declaration_reserves_listener_without_image_acquisition_or_vm"
         )
 
@@ -149,7 +148,7 @@ def main():
         assert three["publication"]["process"] == publisher
         counts = Counter(fetch(port) for _ in range(18))
         assert len(counts) == 3 and set(counts.values()) == {6}, counts
-        checked(
+        report.check(
             "scale_one_to_three_keeps_original_attempt_and_pinned_revision_and_round_robins_ready_vms"
         )
 
@@ -165,7 +164,7 @@ def main():
             value["submission"] == replayed[0]["submission"] for value in replayed
         )
         assert len(inspect()["replicas"]) == 3
-        checked(
+        report.check(
             "concurrent_receipt_replay_does_not_reassert_old_count_or_allocate_duplicate_replicas"
         )
 
@@ -220,7 +219,7 @@ def main():
                 connection.close()
         clients = [item for item in clients if item[2] == survivor_boot]
         session.wait(lambda: settled(1), timeout=20)
-        checked(
+        report.check(
             "scale_down_withdraws_new_routes_and_preserves_existing_streams_until_clients_close"
         )
 
@@ -245,7 +244,7 @@ def main():
         clients.clear()
         session.wait(lambda: settled(0), timeout=20)
         assert session.json("ps") == []
-        checked(
+        report.check(
             "scale_to_zero_recovers_same_drain_deadline_and_listener_after_controller_loss_then_removes_all_vms"
         )
 
@@ -265,7 +264,7 @@ def main():
         }
         assert len(registry.records) == before
         assert two["publication"]["process"] == publisher
-        checked(
+        report.check(
             "scale_up_after_zero_prune_tag_movement_and_recovery_reuses_pinned_image_with_fresh_incarnations"
         )
 
@@ -280,7 +279,7 @@ def main():
         assert session.inspect(stopped["id"])["desired"] == "stopped"
         session.command("start", stopped["id"])
         session.wait(lambda: settled(2), timeout=30)
-        checked(
+        report.check(
             "manual_stop_remains_a_suspended_logical_replica_across_reconcile_and_controller_recovery"
         )
 
@@ -309,7 +308,7 @@ def main():
             assert after["workload"]["revision"] == mounted["workload"]["revision"]
             session.command("workload", "rm", name)
         session.command("volume", "rm", "data")
-        checked(
+        report.check(
             "exclusive_writable_and_read_only_volumes_reject_multi_replica_scale_before_acquisition_or_vm_creation"
         )
 
@@ -358,7 +357,7 @@ def main():
             assert session.json("ps") == []
             assert foreign.getsockname()[1] == port
         session.wait(lambda: inspect()["publication"]["bound"])
-        checked(
+        report.check(
             "scale_to_zero_completes_with_fenced_withdrawal_when_recovering_publisher_cannot_bind"
         )
 
@@ -369,7 +368,7 @@ def main():
             timeout=20,
         )
         assert session.json("ps") == []
-        checked(
+        report.check(
             "removal_terminates_every_observed_publisher_builder_and_application_process"
         )
         clean = True

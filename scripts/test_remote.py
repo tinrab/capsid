@@ -97,7 +97,6 @@ def main():
         topology="real loopback SSH server and two separate daemon stores on one host",
         forwarding_readiness_probe=args.readiness_probe,
     )
-    checked = report.checked
 
     def command(*argv, expected=0, input=None):
         result = subprocess.run(
@@ -149,7 +148,7 @@ def main():
         assert (root / "config/contexts.json").stat().st_mode & 0o777 == 0o600
         command("--context", "server", "--socket", decoy.socket_path, "ps", expected=2)
         command("--context", "server", "doctor", expected=1)
-        checked(
+        report.check(
             "explicit_context_overrides_active_default_and_conflicting_or_host_local_targets_fail_explicitly"
         )
 
@@ -169,7 +168,7 @@ def main():
             fixture.client_config,
         )
         assert json.loads(command("--context", "quoted", "--json", "ps").stdout) == []
-        checked(
+        report.check(
             "remote_helper_executes_a_literal_quoted_executable_path_through_the_actual_login_shell"
         )
 
@@ -189,13 +188,15 @@ def main():
         assert (
             len(json.loads(command("--json", "context", "ls").stdout)["contexts"]) == 12
         )
-        checked(
+        report.check(
             "concurrent_cli_context_updates_preserve_all_entries_and_private_file_permissions"
         )
 
         assert remote("ssh", "--", "printf host-session").stdout == "host-session"
         assert decoy.json("ps") == []
-        checked("host_ssh_uses_the_context_identity_without_a_daemon_or_guest_shell")
+        report.check(
+            "host_ssh_uses_the_context_identity_without_a_daemon_or_guest_shell"
+        )
 
         # Import a caller-owned layout through the byte-upload API.
         source = root / "client-only-image"
@@ -204,7 +205,7 @@ def main():
         assert node.json("image", "ls")
         assert decoy.json("image", "ls") == []
         assert not shutil.which("firecracker", path=env["PATH"])
-        checked(
+        report.check(
             "caller_oci_layout_transfers_to_selected_server_with_no_local_vmm_tools_or_daemon_selection"
         )
 
@@ -250,7 +251,7 @@ def main():
             ).stdout
             == "guest-session"
         )
-        checked(
+        report.check(
             "run_inspect_logs_and_noninteractive_exec_use_real_remote_vm_and_preserve_exit_status"
         )
 
@@ -282,7 +283,7 @@ def main():
         assert str(node.root / "controller.db") not in calls
         assert str(decoy.socket_path) not in calls
         assert '"ssh"' in calls or '/ssh"' in calls
-        checked(
+        report.check(
             "traced_remote_cli_opens_neither_local_kvm_nor_node_database_nor_decoy_socket"
         )
 
@@ -291,7 +292,7 @@ def main():
             "exec", "-i", "remote", "--", "/bin/busybox", "cat", input=payload
         )
         assert streamed.stdout == payload
-        checked(
+        report.check(
             "binary_stdin_stdout_http_upgrade_preserves_backpressure_and_eof_over_ssh"
         )
 
@@ -331,7 +332,7 @@ def main():
         finally:
             os.close(master)
             os.close(slave)
-        checked(
+        report.check(
             "interactive_guest_pty_receives_laptop_terminal_dimensions_and_restores_local_terminal"
         )
 
@@ -375,7 +376,7 @@ def main():
             remote("exec", "remote", "--", "/bin/cat", "/tmp/reconnect-count").stdout
             == "once\n"
         )
-        checked(
+        report.check(
             "actual_ssh_session_loss_disconnects_attachment_and_same_request_reattaches_without_reexecuting_guest_command"
         )
 
@@ -387,7 +388,7 @@ def main():
         remote("cp", "remote:/tmp/remote-file", destination)
         assert destination.read_bytes() == payload
         remote("cp", source_file, "remote:/tmp/remote-file", "--request-id", upload)
-        checked(
+        report.check(
             "bidirectional_file_copy_and_upload_receipts_transfer_caller_bytes_over_remote_http_upgrade"
         )
 
@@ -489,7 +490,7 @@ def main():
         assert forwarding.wait(timeout=15) == 0
         remote("stop", "http")
         remote("rm", "http")
-        checked(
+        report.check(
             "explicit_laptop_loopback_forwarding_preserves_large_half_closed_streams_and_cannot_retarget_a_reused_instance_name"
         )
 
@@ -505,7 +506,7 @@ def main():
             json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
             == live["attempt"]
         )
-        checked(
+        report.check(
             "active_remote_context_and_explicit_local_socket_remain_distinct_across_controller_restart"
         )
 
@@ -519,7 +520,7 @@ def main():
             json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
             == live["attempt"]
         )
-        checked(
+        report.check(
             "changed_host_keys_fail_verification_without_fallback_or_workload_restart"
         )
 
@@ -530,7 +531,7 @@ def main():
         assert (
             json.loads(remote("--json", "ps").stdout)[0]["attempt"] == live["attempt"]
         )
-        checked(
+        report.check(
             "failed_ssh_authentication_does_not_fall_back_to_active_or_local_daemon"
         )
 
@@ -541,7 +542,9 @@ def main():
             "remote daemon socket" in denied.stderr and "socket access" in denied.stderr
         )
         node.socket_path.chmod(0o600)
-        checked("remote_unix_socket_permissions_fail_with_an_actionable_server_path")
+        report.check(
+            "remote_unix_socket_permissions_fail_with_an_actionable_server_path"
+        )
 
         # An unavailable target must not redirect a mutation to the decoy daemon.
         fixture.stop()
@@ -555,7 +558,7 @@ def main():
         remote("rm", "remote")
         remember(node.root, identities, ("attempts",))
         node.wait(lambda: all(not process(record) for record in identities.values()))
-        checked(
+        report.check(
             "ssh_outage_preserves_workload_and_target_then_stopped_copy_and_removal_confirm_cleanup"
         )
         clean = True
@@ -600,7 +603,7 @@ def main():
             clean = False
             report["transport_cleanup_error"] = list(remaining.values())
         elif clean:
-            checked(
+            report.check(
                 "ssh_children_remote_helpers_and_private_connection_masters_terminate_after_cli_cleanup"
             )
         report["observed_processes"] = list(identities.values())

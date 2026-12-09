@@ -85,10 +85,6 @@ def main():
     (output / "driver.py").write_bytes(Path(__file__).read_bytes())
     port = unused_port()
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
     def wait(predicate, *, reports=False, timeout=60):
         def poll():
             return predicate(queue.tick(reports=reports))
@@ -182,13 +178,15 @@ def main():
         prepared = [image["state"]["image"]["id"] for image in images]
         disks = {image: digest(image_disk(root, image)) for image in prepared}
         report["image_disks"] = disks
-        check("two committed Python images survive source removal before serving")
+        report.check(
+            "two committed Python images survive source removal before serving"
+        )
         spec = definition(port)
         accepted, initial = deploy(spec)
         revision = initial["workload"]["revision"]
         first = wait(lambda value: settled(value, 1, revision))
         report["initial"] = first
-        check(
+        report.check(
             "the service becomes ready through its stable publication with fresh runtime settings",
             first["source"]["state"]["resolved"]["image"] == prepared[0]
             and response()["version"] == "v1",
@@ -202,7 +200,7 @@ def main():
             },
             expected=409,
         )
-        check(
+        report.check(
             "conflicting deployment request reuse is rejected without another workload",
             len(lab.request("GET", "/v1/workloads")) == 1,
         )
@@ -221,7 +219,7 @@ def main():
         for worker in queue.ready(scaled):
             instance = session.inspect(worker["instance"])
             identities.append(lab.exec(instance, "/bin/cat", "/etc/machine-id").strip())
-        check(
+        report.check(
             "scale-out creates independent workers from the pinned image",
             len(set(identities)) == 2 and report["source_machine_id"] not in identities,
         )
@@ -238,7 +236,7 @@ def main():
             value = queue.tick()
             assert value["workload"]["desired_replicas"] == 2
             time.sleep(0.2)
-        check(
+        report.check(
             "an empty queue with active work preserves both busy workers",
             not queue.pending,
         )
@@ -249,7 +247,7 @@ def main():
             lambda value: queue.retirement(value, "quiescing"), reports=True
         )
         report["retirement"] = retirement
-        check(
+        report.check(
             "automatic retirement quiesces the idle worker while its sibling remains busy",
             retirement["target"]["instance"] == idle,
         )
@@ -264,7 +262,7 @@ def main():
         session.crash_daemon()
         session.start()
         recovered = queue.inspect()
-        check(
+        report.check(
             "daemon restart retains the pinned revision and pending retirement identity",
             recovered["autoscale"]["queue"]["retirement"]["id"] == retirement["id"]
             and recovered["source"] == before,
@@ -275,7 +273,7 @@ def main():
         wait(lambda value: settled(value, 1, revision), reports=True)
         queue.acknowledge(retirement, "acknowledge_idle", expected=1)
         busy = next(iter(queue.active))
-        check(
+        report.check(
             "only the acknowledged worker retires and stale acknowledgement is rejected",
             busy != idle and queue.task_state(queue.active[busy])["kind"] == "running",
         )
@@ -289,7 +287,7 @@ def main():
                 )
             )
         )
-        check(
+        report.check(
             "all four prepared Python tasks return results from independent private disks",
             len({result["task"] for result in results}) == 4
             and sorted(result["count"] for result in results) == [1, 1, 2, 2],
@@ -302,7 +300,7 @@ def main():
         after_restart = session.wait(response)
         report["retained_restart"] = {"before": before_restart, "after": after_restart}
         queue.submit({**queue.last_report, "sequence": queue.sequence + 1}, expected=1)
-        check(
+        report.check(
             "ordinary service restart retains its disk and machine identity with a fresh boot",
             session.inspect(busy)["attempt"] != previous_attempt
             and before_restart["machine_id"] == after_restart["machine_id"]
@@ -312,23 +310,23 @@ def main():
             ).strip()
             == "2",
         )
-        check(
+        report.check(
             "queue reports from the previous worker attempt are rejected after retained restart"
         )
         _, replay = deploy(spec, accepted)
-        check(
+        report.check(
             "accepted deployment replay retains its workload and source",
             replay["workload"]["id"] == initial["workload"]["id"]
             and replay["source"]["revision"] == first["source"]["revision"],
         )
         session.command("--json", "scale", "workers", "--replicas", "2", timeout=90)
         wait(lambda value: settled(value, 2, revision))
-        check(
+        report.check(
             "manual scale pauses automatic decisions",
             queue.inspect()["autoscale"]["mode"]["kind"] == "paused",
         )
         session.command("--json", "image", "prune", timeout=120)
-        check(
+        report.check(
             "a manually scaled service keeps serving its pinned image through cache pruning",
             response()["version"] == "v1",
         )
@@ -337,7 +335,7 @@ def main():
         second_revision = updating["workload"]["revision"]
         second = wait(lambda value: settled(value, 2, second_revision), timeout=120)
         report["updated"] = second
-        check(
+        report.check(
             "an update to another committed image preserves the publication",
             response()["version"] == "v2"
             and second["source"]["state"]["resolved"]["image"] == prepared[1],
@@ -347,7 +345,7 @@ def main():
         )
         restored = wait(lambda value: settled(value, 2, revision), timeout=120)
         report["rollback"] = restored
-        check(
+        report.check(
             "rollback selects the historical image and preserves the desired replica count",
             response()["version"] == "v1" and restored["source"] == first["source"],
         )
@@ -365,13 +363,13 @@ def main():
 
         failed = wait(stopped)
         report["failed_readiness"] = failed
-        check(
+        report.check(
             "failed readiness leaves the prior revision serving",
             response()["version"] == "v1",
         )
         history = session.json("workload", "revisions", "workers")
         report["history"] = history
-        check(
+        report.check(
             "revision history pins each revision's prepared image",
             any(
                 entry["id"] == revision
@@ -394,11 +392,11 @@ def main():
             lambda value: settled(value, 2, committed_update["workload"]["revision"]),
             timeout=120,
         )
-        check(
+        report.check(
             "service updates switch between a committed image and its base image",
             response()["version"] == "v2",
         )
-        check(
+        report.check(
             "replica work and updates leave both committed images' disks unchanged",
             all(digest(image_disk(root, image)) == disks[image] for image in prepared),
         )

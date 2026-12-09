@@ -1,24 +1,13 @@
 """Replace a failed execution only after collecting its original owned resources."""
 
 import json
-import os
-import signal
 import sqlite3
 import subprocess
 import uuid
-from pathlib import Path
 
+from acceptance_process import kill
+from acceptance_process import process as live
 from cli_session import UnixHTTP
-
-
-def live(record):
-    try:
-        fields = (
-            Path(f"/proc/{record['pid']}/stat").read_text().rsplit(")", 1)[1].split()
-        )
-        return fields[0] != "Z" and int(fields[19]) == record["start_ticks"]
-    except FileNotFoundError:
-        return False
 
 
 def run(session, root, report, instance, execution_state, failure, replace):
@@ -81,12 +70,7 @@ def run(session, root, report, instance, execution_state, failure, replace):
         f"OWNERSHIP: killing owned {failure} with a dispatched broker mutation",
         flush=True,
     )
-    descriptor = os.pidfd_open(selected["pid"])
-    try:
-        assert live(selected), selected
-        signal.pidfd_send_signal(descriptor, signal.SIGKILL)
-    finally:
-        os.close(descriptor)
+    assert kill(selected), selected
     session.wait(lambda: (root / "broker-stall-closed").exists(), timeout=8)
     session.wait(lambda: not any(live(process) for process in owned), timeout=20)
     with sqlite3.connect(

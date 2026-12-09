@@ -9,6 +9,8 @@ import socket
 import subprocess
 import time
 
+from acceptance_process import wait_until
+
 
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path, timeout=5):
@@ -129,21 +131,35 @@ class CliSession:
     def initialize_cluster(self, endpoint):
         return self.json("cluster", "init", "--endpoint", endpoint)
 
-    def wait(self, predicate, timeout=10):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self.daemon.poll() is not None:
-                raise RuntimeError(
-                    f"daemon exited {self.daemon.returncode}; inspect {self.daemon_logs[-1]}"
-                )
-            try:
-                result = predicate()
-                if result:
-                    return result
-            except (OSError, http.client.HTTPException):
-                pass
-            time.sleep(0.05)
-        raise TimeoutError("expected test state was not observed")
+    def wait(
+        self,
+        predicate,
+        timeout=10,
+        interval=0.05,
+        *,
+        description="expected test state",
+        ignored=(OSError, http.client.HTTPException),
+        daemon=True,
+    ):
+        """Poll `predicate` until it returns a true value and return it.
+
+        With `daemon`, the wait ends as soon as the daemon exits; cleanup, which
+        runs after the daemon stops, passes False.
+        """
+        return wait_until(
+            predicate,
+            timeout,
+            interval,
+            description=description,
+            ignored=ignored,
+            alive=self.alive if daemon else None,
+        )
+
+    def alive(self):
+        if self.daemon.poll() is not None:
+            raise RuntimeError(
+                f"daemon exited {self.daemon.returncode}; inspect {self.daemon_logs[-1]}"
+            )
 
     def health(self):
         connection = UnixHTTP(self.socket_path)

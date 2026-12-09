@@ -155,7 +155,6 @@ def main():
         configured_guest_memory_mib=1024,
         fault_cases=args.fault_cases,
     )
-    checked = report.checked
 
     def execute(name, *argv, success=True):
         return session.command("exec", name, "--", *argv, expected=0 if success else 1)
@@ -339,7 +338,7 @@ def main():
         )
         reader = attach("parent")
         assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        checked(
+        report.check(
             "initial CLI workspace declaration is mounted before the child's first application write"
         )
         execute(
@@ -349,7 +348,7 @@ def main():
             "echo forbidden > /workspaces/alpha/denied",
             success=False,
         )
-        checked(
+        report.check(
             "CLI attachments install live reader and writer mounts without manual routes, grants, or mount commands"
         )
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
@@ -396,13 +395,11 @@ def main():
             expected=1,
         )
         session.execute("workspace", "rm", workspace["id"], expected=1)
-        checked(
+        report.check(
             "guest-selected foreign grants, a second writer, and deletion of protected files are rejected"
         )
         if args.fault_cases:
-            reader, writer = WorkspaceFaults(session, root, report, checked).run(
-                reader, writer
-            )
+            reader, writer = WorkspaceFaults(session, root, report).run(reader, writer)
             # The load case explicitly stops and restarts the parent while the
             # child's producer stays live. Later controller recovery preserves
             # the resulting parent attempt.
@@ -413,7 +410,7 @@ def main():
         writer = wait_mount(writer, fresh=writer["execution"]["id"])
         assert session.inspect("parent")["attempt"] == parent_attempt
         assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        checked(
+        report.check(
             "controller restart restores mounts with fresh fenced grants while client VMs remain running"
         )
         execute(
@@ -446,7 +443,7 @@ def main():
         reader = attach("parent")
         assert session.inspect("parent")["attempt"] == parent_attempt
         assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        checked(
+        report.check(
             "busy graceful detach retains ownership and a running parent can reattach retained data"
         )
         execute("parent", "/bin/sh", "-c", "touch /state/require-workspace")
@@ -455,7 +452,7 @@ def main():
         reader = wait_mount(reader, fresh=reader["execution"]["id"])
         assert session.inspect("parent")["attempt"] != parent_attempt
         assert execute("parent", "cat", "/state/boot-read") == "first"
-        checked(
+        report.check(
             "client restart restores required mounts before the application's first file read"
         )
         detach(writer, revoke=True)
@@ -476,7 +473,7 @@ def main():
             "replacement",
         )
         assert execute("parent", "cat", "/workspaces/alpha/result") == "replacement"
-        checked(
+        report.check(
             "public revocation fences a still-live writer before replacement admission"
         )
         stop("storage")
@@ -492,7 +489,7 @@ def main():
             "retained",
         )
         assert execute("parent", "cat", "/workspaces/alpha/result") == "retained"
-        checked(
+        report.check(
             "storage VM restart retains files and restores client mounts against its new execution"
         )
         stop("parent")
@@ -511,7 +508,7 @@ def main():
         session.command("start", "parent")
         reader = wait_mount(reader, fresh=reader["execution"]["id"])
         assert execute("parent", "cat", "/state/boot-read") == "retained"
-        checked(
+        report.check(
             "unavailable storage prevents application launch and fails within the startup deadline; restart restores required files"
         )
         stop("child")
@@ -561,7 +558,7 @@ def main():
             ),
             timeout=30,
         )
-        checked(
+        report.check(
             "ordinary grouped job uses its declared workspace on first execution and leaves files after group removal"
         )
         stop("storage")
@@ -608,7 +605,7 @@ def main():
             execute("parent", "cat", "/workspaces/alpha/job-result")
             == "job-first-write"
         )
-        checked(
+        report.check(
             "cancelling required-mount startup prevents launch and a lost creation reply cannot resurrect the removed client"
         )
         detach(reader)
@@ -626,7 +623,7 @@ def main():
         stop("storage")
         session.command("rm", "storage")
         session.command("volume", "rm", "data")
-        checked(
+        report.check(
             "child removal retains files until explicit workspace deletion releases storage references"
         )
         report.succeed()

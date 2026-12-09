@@ -110,7 +110,6 @@ def lab(args):
     assert report["postgres_manifest"] == POSTGRES, (
         "select the pinned PostgreSQL fixture"
     )
-    checked = report.checked
 
     def wait(predicate, timeout=90):
         return wait_until(
@@ -346,7 +345,9 @@ def lab(args):
             contexts.append(context)
         report["worker_namespaces"] = [os.readlink(p) for p in namespaces]
         assert len(set(report["worker_namespaces"])) == 2
-        checked("two_enrolled_workers_advertise_private_gateways_in_isolated_networks")
+        report.check(
+            "two_enrolled_workers_advertise_private_gateways_in_isolated_networks"
+        )
 
         network = session.json(
             "network",
@@ -410,7 +411,7 @@ def lab(args):
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
         assert probe("api", "resolve").strip() == vip
         assert session.inspect("db")["spec"].get("published_ports", []) == []
-        checked(
+        report.check(
             "api_reads_and_writes_postgres_across_workers_by_name_with_no_public_egress_or_db_host_port"
         )
         capture_path = args.report_dir / "private-worker.pcap"
@@ -430,7 +431,7 @@ def lab(args):
         ]
         assert b"INSERT INTO records" not in capture_path.read_bytes()
         report["traffic_capture_sha256"] = digest(capture_path)
-        checked(
+        report.check(
             "application_bytes_cross_worker_addresses_over_encrypted_direct_ingress"
         )
 
@@ -452,7 +453,7 @@ def lab(args):
         refused_call({**db_call, "attempt": str(uuid.uuid4())})
         refused_call({**db_call, "source": {**source, "attempt": str(uuid.uuid4())}})
         refused_call({**db_call, "source": {**source, "port": 5433}})
-        checked(
+        report.check(
             "destination_worker_admits_only_callers_its_routes_name_from_their_own_worker"
         )
         assert probe("api", "query", f"{vip}:5432") == "capsid-private\n"
@@ -461,7 +462,7 @@ def lab(args):
             "outsider", 0, "api", "--entrypoint", "/bin/sleep", argv=("3600",)
         )
         probe("outsider", "query", f"{vip}:5432", expected=1)
-        checked(
+        report.check(
             "direct_addresses_unauthorized_ports_and_membership_cannot_bypass_policy"
         )
         session.command(
@@ -474,7 +475,9 @@ def lab(args):
             "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.capsid-ready"
         )
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
-        checked("remote_readiness_changes_withdraw_and_restore_private_connections")
+        report.check(
+            "remote_readiness_changes_withdraw_and_restore_private_connections"
+        )
 
         session.stop_daemon()
         assert all(worker.daemon.poll() is None for worker in workers)
@@ -483,14 +486,14 @@ def lab(args):
         session.start()
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
         refused_call({**db_call, "attempt": str(uuid.uuid4())})
-        checked("new_private_connections_keep_working_while_no_controller_answers")
+        report.check("new_private_connections_keep_working_while_no_controller_answers")
         workers[1].daemon.terminate()
         workers[1].daemon.wait(timeout=20)
         assert fetch(api)[0] == 503
         start_agent(1)
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
         assert session.inspect("db")["attempt"] == backend["attempt"]
-        checked(
+        report.check(
             "destination_worker_restart_recovers_live_backend_and_rejects_stale_sessions"
         )
 
@@ -511,7 +514,7 @@ def lab(args):
             command("ip", "link", "set", "control1", "up")
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
         assert session.inspect("db")["attempt"] == backend["attempt"]
-        checked(
+        report.check(
             "worker_network_partition_denies_new_connections_and_recovers_without_restarting_the_vm"
         )
 
@@ -523,14 +526,14 @@ def lab(args):
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
         assert probe("api", "resolve").strip() == vip
         refused_call(db_call)
-        checked(
+        report.check(
             "remote_backend_replacement_preserves_dns_and_cannot_restore_old_routes"
         )
         assert (
             probe("api", "saturate").strip()
             == "saturated-and-recovered: capsid-private"
         )
-        checked("remote_connection_saturation_recovers_without_leaked_capacity")
+        report.check("remote_connection_saturation_recovers_without_leaked_capacity")
 
         workers[0].daemon.terminate()
         workers[0].daemon.wait(timeout=20)
@@ -549,11 +552,11 @@ def lab(args):
         )
         api = restarted_api
         wait(lambda: fetch(api) == (200, "capsid-private\n"))
-        checked(
+        report.check(
             "source_worker_recovery_and_retained_restart_deny_obsolete_caller_attempts"
         )
         probe("outsider", "query", f"{vip}:5432", expected=1)
-        checked(
+        report.check(
             "previously_denied_callers_remain_denied_after_controller_and_worker_reconnections"
         )
 
@@ -571,7 +574,7 @@ def lab(args):
         job = session.json("workload", "wait", "private-job")
         assert job["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         session.command("workload", "rm", "private-job")
-        checked(
+        report.check(
             "declarative_cluster_job_uses_the_same_private_name_and_permission_contract"
         )
 
@@ -611,7 +614,7 @@ def lab(args):
         members = session.json("network", "inspect", "rules")["members"]
         refused = next(m for m in members if m["name"] == "refused")
         assert refused["connections"][0]["denial"] == "not_a_caller", refused
-        checked("a_backend_on_another_worker_admits_only_the_callers_it_lists")
+        report.check("a_backend_on_another_worker_admits_only_the_callers_it_lists")
 
         # Make room on both workers for an HTTP backend and its caller.
         for name in ("gate", "refused"):
@@ -660,7 +663,7 @@ def lab(args):
         )
         assert request("POST", "/v1/orders").startswith("403 ")
         assert request("GET", "/v1/%2e%2e/admin").startswith("400 ")
-        checked("http_rules_on_the_backends_worker_refuse_requests_across_workers")
+        report.check("http_rules_on_the_backends_worker_refuse_requests_across_workers")
 
         session.command("network", "rm", "app", expected=1)
         for instance in session.json("ps"):
@@ -673,7 +676,7 @@ def lab(args):
         assert replacement["id"] != network["id"]
         assert replacement["services"][0]["address"] != vip
         session.command("network", "rm", "app")
-        checked(
+        report.check(
             "retained_members_block_removal_and_network_name_reuse_allocates_new_identity_and_address"
         )
         clean = True
@@ -718,7 +721,7 @@ def lab(args):
                     f"worker{index}",
                 }
                 assert not (workers[index].root / "private.sock").exists()
-            checked(
+            report.check(
                 "worker_shutdown_reclaims_private_listeners_and_all_guest_attachments"
             )
             cleanup_complete = True

@@ -64,7 +64,6 @@ def main():
         daemon_args=("--registry-http-loopback", registry.authority),
     )
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
     clean = False
 
     def manifest(name, value, port, *, http, traffic=None):
@@ -146,7 +145,7 @@ def main():
         session.start()
         port = unused_port()
         two = split("web", port, http=True)
-        checked("an_http_canary_takes_its_share_and_traffic_changes_it")
+        report.check("an_http_canary_takes_its_share_and_traffic_changes_it")
 
         percents = [
             detail.get("percent")
@@ -168,11 +167,11 @@ def main():
         assert percents[-1] is None, percents
         refused = session.execute("workload", "traffic", "web", "30", expected=1)
         assert "no canary update waiting" in refused.stderr, refused.stderr
-        checked("promotion_ends_the_split")
+        report.check("promotion_ends_the_split")
         session.command("workload", "rm", "web", timeout=300)
 
         split("tcp", unused_port(), http=False)
-        checked("a_tcp_published_port_takes_the_same_share")
+        report.check("a_tcp_published_port_takes_the_same_share")
         session.command("workload", "rm", "tcp", timeout=300)
 
         report.succeed(diagnostic=args.diagnostic_unjailed)

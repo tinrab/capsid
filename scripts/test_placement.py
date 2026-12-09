@@ -90,7 +90,6 @@ def main():
     )
     agents, nodes = [], []
     report = Report(output, capsid=capsid, state_root=str(root))
-    checked = report.checked
 
     # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=120):
@@ -170,7 +169,7 @@ def main():
         assert any("most replicas" in reason for reason in reasons), reasons
         assert sorted(running("web", 2)) == sorted(nodes[:2])
         deploy("web", 2, 'spread = "zone"\nmax_per_worker = 1')
-        checked("replicas_spread_over_zones_and_never_exceed_max_per_worker")
+        report.check("replicas_spread_over_zones_and_never_exceed_max_per_worker")
 
         deploy("plain", 1, '[placement.labels]\npool = "x"')
         reasons = wait(lambda: blocked("plain"))
@@ -182,7 +181,7 @@ def main():
             '[placement.labels]\npool = "x"\n[placement.tolerate]\npool = "x"',
         )
         assert wait(lambda: running("dedicated", 1), timeout=300) == [nodes[2]]
-        checked("only_tolerating_work_lands_on_the_tainted_worker")
+        report.check("only_tolerating_work_lands_on_the_tainted_worker")
 
         deploy(
             "preferred",
@@ -190,7 +189,7 @@ def main():
             '[[placement.prefer]]\nweight = 50\n[placement.prefer.labels]\nzone = "b"',
         )
         assert wait(lambda: running("preferred", 1), timeout=300) == [nodes[1]]
-        checked("a_preferred_label_wins_while_it_has_room")
+        report.check("a_preferred_label_wins_while_it_has_room")
 
         deploy(
             "apart",
@@ -199,7 +198,7 @@ def main():
             '[placement.prefer.labels]\nzone = "b"',
         )
         assert wait(lambda: running("apart", 1), timeout=300) == [nodes[0]]
-        checked("avoid_keeps_two_workloads_apart_over_a_preference")
+        report.check("avoid_keeps_two_workloads_apart_over_a_preference")
 
         # The pool worker has four CPUs: `dedicated` holds one and `batch`
         # the other three, so `urgent` needs a preemption.
@@ -216,7 +215,7 @@ def main():
         assert wait(preempted, timeout=120) == [nodes[2]] * 2
         events = json.dumps(session.json("events", "--kind", "instance"))
         assert "preempted for" in events, events
-        checked("a_higher_priority_service_preempts_a_lower_replica")
+        report.check("a_higher_priority_service_preempts_a_lower_replica")
         for name in ("batch", "urgent", "dedicated", "preferred", "apart"):
             remove(name)
 
@@ -237,7 +236,7 @@ def main():
         assert session.json("cluster", "drain-status", nodes[0])["phase"] != "drained"
         assert sorted(running("web", 2)) == sorted(nodes[:2])
         session.command("cluster", "resume", nodes[0])
-        checked("a_drain_moves_a_replica_only_where_its_rules_allow")
+        report.check("a_drain_moves_a_replica_only_where_its_rules_allow")
 
         remove("web")
         report.succeed()

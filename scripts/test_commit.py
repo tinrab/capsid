@@ -53,7 +53,6 @@ def main():
         daemon_args=["--registry-http-loopback", registry.authority],
     )
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
     clean = False
     sandboxes = ["source", "copy", "defaults", "stacked", "pulled"]
 
@@ -101,7 +100,7 @@ def main():
         assert source["observed"]["kind"] == "running", source["observed"]
         assert source["attempt"] == attempt
         assert "T" not in states("source"), states("source")
-        checked("a_running_sandbox_commits_and_keeps_running")
+        report.check("a_running_sandbox_commits_and_keeps_running")
 
         idle("copy", "snap")
         assert shell("copy", "cat /app/new.txt /app/new-hard") == "changed\nchanged\n"
@@ -111,14 +110,14 @@ def main():
         shell("copy", "test ! -e /state/hard-copy")
         assert shell("copy", "cat /state/hard-source") == "linked\n"
         assert shell("copy", "ls -A /state/opaque").split() == ["only"]
-        checked("the_committed_image_holds_added_deleted_and_replaced_files")
+        report.check("the_committed_image_holds_added_deleted_and_replaced_files")
 
         unset = shell("copy", 'echo "${LAUNCH_VALUE-unset}"')
         assert unset.strip() == "unset", unset
         start("defaults", "snap")
         spec = session.json("inspect", "defaults")["spec"]
         assert spec["argv"] == ["/bin/sh", "-c", IDLE], spec["argv"]
-        checked("the_image_runs_the_sources_command_with_the_base_environment")
+        report.check("the_image_runs_the_sources_command_with_the_base_environment")
 
         shell("copy", "echo again > /app/second.txt && rm /app/new-symlink")
         session.json("commit", "copy", "snap:2", timeout=900)
@@ -127,7 +126,7 @@ def main():
             "changed\nagain\n"
         )
         shell("stacked", "test ! -e /app/new-symlink")
-        checked("a_commit_of_a_committed_image_stacks_another_layer")
+        report.check("a_commit_of_a_committed_image_stacks_another_layer")
 
         archive = base / "snap.tar"
         digest = session.command("image", "export", "snap", archive).strip()
@@ -137,7 +136,7 @@ def main():
             "image", "import", archive, "--name", "reimported", timeout=300
         )
         assert reimported["state"]["kind"] == "ready", reimported
-        checked("an_export_is_an_oci_layout_that_imports_again")
+        report.check("an_export_is_an_oci_layout_that_imports_again")
 
         target = f"{registry.authority}/test/app:committed"
         receipt = session.json("image", "push", "snap", target, timeout=300)
@@ -145,11 +144,11 @@ def main():
         session.command("pull", target, timeout=300)
         idle("pulled", target)
         assert shell("pulled", "cat /app/new.txt") == "changed\n"
-        checked("a_pushed_image_pulls_back_with_its_changes")
+        report.check("a_pushed_image_pulls_back_with_its_changes")
 
         session.command("stop", "stacked", timeout=120)
         session.refused("commit", "stacked", "never", contains="running sandbox")
-        checked("a_stopped_sandbox_has_nothing_to_commit")
+        report.check("a_stopped_sandbox_has_nothing_to_commit")
 
         for name in sandboxes:
             remove(name)

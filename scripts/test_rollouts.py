@@ -64,7 +64,6 @@ def main():
         daemon_args=("--registry-http-loopback", registry.authority),
     )
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
     clean = False
 
     def manifest(name, value, *, replicas=1, update="", extra="", readiness=None):
@@ -123,7 +122,7 @@ def main():
             replica for replica, phase in phases[:first_success] if phase == "preparing"
         }
         assert len(preparing) == 2, phases
-        checked("max_parallel_replaces_two_replicas_at_once")
+        report.check("max_parallel_replaces_two_replicas_at_once")
 
         canary = batches + "canary = 1\n"
         planned = session.command(
@@ -145,7 +144,7 @@ def main():
         session.wait(
             lambda: status("web").get("state", {}).get("kind") == "succeeded", 60
         )
-        checked("a_canary_update_pauses_until_promoted")
+        report.check("a_canary_update_pauses_until_promoted")
 
         broken = manifest(
             "web", "broken", replicas=3, update=canary, readiness=http_check("/absent")
@@ -163,7 +162,7 @@ def main():
         assert revisions("web") == {three}
         states = [detail["state"] for detail in details(events("web"), "update")]
         assert "reverting" in states, states
-        checked("a_failed_update_reverts_to_the_healthy_revision")
+        report.check("a_failed_update_reverts_to_the_healthy_revision")
 
         liveness = (
             'restart = "on_failure"\n'
@@ -189,7 +188,7 @@ def main():
         ]
         reasons = [detail["reason"] for detail in details(own, "reason")]
         assert any("failed liveness check" in reason for reason in reasons), reasons
-        checked("a_failed_liveness_check_restarts_the_instance")
+        report.check("a_failed_liveness_check_restarts_the_instance")
 
         gate = (
             '{ kind = "command", argv = ["/bin/sh", "-c", "test -f /tmp/go"], '
@@ -214,7 +213,7 @@ def main():
             ),
             30,
         )
-        checked("a_command_readiness_check_gates_the_replica")
+        report.check("a_command_readiness_check_gates_the_replica")
 
         for name in ("web", "live", "gated"):
             session.command("workload", "rm", name, timeout=300)

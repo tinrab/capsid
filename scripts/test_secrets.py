@@ -58,7 +58,6 @@ def main():
         timeout=10,
     )
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
     sizes = ["--memory-mib", 128, "--writable-mib", 64]
 
     def put(name, value, expect=None):
@@ -104,7 +103,7 @@ def main():
         assert read("app", f"{DIRECTORY}/config.txt") == "one"
         secrets = session.json("inspect", "app")["spec"]["secrets"]
         assert secrets["files"] == {"config.txt": "config:SIGHUP"}, secrets
-        checked("the_process_starts_with_its_secrets_in_place")
+        report.check("the_process_starts_with_its_secrets_in_place")
 
         put("config", "two", expect=config)
         session.wait(
@@ -114,7 +113,7 @@ def main():
             ),
             30,
         )
-        checked("a_new_revision_rewrites_the_file_and_signals_the_process")
+        report.check("a_new_revision_rewrites_the_file_and_signals_the_process")
 
         token = put("token", "second", expect=token)
         assert read("app", "/tmp/env") == "first first"
@@ -124,7 +123,7 @@ def main():
         session.wait(
             lambda: running("app") and read("app", "/tmp/env") == "second first", 120
         )
-        checked(
+        report.check(
             "the_next_attempt_takes_the_newest_followed_revision_and_keeps_a_pinned_one"
         )
 
@@ -149,7 +148,7 @@ def main():
             "TOKEN=absent",
             contains="secret absent does not exist",
         )
-        checked("bindings_name_existing_secrets_and_keep_them_from_removal")
+        report.check("bindings_name_existing_secrets_and_keep_them_from_removal")
 
         session.command("image", "import", args.layout, "--name", "base", timeout=300)
         manifest = base / "web.toml"
@@ -188,7 +187,7 @@ def main():
         second = session.wait(replaced, 180)
         assert read(second["id"], "/tmp/token") == "third"
         assert len(session.json("workload", "revisions", "web")) == 2
-        checked("a_service_that_restarts_on_change_replaces_its_replica")
+        report.check("a_service_that_restarts_on_change_replaces_its_replica")
         report.succeed()
     finally:
         try:

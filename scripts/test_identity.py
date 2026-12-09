@@ -58,7 +58,6 @@ def main():
         timeout=10,
     )
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
 
     def keys():
         time.sleep(1)
@@ -97,7 +96,7 @@ def main():
             LIFETIME_SECONDS,
         )
         assert settings["issuer"] == ISSUER, settings
-        checked("the_leader_creates_signing_keys_once_unsealed")
+        report.check("the_leader_creates_signing_keys_once_unsealed")
 
         session.command(
             "run",
@@ -137,10 +136,10 @@ def main():
             "identity", "verify", "--audience", "other", token, expected=None
         )
         assert wrong.returncode != 0 and "audience" in wrong.stderr, wrong.stderr
-        checked("the_sandbox_reads_a_token_that_verifies_for_its_attempt")
+        report.check("the_sandbox_reads_a_token_that_verifies_for_its_attempt")
 
         session.wait(lambda: renewed(token), LIFETIME_SECONDS)
-        checked("the_agent_renews_the_token_before_it_expires")
+        report.check("the_agent_renews_the_token_before_it_expires")
 
         discovery = session.request("GET", "/.well-known/openid-configuration")
         assert discovery["issuer"] == ISSUER, discovery
@@ -148,7 +147,7 @@ def main():
         published = session.request("GET", "/.well-known/jwks.json")
         assert [key["kid"] for key in published["keys"]] == [kid(token)], published
         assert json.loads(session.command("identity", "jwks")) == published
-        checked("discovery_documents_answer_without_a_credential")
+        report.check("discovery_documents_answer_without_a_credential")
 
         before = read("aws.jwt")
         session.json("identity", "rotate", "--kind", "token", "--now")
@@ -156,7 +155,7 @@ def main():
         verify(before)
         session.wait(lambda: kid(read("aws.jwt")) != kid(before), LIFETIME_SECONDS)
         verify(read("aws.jwt"))
-        checked("a_rotation_keeps_earlier_tokens_verifiable")
+        report.check("a_rotation_keeps_earlier_tokens_verifiable")
 
         last = read("aws.jwt")
         session.command("stop", "app", timeout=120)
@@ -167,7 +166,7 @@ def main():
             "identity", "verify", "--audience", AUDIENCE, last, expected=None
         )
         assert expired.returncode != 0 and "expired" in expired.stderr, expired.stderr
-        checked("credentials_end_with_the_attempt")
+        report.check("credentials_end_with_the_attempt")
         report.succeed()
     finally:
         try:

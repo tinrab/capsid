@@ -47,7 +47,6 @@ def main():
         args.assets.resolve(),
     )
     report = Report(output, capsid=session.capsid)
-    checked = report.checked
     manifest = root / "web.toml"
     follower = None
 
@@ -105,7 +104,7 @@ def main():
         assert details(listed, "revision"), listed
         phases = [detail["phase"] for detail in details(listed, "rollout")]
         assert "succeeded" in phases, phases
-        checked("a_service_lists_its_creation_replicas_scale_rollout_and_removal")
+        report.check("a_service_lists_its_creation_replicas_scale_rollout_and_removal")
 
         def caught_up():
             lines = (output / "follow.jsonl").read_text().splitlines()
@@ -114,21 +113,21 @@ def main():
         lines = session.wait(caught_up, 30)
         streamed = [json.loads(line) for line in lines]
         assert [event["sequence"] for event in streamed] == sequences, streamed
-        checked("follow_prints_each_event_as_it_commits")
+        report.check("follow_prints_each_event_as_it_commits")
 
         middle = sequences[len(sequences) // 2]
         resumed = events("--after", middle)
         assert [event["sequence"] for event in resumed] == [
             sequence for sequence in sequences if sequence > middle
         ], resumed
-        checked("after_resumes_without_repeats")
+        report.check("after_resumes_without_repeats")
 
         session.command("project", "create", "other")
         assert session.json("--project", "other", "events") == []
         everything = session.json("events")
         assert all(event["project_name"] == "default" for event in everything)
         assert {event["kind"] for event in everything} >= {"workload", "instance"}
-        checked("another_project_reads_none_of_them")
+        report.check("another_project_reads_none_of_them")
         report.succeed()
     finally:
         if follower is not None:

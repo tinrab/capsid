@@ -72,7 +72,6 @@ def main():
     )
     agents, nodes = [], []
     report = Report(output, capsid=capsid, state_root=str(root))
-    checked = report.checked
 
     # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=120):
@@ -152,22 +151,22 @@ def main():
             r["worker"] for r in plan["replicas"] if r["change"] == "launch"
         )
         assert planned == sorted(nodes[:2]), plan
-        checked("a_plan_names_each_covered_worker")
+        report.check("a_plan_names_each_covered_worker")
 
         session.command("deploy", manifest(root / "agent.toml"), timeout=300)
         inspection = wait(running(nodes[:2]), timeout=300)
         assert inspection["workload"]["desired_replicas"] == 2, inspection["workload"]
-        checked("a_replica_runs_on_each_worker_with_the_labels")
+        report.check("a_replica_runs_on_each_worker_with_the_labels")
 
         refused = session.execute("scale", "agent", "--replicas", "3", expected=1)
         assert "system workloads" in refused.stderr, refused.stderr
         refused = session.execute("workload", "move", "agent", "-d", expected=1)
         assert "does not move" in refused.stderr, refused.stderr
-        checked("scale_and_move_refuse_a_system_workload")
+        report.check("scale_and_move_refuse_a_system_workload")
 
         restart_agent(2, "role=edge")
         wait(running(nodes), timeout=300)
-        checked("a_worker_that_gains_the_labels_gains_a_replica")
+        report.check("a_worker_that_gains_the_labels_gains_a_replica")
 
         session.json("cluster", "drain", nodes[0], "--timeout-seconds", "60", "-d")
         wait(
@@ -178,7 +177,7 @@ def main():
         )
         assert running(nodes)(), inspect()
         session.command("cluster", "resume", nodes[0])
-        checked("a_drain_neither_moves_nor_waits_on_a_system_replica")
+        report.check("a_drain_neither_moves_nor_waits_on_a_system_replica")
 
         ran = session.execute("workload", "action", "agent", "value", "--all")
         assert ran.stdout.split() == ["one"] * 3, ran.stdout
@@ -191,7 +190,7 @@ def main():
             if detail.get("kind") == "action"
         ]
         assert len(actions) == 3, events
-        checked("an_action_runs_in_every_replica_and_is_an_event")
+        report.check("an_action_runs_in_every_replica_and_is_an_event")
 
         session.command("deploy", manifest(root / "two.toml", "two"), timeout=600)
 
@@ -203,11 +202,11 @@ def main():
         wait(updated, timeout=600)
         ran = session.execute("workload", "action", "agent", "value", "--all")
         assert ran.stdout.split() == ["two"] * 3, ran.stdout
-        checked("an_update_replaces_each_replica_on_its_worker")
+        report.check("an_update_replaces_each_replica_on_its_worker")
 
         restart_agent(1, "role=batch")
         wait(running([nodes[0], nodes[2]]), timeout=300)
-        checked("a_worker_that_loses_the_labels_loses_its_replica")
+        report.check("a_worker_that_loses_the_labels_loses_its_replica")
 
         session.command("workload", "rm", "agent", timeout=300)
         wait(lambda: not session.json("workload", "ls"))

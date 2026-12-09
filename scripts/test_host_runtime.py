@@ -80,7 +80,6 @@ def main():
         default_egress="public",
     )
     report = Report(output, capsid=session.capsid)
-    checked = report.checked
     port = unused_port()
     dev = ("--project", "dev")
     host = ("--runtime", "host", "--entrypoint", "/bin/sh")
@@ -118,7 +117,7 @@ def main():
             "true",
             contains="--allow-host-runtime",
         )
-        checked("a_daemon_offers_the_host_runtime_only_when_allowed")
+        report.check("a_daemon_offers_the_host_runtime_only_when_allowed")
 
         session.stop_daemon()
         session.daemon_args = ("--allow-host-runtime",)
@@ -142,7 +141,7 @@ def main():
             "true",
             contains="capsid project set default --profile",
         )
-        checked("a_project_uses_it_only_when_its_profile_lists_host")
+        report.check("a_project_uses_it_only_when_its_profile_lists_host")
 
         result = session.execute(
             *dev,
@@ -156,7 +155,9 @@ def main():
             timeout=120,
         )
         assert "uid=0 init=agent" in result.stdout, result.stdout
-        checked("the_agent_is_pid_one_and_the_process_sees_root_and_its_status_returns")
+        report.check(
+            "the_agent_is_pid_one_and_the_process_sees_root_and_its_status_returns"
+        )
 
         session.refused(
             *dev,
@@ -194,7 +195,7 @@ def main():
             "true",
             contains="run the process as user 0",
         )
-        checked("it_refuses_egress_policies_differing_ports_and_other_users")
+        report.check("it_refuses_egress_policies_differing_ports_and_other_users")
 
         session.command(
             *dev,
@@ -227,7 +228,7 @@ def main():
         assert server.stat().st_uid == os.getuid()
         assert os.readlink(server / "ns/net") == os.readlink("/proc/self/ns/net")
         assert os.readlink(server / "ns/pid") != os.readlink("/proc/self/ns/pid")
-        checked("the_application_is_a_process_of_this_user_on_the_host_network")
+        report.check("the_application_is_a_process_of_this_user_on_the_host_network")
 
         exec_result = session.command(
             *dev,
@@ -255,13 +256,13 @@ def main():
         session.command(*dev, "stop", "web", timeout=60)
         session.command(*dev, "start", "web", timeout=120)
         assert session.wait(lambda: fetch(port) == b"second\n", 30)
-        checked("logs_exec_cp_stop_and_start_work_and_keep_the_files")
+        report.check("logs_exec_cp_stop_and_start_work_and_keep_the_files")
 
         instance = session.json(*dev, "inspect", "web")["id"]
         session.command(*dev, "stop", "web", timeout=60)
         session.command(*dev, "rm", "web", timeout=60)
         session.wait(lambda: not (state / "instances" / instance).exists(), 30)
-        checked("removal_deletes_the_unpacked_root")
+        report.check("removal_deletes_the_unpacked_root")
 
         job = root / "job.toml"
         job.write_text(
@@ -273,7 +274,7 @@ def main():
         result = deployed["job_submission"]["state"]["result"]
         assert result["outcome"] == {"kind": "code", "value": 0}, deployed
         assert "job-ran" in session.command(*dev, "logs", deployed["instance"]["id"])
-        checked("a_job_runs_to_completion")
+        report.check("a_job_runs_to_completion")
 
         session.stop_daemon()
         local = root / "l"
@@ -317,7 +318,7 @@ def main():
         assert not [pid for pid, argv in processes() if str(local) in argv], (
             "the local daemon is still running"
         )
-        checked("run_local_runs_a_layout_and_leaves_nothing_running")
+        report.check("run_local_runs_a_layout_and_leaves_nothing_running")
 
         python = run_local(
             "python",
@@ -331,7 +332,7 @@ def main():
         )
         assert python.returncode == 0, (python.returncode, python.stderr)
         assert "python 3" in python.stdout, python.stdout
-        checked("run_local_runs_the_python_layout")
+        report.check("run_local_runs_the_python_layout")
         report.succeed()
     finally:
         session.stop_daemon()

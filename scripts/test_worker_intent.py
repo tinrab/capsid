@@ -54,7 +54,6 @@ def main():
         actual_separate_machine=False,
         scope="real CLI agent and microVM runtime on one kernel; local fixture command injection and image copy; no remote command dispatch",
     )
-    checked = report.checked
 
     # The worker runs without a controller here, so session.wait does not apply.
     def wait(predicate, timeout=35):
@@ -245,7 +244,7 @@ def main():
             )
             == ""
         )
-        checked(
+        report.check(
             "accepted_ordered_command_boots_a_real_vm_once_without_a_worker_controller_database"
         )
         old_ack = {"instance": id, "attempt": attempt, "sequence": running["sequence"]}
@@ -255,7 +254,9 @@ def main():
         assert guest(attempt, ["/bin/cat", "/tmp/worker-marker"]) == "retained\n"
         session.start()
         wait(lambda: status()["record"]["state"]["kind"] == "connected")
-        checked("controller_outage_preserves_cached_execution_and_private_guest_data")
+        report.check(
+            "controller_outage_preserves_cached_execution_and_private_guest_data"
+        )
         agent.kill()
         agent.wait(timeout=10)
         assert process(vmm)
@@ -272,7 +273,7 @@ def main():
         ]
         assert invoke("apply", replay) == receipt
         assert process(vmm) and snapshot(attempt)["runtime"]["process"] == vmm
-        checked(
+        report.check(
             "agent_sigkill_and_reconnect_adopt_the_same_vm_and_fence_the_old_process_envelope"
         )
         stopped_command = step(id, "stop")
@@ -289,7 +290,7 @@ def main():
         assert not process(vmm)
         assert not invoke("ack", old_ack)
         assert observation(id)["sequence"] >= stopped["sequence"]
-        checked(
+        report.check(
             "stop_waits_for_actual_termination_and_a_stale_ack_cannot_discard_newer_proof"
         )
         start = step(id, "start", observed=stopped["instance"]["observed"])
@@ -301,7 +302,7 @@ def main():
             and guest(next_attempt, ["/bin/cat", "/tmp/worker-marker"]) == "retained\n"
         )
         invoke("apply", replay, expected=1)
-        checked(
+        report.check(
             "controller_selected_restart_uses_a_new_attempt_and_the_original_private_disk"
         )
         deliver(step(id, "stop"))
@@ -317,7 +318,7 @@ def main():
         deliver(step(id, "remove", observed=stopped_again["instance"]["observed"]))
         wait(lambda: observation(id, "removed"))
         assert not (worker / "instances" / id).exists()
-        checked("explicit_removal_cleans_all_retained_attempts_after_termination")
+        report.check("explicit_removal_cleans_all_retained_attempts_after_termination")
         auto_spec = {
             **spec,
             "name": "automatic",
@@ -356,7 +357,7 @@ def main():
                 "sequence": removed["sequence"],
             },
         )
-        checked(
+        report.check(
             "automatic_completion_retains_logs_and_waits_for_controller_authorized_removal"
         )
         agent.terminate()
@@ -369,7 +370,7 @@ def main():
         assert "state recovery is incomplete" in diagnostic
         assert (worker / "worker.db").read_bytes() == before_fence
         (worker / "recovery.json").unlink()
-        checked(
+        report.check(
             "recovery_fence_refuses_agent_startup_before_modifying_accepted_history"
         )
         assert (

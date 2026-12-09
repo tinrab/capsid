@@ -41,7 +41,6 @@ def main():
     root = Path(scratch.mkdtemp(prefix="capsid-usage-", default_dir="/var/tmp"))
     session = CliSession(args.capsid, root, args.report_dir, args.diagnostic_unjailed)
     report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
     metered = ("--project", "metered")
 
     # Each check runs the CLI, so poll once a second rather than at the
@@ -98,7 +97,7 @@ def main():
         assert any(total.get("name") == "instance/app" for total in by_resource), (
             by_resource
         )
-        checked("a_running_instance_accrues_its_seconds_within_a_sample")
+        report.check("a_running_instance_accrues_its_seconds_within_a_sample")
 
         export = session.json("usage", "export")
         assert {"buckets", "closed_before", "next"} <= export.keys(), export
@@ -106,7 +105,7 @@ def main():
         assert 'capsid_instances{project="metered",state="running"} 1' in text, text
         assert 'capsid_usage_milli{project="metered",meter="instance_seconds"}' in text
         assert "capsid_api_requests_total{" in text
-        checked("the_export_and_metrics_endpoint_answer")
+        report.check("the_export_and_metrics_endpoint_answer")
 
         session.command(
             "profile", "set", "trial", "--budget", "instance_seconds=60/day"
@@ -122,7 +121,7 @@ def main():
             contains="budget",
         )
         assert observed("running"), "a budget that refuses stopped running work"
-        checked("a_spent_budget_refuses_new_work")
+        report.check("a_spent_budget_refuses_new_work")
 
         # A tenant's own budget applies on top of its profile's.
         session.command(
@@ -145,14 +144,14 @@ def main():
         assert "under its restriction" in suspension["reason"], suspension
         session.wait(lambda: observed("stopped"), 120)
         assert 'capsid_project_suspended{project="metered"} 1' in metrics(session)
-        checked("a_budget_that_stops_suspends_the_project")
+        report.check("a_budget_that_stops_suspends_the_project")
 
         session.command("profile", "set", "trial", "--clear-budgets")
         session.command(*metered, "project", "restrict", "--clear-budgets")
         resumed = session.json("project", "resume", "metered")
         assert resumed["changed"] == ["app"], resumed
         session.wait(lambda: observed("running"), 120)
-        checked("resume_starts_what_the_budget_stopped")
+        report.check("resume_starts_what_the_budget_stopped")
         report.succeed()
     finally:
         try:
