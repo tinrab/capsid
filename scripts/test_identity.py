@@ -94,8 +94,8 @@ def main():
             "set",
             "--issuer",
             ISSUER,
-            "--default-lifetime-seconds",
-            LIFETIME_SECONDS,
+            "--default-lifetime",
+            f"{LIFETIME_SECONDS}s",
         )
         assert settings["issuer"] == ISSUER, settings
         report.check("the_leader_creates_signing_keys_once_unsealed")

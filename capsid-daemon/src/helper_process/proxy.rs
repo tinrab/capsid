@@ -22,7 +22,7 @@ use rustix::process::Resource;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use crate::helper_process::LocalAuthority;
+use crate::{helper_process::LocalAuthority, runtime};
 
 const MAX_DESCRIPTORS: u64 = 512;
 
@@ -52,21 +52,18 @@ pub(crate) fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
         (Resource::Core, 0),
     ])?;
     let directory = root.attempt(attempt);
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let authority = match authority {
-                Some(context) => Some(renewed_authority(context).await?),
-                None => None,
-            };
-            let resolver = resolver(root, &lease.options, &lease.node_addresses)?;
-            let listener = Listener {
-                tcp: TcpListener::bind(network::PROXY_ADDRESS).await?,
-                proxy: network::PROXY_ADDRESS.to_owned(),
-            };
-            serve_until_stopped(listener, resolver, authority, &directory).await
-        })
+    runtime::block_on(async {
+        let authority = match authority {
+            Some(context) => Some(renewed_authority(context).await?),
+            None => None,
+        };
+        let resolver = resolver(root, &lease.options, &lease.node_addresses)?;
+        let listener = Listener {
+            tcp: TcpListener::bind(network::PROXY_ADDRESS).await?,
+            proxy: network::PROXY_ADDRESS.to_owned(),
+        };
+        serve_until_stopped(listener, resolver, authority, &directory).await
+    })
 }
 
 // Disk preparation can outlive initial authority. Renew the same grant,

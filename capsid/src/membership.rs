@@ -7,7 +7,11 @@ use capsid_membership::credential_recovery::{self, PendingRequest};
 use capsid_model::cluster::Role;
 use clap::Subcommand;
 
-use crate::{cli::StateDirArgs, output, peer};
+use crate::{
+    cli::StateDirArgs,
+    output::{self, JsonFile, Output},
+    peer,
+};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -30,8 +34,8 @@ pub(crate) enum Command {
         #[arg(long)]
         state_dir: PathBuf,
 
-        #[arg(long)]
-        output: PathBuf,
+        #[arg(long = "output")]
+        file: PathBuf,
 
         #[arg(long)]
         replace_pending: bool,
@@ -46,7 +50,7 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, role: Role, output: Output) -> Result<ExitCode> {
     let info = match command {
         Command::Join {
             state_dir,
@@ -63,10 +67,10 @@ pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<Exit
         Command::Renew(args) => capsid_membership::renew(&args.state_dir, role).await?,
         Command::RecoveryRequest {
             state_dir,
-            output,
+            file: path,
             replace_pending,
         } => {
-            let file = output::JsonFile::create(&output)?;
+            let file = JsonFile::create(&path)?;
             let pending = if replace_pending {
                 PendingRequest::Replace
             } else {
@@ -77,7 +81,7 @@ pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<Exit
             writeln!(
                 output::stdout(),
                 "recovery request written: {}",
-                output.display()
+                path.display()
             )?;
             return Ok(ExitCode::SUCCESS);
         }
@@ -89,6 +93,6 @@ pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<Exit
             credential_recovery::recover(&state_dir, certificate, role).await?
         }
     };
-    output::describe(json, &info)?;
+    output.describe(&info)?;
     Ok(ExitCode::SUCCESS)
 }

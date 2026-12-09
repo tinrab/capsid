@@ -6,7 +6,7 @@ mod local;
 mod logs;
 mod terminal;
 
-use std::{io::Write, process::ExitCode, time::Duration};
+use std::{fmt::Display, io::Write, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::Category;
@@ -23,9 +23,8 @@ use capsid_model::{
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
-    output,
-    project::{self, ProjectNames},
+    cli::{RequestArgs, Selector, TargetArgs},
+    output::{self, Output, Table},
     wait,
 };
 
@@ -40,7 +39,7 @@ pub(crate) enum Command {
     Ps,
 
     Inspect {
-        target: String,
+        target: Selector,
 
         #[arg(long, conflicts_with = "request")]
         attempt: Option<AttemptId>,
@@ -48,8 +47,11 @@ pub(crate) enum Command {
         #[arg(long)]
         request: bool,
 
-        // The database users issuers made for the instance's attempts.
-        #[arg(long, conflicts_with_all = ["request", "attempt"])]
+        #[arg(
+            long,
+            conflicts_with_all = ["request", "attempt"],
+            help = "The database users issuers made for the instance's attempts"
+        )]
         credentials: bool,
     },
 
@@ -58,7 +60,7 @@ pub(crate) enum Command {
     Logs(logs::LogsArgs),
 
     Result {
-        target: String,
+        target: Selector,
 
         #[arg(long)]
         attempt: Option<AttemptId>,
@@ -71,7 +73,7 @@ pub(crate) enum Command {
     Forward(forward::ForwardArgs),
 
     Start {
-        target: String,
+        target: Selector,
 
         #[arg(short = 'a', long)]
         attach: bool,
@@ -81,7 +83,7 @@ pub(crate) enum Command {
     },
 
     Stop {
-        target: String,
+        target: Selector,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -92,18 +94,17 @@ pub(crate) enum Command {
     },
 
     Rm {
-        target: String,
+        target: Selector,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
-    // Moves a running standalone sandbox to another worker: it pauses into
-    // a checkpoint and a replacement with the same name restores it there.
-    // A sandbox that mounts volumes stops instead, its volumes move, and the
-    // replacement starts cold.
+    #[command(
+        about = "Move a running standalone sandbox to another worker: it pauses into a checkpoint and a replacement with the same name restores it there. A sandbox that mounts volumes stops instead, its volumes move, and the replacement starts cold"
+    )]
     Move {
-        target: String,
+        target: Selector,
 
         #[arg(long)]
         node: Option<NodeId>,
@@ -111,9 +112,10 @@ pub(crate) enum Command {
         #[arg(short = 'd', long)]
         detach: bool,
 
-        // Moves a replica even when its workload's disruption budget does
-        // not allow taking it down.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Move a replica even when its workload's disruption budget does not allow taking it down"
+        )]
         force: bool,
 
         #[command(flatten)]
@@ -133,7 +135,7 @@ pub(crate) enum Change {
 }
 
 impl Change {
-    fn route(self, target: &str) -> String {
+    fn route(self, target: impl Display) -> String {
         match self {
             Self::Start => route::instance_start(target),
             Self::Stop => route::instance_stop(target),
@@ -142,49 +144,43 @@ impl Change {
     }
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Run(args) if args.local => return local::run(*args, json).await,
-        Command::Run(args) => return create::run(*args, client, json).await,
-        Command::Logs(args) => return logs::run(args, client).await,
-        Command::Result { target, attempt } => {
-            let mut path = route::instance_result(route::selector(&target)?);
-            if let Some(attempt) = attempt {
-                path = format!("{path}?attempt={attempt}");
-            }
-
-            let bytes = client.get_bytes(&path).await?;
-            output::stdout().lock().write_all(&bytes)?;
-        }
-        Command::Exec(args) => return exec::run(args, client, json).await,
-        Command::Cp(args) => copy::run(args, client, json).await?,
-        Command::Forward(args) => forward::run(args, client).await?,
-        Command::Ps => list(client, json).await?,
-        Command::Cancel { request } => cancel(client, request, json).await?,
+        Command::Run(args) if args.local => local::run(*args, output).await,
+        Command::Run(args) => create::run(*args, client, output).await,
+        Command::Logs(args) => logs::run(args, client).await,
+        Command::Result { target, attempt } => result(client, &target, attempt).await,
+        Command::Exec(args) => exec::run(args, client, output).await,
+        Command::Cp(args) => copy::run(args, client, output).await,
+        Command::Forward(args) => forward::run(args, client).await,
+        Command::Ps => list(client, output).await,
+        Command::Cancel { request } => cancel(client, request, output).await,
         Command::Inspect {
             target,
             credentials: true,
             ..
-        } => credentials(client, target, json).await?,
+        } => credentials(client, &target, output).await,
         Command::Inspect {
             target,
             request,
             attempt,
             credentials: false,
-        } => inspect(client, target, request, attempt, json).await?,
-        Command::Attempts(args) => attempts(client, args, json).await?,
+        } => inspect(client, &target, request, attempt, output).await,
+        Command::Attempts(args) => attempts(client, &args.target, output).await,
         Command::Start {
             target,
             attach,
             request,
-        } => return start(client, &target, attach, request, json).await,
+        } => start(client, &target, attach, request, output).await,
         Command::Stop { target, request } => {
-            let request_id = request.announce("stop", json);
-            change(client, &target, Change::Stop, request_id, None, json).await?;
+            let request_id = request.announce("stop", output);
+            change(client, &target, Change::Stop, request_id, None, output).await?;
+            Ok(ExitCode::SUCCESS)
         }
         Command::Rm { target, request } => {
-            let request_id = request.announce("removal", json);
-            change(client, &target, Change::Remove, request_id, None, json).await?;
+            let request_id = request.announce("removal", output);
+            change(client, &target, Change::Remove, request_id, None, output).await?;
+            Ok(ExitCode::SUCCESS)
         }
         Command::Move {
             target,
@@ -194,35 +190,52 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             request,
         } => {
             let request = MoveRequest {
-                request_id: request.announce("move", json),
+                request_id: request.announce("move", output),
                 node,
                 force,
             };
-            let path = route::instance_move(route::selector(&target)?);
-            let record: Relocation = client.post(&path, &request).await?;
-            follow_move(client, record, detach, json).await?;
+            let record: Relocation = client
+                .post(&route::instance_move(&target), &request)
+                .await?;
+            follow_move(client, record, detach, output).await?;
+            Ok(ExitCode::SUCCESS)
         }
-        Command::Moves => {
-            let records: Vec<Relocation> = client.get(route::RELOCATIONS).await?;
-            output::show(json, &records, |out| {
-                writeln!(out, "ID\tNAME\tSTATE\tREPLACEMENT\tRESTORED_FROM")?;
-                for record in &records {
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}\t{}\t{}",
-                        record.id,
-                        record.name,
-                        relocation_state(&record.state),
-                        record
-                            .replacement
-                            .map_or_else(|| "-".to_owned(), |id| id.to_string()),
-                        restored_from(&record.volumes, UnixMillis::now()),
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
+        Command::Moves => moves(client, output).await,
     }
+}
+
+async fn result(
+    client: &Client,
+    target: &Selector,
+    attempt: Option<AttemptId>,
+) -> Result<ExitCode> {
+    let mut path = route::instance_result(target);
+    if let Some(attempt) = attempt {
+        path = format!("{path}?attempt={attempt}");
+    }
+
+    let bytes = client.get_bytes(&path).await?;
+    output::stdout().lock().write_all(&bytes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn moves(client: &Client, output: Output) -> Result<ExitCode> {
+    let records: Vec<Relocation> = client.get(route::RELOCATIONS).await?;
+    let now = UnixMillis::now();
+    let mut table = Table::new("ID\tNAME\tSTATE\tREPLACEMENT\tRESTORED_FROM");
+    for record in &records {
+        table.row(format_args!(
+            "{}\t{}\t{}\t{}\t{}",
+            record.id,
+            record.name,
+            relocation_state(&record.state),
+            record
+                .replacement
+                .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+            restored_from(&record.volumes, now),
+        ));
+    }
+    output.table(&records, table)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -230,14 +243,14 @@ pub(crate) async fn follow_move(
     client: &Client,
     record: Relocation,
     detach: bool,
-    json: bool,
+    output: Output,
 ) -> Result<()> {
     let record = if detach {
         record
     } else {
         wait_moved(client, record).await?
     };
-    output::show(json, &record, |out| {
+    output.show(&record, |out| {
         writeln!(out, "{}\t{}", record.name, relocation_state(&record.state))
     })?;
     if let State::Failed { reason } = record.state {
@@ -276,7 +289,7 @@ fn restored_from(volumes: &[VolumeMove], now: UnixMillis) -> String {
             Some(taken_at) => format!(
                 "{} ({}s old)",
                 restored.backup,
-                now.as_ms().saturating_sub(taken_at.as_ms()) / 1000
+                now.duration_since(taken_at).as_secs()
             ),
             None => restored.backup.to_string(),
         })
@@ -302,149 +315,132 @@ fn relocation_state(state: &State) -> String {
     }
 }
 
-async fn cancel(client: &Client, request: RequestId, json: bool) -> Result<()> {
-    let path = route::run_cancel(request);
-    let intent: RunIntent = client.post(&path, &()).await?;
+async fn cancel(client: &Client, request: RequestId, output: Output) -> Result<ExitCode> {
+    let intent: RunIntent = client.post_empty(&route::run_cancel(request)).await?;
     if intent.state != RunState::Cancelled {
         return Err(Error::conflict("run request was not cancelled"));
     }
 
-    output::show(json, &intent, |out| writeln!(out, "{request}"))?;
-    Ok(())
+    output.show(&intent, |out| writeln!(out, "{request}"))?;
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn attempts(client: &Client, args: TargetArgs, json: bool) -> Result<()> {
-    let history: Vec<Attempt> = client
-        .get(&route::instance_attempts(route::selector(&args.target)?))
-        .await?;
-    output::show(json, &history, |out| {
-        writeln!(out, "ATTEMPT\tSTATE\tOUTCOME")?;
-        for attempt in &history {
-            writeln!(
-                out,
-                "{}\t{}\t{}",
-                attempt.id,
-                state_name(&attempt.observed),
-                outcome(&attempt.observed)
-            )?;
-        }
-        Ok(())
-    })?;
-    Ok(())
+async fn attempts(client: &Client, target: &Selector, output: Output) -> Result<ExitCode> {
+    let history: Vec<Attempt> = client.get(&route::instance_attempts(target)).await?;
+    let mut table = Table::new("ATTEMPT\tSTATE\tOUTCOME");
+    for attempt in &history {
+        table.row(format_args!(
+            "{}\t{}\t{}",
+            attempt.id,
+            state_name(&attempt.observed),
+            outcome(&attempt.observed)
+        ));
+    }
+    output.table(&history, table)?;
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn credentials(client: &Client, target: String, json: bool) -> Result<()> {
-    let path = route::instance_credentials(route::selector(&target)?);
-    let credentials: Vec<Credential> = client.get(&path).await?;
-    output::show(json, &credentials, |out| {
-        writeln!(
-            out,
-            "NAME\tISSUER\tUSER\tSTATE\tVALID UNTIL\tATTEMPT\tERROR"
-        )?;
-        for credential in &credentials {
-            writeln!(
-                out,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                credential.binding,
-                credential.issuer_name,
-                credential.username,
-                credential.state,
-                credential
-                    .valid_until
-                    .map_or_else(|| "-".to_owned(), |at| at.to_string()),
-                credential.attempt,
-                credential.error.as_deref().unwrap_or("-")
-            )?;
-        }
-        Ok(())
-    })?;
-    Ok(())
+async fn credentials(client: &Client, target: &Selector, output: Output) -> Result<ExitCode> {
+    let credentials: Vec<Credential> = client.get(&route::instance_credentials(target)).await?;
+    let mut table = Table::new("NAME\tISSUER\tUSER\tSTATE\tVALID UNTIL\tATTEMPT\tERROR");
+    for credential in &credentials {
+        table.row(format_args!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            credential.binding,
+            credential.issuer_name,
+            credential.username,
+            credential.state,
+            credential
+                .valid_until
+                .map_or_else(|| "-".to_owned(), |at| at.to_string()),
+            credential.attempt,
+            credential.error.as_deref().unwrap_or("-")
+        ));
+    }
+    output.table(&credentials, table)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn inspect(
     client: &Client,
-    target: String,
+    target: &Selector,
     request: bool,
     attempt: Option<AttemptId>,
-    json: bool,
-) -> Result<()> {
+    output: Output,
+) -> Result<ExitCode> {
     if request {
         let id: RequestId = target
+            .as_str()
             .parse()
             .map_err(|_| Error::invalid("--request requires a run request UUID"))?;
         let result: RunResponse = client.get(&route::run(id)).await?;
-        output::describe(json, &result)?;
+        output.describe(&result)?;
     } else if let Some(attempt) = attempt {
-        let path = route::instance_attempt(route::selector(&target)?, attempt);
-        let record: Attempt = client.get(&path).await?;
-        output::describe(json, &record)?;
+        let record: Attempt = client
+            .get(&route::instance_attempt(target, attempt))
+            .await?;
+        output.describe(&record)?;
     } else {
-        let instance: Instance = client.get(&path(&target)?).await?;
-        output::describe(json, &instance)?;
+        let instance: Instance = client.get(&route::instance(target)).await?;
+        output.describe(&instance)?;
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn list(client: &Client, json: bool) -> Result<()> {
+async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     let instances: Vec<Instance> = client.get(route::INSTANCES).await?;
-    let projects = project::column(client).await?;
-    let projects = projects.as_ref();
-    output::show(json, &instances, |out| {
-        writeln!(
-            out,
-            "{}NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT",
-            ProjectNames::header(projects)
-        )?;
-        for instance in &instances {
-            writeln!(
-                out,
-                "{}{}\t{}\t{}\t{}\t{}\t{}",
-                ProjectNames::cell(projects, instance.project),
+    let mut table =
+        Table::listing(client, "NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT").await?;
+    for instance in &instances {
+        table.project_row(
+            instance.project,
+            format_args!(
+                "{}\t{}\t{}\t{}\t{}\t{}",
                 instance.spec.name,
                 state_name(&instance.observed),
                 runtime_name(instance),
                 ports(instance),
                 instance.id,
                 instance.attempt
-            )?;
-        }
-        Ok(())
-    })?;
-    Ok(())
+            ),
+        );
+    }
+    output.table(&instances, table)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn start(
     client: &Client,
-    target: &str,
+    target: &Selector,
     attach: bool,
     request: RequestArgs,
-    json: bool,
+    output: Output,
 ) -> Result<ExitCode> {
-    if attach && json {
+    if attach && output.json {
         return Err(Error::invalid(
             "--attach prints the application's output, not JSON",
         ));
     }
 
-    let request_id = request.announce("start", json);
-    let operation = change(client, target, Change::Start, request_id, None, json).await?;
+    let request_id = request.announce("start", output);
+    let operation = change(client, target, Change::Start, request_id, None, output).await?;
     if attach {
         return logs::follow(
             client,
-            &operation.instance.to_string(),
+            operation.instance,
             logs::Follow {
                 offset: 0,
                 serial: false,
                 stop_on_interrupt: true,
                 attempt: operation.attempt,
-                json,
+                output,
             },
         )
         .await;
     }
 
-    if json {
-        output::describe(json, &operation)?;
+    if output.json {
+        output.describe(&operation)?;
     } else {
         let instance: Instance = client.get(&route::instance(operation.instance)).await?;
         writeln!(output::stdout(), "{}", instance.spec.name)?;
@@ -452,33 +448,30 @@ async fn start(
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn path(target: &str) -> Result<String> {
-    Ok(route::instance(route::selector(target)?))
-}
-
+// `target` is a selector, an instance ID, or a name.
 pub(crate) async fn change(
     client: &Client,
-    target: &str,
+    target: impl Display,
     change: Change,
     request_id: RequestId,
     expected_attempt: Option<AttemptId>,
-    json: bool,
+    output: Output,
 ) -> Result<Operation> {
-    let path = change.route(route::selector(target)?);
+    let path = change.route(target);
     let request = InstanceRequest {
         request_id,
         expected_attempt,
     };
     let operation: Operation = client.post(&path, &request).await?;
-    wait_operation(client, operation, json).await
+    wait_operation(client, operation, output).await
 }
 
 pub(crate) async fn wait_operation(
     client: &Client,
     operation: Operation,
-    json: bool,
+    output: Output,
 ) -> Result<Operation> {
-    wait_operation_for(client, operation, OPERATION_TIMEOUT, json).await
+    wait_operation_for(client, operation, OPERATION_TIMEOUT, output).await
 }
 
 // Progress goes to stderr, except under --json.
@@ -486,7 +479,7 @@ pub(crate) async fn wait_operation_for(
     client: &Client,
     operation: Operation,
     timeout: Duration,
-    json: bool,
+    output: Output,
 ) -> Result<Operation> {
     let id = operation.id;
     let path = route::operation(id);
@@ -516,15 +509,18 @@ pub(crate) async fn wait_operation_for(
                     )));
                 }
 
-                if !json {
+                if !output.json {
                     report_pending(&instance, &mut previous);
                 }
             }
 
             match &operation.state {
                 OperationState::Complete => {
-                    if operation.action == OperationKind::Create && !json {
-                        eprintln!("instance {}: creation complete", operation.instance);
+                    if operation.action == OperationKind::Create {
+                        output.progress(format_args!(
+                            "instance {}: creation complete",
+                            operation.instance
+                        ));
                     }
                     Ok(Some(operation))
                 }

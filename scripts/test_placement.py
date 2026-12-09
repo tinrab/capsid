@@ -194,7 +194,7 @@ def main():
         # With `max_per_worker = 1` and the other zone taken, the replica on
         # the drained worker has nowhere to go but the tainted worker, which it
         # does not tolerate.
-        session.json("cluster", "drain", nodes[0], "--timeout-seconds", "600", "-d")
+        session.json("cluster", "drain", nodes[0], "--timeout", "600s", "-d")
 
         def refused_move():
             phases = [

@@ -134,7 +134,7 @@ def main():
         reference = put_admin(admin)
         issuer = session.json(
             "issuer", "put", "orders", "--admin-secret", "orders-admin",
-            "--role", "readers", "--lease-ms", 300_000,
+            "--role", "readers", "--lease", "300s",
             "--guest-address", "127.0.0.1:5432",
         )  # fmt: skip
         assert issuer["spec"]["roles"] == ["readers"], issuer

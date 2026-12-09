@@ -4,7 +4,7 @@ use capsid_error::Result;
 use capsid_model::{api, versions};
 use serde::Serialize;
 
-use crate::output;
+use crate::output::Output;
 
 const SCHEMA_VERSION: u32 = 1;
 
@@ -22,7 +22,7 @@ struct Report {
     peer_network_version: u32,
 }
 
-pub(crate) fn run(json: bool) -> Result<ExitCode> {
+pub(crate) fn run(output: Output) -> Result<ExitCode> {
     let report = Report {
         schema_version: SCHEMA_VERSION,
         version: VERSION,
@@ -33,6 +33,6 @@ pub(crate) fn run(json: bool) -> Result<ExitCode> {
         guest_protocol_version: capsid_protocol::VERSION,
         peer_network_version: capsid_p2p::VERSION,
     };
-    output::show(json, &report, |out| writeln!(out, "capsid {VERSION}"))?;
+    output.show(&report, |out| writeln!(out, "capsid {VERSION}"))?;
     Ok(ExitCode::SUCCESS)
 }

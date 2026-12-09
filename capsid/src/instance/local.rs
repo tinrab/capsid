@@ -19,8 +19,14 @@ use capsid_model::{
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::signal::unix::{Signal as Interrupts, SignalKind, signal};
 
-use super::{Change, change, create::RunArgs};
-use crate::image;
+use crate::{
+    image,
+    instance::{
+        Change, change,
+        create::{self, RunArgs},
+    },
+    output::Output,
+};
 
 // The project and profile a local daemon runs everything in; the `default`
 // project keeps its built-in profile, which never lists the host runtime.
@@ -46,7 +52,7 @@ const INTERRUPTED: u8 = 130;
 // Runs an image on this machine in the host runtime. A daemon of its own
 // serves the run from a state directory in the user's home, which keeps
 // pulled and imported images between runs, and stops when the run ends.
-pub(crate) async fn run(mut args: RunArgs, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
     match args.runtime {
         None | Some(Runtime::Host) => args.runtime = Some(Runtime::Host),
         Some(runtime) => {
@@ -75,7 +81,7 @@ pub(crate) async fn run(mut args: RunArgs, json: bool) -> Result<ExitCode> {
     // process and leaving the daemon behind.
     let mut interrupts = signal(SignalKind::interrupt())?;
     let daemon = Daemon::start(&state, &assets).await?;
-    let result = serve(&daemon, args, &name, &mut interrupts, json).await;
+    let result = serve(&daemon, args, &name, &mut interrupts, output).await;
     let stopped = daemon.stop().await;
     let code = result?;
     stopped?;
@@ -87,7 +93,7 @@ async fn serve(
     mut args: RunArgs,
     name: &Name,
     interrupts: &mut Interrupts,
-    json: bool,
+    output: Output,
 ) -> Result<ExitCode> {
     let admin = daemon.client();
     prepare_project(&admin).await?;
@@ -104,14 +110,14 @@ async fn serve(
             reference: None,
             runtime: Runtime::Host,
         };
-        image::import(&client, import, json).await?;
+        image::import(&client, import, output).await?;
     }
 
     let keep = args.keep;
     // The run stops the instance at the first Ctrl-C once it follows its
     // output; a second one gives up on it.
     let (result, interrupted) = tokio::select! {
-        result = super::create::run(args, &client, json) => (result, false),
+        result = create::run(args, &client, output) => (result, false),
         _ = async {
             interrupts.recv().await;
             interrupts.recv().await
@@ -127,16 +133,8 @@ async fn serve(
             &[Change::Stop, Change::Remove][..]
         };
         for &cleanup in changes {
-            let quiet = true;
-            let _ = change(
-                &client,
-                name.as_str(),
-                cleanup,
-                RequestId::new(),
-                None,
-                quiet,
-            )
-            .await;
+            let quiet = Output { json: true };
+            let _ = change(&client, name, cleanup, RequestId::new(), None, quiet).await;
         }
     }
     result

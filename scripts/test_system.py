@@ -126,7 +126,7 @@ def main():
         session.wait(running(nodes), timeout=300)
         report.check("a_worker_that_gains_the_labels_gains_a_replica")
 
-        session.json("cluster", "drain", nodes[0], "--timeout-seconds", "60", "-d")
+        session.json("cluster", "drain", nodes[0], "--timeout", "60s", "-d")
         session.wait(
             lambda: (
                 session.json("cluster", "drain-status", nodes[0])["phase"] == "drained"

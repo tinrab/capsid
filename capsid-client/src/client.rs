@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, io_category, sync::lock};
+use capsid_core::{Category, io_category, len_u64, sync::lock};
 use capsid_host::with_deadline;
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
@@ -27,7 +27,9 @@ use tokio::{io::AsyncWriteExt, net::UnixStream};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    Attachment, Delegate, Error, Result, exchange,
+    Attachment, Delegate, Error, Result,
+    conversion::to_u32,
+    exchange,
     https::{self, Credentials},
     ssh,
 };
@@ -199,7 +201,8 @@ impl Client {
                     let actual = stream
                         .peer_cred()?
                         .pid()
-                        .and_then(|pid| u32::try_from(pid).ok());
+                        .map(|pid| to_u32(pid, "socket peer PID"))
+                        .transpose()?;
                     if actual != Some(expected.get()) {
                         let actual = actual
                             .map_or_else(|| "an unavailable PID".to_owned(), |pid| pid.to_string());
@@ -413,7 +416,7 @@ impl Client {
         };
         let mut attempt = 1;
         loop {
-            let length = bytes.len() as u64;
+            let length = len_u64(bytes.len());
             let body = Full::new(bytes.clone())
                 .map_err(|never| match never {})
                 .boxed_unsync();
@@ -578,15 +581,16 @@ impl Client {
         Ok(serde_json::from_slice(&reply)?)
     }
 
-    // A POST whose reply is bytes rather than JSON, such as a snapshot file.
-    pub async fn post_for_bytes<T: Serialize>(&self, path: &str, value: &T) -> Result<Vec<u8>> {
-        self.send_buffered(
-            Method::POST,
-            path,
-            Bytes::from(serde_json::to_vec(value)?),
-            HeaderMap::new(),
-        )
-        .await
+    // A POST to a route whose path names everything it acts on.
+    pub async fn post_empty<R: DeserializeOwned>(&self, path: &str) -> Result<R> {
+        self.post_bytes(path, Vec::new()).await
+    }
+
+    // A bodyless POST whose reply is bytes rather than JSON, such as a
+    // snapshot file.
+    pub async fn post_empty_for_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        self.send_buffered(Method::POST, path, Bytes::new(), HeaderMap::new())
+            .await
     }
 
     async fn post_bytes<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<T> {

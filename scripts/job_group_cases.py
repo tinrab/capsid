@@ -64,7 +64,7 @@ def recovery_and_cancel(lab):
         assert uncertain["occupied"] == 4 and uncertain["queued"] == 8
         assert all(process(lab.monitor.seen[member["attempt"]]) for member in lost)
         lab.session.execute(
-            "--json", "job-group", "wait", group, "--timeout-seconds", 1, expected=125
+            "--json", "job-group", "wait", group, "--timeout", "1s", expected=125
         )
         for member in healthy:
             lab.session.command(

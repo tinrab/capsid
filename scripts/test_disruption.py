@@ -135,7 +135,7 @@ def main():
         session.command("image", "import", layout, "--name", "base", timeout=300)
 
         # Both replicas start on the first worker while the second drains.
-        session.json("cluster", "drain", nodes[1], "--timeout-seconds", "60", "-d")
+        session.json("cluster", "drain", nodes[1], "--timeout", "60s", "-d")
         session.command("deploy", manifest(root / "db.toml", 1), timeout=300)
         session.wait(on(nodes[0]), timeout=300)
         session.command("cluster", "resume", nodes[1])
@@ -144,7 +144,7 @@ def main():
         assert (disruption["ready"], disruption["required"]) == (2, 1), disruption
         report.check("inspect_shows_the_budget_and_what_it_allows")
 
-        session.json("cluster", "drain", nodes[0], "--timeout-seconds", "600", "-d")
+        session.json("cluster", "drain", nodes[0], "--timeout", "600s", "-d")
         blockers = []
         most = 0
 

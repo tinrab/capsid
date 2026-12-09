@@ -14,6 +14,8 @@ use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
 
+use crate::runtime;
+
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 const SERVICE_NETWORK: [u8; 2] = [198, 19];
@@ -25,10 +27,7 @@ pub(crate) fn run_gateway(root: &Path, attempt: AttemptId) -> Result<()> {
     let context = lease
         .private_context
         .ok_or_else(|| Error::conflict("private gateway has no attachment"))?;
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(serve(context))
+    runtime::block_on(serve(context))
 }
 
 async fn serve(context: Context) -> Result<()> {

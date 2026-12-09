@@ -1,6 +1,7 @@
 use std::{
     io::{self, IsTerminal, Read},
     process::ExitCode,
+    time::Duration,
 };
 
 use capsid_client::Client;
@@ -13,7 +14,11 @@ use capsid_model::{
 };
 use clap::{Args, Subcommand};
 
-use crate::output;
+use crate::{
+    cli::parse,
+    conversion::to_u32,
+    output::{self, Output},
+};
 
 const MAX_TOKEN_BYTES: u64 = 16 * 1024;
 
@@ -23,25 +28,26 @@ pub(crate) enum Command {
 
     Set(Set),
 
-    // Publishes a new key of each kind, which signs once verifiers have had
-    // the publish delay to fetch it.
+    #[command(
+        about = "Publishes a new key of each kind, which signs once verifiers have had the publish delay to fetch it"
+    )]
     Rotate {
         #[arg(long)]
         kind: Option<KeyKind>,
 
-        // Signs with the new key at once, for a key that leaked.
-        #[arg(long)]
+        #[arg(long, help = "Signs with the new key at once, for a key that leaked")]
         now: bool,
     },
 
-    // Prints the key set, for publishing at the issuer URL.
+    #[command(about = "Prints the key set, for publishing at the issuer URL")]
     Jwks,
 
-    // Prints the OpenID discovery document, for publishing at the issuer URL.
+    #[command(about = "Prints the OpenID discovery document, for publishing at the issuer URL")]
     Discovery,
 
-    // Checks a token, given or read from stdin, against the published keys,
-    // and prints its claims.
+    #[command(
+        about = "Checks a token, given or read from stdin, against the published keys, and prints its claims"
+    )]
     Verify {
         #[arg(long)]
         audience: Option<String>,
@@ -52,41 +58,66 @@ pub(crate) enum Command {
 
 #[derive(Args)]
 pub(crate) struct Set {
-    // An HTTPS URL that serves the discovery document; empty removes it.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "An HTTPS URL that serves the discovery document; empty removes it"
+    )]
     issuer: Option<String>,
 
     #[arg(long)]
     trust_domain: Option<String>,
 
-    #[arg(long)]
-    default_lifetime_seconds: Option<u32>,
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        help = "The lifetime of a token or certificate that asks for none, in whole seconds, such as 15m"
+    )]
+    default_lifetime: Option<Duration>,
 
-    #[arg(long)]
-    max_lifetime_seconds: Option<u32>,
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        help = "The longest lifetime a token or certificate may ask for, in whole seconds, such as 24h"
+    )]
+    max_lifetime: Option<Duration>,
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+// A lifetime flag as the whole seconds the settings record.
+fn lifetime_seconds(lifetime: Option<Duration>, flag: &str) -> Result<Option<u32>> {
+    lifetime
+        .map(|lifetime| {
+            to_u32(
+                parse::seconds(lifetime, flag, 1..=u64::from(u32::MAX))?,
+                flag,
+            )
+        })
+        .transpose()
+}
+
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Inspect => {
             let status: Status = client.get(route::IDENTITY).await?;
-            output::describe(json, &status)?;
+            output.describe(&status)?;
         }
         Command::Set(set) => {
             let update = SettingsUpdate {
                 trust_domain: set.trust_domain,
                 issuer: set.issuer,
-                default_lifetime_seconds: set.default_lifetime_seconds,
-                max_lifetime_seconds: set.max_lifetime_seconds,
+                default_lifetime_seconds: lifetime_seconds(
+                    set.default_lifetime,
+                    "--default-lifetime",
+                )?,
+                max_lifetime_seconds: lifetime_seconds(set.max_lifetime, "--max-lifetime")?,
             };
             let settings: Settings = client.post(route::IDENTITY_SETTINGS, &update).await?;
-            output::describe(json, &settings)?;
+            output.describe(&settings)?;
         }
         Command::Rotate { kind, now } => {
             let status: Status = client
                 .post(route::IDENTITY_ROTATE, &RotateRequest { kind, now })
                 .await?;
-            output::describe(json, &status)?;
+            output.describe(&status)?;
         }
         Command::Jwks => {
             let keys: Jwks = client.get(route::IDENTITY_JWKS).await?;
@@ -109,7 +140,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 audience: audience.as_deref(),
             };
             let claims = verify_token(&token, &keys, &expected, UnixMillis::now())?;
-            output::describe(json, &claims)?;
+            output.describe(&claims)?;
         }
     }
     Ok(ExitCode::SUCCESS)

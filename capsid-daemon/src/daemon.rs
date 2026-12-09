@@ -15,7 +15,7 @@ use capsid_cluster::{
     controllers::{ControllerConnections, RaftPeers},
 };
 use capsid_controller::{Channel, Core};
-use capsid_core::{thread::JoinExt as _, throttle::Every};
+use capsid_core::{thread::JoinExt as _, throttle::Every, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
 use capsid_host::{
@@ -23,7 +23,11 @@ use capsid_host::{
     secret::{Keyring, SealingKey},
 };
 use capsid_model::RuntimeMode;
-use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
+use capsid_preparation::{
+    self as preparation, BuilderConcurrency,
+    pruning::Pruner,
+    pull::{self, Puller},
+};
 use capsid_recovery as recovery;
 use capsid_registry::RegistryOptions;
 use capsid_runtime::Drivers;
@@ -39,39 +43,54 @@ use tokio::sync::Semaphore;
 
 use crate::{
     actor::{Actor, DURABLE_INTERVAL, PURGE_INTERVAL, REAP_INTERVAL},
+    conversion::to_usize,
+    host::{Runtime, RuntimeOptions},
     keyring,
 };
 
-// What every host process, controller daemon or enrolled worker, starts from.
+// What a controller daemon starts from.
 pub struct Config {
-    pub host: Host,
+    pub state_dir: PathBuf,
+
+    pub runtime: RuntimeOptions,
 
     pub socket: PathBuf,
 
     pub seal_file: Option<PathBuf>,
 
-    pub guest_assets: Option<PathBuf>,
-
-    pub cache_limit_bytes: Option<u64>,
+    pub cache_limit_mib: Option<u64>,
 
     pub builder_concurrency: BuilderConcurrency,
 
-    pub registry: RegistryOptions,
+    // Registries pulled over plain HTTP on loopback, and extra CA files.
+    pub registry_http_loopback: Vec<String>,
+
+    pub registry_ca: Vec<PathBuf>,
 
     pub api_listen: Option<SocketAddr>,
 }
 
 pub async fn serve(config: Config) -> Result<()> {
     let Config {
-        host,
+        state_dir,
+        runtime,
         socket,
         seal_file,
-        guest_assets,
-        cache_limit_bytes,
+        cache_limit_mib,
         builder_concurrency,
-        registry,
+        registry_http_loopback,
+        registry_ca,
         api_listen,
     } = config;
+    let Runtime { host, guest_assets } = runtime.resolve(state_dir)?;
+    let cache_limit_bytes = cache_limit_mib
+        .map(|mib| {
+            mib.checked_mul(MIB)
+                .filter(|bytes| *bytes > 0)
+                .ok_or_else(|| Error::invalid("invalid cache limit"))
+        })
+        .transpose()?;
+    let registry = pull::registry_options(registry_http_loopback, &registry_ca)?;
     let lock = lock_state(&host.root)?;
     let root = fs::canonicalize(&host.root)?;
     let mode = host.mode;
@@ -121,7 +140,10 @@ pub async fn serve(config: Config) -> Result<()> {
     cluster.attach_execution(controller.execution(Arc::clone(&commits)));
     let actor = controllers.into_actor(root.clone(), store, worker, keyring.clone(), &cluster);
     let actor = thread::spawn(move || actor.run(receiver));
-    let uploads = Arc::new(Semaphore::new(api::UPLOAD_CONCURRENCY as usize));
+    let uploads = Arc::new(Semaphore::new(to_usize(
+        api::UPLOAD_CONCURRENCY,
+        "upload concurrency",
+    )?));
     let result = api::serve(
         listener,
         api::Config {

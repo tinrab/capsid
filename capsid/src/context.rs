@@ -11,7 +11,7 @@ use std::{
 
 use capsid_attachment::direct::delegated::Delegator;
 use capsid_client::{Client, Credentials, DEFAULT_SOCKET, ssh};
-use capsid_core::{IgnoreNotFound, files::atomic_write};
+use capsid_core::{IgnoreNotFound, files::atomic_write, len_u64, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_host::lock_file;
 use capsid_model::NAME;
@@ -19,7 +19,7 @@ use capsid_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
-use crate::output;
+use crate::output::{Output, Table};
 
 const CONFIG_VERSION: u32 = 1;
 
@@ -85,9 +85,10 @@ pub(crate) enum Command {
             conflicts_with = "credentials"
         )]
         endpoint: Option<String>,
-        // A credentials file from `capsid token create --credentials`; the
-        // context keeps a private copy.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "A credentials file from `capsid token create --credentials`; the context keeps a private copy"
+        )]
         credentials: Option<PathBuf>,
         #[arg(long, default_value = DEFAULT_SOCKET)]
         remote_socket: PathBuf,
@@ -95,9 +96,11 @@ pub(crate) enum Command {
         remote_capsid: String,
         #[arg(long)]
         ssh_config: Option<PathBuf>,
-        // The project requests through this context use unless `--project`
-        // names another; a credentials file already fixes its own.
-        #[arg(long, conflicts_with = "credentials")]
+        #[arg(
+            long,
+            conflicts_with = "credentials",
+            help = "The project requests through this context use unless `--project` names another; a credentials file already fixes its own"
+        )]
         project: Option<String>,
     },
 
@@ -214,10 +217,10 @@ fn change(directory: &Path, update: impl FnOnce(&mut Config) -> Result<()>) -> R
     let mut config = read(directory)?;
     update(&mut config)?;
     let bytes = serde_json::to_vec_pretty(&config)?;
-    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+    if len_u64(bytes.len()) > MAX_CONFIG_BYTES {
         return Err(Error::invalid(format!(
             "context configuration exceeds {} KiB",
-            MAX_CONFIG_BYTES / 1024
+            MAX_CONFIG_BYTES / KIB
         )));
     }
 
@@ -297,7 +300,7 @@ pub(crate) fn kept_credentials(explicit: Option<&str>, socket: Option<&Path>) ->
     }
 }
 
-pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
     let directory = directory()?;
     match command {
         Command::Add {
@@ -347,15 +350,12 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
         Command::Inspect { name } => {
             let config = read(&directory)?;
             let selected = name.as_deref().unwrap_or(&config.active);
-            output::describe(
-                json,
-                &Inspection {
-                    name: selected,
-                    active: selected == config.active,
-                    endpoint: lookup(&config, selected)?,
-                    project: config.projects.get(selected).map(String::as_str),
-                },
-            )?;
+            output.describe(&Inspection {
+                name: selected,
+                active: selected == config.active,
+                endpoint: lookup(&config, selected)?,
+                project: config.projects.get(selected).map(String::as_str),
+            })?;
         }
         Command::Ls => {
             let config = read(&directory)?;
@@ -370,18 +370,15 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
                 active: &config.active,
                 contexts: &contexts,
             };
-            output::show(json, &listing, |out| {
-                writeln!(out, "NAME\tACTIVE\tENDPOINT")?;
-                for (key, endpoint) in &contexts {
-                    writeln!(
-                        out,
-                        "{key}\t{}\t{}",
-                        *key == config.active,
-                        endpoint.description()
-                    )?;
-                }
-                Ok(())
-            })?;
+            let mut table = Table::new("NAME\tACTIVE\tENDPOINT");
+            for (key, endpoint) in &contexts {
+                table.row(format_args!(
+                    "{key}\t{}\t{}",
+                    *key == config.active,
+                    endpoint.description()
+                ));
+            }
+            output.table(&listing, table)?;
         }
     }
     Ok(ExitCode::SUCCESS)

@@ -6,7 +6,7 @@ use capsid_egress::{
     gateway::{AUTHORITY_TIMEOUT, Authority, Authorized, authority_error},
     grants::{Action, CredentialRequest, Handle, MAX_CREDENTIAL_BYTES, Reply, Request, Response},
 };
-use capsid_host::secret::Value;
+use capsid_host::{secret::Value, with_deadline};
 use capsid_model::{RequestId, api::route, versions};
 use tokio::time::Instant;
 
@@ -45,8 +45,9 @@ impl Authority for LocalAuthority {
 
     async fn request(&self, action: Action) -> Result<Authorized> {
         let sent_at = Instant::now();
-        let response: Response = tokio::time::timeout(
+        let response: Response = with_deadline(
             AUTHORITY_TIMEOUT,
+            "gateway accounting authority",
             self.client.post(
                 route::EGRESS_LOCAL,
                 &Request {
@@ -55,8 +56,7 @@ impl Authority for LocalAuthority {
                 },
             ),
         )
-        .await
-        .map_err(|_| Error::timed_out("gateway accounting authority unavailable"))?
+        .await?
         .map_err(|error| authority_error(error.into()))?;
         let valid = match &response.reply {
             Reply::Grant(grant) => {

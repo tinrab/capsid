@@ -575,9 +575,7 @@ def main():
             "[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n"
         )
         session.command("job-group", "submit", group, job)
-        session.command(
-            "job-group", "wait", group, "--timeout-seconds", 120, timeout=140
-        )
+        session.command("job-group", "wait", group, "--timeout", "120s", timeout=140)
         assert (
             execute("parent", "cat", "/workspaces/alpha/job-result")
             == "job-first-write"

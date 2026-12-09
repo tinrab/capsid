@@ -1,12 +1,13 @@
 mod demo;
 
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
 };
 
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_host::{Shutdown, with_deadline};
 use capsid_p2p::{
@@ -21,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     cli::StateDirArgs,
-    output,
+    output::Output,
     peer::demo::{Demo, ECHO_PROTOCOL, OBJECTS_PROTOCOL, Objects},
 };
 
@@ -66,8 +67,8 @@ pub(crate) enum Command {
         #[arg(long)]
         input: PathBuf,
 
-        #[arg(long)]
-        output: PathBuf,
+        #[arg(long = "output")]
+        file: PathBuf,
     },
 
     Stream {
@@ -113,8 +114,8 @@ pub(crate) enum Command {
 
         digest: String,
 
-        #[arg(long)]
-        output: PathBuf,
+        #[arg(long = "output")]
+        file: PathBuf,
     },
 
     Revoke {
@@ -145,30 +146,27 @@ struct Created {
     identity_version: u32,
 }
 
-pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, output: Output) -> Result<ExitCode> {
     match command {
         Command::Init(args) => {
             let identity = Identity::create(&args.state_dir)?;
-            output::describe(
-                json,
-                &Created {
-                    peer: identity.peer_id(),
-                    identity_version: IDENTITY_VERSION,
-                },
-            )?;
+            output.describe(&Created {
+                peer: identity.peer_id(),
+                identity_version: IDENTITY_VERSION,
+            })?;
         }
         Command::Run {
             state,
             config,
             demo,
         } => serve(&state.state_dir, &config, demo).await?,
-        Command::Inspect(args) => print(&args.state_dir, &LocalRequest::Inspect, json).await?,
+        Command::Inspect(args) => print(&args.state_dir, &LocalRequest::Inspect, output).await?,
         Command::Request {
             state,
             peer,
             protocol,
             input,
-            output,
+            file,
         } => {
             let bytes = read(&input, MAX_REQUEST_BYTES).await?;
             let request = LocalRequest::Request {
@@ -177,7 +175,7 @@ pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
                 bytes,
             };
             let bytes = response_bytes(call(&state.state_dir, &request).await?)?;
-            tokio::fs::write(output, bytes).await?;
+            tokio::fs::write(file, bytes).await?;
         }
         Command::Stream {
             state,
@@ -193,11 +191,11 @@ pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
             print(
                 &state.state_dir,
                 &LocalRequest::Publish { topic, bytes },
-                json,
+                output,
             )
             .await?;
         }
-        Command::Subscribe { state, topic } => subscribe(&state.state_dir, topic, json).await?,
+        Command::Subscribe { state, topic } => subscribe(&state.state_dir, topic, output).await?,
         Command::Announce {
             state,
             topic,
@@ -207,7 +205,7 @@ pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
             print(
                 &state.state_dir,
                 &LocalRequest::Publish { topic, bytes },
-                json,
+                output,
             )
             .await?;
         }
@@ -215,10 +213,10 @@ pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
             state,
             peer,
             digest,
-            output,
-        } => fetch(&state.state_dir, peer, &digest, &output).await?,
+            file,
+        } => fetch(&state.state_dir, peer, &digest, &file).await?,
         Command::Revoke { state, peer } => {
-            print(&state.state_dir, &LocalRequest::Revoke { peer }, json).await?;
+            print(&state.state_dir, &LocalRequest::Revoke { peer }, output).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -291,18 +289,18 @@ async fn call(directory: &Path, request: &LocalRequest) -> Result<LocalReply> {
     reply(&mut open(directory, request).await?).await
 }
 
-async fn print(directory: &Path, request: &LocalRequest, json: bool) -> Result<()> {
-    output::describe(json, &call(directory, request).await?)?;
+async fn print(directory: &Path, request: &LocalRequest, output: Output) -> Result<()> {
+    output.describe(&call(directory, request).await?)?;
     Ok(())
 }
 
-async fn subscribe(directory: &Path, topic: String, json: bool) -> Result<()> {
+async fn subscribe(directory: &Path, topic: String, output: Output) -> Result<()> {
     let mut stream = open(directory, &LocalRequest::Subscribe { topic }).await?;
     let mut shutdown = Shutdown::listen()?;
     loop {
         tokio::select! {
             () = shutdown.requested() => return Ok(()),
-            value = reply(&mut stream) => output::describe(json, &value?)?,
+            value = reply(&mut stream) => output.describe(&value?)?,
         }
     }
 }
@@ -347,6 +345,6 @@ async fn reply(stream: &mut UnixStream) -> Result<LocalReply> {
 
 pub(crate) async fn read(path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || read_bounded(std::fs::File::open(path)?, maximum as u64))
+    tokio::task::spawn_blocking(move || read_bounded(fs::File::open(path)?, len_u64(maximum)))
         .await?
 }

@@ -156,8 +156,8 @@ def main():
                 "script",
                 "deploy",
                 directory,
-                "--timeout-seconds",
-                180,
+                "--timeout",
+                "180s",
                 timeout=240,
             )
 

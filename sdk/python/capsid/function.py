@@ -295,10 +295,10 @@ class Function:
                 pool,
                 "--request-id",
                 lease,
-                "--lease-seconds",
-                LEASE_SECONDS,
-                "--wait-seconds",
-                CLAIM_WAIT_SECONDS,
+                "--lease",
+                f"{LEASE_SECONDS}s",
+                "--wait",
+                f"{CLAIM_WAIT_SECONDS}s",
             )
         except CliError:
             # Every member is busy or booting; a cold run does not wait for one.

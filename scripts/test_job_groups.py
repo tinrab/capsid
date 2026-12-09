@@ -404,7 +404,7 @@ def qualify_batch(lab):
         )
     assert (
         lab.session.execute(
-            "--json", "job-group", "wait", group, "--timeout-seconds", 1, expected=124
+            "--json", "job-group", "wait", group, "--timeout", "1s", expected=124
         ).returncode
         == 124
     )
@@ -457,7 +457,7 @@ def qualify_batch(lab):
     # Allow nine normal waves to spend most of their 60-second job deadline
     # in startup after releasing the four setup jobs. The group cap stays four.
     lab.wait(lambda: lab.inspect(group)["progress"] == "succeeded", timeout=600)
-    result = lab.session.json("job-group", "wait", group, "--timeout-seconds", 1)
+    result = lab.session.json("job-group", "wait", group, "--timeout", "1s")
     assert (
         result["progress"] == "succeeded"
         and result["occupied"] == 0
