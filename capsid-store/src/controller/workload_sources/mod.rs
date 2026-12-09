@@ -35,7 +35,8 @@ pub(crate) fn find(connection: &Connection, revision: RevisionId) -> Result<Acqu
 }
 
 fn update_source(connection: &Connection, source: &Acquisition) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         "UPDATE workload_sources SET state = json_extract(?1, '$.state.kind'), record = ?1
         WHERE revision = ?2",
         params![records::encode(source)?, source.revision],
@@ -68,7 +69,8 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
         request_id: RequestId::new(),
         state: AcquisitionState::Deferred,
     };
-    connection.execute(
+    records::execute(
+        connection,
         "INSERT INTO workload_sources (revision, state, record)
         VALUES (?1, json_extract(?2, '$.state.kind'), ?2)",
         params![revision, records::encode(&source)?],

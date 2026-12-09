@@ -46,7 +46,8 @@ impl ControllerStore {
     pub fn record_bundle(&mut self, bundle: &Bundle) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
-        tx.execute(
+        records::execute(
+            &tx,
             "INSERT INTO bundles (project, id, record) VALUES (?1, ?2, ?3)
             ON CONFLICT(project, id) DO NOTHING",
             params![project, bundle.id, encode(bundle)?],
@@ -60,7 +61,8 @@ impl ControllerStore {
     pub fn remove_bundle(&mut self, id: &ContentDigest) -> Result<bool> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let removed = tx.execute(
+        let removed = records::execute(
+            &tx,
             "DELETE FROM bundles WHERE project = ?1 AND id = ?2",
             params![project, id],
         )?;

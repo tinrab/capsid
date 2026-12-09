@@ -79,7 +79,8 @@ impl ControllerStore {
             },
             workspace::MAX_NEW_REQUESTS,
         )?;
-        tx.execute(
+        records::execute(
+            &tx,
             INSERT_WORKSPACE,
             params![
                 value.id,
@@ -160,7 +161,8 @@ fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Resul
 }
 
 fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) -> Result<u32> {
-    connection.execute(
+    records::execute(
+        connection,
         RESERVE_UIDS,
         params![volume.id, storage.id, MIN_STORAGE_UID],
     )?;
@@ -176,7 +178,8 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
             ));
         }
 
-        connection.execute(
+        records::execute(
+            connection,
             "UPDATE workspace_storage_uids SET storage = ?1 WHERE volume = ?2",
             params![storage.id, volume.id],
         )?;
@@ -194,7 +197,8 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
     }
 
     let next = uid + 1;
-    connection.execute(
+    records::execute(
+        connection,
         "UPDATE workspace_storage_uids SET next_uid = ?1 WHERE volume = ?2",
         params![next, volume.id],
     )?;

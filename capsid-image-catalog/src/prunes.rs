@@ -39,11 +39,15 @@ impl PruneJournal {
         record: &T,
         plan: Option<&P>,
     ) -> Result<()> {
-        self.connection.prepare_cached(PUT)?.execute(params![
-            request,
-            records::encode(record)?,
-            plan.map(records::encode).transpose()?
-        ])?;
+        records::execute(
+            &self.connection,
+            PUT,
+            params![
+                request,
+                records::encode(record)?,
+                plan.map(records::encode).transpose()?
+            ],
+        )?;
         Ok(())
     }
 

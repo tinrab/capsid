@@ -139,9 +139,7 @@ pub(crate) fn replay<R: DeserializeOwned, T>(
 // Deletes a batch of receipts whose window ended before `now`.
 pub(crate) fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
     let horizon = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
-    connection
-        .prepare_cached(PRUNE)?
-        .execute(params![horizon, PRUNE_BATCH])?;
+    records::execute(connection, PRUNE, params![horizon, PRUNE_BATCH])?;
     Ok(())
 }
 
@@ -153,19 +151,19 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
     receipt: &T,
 ) -> Result<()> {
     let horizon = horizon();
-    connection
-        .prepare_cached(EXPIRED)?
-        .execute(params![kind, request, horizon])?;
-    connection
-        .prepare_cached(PRUNE)?
-        .execute(params![horizon, PRUNE_BATCH])?;
-    connection.prepare_cached(INSERT)?.execute(params![
-        kind,
-        request,
-        owner(scope),
-        UnixMillis::now(),
-        records::encode(receipt)?
-    ])?;
+    records::execute(connection, EXPIRED, params![kind, request, horizon])?;
+    records::execute(connection, PRUNE, params![horizon, PRUNE_BATCH])?;
+    records::execute(
+        connection,
+        INSERT,
+        params![
+            kind,
+            request,
+            owner(scope),
+            UnixMillis::now(),
+            records::encode(receipt)?
+        ],
+    )?;
     Ok(())
 }
 

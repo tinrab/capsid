@@ -452,12 +452,16 @@ pub(crate) fn insert(
         export: None,
         in_place,
     };
-    tx.prepare_cached(INSERT_CHECKPOINT)?.execute(params![
-        record.id,
-        record.name,
-        record.instance,
-        records::encode(&record)?
-    ])?;
+    records::execute(
+        tx,
+        INSERT_CHECKPOINT,
+        params![
+            record.id,
+            record.name,
+            record.instance,
+            records::encode(&record)?
+        ],
+    )?;
     receipts::insert(
         tx,
         Scope::Project(instance.project),

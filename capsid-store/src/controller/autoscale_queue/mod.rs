@@ -38,7 +38,7 @@ fn state(connection: &Connection, id: WorkloadId) -> Result<State> {
 }
 
 fn put(connection: &Connection, id: WorkloadId, state: &State) -> Result<()> {
-    connection.execute(PUT, params![id, records::encode(state)?])?;
+    records::execute(connection, PUT, params![id, records::encode(state)?])?;
     Ok(())
 }
 

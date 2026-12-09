@@ -171,13 +171,17 @@ pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revisi
 }
 
 fn write(connection: &Connection, sql: &str, workload: &Workload) -> Result<()> {
-    connection.prepare_cached(sql)?.execute(params![
-        workload.id,
-        (workload.state != Lifecycle::Removed).then_some(&workload.name),
-        workload.revision,
-        workload.job,
-        records::encode(workload)?,
-    ])?;
+    records::execute(
+        connection,
+        sql,
+        params![
+            workload.id,
+            (workload.state != Lifecycle::Removed).then_some(&workload.name),
+            workload.revision,
+            workload.job,
+            records::encode(workload)?,
+        ],
+    )?;
     Ok(())
 }
 

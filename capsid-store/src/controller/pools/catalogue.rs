@@ -86,11 +86,11 @@ impl ControllerStore {
             retry_at: None,
             blocked: None,
         };
-        tx.prepare_cached(INSERT)?.execute(params![
-            record.id,
-            record.spec.name,
-            records::encode(&record)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT,
+            params![record.id, record.spec.name, records::encode(&record)?],
+        )?;
         let receipt = Receipt {
             pool: record.id,
             input,

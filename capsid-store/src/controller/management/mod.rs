@@ -98,7 +98,8 @@ pub(crate) fn publish(
 }
 
 fn put_lease(connection: &Transaction<'_>, lease: &ManagementLease) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         SAVE_LEASE,
         params![
             lease.intent.id,

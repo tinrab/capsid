@@ -111,7 +111,8 @@ pub(crate) fn validate_placed_mounts(
 }
 
 fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         INSERT_VOLUME,
         params![
             volume.id,

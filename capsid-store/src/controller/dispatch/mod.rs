@@ -174,7 +174,8 @@ fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<
         if let Some(mut entry) = assignment(connection, instance.id)? {
             entry.command = entry.command.max(accepted);
             entry.fingerprint.clear();
-            connection.execute(
+            records::execute(
+                connection,
                 SAVE_ASSIGNMENT,
                 params![instance.id, records::encode(&entry)?],
             )?;
@@ -285,7 +286,7 @@ impl ControllerStore {
         }
 
         channel.resend = false;
-        tx.execute(SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+        records::execute(&tx, SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
         tx.commit()?;
         Ok(true)
     }
@@ -333,7 +334,7 @@ impl ControllerStore {
             }
         }
 
-        tx.execute(SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+        records::execute(&tx, SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
         tx.commit()?;
         Ok(channel.pending)
     }
@@ -366,7 +367,7 @@ impl ControllerStore {
                 };
                 if changed {
                     let tx = self.connection.write()?;
-                    tx.execute(SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+                    records::execute(&tx, SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
                     tx.commit()?;
                 }
                 return Ok(());
@@ -439,7 +440,8 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         management::apply_observations(&tx, &management)?;
         checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
-        tx.execute(
+        records::execute(
+            &tx,
             "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2",
             params![records::encode(&assigned)?, id],
         )?;
@@ -553,11 +555,16 @@ impl ControllerStore {
 // their disks stayed on the lost worker, so the new attempt starts fresh.
 pub(crate) fn rehome(connection: &Connection, id: InstanceId, node: NodeId) -> Result<()> {
     let mut instance = find_instance(connection, id)?;
-    connection.execute(
+    records::execute(
+        connection,
         "DELETE FROM execution_assignments WHERE instance = ?1",
         [id],
     )?;
-    connection.execute("DELETE FROM attempt_history WHERE instance = ?1", [id])?;
+    records::execute(
+        connection,
+        "DELETE FROM attempt_history WHERE instance = ?1",
+        [id],
+    )?;
     instance.worker = Some(node);
     instance.previous_attempt = None;
     update_instance(connection, &instance)?;
@@ -640,7 +647,8 @@ fn next_command(
         fingerprint: hash,
         observation: old.and_then(|a| a.observation),
     };
-    tx.execute(
+    records::execute(
+        tx,
         SAVE_ASSIGNMENT,
         params![instance.id, records::encode(&entry)?],
     )?;

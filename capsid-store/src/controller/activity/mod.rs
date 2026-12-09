@@ -1,6 +1,6 @@
 use capsid_database::{
     Result,
-    records::{decode, encode},
+    records::{self, decode, encode},
 };
 use capsid_model::{
     TokenId,
@@ -36,7 +36,8 @@ impl ControllerStore {
     // row limit, whichever is reached first.
     pub fn record_activity(&mut self, entry: &Entry) -> Result<u64> {
         let tx = self.connection.write()?;
-        tx.execute(
+        records::execute(
+            &tx,
             "INSERT INTO activity (at, project, principal, token, record)
             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -48,7 +49,8 @@ impl ControllerStore {
             ],
         )?;
         let sequence = to_u64(tx.last_insert_rowid(), "activity sequence")?;
-        tx.execute(
+        records::execute(
+            &tx,
             "DELETE FROM activity WHERE at < ?1 OR sequence <= ?2",
             params![
                 UnixMillis::from_ms(entry.at.as_ms().saturating_sub(RETENTION_MS)),

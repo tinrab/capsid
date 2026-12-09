@@ -471,14 +471,16 @@ impl ControllerStore {
             plaintext,
         )?;
 
-        tx.prepare_cached(PUT_SECRET)?
-            .execute(params![id.to_string(), name, revision, project])?;
-        tx.prepare_cached(INSERT_REVISION)?.execute(params![
-            id.to_string(),
-            revision,
-            generation,
-            envelope
-        ])?;
+        records::execute(
+            &tx,
+            PUT_SECRET,
+            params![id.to_string(), name, revision, project],
+        )?;
+        records::execute(
+            &tx,
+            INSERT_REVISION,
+            params![id.to_string(), revision, generation, envelope],
+        )?;
         let receipt = Receipt {
             expected,
             result: result.clone(),
@@ -517,8 +519,8 @@ impl ControllerStore {
         }
 
         let id = current.reference.id.to_string();
-        tx.prepare_cached(DELETE_REVISIONS)?.execute([&id])?;
-        tx.prepare_cached(DELETE_SECRET)?.execute([&id])?;
+        records::execute(&tx, DELETE_REVISIONS, [&id])?;
+        records::execute(&tx, DELETE_SECRET, [&id])?;
         tx.commit()?;
         Ok(current)
     }

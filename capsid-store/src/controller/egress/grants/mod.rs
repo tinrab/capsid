@@ -79,12 +79,16 @@ fn attempt_grant(connection: &Connection, attempt: AttemptId) -> Result<Option<E
 }
 
 fn put_grant(connection: &Connection, grant: &Grant) -> Result<()> {
-    connection.prepare_cached(PUT_GRANT)?.execute(params![
-        grant.id,
-        grant.scope.instance,
-        grant.scope.attempt,
-        records::encode(grant)?
-    ])?;
+    records::execute(
+        connection,
+        PUT_GRANT,
+        params![
+            grant.id,
+            grant.scope.instance,
+            grant.scope.attempt,
+            records::encode(grant)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -93,11 +97,15 @@ fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservatio
 }
 
 fn put_grant_operation(connection: &Connection, reservation: &Reservation) -> Result<()> {
-    connection.prepare_cached(PUT_OPERATION)?.execute(params![
-        reservation.id,
-        reservation.grant,
-        records::encode(reservation)?
-    ])?;
+    records::execute(
+        connection,
+        PUT_OPERATION,
+        params![
+            reservation.id,
+            reservation.grant,
+            records::encode(reservation)?
+        ],
+    )?;
     Ok(())
 }
 

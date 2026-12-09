@@ -41,6 +41,11 @@ const BACKUPS: &str = "
 
 const VOLUME_BACKUPS: &str = "SELECT record FROM volume_backups WHERE volume = ?1 ORDER BY rowid";
 
+const VOLUME_BACKUP_CREATING: &str =
+    "SELECT EXISTS(SELECT 1 FROM volume_backups WHERE volume = ?1 AND state = 'creating')";
+
+const COUNT_VOLUME_BACKUPS: &str = "SELECT COUNT(*) FROM volume_backups WHERE volume = ?1";
+
 const CREATING_LOCAL: &str = "
     SELECT record FROM volume_backups
     WHERE state = 'creating' AND json_extract(record, '$.worker') IS NULL ORDER BY rowid";
@@ -85,7 +90,11 @@ fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
 
 // Drops a backup's record; each controller then discards its copy.
 fn delete_backup(connection: &Connection, backup: &Backup) -> Result<()> {
-    connection.execute("DELETE FROM volume_backups WHERE id = ?1", [backup.id])?;
+    records::execute(
+        connection,
+        "DELETE FROM volume_backups WHERE id = ?1",
+        [backup.id],
+    )?;
     let mut volume = find_volume(connection, Scope::All, backup.volume)?;
     if volume.backup == Some(backup.id) {
         volume.backup = None;
@@ -115,19 +124,21 @@ fn insert_backup(
         ));
     }
 
-    let existing: Vec<Backup> = records::list(connection, VOLUME_BACKUPS, [volume.id])?;
-    if existing
-        .iter()
-        .any(|backup| backup.state == backup::State::Creating)
-    {
+    if records::exists(connection, VOLUME_BACKUP_CREATING, [volume.id])? {
         return Err(StoreError::busy("a backup of this volume is in progress"));
     }
 
-    if existing.len() >= MAX_PER_VOLUME {
-        return Err(StoreError::quota_exceeded(format!(
-            "a volume keeps at most {MAX_PER_VOLUME} backups; remove old ones first"
-        )));
-    }
+    records::ensure_capacity(
+        connection,
+        COUNT_VOLUME_BACKUPS,
+        [volume.id],
+        MAX_PER_VOLUME,
+        || {
+            StoreError::quota_exceeded(format!(
+                "a volume keeps at most {MAX_PER_VOLUME} backups; remove old ones first"
+            ))
+        },
+    )?;
 
     quota::admit(
         connection,
@@ -165,7 +176,8 @@ fn insert_backup(
         taken_at: None,
         state: backup::State::Creating,
     };
-    connection.execute(
+    records::execute(
+        connection,
         INSERT_BACKUP,
         params![
             backup.id,
@@ -709,7 +721,8 @@ pub(crate) fn reassign_backups(
 ) -> Result<()> {
     for mut backup in records::list::<Backup>(connection, VOLUME_BACKUPS, [old])? {
         backup.volume = new;
-        connection.execute(
+        records::execute(
+            connection,
             "UPDATE volume_backups SET volume = ?2, record = ?3 WHERE id = ?1",
             params![backup.id, new, records::encode(&backup)?],
         )?;

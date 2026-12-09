@@ -32,7 +32,11 @@ pub(crate) fn get(connection: &Connection, id: WorkloadId) -> Result<Option<Cont
 }
 
 pub(crate) fn put(connection: &Connection, control: &Control) -> Result<()> {
-    connection.execute(PUT, params![control.workload, records::encode(control)?])?;
+    records::execute(
+        connection,
+        PUT,
+        params![control.workload, records::encode(control)?],
+    )?;
     Ok(())
 }
 
@@ -69,7 +73,8 @@ pub(crate) fn configure(
     let Some(policy) = policy else {
         if old.is_some() {
             autoscale_queue::supersede(connection, workload.id, "policy removed")?;
-            connection.execute(
+            records::execute(
+                connection,
                 "DELETE FROM autoscale_policies WHERE workload = ?1",
                 [workload.id],
             )?;

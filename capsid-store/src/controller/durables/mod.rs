@@ -265,13 +265,17 @@ impl ControllerStore {
             state: ClassState::Active,
             created_at: now,
         };
-        tx.prepare_cached(INSERT_CLASS)?.execute(params![
-            class.id,
-            project,
-            class.spec.name,
-            class.state.as_str(),
-            records::encode(&class)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_CLASS,
+            params![
+                class.id,
+                project,
+                class.spec.name,
+                class.state.as_str(),
+                records::encode(&class)?
+            ],
+        )?;
         let receipt = Receipt {
             class: class.id,
             input,
@@ -412,7 +416,11 @@ impl ControllerStore {
                     LIVE_IN_CLASS,
                     [record.id],
                     MAX_DURABLES_PER_CLASS,
-                    StoreError::quota_exceeded("the durable class holds its maximum of sandboxes"),
+                    || {
+                        StoreError::quota_exceeded(
+                            "the durable class holds its maximum of sandboxes",
+                        )
+                    },
                 )?;
                 // Another key's hash or an instance of the project's own may
                 // hold the name; the sandbox would then adopt an instance that
@@ -448,14 +456,18 @@ impl ControllerStore {
                     blocked: None,
                     created_at: now,
                 };
-                tx.prepare_cached(INSERT)?.execute(params![
-                    durable.id,
-                    durable.project,
-                    durable.class,
-                    durable.key,
-                    durable.state.as_str(),
-                    records::encode(&durable)?
-                ])?;
+                records::execute(
+                    &tx,
+                    INSERT,
+                    params![
+                        durable.id,
+                        durable.project,
+                        durable.class,
+                        durable.key,
+                        durable.state.as_str(),
+                        records::encode(&durable)?
+                    ],
+                )?;
                 events::durable(&tx, None, &durable, now)?;
                 durable
             }

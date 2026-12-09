@@ -84,7 +84,8 @@ fn find_local(connection: &Connection, id: AttemptId) -> Result<Local> {
 }
 
 fn save_local(connection: &Connection, value: &Local) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         SAVE_LOCAL,
         params![
             value.intent.id,
@@ -245,7 +246,7 @@ fn retire(connection: &Connection, old: &Local, parent: InstanceId) -> Result<()
     }
 
     retire_attempt(connection, old.intent.id, parent)?;
-    connection.execute(DROP_LOCAL, [old.intent.id])?;
+    records::execute(connection, DROP_LOCAL, [old.intent.id])?;
     Ok(())
 }
 

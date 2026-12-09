@@ -1,4 +1,4 @@
-use capsid_database::Result;
+use capsid_database::{Result, records};
 use capsid_model::time::UnixMillis;
 use rusqlite::{Connection, params};
 
@@ -277,7 +277,7 @@ impl ControllerStore {
     pub fn reap_removed(&mut self, now: UnixMillis) -> Result<u64> {
         let tx = self.connection.write()?;
         for stamp in STAMPS {
-            tx.prepare_cached(stamp)?.execute([now])?;
+            records::execute(&tx, stamp, [now])?;
         }
 
         let horizon = UnixMillis::from_ms(now.as_ms().saturating_sub(REMOVED_RETENTION_MS));
@@ -300,10 +300,10 @@ fn reap(connection: &Connection, kind: &Kind, horizon: UnixMillis) -> Result<u64
         .collect::<rusqlite::Result<_>>()?;
     for id in &ids {
         for child in kind.children {
-            connection.prepare_cached(child)?.execute([id])?;
+            records::execute(connection, child, [id])?;
         }
 
-        connection.prepare_cached(kind.parent)?.execute([id])?;
+        records::execute(connection, kind.parent, [id])?;
     }
     Ok(ids.len() as u64)
 }

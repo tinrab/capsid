@@ -157,7 +157,7 @@ impl WorkerJournal {
                     ));
                 }
 
-                tx.execute(DELETE_WORKER_VOLUME, [intent.id])?;
+                records::execute(&tx, DELETE_WORKER_VOLUME, [intent.id])?;
             }
         }
 
@@ -194,13 +194,14 @@ impl WorkerJournal {
                 }
                 intent.clone()
             };
-            tx.execute(
+            records::execute(
+                &tx,
                 UPSERT_WORKER_VOLUME,
                 params![value.id, records::encode(&value)?],
             )?;
         }
 
-        tx.execute(SET_HEAD, [records::encode(snapshot)?])?;
+        records::execute(&tx, SET_HEAD, [records::encode(snapshot)?])?;
         Ok(tx.commit()?)
     }
 
@@ -278,7 +279,11 @@ impl WorkerJournal {
         }
 
         value.state = state;
-        tx.execute(UPDATE_WORKER_VOLUME, params![records::encode(&value)?, id])?;
+        records::execute(
+            &tx,
+            UPDATE_WORKER_VOLUME,
+            params![records::encode(&value)?, id],
+        )?;
         tx.commit()?;
         Ok(true)
     }

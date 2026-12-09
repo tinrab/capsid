@@ -38,7 +38,7 @@ const UPDATE: &str = "UPDATE api_tokens SET record = ?2 WHERE id = ?1";
 const DELETE_PROJECT: &str = "DELETE FROM api_tokens WHERE project = ?1";
 
 pub(crate) fn remove_project_tokens(connection: &Connection, project: ProjectId) -> Result<()> {
-    connection.execute(DELETE_PROJECT, [project])?;
+    records::execute(connection, DELETE_PROJECT, [project])?;
     Ok(())
 }
 
@@ -80,7 +80,8 @@ impl ControllerStore {
             None => quota::admit_cluster_record(&tx, Limit::Tokens)?,
         }
 
-        tx.execute(
+        records::execute(
+            &tx,
             INSERT,
             params![
                 token.id,

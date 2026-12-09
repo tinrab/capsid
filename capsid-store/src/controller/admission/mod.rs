@@ -55,10 +55,10 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let current: Option<Hook> = records::get(&tx, BY_NAME, params![project, name])?;
-        if current.is_none() && records::count(&tx, COUNT, [project])? >= MAX_HOOKS {
-            return Err(StoreError::conflict(format!(
-                "a project has at most {MAX_HOOKS} hooks"
-            )));
+        if current.is_none() {
+            records::ensure_capacity(&tx, COUNT, [project], MAX_HOOKS, || {
+                StoreError::quota_exceeded(format!("a project has at most {MAX_HOOKS} hooks"))
+            })?;
         }
 
         let hook = Hook {
@@ -70,12 +70,11 @@ impl ControllerStore {
             spec,
             last_failure: current.and_then(|current| current.last_failure),
         };
-        tx.prepare_cached(PUT)?.execute(params![
-            hook.id,
-            project,
-            name,
-            records::encode(&hook)?
-        ])?;
+        records::execute(
+            &tx,
+            PUT,
+            params![hook.id, project, name, records::encode(&hook)?],
+        )?;
         tx.commit()?;
         Ok(hook)
     }
@@ -89,7 +88,7 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let hook = by_name(&tx, project, name)?;
-        tx.prepare_cached(DELETE)?.execute([hook.id])?;
+        records::execute(&tx, DELETE, [hook.id])?;
         tx.commit()?;
         Ok(hook)
     }
@@ -172,12 +171,11 @@ impl ControllerStore {
                     at: wall,
                     reason: bounded_reason(reason),
                 });
-                tx.prepare_cached(PUT)?.execute(params![
-                    hook.id,
-                    hook.project,
-                    hook.name,
-                    records::encode(&hook)?
-                ])?;
+                records::execute(
+                    &tx,
+                    PUT,
+                    params![hook.id, hook.project, hook.name, records::encode(&hook)?],
+                )?;
             }
         }
 

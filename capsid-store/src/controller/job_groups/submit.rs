@@ -95,7 +95,8 @@ impl ControllerStore {
             state: State::Active,
             last_dispatch: 0,
         };
-        tx.execute(
+        records::execute(
+            &tx,
             "INSERT INTO job_groups (id, name, record, project)
              VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))",
             params![group.id, group.spec.name, records::encode(&group)?],
@@ -152,7 +153,7 @@ impl ControllerStore {
             WHERE m.group_id = ?1 AND w.state <> 'removed'",
             [group.id],
             group::MAX_MEMBERS,
-            StoreError::quota_exceeded("retained job-group membership is full"),
+            || StoreError::quota_exceeded("retained job-group membership is full"),
         )?;
         if records::exists(
             &tx,
@@ -174,7 +175,8 @@ impl ControllerStore {
 
         let workload = workloads::deploy(&tx, &by, group.project, id, spec.clone(), wall)?;
         let order = next_order(&tx)?;
-        tx.execute(
+        records::execute(
+            &tx,
             INSERT_MEMBER,
             params![
                 workload.id,

@@ -317,13 +317,15 @@ pub(crate) fn retry_member(
     }
 
     if member.slot.is_some() {
-        connection.execute(
+        records::execute(
+            connection,
             "UPDATE job_group_members SET slot_run = ?1 WHERE workload = ?2",
             params![run, workload],
         )?;
     } else {
         let order = next_order(connection)?;
-        connection.execute(
+        records::execute(
+            connection,
             "UPDATE job_group_members SET queue_order = ?1 WHERE workload = ?2",
             params![order, workload],
         )?;
@@ -341,9 +343,11 @@ pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId
         MEMBER_RECEIPTS,
         params![RequestKind::Workload, workload, receipts::horizon()],
         group::MAX_MEMBER_REQUESTS,
-        StoreError::quota_exceeded(
-            "group member receipt history is full; replay the original removal request",
-        ),
+        || {
+            StoreError::quota_exceeded(
+                "group member receipt history is full; replay the original removal request",
+            )
+        },
     )
 }
 

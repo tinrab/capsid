@@ -123,13 +123,14 @@ impl ControllerStore {
                 .collect(),
             volumes: volumes.iter().map(|volume| volume.id).collect(),
         };
-        tx.execute(
+        records::execute(
+            &tx,
             "INSERT INTO lost_workers (node, record) VALUES (?1, ?2)",
             params![node, records::encode(&record)?],
         )?;
         // A lost worker is not merely unavailable; nothing waits for it to
         // come back.
-        tx.execute("DELETE FROM worker_losses WHERE node = ?1", [node])?;
+        records::execute(&tx, "DELETE FROM worker_losses WHERE node = ?1", [node])?;
         for mut volume in volumes {
             volume.state = match volume.state {
                 volume::State::Deleting => volume::State::Removed,
@@ -144,7 +145,8 @@ impl ControllerStore {
             pending.state = backup::State::Failed {
                 reason: WORKER_LOST.into(),
             };
-            tx.execute(
+            records::execute(
+                &tx,
                 "UPDATE volume_backups SET state = 'failed', record = ?2 WHERE id = ?1",
                 params![pending.id, records::encode(&pending)?],
             )?;
@@ -228,7 +230,11 @@ impl ControllerStore {
             let current = loss(&tx, worker.node)?;
             if worker.online {
                 if current.is_some() {
-                    tx.execute("DELETE FROM worker_losses WHERE node = ?1", [worker.node])?;
+                    records::execute(
+                        &tx,
+                        "DELETE FROM worker_losses WHERE node = ?1",
+                        [worker.node],
+                    )?;
                     changed = true;
                 }
 
@@ -259,7 +265,7 @@ impl ControllerStore {
                 next.phase = Phase::Unavailable;
             }
             if current.as_ref() != Some(&next) {
-                tx.execute(PUT_LOSS, params![worker.node, records::encode(&next)?])?;
+                records::execute(&tx, PUT_LOSS, params![worker.node, records::encode(&next)?])?;
                 changed = true;
             }
         }

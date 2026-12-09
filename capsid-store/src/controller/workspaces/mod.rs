@@ -217,7 +217,8 @@ fn update_workspace(connection: &Connection, value: &Workspace) -> Result<()> {
 }
 
 fn update_attachment(connection: &Connection, value: &Attachment) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         UPDATE_ATTACHMENT,
         params![records::encode(value)?, value.id],
     )?;
@@ -225,7 +226,8 @@ fn update_attachment(connection: &Connection, value: &Attachment) -> Result<()> 
 }
 
 fn insert_attachment(connection: &Connection, value: &Attachment) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         INSERT_ATTACHMENT,
         params![
             records::encode(value)?,

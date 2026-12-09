@@ -177,17 +177,21 @@ fn insert(connection: &Connection, project: &Project) -> Result<()> {
         Some(parent) => ancestry(connection, parent)?,
         None => "/".to_owned(),
     };
-    connection.prepare_cached(INSERT)?.execute(params![
-        project.id,
-        project
-            .parent
-            .map(|parent| parent.to_string())
-            .unwrap_or_default(),
-        project.name,
-        project.path,
-        format!("{parent}{}/", project.id),
-        records::encode(project)?
-    ])?;
+    records::execute(
+        connection,
+        INSERT,
+        params![
+            project.id,
+            project
+                .parent
+                .map(|parent| parent.to_string())
+                .unwrap_or_default(),
+            project.name,
+            project.path,
+            format!("{parent}{}/", project.id),
+            records::encode(project)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -444,13 +448,9 @@ impl ControllerStore {
             profiles::find(&tx, parent_id, profile)?;
         }
 
-        records::ensure_capacity(
-            &tx,
-            COUNT,
-            [],
-            MAX_PROJECTS,
-            StoreError::quota_exceeded("the cluster holds the maximum number of projects"),
-        )?;
+        records::ensure_capacity(&tx, COUNT, [], MAX_PROJECTS, || {
+            StoreError::quota_exceeded("the cluster holds the maximum number of projects")
+        })?;
         if let Some(parent) = parent_id {
             quota::admit(
                 &tx,
@@ -746,10 +746,10 @@ fn delete(connection: &Connection, project: ProjectId) -> Result<()> {
     access::remove_project(connection, project)?;
     profiles::remove_owned(connection, project)?;
     for sql in LEFTOVERS {
-        connection.prepare_cached(sql)?.execute([project])?;
+        records::execute(connection, sql, [project])?;
     }
 
-    connection.execute(DELETE, [project])?;
+    records::execute(connection, DELETE, [project])?;
     Ok(())
 }
 

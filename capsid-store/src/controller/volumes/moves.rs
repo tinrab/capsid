@@ -145,15 +145,11 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         placement::admit_node(&tx, node)?;
-        records::ensure_capacity(
-            &tx,
-            RETAINED_ON_WORKER,
-            [node],
-            CAPACITY,
+        records::ensure_capacity(&tx, RETAINED_ON_WORKER, [node], CAPACITY, || {
             StoreError::quota_exceeded(
                 "worker volume catalogue is full, including retained removal records",
-            ),
-        )?;
+            )
+        })?;
         let new = Volume {
             created_by: old.created_by.clone(),
             project: old.project,

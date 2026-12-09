@@ -169,26 +169,19 @@ fn insert_key(
     let id = Uuid::new_v4();
     let key = generate(kind, now)?;
     let envelope = root.seal(Context::identity_key(authority, id)?, &key.private)?;
-    connection.prepare_cached(INSERT_KEY)?.execute(params![
-        id.to_string(),
-        kind,
-        state,
-        key.public,
-        envelope,
-        now
-    ])?;
+    records::execute(
+        connection,
+        INSERT_KEY,
+        params![id.to_string(), kind, state, key.public, envelope, now],
+    )?;
     Ok(id)
 }
 
 // Retires the active key of `kind` and puts `id` in its place.
 fn activate(connection: &Connection, kind: KeyKind, id: Uuid, now: UnixMillis) -> Result<()> {
     let until = now + Duration::from_secs(MAX_LIFETIME_SECONDS.into()) + RETIRED_MARGIN;
-    connection
-        .prepare_cached(RETIRE)?
-        .execute(params![kind, now, until])?;
-    connection
-        .prepare_cached(ACTIVATE)?
-        .execute(params![id.to_string(), now])?;
+    records::execute(connection, RETIRE, params![kind, now, until])?;
+    records::execute(connection, ACTIVATE, params![id.to_string(), now])?;
     Ok(())
 }
 
@@ -248,8 +241,7 @@ impl ControllerStore {
         let authority = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
         let settings = update.apply(settings(&tx, authority)?)?;
-        tx.prepare_cached(PUT_SETTINGS)?
-            .execute([records::encode(&settings)?])?;
+        records::execute(&tx, PUT_SETTINGS, [records::encode(&settings)?])?;
         tx.commit()?;
         Ok(settings)
     }
@@ -316,7 +308,7 @@ impl ControllerStore {
         }
 
         if plan.drop_retired {
-            tx.prepare_cached(DROP_RETIRED)?.execute([now])?;
+            records::execute(&tx, DROP_RETIRED, [now])?;
         }
 
         tx.commit()?;

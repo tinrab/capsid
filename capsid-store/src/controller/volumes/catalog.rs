@@ -98,24 +98,16 @@ pub(crate) fn insert_new(
         return Err(StoreError::conflict("volume name is already in use"));
     }
 
-    records::ensure_capacity(
-        tx,
-        PROVISIONING,
-        [worker],
-        MAX_PROVISIONING_JOBS,
-        StoreError::busy("volume provisioning capacity is busy"),
-    )?;
+    records::ensure_capacity(tx, PROVISIONING, [worker], MAX_PROVISIONING_JOBS, || {
+        StoreError::busy("volume provisioning capacity is busy")
+    })?;
     if let Some(node) = worker {
         placement::admit_node(tx, node)?;
-        records::ensure_capacity(
-            tx,
-            RETAINED_ON_WORKER,
-            [node],
-            CAPACITY,
+        records::ensure_capacity(tx, RETAINED_ON_WORKER, [node], CAPACITY, || {
             StoreError::quota_exceeded(
                 "worker volume catalogue is full, including retained removal records",
-            ),
-        )?;
+            )
+        })?;
     }
 
     let volume = Volume {

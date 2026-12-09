@@ -11,7 +11,7 @@ use crate::{
 };
 
 // Manual and scheduled backups of one volume together.
-pub const MAX_PER_VOLUME: usize = 64;
+pub const MAX_PER_VOLUME: u64 = 64;
 
 pub const MAX_KEEP: u16 = 32;
 

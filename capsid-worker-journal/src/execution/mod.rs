@@ -134,7 +134,11 @@ fn owner(connection: &Connection, attempt: AttemptId) -> Result<Option<InstanceI
 
 pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
     let id = value.instance.id;
-    connection.execute(SAVE_INTENT, params![id, records::encode(value)?])?;
+    records::execute(
+        connection,
+        SAVE_INTENT,
+        params![id, records::encode(value)?],
+    )?;
     let observation = Observation {
         management: management::worker_observations(connection, value.instance.id)?,
         checkpoints: value.checkpoints.clone(),
@@ -145,7 +149,11 @@ pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
         ownership: value.ownership.clone(),
         completion: value.completion.clone(),
     };
-    connection.execute(SAVE_OUTBOX, params![id, records::encode(&observation)?])?;
+    records::execute(
+        connection,
+        SAVE_OUTBOX,
+        params![id, records::encode(&observation)?],
+    )?;
     Ok(())
 }
 
@@ -220,7 +228,7 @@ impl WorkerJournal {
         management::accept(&tx, command)?;
         bind_attempts(&tx, delivery)?;
         save(&tx, &next_intent(delivery, previous, &ownership.granted)?)?;
-        tx.execute(SET_HEAD, params![receipt.sequence, receipt.digest])?;
+        records::execute(&tx, SET_HEAD, params![receipt.sequence, receipt.digest])?;
         tx.commit()?;
         Ok(receipt)
     }
@@ -337,7 +345,8 @@ impl WorkerJournal {
             instance: id,
             observed: state,
         };
-        tx.execute(
+        records::execute(
+            &tx,
             UPDATE_ATTEMPT,
             params![records::encode(&record)?, attempt, id],
         )?;
@@ -425,14 +434,14 @@ impl WorkerJournal {
             return Ok(false);
         }
 
-        let changed = tx.execute(ACKNOWLEDGE, [id])?;
+        let changed = records::execute(&tx, ACKNOWLEDGE, [id])?;
         if changed != 0 {
             management::confirmed(&tx, id)?;
         }
 
         if value.instance.observed == ObservedState::Removed {
             value.completion = None;
-            tx.execute(UPDATE_INTENT, params![records::encode(&value)?, id])?;
+            records::execute(&tx, UPDATE_INTENT, params![records::encode(&value)?, id])?;
         }
 
         tx.commit()?;
@@ -633,7 +642,7 @@ fn retire_attempts(
             ));
         }
 
-        connection.execute(DROP_ATTEMPT, [attempt.id])?;
+        records::execute(connection, DROP_ATTEMPT, [attempt.id])?;
         retire_attempt(connection, attempt.id, incoming.id)?;
         forget_removed(connection, attempt.id)?;
     }
@@ -647,7 +656,7 @@ fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<()> {
         ACTIVE_INTENTS,
         [],
         execution::ACTIVE_CAPACITY,
-        StoreError::quota_exceeded("worker accepted instance capacity reached"),
+        || StoreError::quota_exceeded("worker accepted instance capacity reached"),
     )?;
     if command.instance.previous_attempt.is_some() || command.attempts.len() != 1 {
         return Err(StoreError::conflict(
@@ -673,7 +682,8 @@ fn bind_attempts(connection: &Connection, delivery: &Delivery) -> Result<()> {
             ));
         }
 
-        connection.execute(
+        records::execute(
+            connection,
             BIND_ATTEMPT,
             params![attempt.id, incoming.id, records::encode(attempt)?],
         )?;

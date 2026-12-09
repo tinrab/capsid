@@ -336,9 +336,11 @@ fn update_preparation<T: Serialize>(
     id: PreparationId,
     record: &T,
 ) -> Result<()> {
-    connection
-        .prepare_cached(UPDATE_PREPARATION)?
-        .execute(params![records::encode(record)?, id])?;
+    records::execute(
+        connection,
+        UPDATE_PREPARATION,
+        params![records::encode(record)?, id],
+    )?;
     Ok(())
 }
 
@@ -349,8 +351,10 @@ fn put_name(
     runtime: Runtime,
     preparation: PreparationId,
 ) -> Result<()> {
-    connection
-        .prepare_cached(PUT_NAME)?
-        .execute(params![project, name, runtime, preparation])?;
+    records::execute(
+        connection,
+        PUT_NAME,
+        params![project, name, runtime, preparation],
+    )?;
     Ok(())
 }

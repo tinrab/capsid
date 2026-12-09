@@ -171,9 +171,7 @@ fn prune(connection: &Connection, script: &Script) -> Result<()> {
         .filter(|version| script.active.as_ref() != Some(&version.id))
         .take(excess)
     {
-        connection
-            .prepare_cached(DROP_VERSION)?
-            .execute(params![script.id, version.id])?;
+        records::execute(connection, DROP_VERSION, params![script.id, version.id])?;
     }
     Ok(())
 }
@@ -264,13 +262,17 @@ impl ControllerStore {
                     state: ScriptState::Active,
                     created_at: now,
                 };
-                tx.prepare_cached(INSERT_SCRIPT)?.execute(params![
-                    script.id,
-                    project,
-                    script.name,
-                    script.state.as_str(),
-                    records::encode(&script)?
-                ])?;
+                records::execute(
+                    &tx,
+                    INSERT_SCRIPT,
+                    params![
+                        script.id,
+                        project,
+                        script.name,
+                        script.state.as_str(),
+                        records::encode(&script)?
+                    ],
+                )?;
                 script
             }
         };
@@ -305,14 +307,18 @@ impl ControllerStore {
                     error: None,
                     created_at: now,
                 };
-                tx.prepare_cached(INSERT_VERSION)?.execute(params![
-                    script.id,
-                    version.id,
-                    version.number,
-                    version.state.as_str(),
-                    records::encode(&version)?,
-                    records::encode(&modules)?
-                ])?;
+                records::execute(
+                    &tx,
+                    INSERT_VERSION,
+                    params![
+                        script.id,
+                        version.id,
+                        version.number,
+                        version.state.as_str(),
+                        records::encode(&version)?,
+                        records::encode(&modules)?
+                    ],
+                )?;
                 script.next_version += 1;
                 save(&tx, &script)?;
                 prune(&tx, &script)?;
@@ -384,7 +390,7 @@ impl ControllerStore {
             script.state = ScriptState::Removed;
             script.active = None;
             save(&tx, &script)?;
-            tx.prepare_cached(DROP_VERSIONS)?.execute([script.id])?;
+            records::execute(&tx, DROP_VERSIONS, [script.id])?;
         }
 
         tx.commit()?;
@@ -474,10 +480,9 @@ impl ControllerStore {
             }
         }
 
-        tx.prepare_cached(PUT_REPORTED)?
-            .execute(params![attempt, report.sequence, now])?;
+        records::execute(&tx, PUT_REPORTED, params![attempt, report.sequence, now])?;
         let expired = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
-        tx.prepare_cached(PRUNE_REPORTED)?.execute([expired])?;
+        records::execute(&tx, PRUNE_REPORTED, [expired])?;
         tx.commit()?;
         Ok(())
     }

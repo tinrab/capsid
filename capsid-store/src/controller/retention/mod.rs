@@ -125,7 +125,8 @@ impl ControllerStore {
             ));
         }
 
-        let removed = tx.execute(
+        let removed = records::execute(
+            &tx,
             "DELETE FROM attempt_history WHERE id = ?1 AND instance = ?2",
             params![attempt.id, attempt.instance],
         )?;
@@ -139,7 +140,7 @@ impl ControllerStore {
                 // An operator's operation is the receipt of its request ID, so
                 // it stays until the reaper ends the receipt window.
                 if operation.request.is_internal() {
-                    tx.execute("DELETE FROM operations WHERE id = ?1", [operation.id])?;
+                    records::execute(&tx, "DELETE FROM operations WHERE id = ?1", [operation.id])?;
                 }
             }
 

@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use rusqlite::{Connection, OptionalExtension, Params, types::FromSql};
+use rusqlite::{Connection, OptionalExtension, Params, Row, types::FromSql};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Resource, Result, StoreError};
@@ -70,6 +70,35 @@ pub fn value<T: FromSql>(
         .optional()?)
 }
 
+// One row read through `map`, for a query that selects several columns.
+pub fn row<T>(
+    connection: &Connection,
+    sql: &str,
+    params: impl Params,
+    map: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Option<T>> {
+    Ok(connection
+        .prepare_cached(sql)?
+        .query_row(params, map)
+        .optional()?)
+}
+
+pub fn rows<T>(
+    connection: &Connection,
+    sql: &str,
+    params: impl Params,
+    map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    Ok(connection
+        .prepare_cached(sql)?
+        .query_map(params, map)?
+        .collect::<Result<_, _>>()?)
+}
+
+pub fn execute(connection: &Connection, sql: &str, params: impl Params) -> Result<usize> {
+    Ok(connection.prepare_cached(sql)?.execute(params)?)
+}
+
 pub fn count(connection: &Connection, sql: &str, params: impl Params) -> Result<u64> {
     Ok(connection
         .prepare_cached(sql)?
@@ -110,10 +139,10 @@ pub fn ensure_capacity(
     sql: &str,
     params: impl Params,
     maximum: u64,
-    full: StoreError,
+    full: impl FnOnce() -> StoreError,
 ) -> Result<()> {
     if count(connection, sql, params)? >= maximum {
-        return Err(full);
+        return Err(full());
     }
     Ok(())
 }

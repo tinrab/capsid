@@ -29,7 +29,7 @@ pub(crate) fn find_identity(connection: &Connection) -> Result<NodeId> {
 }
 
 pub(crate) fn create_identity(connection: &Connection) -> Result<()> {
-    connection.execute(CREATE_IDENTITY, [NodeId::new()])?;
+    records::execute(connection, CREATE_IDENTITY, [NodeId::new()])?;
     Ok(())
 }
 
@@ -81,8 +81,8 @@ impl WorkerJournal {
             }
             Some(_) => {}
             None => {
-                tx.execute(JOIN_CLUSTER, params![cluster, ca])?;
-                tx.execute(SET_ROLE, [role])?;
+                records::execute(&tx, JOIN_CLUSTER, params![cluster, ca])?;
+                records::execute(&tx, SET_ROLE, [role])?;
             }
         }
 

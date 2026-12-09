@@ -141,7 +141,7 @@ impl WorkerJournal {
             }
             Some(_) => {}
             None => {
-                tx.execute(BIND_AUTHORITY, [epoch])?;
+                records::execute(&tx, BIND_AUTHORITY, [epoch])?;
             }
         }
 
@@ -157,7 +157,7 @@ impl WorkerJournal {
             return Ok(());
         }
 
-        tx.execute(UPSERT_ATTEMPT, params![record.attempt, bytes])?;
+        records::execute(&tx, UPSERT_ATTEMPT, params![record.attempt, bytes])?;
         execution::ownership_changed(&tx, record)?;
         tx.commit()?;
         Ok(())
@@ -177,7 +177,7 @@ pub(crate) fn get_attempt(connection: &Connection, id: AttemptId) -> Result<Opti
 }
 
 pub(crate) fn forget_removed(connection: &Connection, id: AttemptId) -> Result<()> {
-    connection.execute(FORGET_REMOVED, [id])?;
+    records::execute(connection, FORGET_REMOVED, [id])?;
     Ok(())
 }
 
@@ -188,7 +188,7 @@ pub(crate) fn retire_attempt(
     attempt: AttemptId,
     instance: InstanceId,
 ) -> Result<()> {
-    connection.execute(RETIRE_ATTEMPT, params![attempt, instance])?;
+    records::execute(connection, RETIRE_ATTEMPT, params![attempt, instance])?;
     Ok(())
 }
 

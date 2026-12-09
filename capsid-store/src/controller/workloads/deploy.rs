@@ -74,11 +74,8 @@ pub(crate) fn insert_revision(
         spec: template.clone(),
         mounts: template_mounts(connection, project, template)?,
     };
-    connection.execute(
-        "INSERT INTO workload_revisions (id, workload, number, record)
-        SELECT ?1, ?2, COALESCE(MAX(number), 0) + 1, ?3 FROM workload_revisions WHERE workload = ?2",
-        params![revision.id, revision.workload, records::encode(&revision)?],
-    )?;
+    records::execute(connection, "INSERT INTO workload_revisions (id, workload, number, record)
+        SELECT ?1, ?2, COALESCE(MAX(number), 0) + 1, ?3 FROM workload_revisions WHERE workload = ?2", params![revision.id, revision.workload, records::encode(&revision)?])?;
     workload_sources::insert(connection, revision.id)?;
     Ok(())
 }

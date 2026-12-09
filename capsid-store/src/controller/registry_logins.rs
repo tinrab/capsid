@@ -1,4 +1,4 @@
-use capsid_database::{Result, StoreError};
+use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Keyring, Value};
 use capsid_model::{ProjectId, SECRET_NAME, api::RegistryLogin};
 use rusqlite::{OptionalExtension, params};
@@ -30,7 +30,8 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        tx.execute(
+        records::execute(
+            &tx,
             PUT_LOGIN,
             params![login.registry, login.username, login.secret, project],
         )?;
@@ -41,7 +42,8 @@ impl ControllerStore {
     pub fn remove_registry_login(&mut self, registry: &str) -> Result<bool> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let removed = tx.execute(
+        let removed = records::execute(
+            &tx,
             "DELETE FROM registry_logins WHERE registry = ?1 AND project = ?2",
             params![registry, project],
         )?;

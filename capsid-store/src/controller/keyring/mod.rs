@@ -202,9 +202,11 @@ fn insert_project_key(
         Context::project_key(authority, project.as_uuid(), generation, term)?,
         &key,
     )?;
-    connection
-        .prepare_cached(INSERT_PROJECT_KEY)?
-        .execute(params![project, generation, term, envelope])?;
+    records::execute(
+        connection,
+        INSERT_PROJECT_KEY,
+        params![project, generation, term, envelope],
+    )?;
     Ok(key)
 }
 
@@ -231,13 +233,11 @@ fn write_seal(
             secret::split(root.expose(), *shares, *threshold)?,
         ),
     };
-    connection.prepare_cached(PUT_SEAL)?.execute(params![
-        seal.kind(),
-        threshold,
-        shares,
-        envelope,
-        now
-    ])?;
+    records::execute(
+        connection,
+        PUT_SEAL,
+        params![seal.kind(), threshold, shares, envelope, now],
+    )?;
     Ok(split)
 }
 
@@ -294,11 +294,11 @@ impl ControllerStore {
         }
 
         let term = SealingKey::random()?;
-        tx.prepare_cached(INSERT_TERM)?.execute(params![
-            1,
-            root.seal_key(Context::term(authority, 1)?, &term)?,
-            now
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_TERM,
+            params![1, root.seal_key(Context::term(authority, 1)?, &term)?, now],
+        )?;
         let shares = write_seal(&tx, authority, root, seal, now)?;
         tx.commit()?;
         Ok(shares)
@@ -322,7 +322,7 @@ impl ControllerStore {
     pub fn remove_seal(&mut self, kind: SealKind) -> Result<()> {
         let tx = self.connection.write()?;
         let seals = records::count(&tx, COUNT_SEALS, [])?;
-        if tx.prepare_cached(DELETE_SEAL)?.execute([kind])? == 0 {
+        if records::execute(&tx, DELETE_SEAL, [kind])? == 0 {
             return Err(StoreError::conflict(format!(
                 "the keyring has no {kind} seal"
             )));
@@ -383,11 +383,15 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let (newest, _) = newest_term_key(&tx, root, authority)?;
         let term = newest + 1;
-        tx.prepare_cached(INSERT_TERM)?.execute(params![
-            term,
-            root.seal_key(Context::term(authority, term)?, &SealingKey::random()?)?,
-            now
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_TERM,
+            params![
+                term,
+                root.seal_key(Context::term(authority, term)?, &SealingKey::random()?)?,
+                now
+            ],
+        )?;
         tx.commit()?;
         Ok(term)
     }
@@ -433,8 +437,11 @@ impl ControllerStore {
                     Context::project_key(authority, project.as_uuid(), generation, newest)?,
                     &key,
                 )?;
-                tx.prepare_cached(REWRAP_PROJECT_KEY)?
-                    .execute(params![project, generation, newest, envelope])?;
+                records::execute(
+                    &tx,
+                    REWRAP_PROJECT_KEY,
+                    params![project, generation, newest, envelope],
+                )?;
                 moved += 1;
             }
         }
@@ -463,13 +470,16 @@ impl ControllerStore {
                 Context::value(authority, project.as_uuid(), id, revision, newest)?,
                 value.expose(),
             )?;
-            tx.prepare_cached(REWRAP_VALUE)?
-                .execute(params![secret, revision, newest, envelope])?;
+            records::execute(
+                &tx,
+                REWRAP_VALUE,
+                params![secret, revision, newest, envelope],
+            )?;
             moved += 1;
         }
 
-        tx.execute(DROP_PROJECT_KEYS, [])?;
-        tx.execute(DROP_TERMS, [])?;
+        records::execute(&tx, DROP_PROJECT_KEYS, [])?;
+        records::execute(&tx, DROP_TERMS, [])?;
         tx.commit()?;
         Ok(moved)
     }

@@ -169,11 +169,15 @@ fn credential(connection: &Connection, id: CredentialId) -> Result<Option<Creden
 }
 
 fn put_credential(tx: &Transaction<'_>, credential: &Credential) -> Result<()> {
-    tx.prepare_cached(UPDATE_CREDENTIAL)?.execute(params![
-        credential.id,
-        credential.state.as_str(),
-        records::encode(credential)?
-    ])?;
+    records::execute(
+        tx,
+        UPDATE_CREDENTIAL,
+        params![
+            credential.id,
+            credential.state.as_str(),
+            records::encode(credential)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -247,10 +251,10 @@ impl ControllerStore {
         }
 
         let current: Option<Issuer> = records::get(&tx, BY_NAME, params![project, name])?;
-        if current.is_none() && records::count(&tx, COUNT, [project])? >= MAX_ISSUERS {
-            return Err(StoreError::conflict(format!(
-                "a project has at most {MAX_ISSUERS} issuers"
-            )));
+        if current.is_none() {
+            records::ensure_capacity(&tx, COUNT, [project], MAX_ISSUERS, || {
+                StoreError::quota_exceeded(format!("a project has at most {MAX_ISSUERS} issuers"))
+            })?;
         }
 
         let issuer = Issuer {
@@ -259,12 +263,11 @@ impl ControllerStore {
             name: name.to_owned(),
             spec,
         };
-        tx.prepare_cached(PUT)?.execute(params![
-            issuer.id,
-            project,
-            name,
-            records::encode(&issuer)?
-        ])?;
+        records::execute(
+            &tx,
+            PUT,
+            params![issuer.id, project, name, records::encode(&issuer)?],
+        )?;
         tx.commit()?;
         Ok(issuer)
     }
@@ -305,7 +308,7 @@ impl ControllerStore {
             )));
         }
 
-        tx.prepare_cached(DELETE)?.execute([issuer.id])?;
+        records::execute(&tx, DELETE, [issuer.id])?;
         tx.commit()?;
         Ok(issuer)
     }
@@ -441,7 +444,7 @@ impl ControllerStore {
         }
 
         let horizon = UnixMillis::from_ms(wall.as_ms().saturating_sub(REVOKED_RETENTION_MS));
-        changed += tx.prepare_cached(REAP)?.execute([horizon])?;
+        changed += records::execute(&tx, REAP, [horizon])?;
         tx.commit()?;
         Ok(changed)
     }
@@ -580,8 +583,7 @@ impl ControllerStore {
                     CredentialStep::Revoke => {
                         credential.state = CredentialState::Revoked;
                         credential.revoked = Some(wall);
-                        tx.prepare_cached(FORGET_PASSWORD)?
-                            .execute([credential.id])?;
+                        records::execute(&tx, FORGET_PASSWORD, [credential.id])?;
                     }
                 }
             }
@@ -644,17 +646,21 @@ fn create(
         context(authority, &credential, generation)?,
         password().as_bytes(),
     )?;
-    tx.prepare_cached(INSERT_CREDENTIAL)?.execute(params![
-        credential.id,
-        credential.project,
-        credential.issuer,
-        credential.attempt,
-        name,
-        credential.state.as_str(),
-        generation,
-        envelope,
-        records::encode(&credential)?
-    ])?;
+    records::execute(
+        tx,
+        INSERT_CREDENTIAL,
+        params![
+            credential.id,
+            credential.project,
+            credential.issuer,
+            credential.attempt,
+            name,
+            credential.state.as_str(),
+            generation,
+            envelope,
+            records::encode(&credential)?
+        ],
+    )?;
     Ok(credential)
 }
 

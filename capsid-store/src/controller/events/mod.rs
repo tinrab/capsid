@@ -1,7 +1,7 @@
 use capsid_core::len_u64;
 use capsid_database::{
     Result,
-    records::{decode, encode},
+    records::{self, decode, encode},
 };
 use capsid_model::{
     Instance, InstanceId, NodeId, ObservedState, ProjectId, RequestId, RevisionId,
@@ -454,19 +454,27 @@ fn append(
         state: draft.state,
         details: draft.details,
     };
-    connection.prepare_cached(INSERT)?.execute(params![
-        event.at,
-        event.project,
-        event.kind.as_str(),
-        event.object,
-        event.name,
-        encode(&event)?,
-    ])?;
+    records::execute(
+        connection,
+        INSERT,
+        params![
+            event.at,
+            event.project,
+            event.kind.as_str(),
+            event.object,
+            event.name,
+            encode(&event)?,
+        ],
+    )?;
     let sequence = to_u64(connection.last_insert_rowid(), "event sequence")?;
-    connection.prepare_cached(TRIM)?.execute(params![
-        UnixMillis::from_ms(event.at.as_ms().saturating_sub(RETENTION_MS)),
-        sequence.saturating_sub(MAX_EVENTS),
-    ])?;
+    records::execute(
+        connection,
+        TRIM,
+        params![
+            UnixMillis::from_ms(event.at.as_ms().saturating_sub(RETENTION_MS)),
+            sequence.saturating_sub(MAX_EVENTS),
+        ],
+    )?;
     Ok(())
 }
 

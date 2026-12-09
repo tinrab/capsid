@@ -95,11 +95,11 @@ impl Named for Ledger {
 }
 
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
-    connection.prepare_cached(INSERT)?.execute(params![
-        ledger.id,
-        ledger.name,
-        records::encode(ledger)?
-    ])?;
+    records::execute(
+        connection,
+        INSERT,
+        params![ledger.id, ledger.name, records::encode(ledger)?],
+    )?;
     Ok(())
 }
 
@@ -247,8 +247,8 @@ impl ControllerStore {
             ));
         }
 
-        tx.prepare_cached(DELETE_ENTRIES)?.execute([ledger.id])?;
-        tx.prepare_cached(DELETE_SNAPSHOT)?.execute([ledger.id])?;
+        records::execute(&tx, DELETE_ENTRIES, [ledger.id])?;
+        records::execute(&tx, DELETE_SNAPSHOT, [ledger.id])?;
         ledger.state = State::Removed;
         ledger.first = ledger.next;
         ledger.bytes = 0;
@@ -330,12 +330,11 @@ impl ControllerStore {
             committed_ms: now.as_ms(),
             data: request.data.clone(),
         };
-        tx.prepare_cached(INSERT_ENTRY)?.execute(params![
-            ledger,
-            entry.index,
-            size,
-            records::encode(&entry)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_ENTRY,
+            params![ledger, entry.index, size, records::encode(&entry)?],
+        )?;
         tx.ledger_appended(ledger);
         current.next += 1;
         current.bytes += size;
@@ -451,16 +450,18 @@ impl ControllerStore {
         let released: u64 = tx
             .prepare_cached(RELEASED_THROUGH)?
             .query_row(params![ledger, request.index], |row| row.get(0))?;
-        tx.prepare_cached(DELETE_THROUGH)?
-            .execute(params![ledger, request.index])?;
+        records::execute(&tx, DELETE_THROUGH, params![ledger, request.index])?;
         let snapshot = Snapshot {
             index: request.index,
             writer,
             committed_ms: now.as_ms(),
             data: request.data.clone(),
         };
-        tx.prepare_cached(PUT_SNAPSHOT)?
-            .execute(params![ledger, records::encode(&snapshot)?])?;
+        records::execute(
+            &tx,
+            PUT_SNAPSHOT,
+            params![ledger, records::encode(&snapshot)?],
+        )?;
         current.first = current.first.max(request.index + 1);
         current.bytes = current.bytes.saturating_sub(released);
         update_ledger(&tx, &current)?;

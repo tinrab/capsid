@@ -700,11 +700,11 @@ impl ControllerStore {
             name: spec.name.clone(),
             services: allocate_services(&tx, &spec)?,
         };
-        tx.prepare_cached(INSERT)?.execute(params![
-            network.id,
-            spec.name.as_str(),
-            records::encode(&network)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT,
+            params![network.id, spec.name.as_str(), records::encode(&network)?],
+        )?;
         let receipt = Receipt::Create {
             spec,
             network: network.clone(),
@@ -753,7 +753,7 @@ impl ControllerStore {
             ));
         }
 
-        tx.prepare_cached(RELEASE_NAME)?.execute([network.id])?;
+        records::execute(&tx, RELEASE_NAME, [network.id])?;
         let receipt = Receipt::Remove {
             target: target.to_string(),
             network: network.clone(),
@@ -780,9 +780,7 @@ fn allocate_address(connection: &Connection, service: ServiceId) -> Result<Ipv4A
         ));
     }
 
-    connection
-        .prepare_cached(ALLOCATE_ADDRESS)?
-        .execute(params![number, service])?;
+    records::execute(connection, ALLOCATE_ADDRESS, params![number, service])?;
     Ok(Ipv4Addr::new(198, 19, (number >> 8) as u8, number as u8))
 }
 

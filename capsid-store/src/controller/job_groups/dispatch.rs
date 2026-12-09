@@ -128,11 +128,11 @@ fn observe_member(
 fn release(tx: &Transaction<'_>, member: &mut Membership, run: &Run) -> Result<()> {
     if matches!(run.state, JobState::Retrying { .. }) {
         let order = next_order(tx)?;
-        tx.execute(REQUEUE, params![order, member.workload])?;
+        records::execute(tx, REQUEUE, params![order, member.workload])?;
         member.queue_order = order;
     }
 
-    tx.execute(RELEASE, [member.workload])?;
+    records::execute(tx, RELEASE, [member.workload])?;
     member.slot = None;
     member.slot_order = None;
     Ok(())
@@ -171,7 +171,7 @@ fn dispatch(tx: &Transaction<'_>, groups: &mut [Group], mut eligible: Vec<Eligib
         };
         let Eligible { member, run } = eligible.remove(candidate);
         last = records::next_sequence(last, "group dispatch order")?;
-        tx.execute(ADMIT, params![run, last, member.workload])?;
+        records::execute(tx, ADMIT, params![run, last, member.workload])?;
         groups[group].last_dispatch = last;
         update_group(tx, &groups[group])?;
     }

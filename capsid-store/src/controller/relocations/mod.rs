@@ -285,12 +285,16 @@ impl ControllerStore {
             state,
             blocked: None,
         };
-        tx.prepare_cached(INSERT)?.execute(params![
-            record.id,
-            record.request_id,
-            record.instance,
-            records::encode(&record)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT,
+            params![
+                record.id,
+                record.request_id,
+                record.instance,
+                records::encode(&record)?
+            ],
+        )?;
         tx.commit()?;
         Ok(record)
     }

@@ -53,7 +53,8 @@ pub(crate) fn update_run(connection: &Connection, run: &Run) -> Result<()> {
 }
 
 fn insert(connection: &Connection, run: &Run) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         "INSERT INTO job_runs (id, workload, state, record)
         VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)",
         params![run.id, run.workload, records::encode(run)?],

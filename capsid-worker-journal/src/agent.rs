@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use capsid_database::{Result, StoreError, sql::Transactions};
+use capsid_database::{Result, StoreError, records, sql::Transactions};
 use capsid_model::{
     AgentId, AgentTag,
     cluster::{Role, WorkerSession},
@@ -99,7 +99,7 @@ impl WorkerJournal {
             id: AgentId::new(),
             generation,
         };
-        tx.execute(BEGIN, params![tag.id, generation])?;
+        records::execute(&tx, BEGIN, params![tag.id, generation])?;
         tx.commit()?;
         Ok(StartedAgent {
             tag,
@@ -116,7 +116,7 @@ impl WorkerJournal {
             ));
         }
 
-        tx.execute(ACCEPT_EPOCH, [epoch])?;
+        records::execute(&tx, ACCEPT_EPOCH, [epoch])?;
         tx.commit()?;
         Ok(())
     }

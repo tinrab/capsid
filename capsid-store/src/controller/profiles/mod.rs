@@ -61,9 +61,7 @@ pub(crate) fn find(
 }
 
 pub(crate) fn remove_owned(connection: &Connection, owner: ProjectId) -> Result<()> {
-    connection
-        .prepare_cached(DELETE_OWNED)?
-        .execute([owner_column(Some(owner))])?;
+    records::execute(connection, DELETE_OWNED, [owner_column(Some(owner))])?;
     Ok(())
 }
 
@@ -147,15 +145,11 @@ impl ControllerStore {
         let mut profile = match get(&tx, owner, name)? {
             Some(profile) => profile,
             None => {
-                records::ensure_capacity(
-                    &tx,
-                    COUNT,
-                    [owner_column(owner)],
-                    MAX_PROFILES,
+                records::ensure_capacity(&tx, COUNT, [owner_column(owner)], MAX_PROFILES, || {
                     StoreError::quota_exceeded(format!(
                         "a project or the cluster holds at most {MAX_PROFILES} profiles"
-                    )),
-                )?;
+                    ))
+                })?;
                 Profile {
                     owner,
                     ..Profile::named(name)
@@ -167,11 +161,15 @@ impl ControllerStore {
             check_within(&tx, owner, &profile)?;
         }
 
-        tx.prepare_cached(PUT)?.execute(params![
-            owner_column(owner),
-            profile.name,
-            records::encode(&profile)?
-        ])?;
+        records::execute(
+            &tx,
+            PUT,
+            params![
+                owner_column(owner),
+                profile.name,
+                records::encode(&profile)?
+            ],
+        )?;
         tx.commit()?;
         Ok(profile)
     }
@@ -191,8 +189,7 @@ impl ControllerStore {
             )));
         }
 
-        tx.prepare_cached(DELETE)?
-            .execute(params![owner_column(owner), name])?;
+        records::execute(&tx, DELETE, params![owner_column(owner), name])?;
         tx.commit()?;
         Ok(profile)
     }

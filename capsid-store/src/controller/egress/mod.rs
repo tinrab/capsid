@@ -235,17 +235,20 @@ impl ControllerStore {
             reference,
             definition,
         };
-        tx.prepare_cached(PUT_CATALOG)?.execute(params![
-            reference.id.to_string(),
-            name,
-            reference.revision,
-            project
-        ])?;
-        tx.prepare_cached(INSERT_REVISION)?.execute(params![
-            reference.id.to_string(),
-            reference.revision,
-            records::encode(&entry)?
-        ])?;
+        records::execute(
+            &tx,
+            PUT_CATALOG,
+            params![reference.id.to_string(), name, reference.revision, project],
+        )?;
+        records::execute(
+            &tx,
+            INSERT_REVISION,
+            params![
+                reference.id.to_string(),
+                reference.revision,
+                records::encode(&entry)?
+            ],
+        )?;
         let receipt = Receipt {
             mutation,
             result: entry.clone(),
@@ -275,9 +278,11 @@ impl ControllerStore {
         }
 
         let entry = named(&tx, self.scope, reference)?;
-        let changed = tx
-            .prepare_cached(RELEASE_NAME)?
-            .execute(params![reference.id.to_string(), reference.revision])?;
+        let changed = records::execute(
+            &tx,
+            RELEASE_NAME,
+            params![reference.id.to_string(), reference.revision],
+        )?;
         if changed != 1 {
             return Err(StoreError::conflict(
                 "network revision is not current or name is already removed",

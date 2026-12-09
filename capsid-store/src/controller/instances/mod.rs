@@ -90,9 +90,10 @@ pub(crate) fn insert_instance(
     request: RequestId,
     instance: &Instance,
 ) -> Result<()> {
-    connection
-        .prepare_cached(INSERT_INSTANCE)?
-        .execute(params![
+    records::execute(
+        connection,
+        INSERT_INSTANCE,
+        params![
             instance.id,
             live_name(instance),
             request,
@@ -100,7 +101,8 @@ pub(crate) fn insert_instance(
             instance.attempt,
             records::encode(instance)?,
             instance.project
-        ])?;
+        ],
+    )?;
     events::instance(connection, None, instance, UnixMillis::now())
 }
 
@@ -127,14 +129,16 @@ pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> R
 }
 
 pub(crate) fn insert_operation(connection: &Connection, operation: &Operation) -> Result<()> {
-    connection
-        .prepare_cached(INSERT_OPERATION)?
-        .execute(params![
+    records::execute(
+        connection,
+        INSERT_OPERATION,
+        params![
             operation.id,
             operation.request,
             operation.instance,
             records::encode(operation)?
-        ])?;
+        ],
+    )?;
     Ok(())
 }
 
@@ -167,11 +171,12 @@ fn save_completion(
         application_end: application.end,
         serial_end: serial.end,
     });
-    connection.execute(
+    records::execute(
+        connection,
         "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)",
         params![instance.id, &application.bytes, &serial.bytes],
     )?;
-    connection.execute(TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION])?;
+    records::execute(connection, TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION])?;
     update_instance(connection, instance)
 }
 
@@ -526,7 +531,7 @@ impl ControllerStore {
         instance.observed = observed;
         let tx = self.connection.write()?;
         if observation == ObservedState::Removed {
-            tx.execute("DELETE FROM attempt_history WHERE instance = ?1", [id])?;
+            records::execute(&tx, "DELETE FROM attempt_history WHERE instance = ?1", [id])?;
         }
 
         update_instance(&tx, &instance)?;
@@ -887,7 +892,8 @@ fn begin_attempt(
         previous.observed = trigger.clone();
     }
 
-    tx.execute(
+    records::execute(
+        tx,
         "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
         params![previous.id, id, records::encode(&previous)?],
     )?;
@@ -979,11 +985,14 @@ pub(crate) fn bind_copy_in(
         "SELECT COUNT(*) FROM copy_requests WHERE instance = ?1",
         [instance],
         len_u64(capsid_protocol::copy::MAX_HISTORY),
-        StoreError::quota_exceeded(
-            "copy request history limit reached for this instance; existing receipts remain available",
-        ),
+        || {
+            StoreError::quota_exceeded(
+                "copy request history limit reached for this instance; existing receipts remain available",
+            )
+        },
     )?;
-    connection.execute(
+    records::execute(
+        connection,
         "INSERT INTO copy_requests (request, instance, action) VALUES (?1, ?2, ?3)",
         params![request, instance, records::encode(action)?],
     )?;

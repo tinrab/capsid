@@ -53,9 +53,11 @@ impl PullJournal {
     }
 
     pub fn update<T: Serialize>(&self, request: RequestId, record: &T) -> Result<()> {
-        self.connection
-            .prepare_cached(UPDATE)?
-            .execute(params![records::encode(record)?, request])?;
+        records::execute(
+            &self.connection,
+            UPDATE,
+            params![records::encode(record)?, request],
+        )?;
         Ok(())
     }
 
@@ -67,9 +69,9 @@ impl PullJournal {
         record: &T,
     ) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        tx.execute(INSERT, params![request, records::encode(record)?])?;
+        records::execute(&tx, INSERT, params![request, records::encode(record)?])?;
         // Acceptance order fences mutable-name publication, including across crashes.
-        tx.execute(CLAIM_NAME, params![project, name, request])?;
+        records::execute(&tx, CLAIM_NAME, params![project, name, request])?;
         tx.commit()?;
         Ok(())
     }

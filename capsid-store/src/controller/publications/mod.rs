@@ -46,7 +46,7 @@ impl ControllerStore {
             return Err(StoreError::invalid("invalid publisher route set"));
         }
 
-        tx.execute(PUT_ROUTE, params![workload, records::encode(&route)?])?;
+        records::execute(&tx, PUT_ROUTE, params![workload, records::encode(&route)?])?;
         tx.commit()?;
         Ok(route)
     }

@@ -344,12 +344,8 @@ fn holds(
 }
 
 pub(crate) fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
-    connection
-        .prepare_cached(PRUNE_EXPIRED)?
-        .execute(params![now, PRUNE_BATCH])?;
-    connection
-        .prepare_cached(PRUNE_ORPHANS)?
-        .execute([PRUNE_BATCH])?;
+    records::execute(connection, PRUNE_EXPIRED, params![now, PRUNE_BATCH])?;
+    records::execute(connection, PRUNE_ORPHANS, [PRUNE_BATCH])?;
     Ok(())
 }
 
@@ -360,42 +356,44 @@ pub(crate) fn insert(
 ) -> Result<()> {
     prune(connection, now)?;
     find_role(connection, relationship.project, &relationship.role)?;
-    records::ensure_capacity(
-        connection,
-        COUNT,
-        [],
-        MAX_RELATIONSHIPS,
+    records::ensure_capacity(connection, COUNT, [], MAX_RELATIONSHIPS, || {
         StoreError::quota_exceeded(format!(
             "the cluster holds its maximum of {MAX_RELATIONSHIPS} relationships"
-        )),
+        ))
+    })?;
+    records::execute(
+        connection,
+        UPSERT,
+        params![
+            relationship.object.kind.as_str(),
+            relationship.object.id,
+            relationship.project,
+            relationship.role,
+            relationship.subject.kind().as_str(),
+            relationship.subject.id(),
+            relationship.expires_at,
+            records::encode(relationship)?
+        ],
     )?;
-    connection.prepare_cached(UPSERT)?.execute(params![
-        relationship.object.kind.as_str(),
-        relationship.object.id,
-        relationship.project,
-        relationship.role,
-        relationship.subject.kind().as_str(),
-        relationship.subject.id(),
-        relationship.expires_at,
-        records::encode(relationship)?
-    ])?;
     Ok(())
 }
 
 pub(crate) fn remove_subject(connection: &Connection, subject: &Subject) -> Result<()> {
-    connection
-        .prepare_cached(DELETE_SUBJECT)?
-        .execute(params![subject.kind().as_str(), subject.id()])?;
+    records::execute(
+        connection,
+        DELETE_SUBJECT,
+        params![subject.kind().as_str(), subject.id()],
+    )?;
     Ok(())
 }
 
 pub(crate) fn remove_project(connection: &Connection, project: ProjectId) -> Result<()> {
-    connection
-        .prepare_cached(DELETE_PROJECT)?
-        .execute([project])?;
-    connection
-        .prepare_cached(DELETE_OWNED_ROLES)?
-        .execute([owner_column(Some(project))])?;
+    records::execute(connection, DELETE_PROJECT, [project])?;
+    records::execute(
+        connection,
+        DELETE_OWNED_ROLES,
+        [owner_column(Some(project))],
+    )?;
     Ok(())
 }
 
@@ -676,13 +674,17 @@ impl ControllerStore {
     ) -> Result<()> {
         let tx = self.connection.write()?;
         prune(&tx, now)?;
-        let removed = tx.prepare_cached(DELETE)?.execute(params![
-            object.kind.as_str(),
-            object.id,
-            role,
-            subject.kind().as_str(),
-            subject.id()
-        ])?;
+        let removed = records::execute(
+            &tx,
+            DELETE,
+            params![
+                object.kind.as_str(),
+                object.id,
+                role,
+                subject.kind().as_str(),
+                subject.id()
+            ],
+        )?;
         if removed == 0 {
             return Err(StoreError::missing(
                 Resource::Relationship,
@@ -746,22 +748,18 @@ impl ControllerStore {
         let column = owner_column(owner);
         let exists = records::get::<Role>(&tx, ROLE, params![column, role.name])?.is_some();
         if !exists {
-            records::ensure_capacity(
-                &tx,
-                ROLE_COUNT,
-                [&column],
-                MAX_ROLES,
+            records::ensure_capacity(&tx, ROLE_COUNT, [&column], MAX_ROLES, || {
                 StoreError::quota_exceeded(format!(
                     "a project or the cluster holds at most {MAX_ROLES} custom roles"
-                )),
-            )?;
+                ))
+            })?;
         }
 
-        tx.prepare_cached(PUT_ROLE)?.execute(params![
-            column,
-            role.name,
-            records::encode(&role)?
-        ])?;
+        records::execute(
+            &tx,
+            PUT_ROLE,
+            params![column, role.name, records::encode(&role)?],
+        )?;
         tx.commit()?;
         Ok(role)
     }
@@ -784,8 +782,7 @@ impl ControllerStore {
             )));
         }
 
-        tx.prepare_cached(DELETE_ROLE)?
-            .execute(params![column, name])?;
+        records::execute(&tx, DELETE_ROLE, params![column, name])?;
         tx.commit()?;
         Ok(role)
     }

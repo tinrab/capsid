@@ -86,9 +86,11 @@ fn update_claim(connection: &Connection, claim: &Claim) -> Result<()> {
         claim.request.request_id,
     )?;
     if matches!(claim.state, ClaimState::Ended { .. }) {
-        connection
-            .prepare_cached(PRUNE_ENDED)?
-            .execute(params![claim.pool, MAX_ENDED_CLAIMS])?;
+        records::execute(
+            connection,
+            PRUNE_ENDED,
+            params![claim.pool, MAX_ENDED_CLAIMS],
+        )?;
     }
     Ok(())
 }
@@ -282,12 +284,16 @@ impl ControllerStore {
             )?;
         }
 
-        tx.prepare_cached(INSERT_CLAIM)?.execute(params![
-            value.request.request_id,
-            value.id,
-            value.pool,
-            records::encode(&value)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_CLAIM,
+            params![
+                value.request.request_id,
+                value.id,
+                value.pool,
+                records::encode(&value)?
+            ],
+        )?;
         tx.commit()?;
         Ok(value)
     }

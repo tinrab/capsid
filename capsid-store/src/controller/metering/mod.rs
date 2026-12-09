@@ -242,8 +242,8 @@ impl ControllerStore {
         }
 
         let expired = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
-        tx.prepare_cached(PRUNE)?.execute([hour_of(expired)])?;
-        tx.prepare_cached(SET_CLOCK)?.execute([now])?;
+        records::execute(&tx, PRUNE, [hour_of(expired)])?;
+        records::execute(&tx, SET_CLOCK, [now])?;
         tx.commit()?;
         Ok(true)
     }
@@ -327,14 +327,11 @@ pub(crate) fn add(
     name: &str,
     milli: u64,
 ) -> Result<()> {
-    connection.prepare_cached(ADD)?.execute(params![
-        hour,
-        project,
-        meter.as_str(),
-        resource,
-        name,
-        milli
-    ])?;
+    records::execute(
+        connection,
+        ADD,
+        params![hour, project, meter.as_str(), resource, name, milli],
+    )?;
     Ok(())
 }
 

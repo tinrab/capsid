@@ -275,7 +275,8 @@ impl ControllerStore {
                 blocked: None,
             },
         };
-        tx.execute(
+        records::execute(
+            &tx,
             "INSERT INTO run_intents (request, project, name, record) VALUES (?1, ?2, ?3, ?4)",
             params![request, project, intent.run.name, records::encode(&intent)?],
         )?;
@@ -558,15 +559,11 @@ fn place(
 
     if let Some(node) = worker {
         placement::admit_node(tx, node)?;
-        records::ensure_capacity(
-            tx,
-            ACTIVE_ON_WORKER,
-            [node],
-            ACTIVE_CAPACITY,
+        records::ensure_capacity(tx, ACTIVE_ON_WORKER, [node], ACTIVE_CAPACITY, || {
             StoreError::quota_exceeded(
                 "worker accepted-instance capacity reached; remove stopped instances before adding work",
-            ),
-        )?;
+            )
+        })?;
     }
     Ok(Placed::Worker(worker))
 }

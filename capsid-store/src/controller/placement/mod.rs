@@ -245,8 +245,9 @@ pub(crate) fn preempt(
         demand: Demand::from(spec),
         expires_at: now.after(HOLD_MS),
     };
-    tx.execute(RELEASE, params![request, now])?;
-    tx.execute(
+    records::execute(tx, RELEASE, params![request, now])?;
+    records::execute(
+        tx,
         INSERT_HOLD,
         params![
             request,
@@ -301,7 +302,7 @@ pub(crate) fn preempt(
 
 // Gives up the worker held for `request`, which now has its instance.
 pub(crate) fn release(connection: &Connection, request: RequestId) -> Result<()> {
-    connection.execute(RELEASE, params![request, UnixMillis::now()])?;
+    records::execute(connection, RELEASE, params![request, UnixMillis::now()])?;
     Ok(())
 }
 

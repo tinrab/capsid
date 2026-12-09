@@ -10,7 +10,8 @@ impl ControllerStore {
     pub fn record_prepared_image(&mut self, image: &ContentDigest) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
-        tx.execute(
+        records::execute(
+            &tx,
             "INSERT INTO prepared_images (project, image) VALUES (?1, ?2)
             ON CONFLICT(project, image) DO NOTHING",
             params![project, image],

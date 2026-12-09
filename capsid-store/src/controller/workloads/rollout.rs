@@ -1,5 +1,5 @@
 use capsid_authority::Transaction;
-use capsid_database::{Result, StoreError, target::Target};
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, RevisionId, WorkloadId,
     drain::Mode,
@@ -33,7 +33,8 @@ pub(crate) fn insert_launch(
     workload: WorkloadId,
     selected: &Selection,
 ) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         "INSERT INTO workload_launches (request, workload, revision) VALUES (?1, ?2, ?3)",
         params![selected.run_request, workload, selected.revision],
     )?;

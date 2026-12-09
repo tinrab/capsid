@@ -29,7 +29,7 @@ impl ControllerStore {
             PENDING_ON_WORKER,
             [node],
             MAX_PROVISIONING_JOBS,
-            StoreError::busy("owning worker volume provisioning or deletion capacity is busy"),
+            || StoreError::busy("owning worker volume provisioning or deletion capacity is busy"),
         )?;
 
         let mut resources = reservations(&self.connection, node)?;
