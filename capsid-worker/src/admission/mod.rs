@@ -13,7 +13,10 @@ use capsid_error::{Error, Result};
 use capsid_model::InstanceSpec;
 use capsid_network as network;
 use capsid_p2p::MemoryReservation;
-use capsid_placement::reservation::{Footprint, Reservations};
+use capsid_placement::{
+    Demand,
+    reservation::{Footprint, Reservations},
+};
 
 // What the worker holds back from new admissions besides the instances it already runs.
 pub(crate) struct Admission {
@@ -111,7 +114,7 @@ pub(crate) fn footprint_memory_mib(footprint: &Footprint<'_>) -> Result<u64> {
 }
 
 pub fn reserved_memory_mib(spec: &InstanceSpec) -> Result<u64> {
-    footprint_memory_mib(&Footprint::from(spec))
+    footprint_memory_mib(&Footprint::from(&Demand::from(spec)))
 }
 
 #[cfg(test)]

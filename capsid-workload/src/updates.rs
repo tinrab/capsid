@@ -11,7 +11,7 @@ use capsid_model::{
     run::State as RunState,
     workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
-use capsid_placement::reservation::Footprint;
+use capsid_placement::{Demand, reservation::Footprint};
 use capsid_protocol::reason;
 
 use crate::{
@@ -307,9 +307,10 @@ fn prepare(
 
     if matches!(revision.spec.placement, Placement::Local) {
         let instances = context.store.all_instances()?;
-        context
-            .worker
-            .admit_replacement(Footprint::from(&revision.spec.launch), &instances)?;
+        context.worker.admit_replacement(
+            Footprint::from(&Demand::from(&revision.spec.launch)),
+            &instances,
+        )?;
     }
 
     context.store.request_revision_source(revision.id)?;

@@ -1,8 +1,10 @@
 use std::ops::{Add, AddAssign};
 
 use capsid_core::units::mib;
-use capsid_model::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime, volume};
+use capsid_model::{EgressPolicy, Isolation, Resources, Runtime, volume};
 use capsid_runtime::docker;
+
+use crate::Demand;
 
 const HEADROOM_MIB: u64 = 512;
 
@@ -68,26 +70,14 @@ pub struct Footprint<'a> {
     pub isolation: Isolation,
 }
 
-impl<'a> From<&'a InstanceSpec> for Footprint<'a> {
-    fn from(spec: &'a InstanceSpec) -> Self {
+impl<'a> From<&'a Demand> for Footprint<'a> {
+    fn from(demand: &'a Demand) -> Self {
         Self {
-            resources: &spec.resources,
-            egress: spec.egress,
-            private_network: spec.private_network.is_some(),
-            runtime: spec.runtime,
-            isolation: spec.isolation,
-        }
-    }
-}
-
-impl<'a> From<&'a Launch> for Footprint<'a> {
-    fn from(launch: &'a Launch) -> Self {
-        Self {
-            resources: &launch.resources,
-            egress: launch.egress,
-            private_network: launch.private_network.is_some(),
-            runtime: launch.runtime,
-            isolation: launch.isolation,
+            resources: &demand.resources,
+            egress: demand.egress,
+            private_network: demand.private_network,
+            runtime: demand.runtime,
+            isolation: demand.isolation,
         }
     }
 }
