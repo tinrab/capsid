@@ -13,18 +13,13 @@ discards the checkpoint.
 """
 
 import concurrent.futures
-import shutil
 import sys
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
@@ -41,65 +36,63 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cdu", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid, image=args.image)
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
-
-    def definition(name, *, greeting=None, resume=False):
-        text = EXAMPLE.read_text()
-        text = text.replace("idle_ms = 30000", f"idle_ms = {IDLE_MS}")
-        text = text.replace(
-            'image = "docker.io/library/python:3.13-slim"', f'image = "{args.image}"'
+    with suite(args, "cdu", image=args.image) as report:
+        root = report.root
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
-        extra = "ready_timeout_ms = 180000\n"
-        if greeting:
-            extra += f'environment = {{ GREETING = "{greeting}" }}\n'
-        if resume:
-            text = text.replace('name = "counter"', 'name = "resume"')
-            extra += 'idle = "checkpoint"\n'
-        text = text.replace('egress = "none"\n', f'egress = "none"\n{extra}')
-        path = root / name
-        path.write_text(text)
-        return path
+        report.defer(session.stop_daemon)
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        report.defer(pool.shutdown, wait=False, cancel_futures=True)
 
-    def fetch(key, path="/count", *, class_name="counter"):
-        return session.command(
-            "durable", "fetch", f"{class_name}/{key}", path, timeout=240
-        ).strip()
+        def definition(name, *, greeting=None, resume=False):
+            text = EXAMPLE.read_text()
+            text = text.replace("idle_ms = 30000", f"idle_ms = {IDLE_MS}")
+            text = text.replace(
+                'image = "docker.io/library/python:3.13-slim"',
+                f'image = "{args.image}"',
+            )
+            extra = "ready_timeout_ms = 180000\n"
+            if greeting:
+                extra += f'environment = {{ GREETING = "{greeting}" }}\n'
+            if resume:
+                text = text.replace('name = "counter"', 'name = "resume"')
+                extra += 'idle = "checkpoint"\n'
+            text = text.replace('egress = "none"\n', f'egress = "none"\n{extra}')
+            path = root / name
+            path.write_text(text)
+            return path
 
-    def inspect(key, *, class_name="counter"):
-        return session.json("durable", "inspect", f"{class_name}/{key}")
+        def fetch(key, path="/count", *, class_name="counter"):
+            return session.command(
+                "durable", "fetch", f"{class_name}/{key}", path, timeout=240
+            ).strip()
 
-    def state(key, *, class_name="counter"):
-        return inspect(key, class_name=class_name)["durable"]["state"]
+        def inspect(key, *, class_name="counter"):
+            return session.json("durable", "inspect", f"{class_name}/{key}")
 
-    def stopped(key, *, class_name="counter"):
-        return session.wait(
-            lambda: state(key, class_name=class_name) == "stopped", timeout=120
-        )
+        def state(key, *, class_name="counter"):
+            return inspect(key, class_name=class_name)["durable"]["state"]
 
-    def checkpoint_state(identifier):
-        return kind(session.json("checkpoint", "inspect", identifier)["state"])
+        def stopped(key, *, class_name="counter"):
+            return session.wait(
+                lambda: state(key, class_name=class_name) == "stopped", timeout=120
+            )
 
-    def volumes():
-        return {
-            volume["spec"]["name"]: kind(volume["state"])
-            for volume in session.json("volume", "ls")
-            if kind(volume["state"]) != "removed"
-        }
+        def checkpoint_state(identifier):
+            return kind(session.json("checkpoint", "inspect", identifier)["state"])
 
-    try:
+        def volumes():
+            return {
+                volume["spec"]["name"]: kind(volume["state"])
+                for volume in session.json("volume", "ls")
+                if kind(volume["state"]) != "removed"
+            }
+
         session.start()
         session.command("pull", args.image, timeout=900)
         session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
@@ -286,14 +279,7 @@ def main():
         session.wait(lambda: terminal(root), timeout=60)
         report.check("no instance or volume outlives its sandbox", volumes() == {})
         report.succeed()
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
