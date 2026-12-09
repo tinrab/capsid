@@ -1,0 +1,106 @@
+---
+title: Drain, replace, or lose a host
+description: Empty a Capsid worker before maintenance, bring it back, and recover its work when a worker is gone for good.
+---
+
+There are two ways a worker goes away: you plan it, or it just happens.
+
+## Before maintenance: drain
+
+```sh
+capsid cluster drain NODE
+```
+
+The worker gets nothing new, and Capsid moves what it has:
+
+| On the worker          | What happens                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------------- |
+| Service replicas       | A new one starts elsewhere, then the old one stops                                           |
+| Replicas with volumes  | They stop, the volume is copied, and they start again                                        |
+| Single sandboxes       | They move with their memory, if a [checkpoint](/docs/guides/checkpoint-and-fork) is possible |
+| Sandboxes with volumes | They stop, the volume is copied, and they start again                                        |
+| Jobs                   | They finish                                                                                  |
+| System workloads       | They stay                                                                                    |
+
+When it's done, you see this, and can update or reboot the host:
+
+```txt
+ea4b271b-5a42-4229-b6c5-76d5bd588640: drained
+```
+
+Afterwards, allow new work again:
+
+```sh
+capsid cluster resume NODE
+```
+
+Things that moved don't move back.
+
+## When a drain is blocked
+
+Some things can't move by themselves.
+The command then ends with a list:
+
+```txt
+ea4b271b-5a42-4229-b6c5-76d5bd588640: blocked
+instance 6a362c48-3f30-413a-9c2e-ff438b86b832 requires operator action
+```
+
+The rest keeps moving in the background, and `capsid cluster drain-status NODE` shows how far it is.
+
+Common reasons:
+
+- A sandbox was too big for a checkpoint, or its move failed. `capsid moves` shows why.
+- A stopped instance is still there. Stopped instances don't move.
+- A volume that nothing uses couldn't be copied.
+- There's no room on other workers.
+
+Remove what you don't need, or move it with `capsid move`.
+A drain never kills something to get done.
+
+## When a worker is suddenly gone
+
+`capsid cluster nodes` shows it as `offline` after 10 seconds.
+
+If it comes back, it carries on, and you don't have to do anything.
+Until then, Capsid waits, because it can't tell a dead host from a broken cable.
+If its instances were started a second time elsewhere, you might have two.
+
+For a service where two copies do no harm, you can tell Capsid not to wait.
+This goes in the manifest:
+
+```toml
+failover = "replace_unreachable"
+
+[placement]
+mode = "cluster"
+```
+
+The service then gets replacements on other workers as soon as the worker counts as offline.
+When the worker returns, it removes its old copies.
+
+## When it isn't coming back
+
+<Callout type="warn">
+
+Make sure the host is off, and stays off.
+Capsid can't stop anything on a host it can't reach.
+
+</Callout>
+
+```sh
+capsid cluster forget NODE
+```
+
+Capsid now treats everything there as lost:
+
+- Services get new replicas.
+- Jobs run again, if they may be retried.
+- Sandboxes with a restart policy start elsewhere.
+- Volumes are restored from their latest backup. Without one, the data is gone.
+
+`capsid cluster nodes` shows the worker as `lost`.
+You can't bring it back under its old ID.
+To use the machine again, delete its state directory and [join it](/docs/guides/add-workers) as a new worker.
+
+[When things fail](/docs/architecture/failures) explains the thinking behind this.

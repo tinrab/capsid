@@ -1,10 +1,9 @@
 ---
 title: Schedule cron jobs
-description: Run a container image on a cron schedule in an isolated Firecracker microVM, with timeouts, retries, time zones, and overlap control.
+description: Run an image on a cron schedule with Capsid, each time in a fresh microVM, with a time limit and retries.
 ---
 
-A Capsid job is finite work: it runs a command to completion in a fresh microVM, with a timeout and a retry policy.
-Add a cron schedule and Capsid runs it at every matching time.
+In this guide, you run a command every night at three.
 
 ## Write the job
 
@@ -22,19 +21,19 @@ memory_mib = 256
 [job]
 schedule = "0 3 * * *"
 timezone = "Europe/Berlin"
-concurrency = "skip"
 timeout_ms = 600000
 retry = "on_failure"
 max_attempts = 3
 backoff_ms = 5000
 ```
 
-- `schedule` is a cron expression.
-  Add a leading field for seconds when you need it: `*/30 * * * * *` runs every 30 seconds.
-- `timezone` is an IANA time zone name, UTC by default.
-- `concurrency` decides what happens when a run is due while the previous one is still going: `skip` the new run, `queue` it to start after, or `replace` the old run.
-- `timeout_ms` stops a run after 10 minutes.
-- `retry = "on_failure"` retries a failed run in a new VM, up to `max_attempts` attempts in total, `backoff_ms` apart.
+Each run gets a fresh VM.
+It may take ten minutes, and if it fails, it's tried again up to two times, after at least five seconds.
+
+If a run is still going when the next one is due, the next one is skipped.
+Set `concurrency` to `queue` to run it afterwards, or to `replace` to stop the old one.
+
+For schedules with seconds, put one more field in front: `*/30 * * * * *` is every 30 seconds.
 
 ## Deploy it
 
@@ -42,25 +41,32 @@ backoff_ms = 5000
 capsid deploy nightly.toml
 ```
 
-Deploying runs the job once right away, then at each scheduled time.
-Without a `schedule`, `capsid deploy` runs the job once, waits for it, and exits with its exit status.
+This also runs the job once right away, so you see whether it works.
+Leave out `schedule`, and that's the only run.
 
-## Check runs and output
+## See the runs
 
 ```sh
 capsid workload runs nightly
-capsid workload inspect nightly
 ```
 
-`workload runs` lists each run with its attempts and state.
-`workload inspect` shows the schedule's counters and the latest run's instance; pass that instance's ID to `capsid logs` to read the output.
+```txt
+RUN                                   ATTEMPTS  STATE
+ff0750a8-0d08-4e07-a547-4de9f948baad  1         succeeded
+```
 
-To retry a failed run by hand, use `capsid workload retry nightly`.
-To stop the schedule, remove the job with `capsid workload rm nightly`.
+`capsid workload inspect nightly` shows the instance of the latest run.
+Pass its ID to `capsid logs` to read the output.
+
+Run a failed job again with `capsid workload retry nightly`.
+
+To change the job, or to stop it, remove it:
+
+```sh
+capsid workload rm nightly
+```
 
 ## From Python
-
-The Python SDK declares the same job with a decorator:
 
 ```python title="report.py"
 import capsid
@@ -80,4 +86,5 @@ if __name__ == "__main__":
     app.deploy()
 ```
 
-`app.deploy()` deploys each scheduled function as a job, which Capsid then calls with no arguments at each scheduled time.
+Run the file once to deploy it.
+From then on, Capsid calls the function every night, and your machine can be off.

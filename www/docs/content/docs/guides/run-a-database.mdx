@@ -1,0 +1,130 @@
+---
+title: Run a database
+description: Run PostgreSQL in a Capsid VM with its data on a volume, back the volume up every hour, and restore it.
+---
+
+In this guide, you run PostgreSQL as a service, keep its data on a volume, and back it up.
+Then you delete a table and get it back.
+
+## Create the volume and the password
+
+```sh
+capsid volume create pgdata --size 10GiB
+openssl rand -base64 24 | capsid secret put db-password
+```
+
+In a cluster, add `--node` with the ID of the worker that should have the data.
+The database then runs there too.
+
+## Deploy
+
+```toml title="db.toml"
+name = "db"
+kind = "service"
+image = "docker.io/library/postgres:18"
+replicas = 1
+mounts = [{ volume = "pgdata", target = "/var/lib/postgresql" }]
+stop_signal = 2
+stop_grace_ms = 30000
+
+[resources]
+vcpus = 1
+memory_mib = 1024
+writable_mib = 512
+
+[secrets.environment]
+POSTGRES_PASSWORD = "db-password"
+
+[readiness]
+kind = "command"
+argv = ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+```
+
+```sh
+capsid deploy db.toml
+```
+
+`stop_signal = 2` is SIGINT, which tells PostgreSQL to close connections and shut down cleanly.
+It gets 30 seconds for that.
+
+If the volume is on a worker, also add a `[placement]` table with `mode = "cluster"`.
+
+## Use it
+
+Capsid names the instance itself, so get its ID first:
+
+```sh
+capsid workload inspect db --json | grep -o '"instance": *"[^"]*"'
+```
+
+```sh
+capsid exec INSTANCE -- psql -U postgres -c 'CREATE TABLE notes (text text)'
+capsid exec INSTANCE -- psql -U postgres -c "INSERT INTO notes VALUES ('first')"
+```
+
+To let other sandboxes connect, put them on a [private network](/docs/guides/connect-services) with the database.
+
+## Back it up
+
+Every hour, and keep the last 24:
+
+```sh
+capsid volume backup schedule pgdata --schedule '0 * * * *' --keep 24
+```
+
+You can also make one at any time:
+
+```sh
+capsid volume backup create pgdata --name before-delete
+capsid volume backup ls
+```
+
+```txt
+BACKUP                                NAME           VOLUME  STATE  TAKEN_AT
+a0e76cb4-f359-4918-8182-ccf2fb80109e  -              pgdata  ready  1796837661283
+2bee2d63-761a-4933-a4ec-7417f42445c0  before-delete  pgdata  ready  1796837693369
+```
+
+The database can stay up.
+A backup looks like the disk after a power cut, and PostgreSQL recovers from that when it starts.
+
+## Restore
+
+Now break something:
+
+```sh
+capsid exec INSTANCE -- psql -U postgres -c 'DROP TABLE notes'
+```
+
+A backup is restored into a new volume:
+
+```sh
+capsid volume create pgdata-2 --from-backup before-delete
+```
+
+Change `volume = "pgdata"` to `volume = "pgdata-2"` in `db.toml`, remove the old service, and deploy the new one:
+
+```sh
+capsid workload rm db
+capsid deploy db.toml
+```
+
+The table is back:
+
+```txt
+ text
+-------
+ first
+(1 row)
+```
+
+The old volume is still there, in case you need something from it.
+Delete it with `capsid volume rm pgdata` when you're sure.
+
+## Databases with several replicas
+
+For software that replicates itself, give the service a `[volumes]` table instead of `mounts`.
+Each replica then gets its own volume and a fixed number.
+[Workloads](/docs/concepts/workloads#services-with-their-own-data) explains it, and [`examples/stateful`](https://github.com/tinrab/capsid/tree/main/examples/stateful) has an example.
+
+Setting up the replication is up to you and the database.

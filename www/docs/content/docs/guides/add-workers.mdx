@@ -1,0 +1,114 @@
+---
+title: Add workers to a cluster
+description: Turn a single Capsid host into a cluster, join a second host as a worker, and run a service across both.
+---
+
+When one host isn't enough, you can add others as workers.
+In this guide, your first host becomes the controller, a second one joins it, and you run a service there.
+
+You need:
+
+- a host with a running daemon, here `10.0.0.10`;
+- a second host, here `10.0.0.11`, with everything from [Installation](/docs/installation) up to "Check the host".
+
+The second host must be able to reach the first on port 7000.
+
+## Turn the first host into a controller
+
+```sh
+sudo capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+The endpoint is the address where workers will find this controller.
+What already runs on the host keeps running.
+
+## Join the second host
+
+On the controller, write an enrollment file and copy it to the new host:
+
+```sh
+sudo capsid cluster token --output /root/worker-1.json
+sudo scp /root/worker-1.json root@10.0.0.11:/root/
+```
+
+The file works once, and only for 15 minutes.
+
+On the new host, join with it:
+
+```sh
+sudo capsid node join --state-dir /var/lib/capsid-worker --enrollment-file /root/worker-1.json
+```
+
+The state directory must be empty or not exist yet.
+
+Then create a service that runs the worker:
+
+```ini title="/etc/systemd/system/capsid-worker.service"
+[Unit]
+Description=Capsid worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/capsid worker --state-dir /var/lib/capsid-worker --guest-assets /opt/capsid/guest/builder.json --ingress-endpoint 10.0.0.11:7001 --label zone=a
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now capsid-worker
+```
+
+`--ingress-endpoint` is the address where the other hosts reach this one, for things like `capsid exec` and private services.
+Open that port between your hosts.
+If nothing can connect to the worker, use `--control-only`.
+
+`--label` is optional.
+You can use labels later to say where something should run.
+
+Back on the controller, the worker is in the list:
+
+```sh
+sudo capsid cluster nodes
+```
+
+```txt
+NODE                                  STATE   SCHEDULING  ARCH    CPUS  LABELS  TAINTS
+ea4b271b-5a42-4229-b6c5-76d5bd588640  online  enabled     x86_64  16    zone=a  -
+```
+
+## Run something there
+
+For a single sandbox, name the worker by its ID:
+
+```sh
+sudo capsid run -d --name box --node ea4b271b-5a42-4229-b6c5-76d5bd588640 \
+  docker.io/library/alpine:3.22 -- sleep infinity
+sudo capsid exec box -- uname -a
+```
+
+For a service, let Capsid choose.
+Add this to its manifest and deploy it:
+
+```toml
+[placement]
+mode = "cluster"
+```
+
+```sh
+sudo capsid deploy web.toml
+```
+
+Without that table, a workload stays on the controller's host.
+
+You don't need to pull images on the workers.
+They get them from the controller.
+
+## Next
+
+- [Clusters](/docs/concepts/clusters) explains labels, taints, and spreading.
+- With [three controllers](/docs/guides/run-three-controllers), the cluster survives the loss of one.
+- [Hosts and how they connect](/docs/architecture/cluster-network) has the details of enrollment.

@@ -1,0 +1,75 @@
+---
+title: Storage
+description: What an instance keeps, when to use a volume, how backups work, and what a checkpoint saves.
+---
+
+| You want to keep                      | Use                    |
+| ------------------------------------- | ---------------------- |
+| Files while the instance exists       | Nothing, it just works |
+| Files after the instance is gone      | A volume               |
+| Files for new instances to start from | `capsid commit`        |
+| A running program, for a short time   | A checkpoint           |
+
+## The writable disk
+
+Every instance has a disk for its changes, 2 GiB by default.
+The files stay when it stops or restarts, and are deleted with it.
+
+## Volumes
+
+A volume is a disk with a name:
+
+```sh
+capsid volume create data --size 10GiB
+capsid run -d --name db --mount volume=data,target=/var/lib/data,mode=rw IMAGE
+```
+
+It exists until you remove it.
+One instance uses it at a time.
+
+A volume is on one host, and the instance has to run there.
+`capsid volume move` takes it to another worker, if nothing uses it.
+`capsid move` takes an instance together with its volumes.
+
+## Backups
+
+```sh
+capsid volume backup create data
+capsid volume backup schedule data --schedule '0 3 * * *' --keep 7
+```
+
+The schedule makes its first backup right away, and then follows the cron expression.
+
+You can back up a volume while a VM is using it.
+The program is held still during the copy, and the result is what you'd have after a power cut.
+Databases can deal with that.
+
+In a cluster, backups are stored on the controllers.
+That matters when a worker is lost for good: its volumes come back from their latest backup, and without one they don't.
+
+## Checkpoints
+
+A checkpoint saves a running VM: its memory, its programs, and its writable disk.
+
+```sh
+capsid checkpoint create box --name ready
+capsid checkpoint fork ready --name copy-1
+```
+
+You can go back to it, or start any number of copies from it.
+That's handy when getting to some state takes a while, such as a loaded model or a logged-in browser.
+
+Creating a checkpoint stops the sandbox, and `capsid restore ready` continues it.
+
+This is for small sandboxes: all checkpoints and copies on a host share 4 GiB, and a sandbox with the default disk of 2 GiB doesn't fit.
+[Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) shows what to set.
+
+A checkpoint only works on hosts with the same CPU model, kernel, and Firecracker version.
+Don't use it as a backup.
+
+It contains whatever was in memory, secrets too.
+
+## Workspaces
+
+A workspace is a directory that several sandboxes can use at once, one of them for writing.
+It needs the Firecracker runtime.

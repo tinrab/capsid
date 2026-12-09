@@ -1,18 +1,15 @@
 ---
-title: Run JavaScript handlers in V8 isolates
-description: Deploy JavaScript fetch and cron handlers to script hosts that run each version in its own V8 isolate, with routes, secrets, CPU and memory limits, versions, and rollback.
+title: Run JavaScript handlers
+description: Start a script host, deploy a JavaScript handler for HTTP requests and cron schedules, and update it without a restart.
 ---
 
-A script is a few JavaScript modules whose main module exports a `fetch` handler, a `scheduled` handler, or both.
-Scripts run on script hosts: ordinary instances that run `capsid-isolate`, which loads each version of each script into a V8 isolate of its own.
-One host serves every script of its project, and a deploy reaches it without restarting it.
-
-This guide starts a host, deploys the example in `examples/scripts/hello`, and updates it.
+A [script](/docs/concepts/scripts) is a small JavaScript program that answers HTTP requests.
+In this guide, you start a host for scripts and deploy one from the Capsid repository.
 
 ## Start a script host
 
-`capsid-isolate` is a static binary built from the Capsid checkout.
-Build it for musl, strip it, and push it as a bundle:
+Scripts run in a program called `capsid-isolate`, which runs in an instance of your project.
+Build it from a checkout of Capsid, and upload it:
 
 ```sh
 cargo build --release --locked -p capsid-isolate --target x86_64-unknown-linux-musl
@@ -22,25 +19,24 @@ strip isolate/capsid-isolate
 capsid bundle push isolate
 ```
 
-`capsid bundle push` prints the bundle's ID.
-Run the host from an image without an entrypoint, here Python's, with the bundle mounted and port 8080 published:
+The last command prints an ID that starts with `sha256:`.
+Use it here:
 
 ```sh
 capsid pull docker.io/library/python:3.13-slim
 capsid run -d --name scripts --script-host --memory-mib 512 \
-    --bundle sha256:...:/opt/isolate --publish 8080:8080 \
-    docker.io/library/python:3.13-slim -- /opt/isolate/capsid-isolate serve --port 8080
+  --bundle sha256:...:/opt/isolate --publish 8080:8080 \
+  docker.io/library/python:3.13-slim -- /opt/isolate/capsid-isolate serve --port 8080
 ```
 
-`--script-host` lets the instance read the project's scripts and their secrets through the guest API, and opens the control port that `capsid script fetch` uses.
-The host's `--egress` or `--egress-policy` applies to every `fetch` its scripts make; this one keeps the default, `--egress none`, so those calls fail.
-Under a brokered policy, scripts find the broker's address in `env.CAPSID_BROKER_URL`.
-HTTPS requests trust the CA certificates in the host's image, so a host on an image without them can fetch only plain HTTP.
-A second host, started the same way on another published port, shares the load and keeps scripts up while one restarts.
+`--script-host` lets this instance read the project's scripts and their secrets.
 
-## Write the script
+The image doesn't matter much, since `capsid-isolate` needs nothing from it but CA certificates for HTTPS.
 
-`script.toml` names the script and its main module, the routes it serves on the published port, its `env` values, its limits, and its cron schedules:
+You only need one host.
+A second one, on another port, shares the work and keeps your scripts up while the first restarts.
+
+## Look at the script
 
 ```toml title="examples/scripts/hello/script.toml"
 name = "hello"
@@ -83,35 +79,30 @@ export default {
 };
 ```
 
-The `/upstream` path fetches the URL given in `?url=` and reports its status; under `--egress none` the fetch throws and the request answers 500.
-
-Without a `modules` list, the deploy takes every `.js`, `.mjs`, `.json`, `.txt`, `.html`, `.css`, `.md`, and `.svg` file under the directory.
-A module imports others by relative path, and JSON and text modules import as their content.
-There is no `node_modules`: bundle dependencies into the script's own modules first.
+`fetch` answers requests, and `scheduled` runs every five minutes.
+A script can import its own files, but nothing from npm, unless you bundle it first.
 
 ## Deploy and call it
 
 ```sh
 capsid script deploy examples/scripts/hello
+curl 'http://127.0.0.1:8080/?name=Ana&lang=es'
 ```
 
-The command returns when a host has loaded the version: `hello version 1 ready`.
-A version that throws while its modules load is marked failed with the error, and the active version keeps serving.
-
-Call the script through the published port, or by name through the control port:
+You can also call a script by name, without a route or a published port:
 
 ```sh
-curl 'http://127.0.0.1:8080/?name=Ana&lang=es'
 capsid script fetch hello '/?name=Ana'
 ```
 
-`capsid script fetch` takes `-X`, `-d`, and `-H` for the method, the body, and headers.
-
-Each call writes one record to the host's output, with its `console` lines:
+## Read the logs
 
 ```sh
 capsid script logs hello
 ```
+
+Each request is one line of JSON.
+Here's one, with line breaks added:
 
 ```json
 {
@@ -128,76 +119,54 @@ capsid script logs hello
 }
 ```
 
-`--follow` keeps printing records as the hosts write them.
-An exception answers the client with a 500 and puts the stack in the record's `error`.
+If the script throws an exception, the caller gets a 500, and the line has the stack in `error`.
+Add `--follow` to keep reading.
 
 ## Update and roll back
 
-Edit a module and deploy again.
-The new version takes requests once a host has loaded it, and hosts pick it up within a second.
+Change a file and deploy again.
+The host loads the new version within a second, without a restart.
+If it has an error, the old version stays.
 
 ```sh
-capsid script deploy examples/scripts/hello
 capsid script inspect hello
 capsid script rollback hello
 capsid script rollback hello --version 1
 ```
 
-`inspect` lists the versions with their state, and `*` marks the active one.
-`rollback` returns to the previous ready version, or to the numbered one.
-Deploying files identical to an earlier version makes that version active again under its old number.
+`inspect` lists the versions, with a `*` at the active one.
 
-## Pass secrets
-
-Store a secret, which `capsid secret put` reads from standard input:
+## Use a secret
 
 ```sh
 printf '%s' "$API_TOKEN" | capsid secret put api-token
 ```
-
-Name it under `[secrets]`:
 
 ```toml
 [secrets]
 API_TOKEN = "api-token"
 ```
 
-The handler reads it as `env.API_TOKEN`.
-A host reads the secret's newest revision, or the one `api-token@2` names, when it loads a version, and keeps that value while the version stays loaded.
-`capsid secret rm` refuses a secret that a live script's version still names, as it does for instances, pending runs, workloads, pools, durable classes, and egress policies, and names what still uses it.
+Your handler finds it in `env.API_TOKEN`.
+A running version keeps the value it was loaded with.
+If you change the secret, restart the host.
 
-## Limits
+## Let scripts call other services
 
-| Limit                  | Default | Effect                                                             |
-| ---------------------- | ------- | ------------------------------------------------------------------ |
-| `limits.cpu_ms`        | 30000   | CPU time of one invocation. Past it, the request fails with a 503. |
-| `limits.memory_mib`    | 128     | Heap of the isolate. Past it, the request fails with a 503.        |
-| `limits.wall_ms`       | 60000   | Time a client waits for the response before a 504.                 |
-| `limits.wait_until_ms` | 30000   | Time `ctx.waitUntil` work may run after the response.              |
-| `limits.subrequests`   | 1000    | Calls to `fetch` in one invocation.                                |
+The host above has no network, so `fetch` in a script fails, and `/upstream` answers with a 500.
+Start the host with `--egress public`, or with a [policy](/docs/guides/restrict-outbound-traffic).
+It applies to all scripts on that host.
 
-A request that breaks the CPU or memory limit stops the isolate, and the next request loads the version again.
-Waiting on `fetch` or timers does not count toward `cpu_ms`.
-Evaluating the modules when a version loads may take at most 1 second of CPU time.
+## Limit what scripts use
 
-The defaults above are Capsid's.
-The project's [profile](/docs/concepts#profiles) can set other defaults and a ceiling for each limit, named `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_wait_until_ms`, and `script_subrequests`.
-A project admin can lower a ceiling with `capsid project restrict`:
+Each script can set [limits](/docs/reference/script#limits) for itself.
+To set them for a whole project, use its profile:
 
 ```sh
 capsid profile set free --ceiling script_cpu_ms=50 --default script_cpu_ms=10
-capsid --project acme project restrict --ceiling script_subrequests=50
 ```
 
-A version takes the defaults when it is deployed, and `capsid script inspect` shows the limits each version got.
-A deploy that asks for more than a ceiling is refused, and a ceiling lowered later applies to the next invocation of every version.
-A host holds the heaps of its isolates within three quarters of its memory, or `capsid-isolate serve --heap-mib`, and fails a version whose `memory_mib` alone is more.
+No script in a project with this profile gets more than 50 ms of CPU for a request, and it gets 10 ms if it doesn't ask for more.
 
-Each invocation counts toward the project's `script_invocations` and `script_cpu_ms` meters, which hosts report every minute.
-When a budget on one of them is used up, hosts answer 429 with the budget in the body, record the outcome `budget`, and skip cron slots until the next period.
-
-## Schedules
-
-Each entry of `crons` runs the `scheduled` handler on a UTC cron schedule, with `event.cron` and `event.scheduledTime`.
-When several hosts run, one of them claims each slot.
-A new version starts its schedules at the time it becomes active, and after a time with no host only the latest missed slot runs.
+With a [budget](/docs/reference/profiles#budgets), you can also limit the requests in a month.
+When it's used up, callers get a 429.

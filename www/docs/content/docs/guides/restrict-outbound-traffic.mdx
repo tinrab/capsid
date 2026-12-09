@@ -1,21 +1,17 @@
 ---
 title: Restrict outbound traffic
-description: Limit which hosts a sandbox or AI agent can reach with an egress allowlist, and let it call APIs such as Anthropic's with a key that never enters the VM.
+description: Let a Capsid sandbox reach only the hosts you list, and let it use an API without giving it the key.
 ---
 
-A Capsid instance has one of three kinds of outbound access:
+A sandbox can't reach anything by default, and `--egress public` opens the whole internet.
+Often you want something in between.
 
-| Setting                | Access                                                                                      |
-| ---------------------- | ------------------------------------------------------------------------------------------- |
-| `--egress none`        | Nothing. The default.                                                                       |
-| `--egress public`      | The internet, except private, loopback, and link-local addresses such as `169.254.169.254`. |
-| `--egress-policy NAME` | Only the hosts and API routes that the policy `NAME` lists.                                 |
+In this guide, you allow a sandbox to install Python packages and nothing else.
+Then you let it call an API with a key that it never sees.
 
-This guide writes a policy that lets `pip` install packages from PyPI and nothing else, then adds an API route whose key stays on the host.
+## Allow some hosts
 
-## Allow a list of hosts
-
-A policy is a JSON file:
+Write a policy:
 
 ```json title="pypi.json"
 {
@@ -36,49 +32,51 @@ A policy is a JSON file:
 }
 ```
 
-Each permission names an exact hostname and port.
-Wildcards and IP addresses aren't accepted.
-`connect` allows a tunnel to the destination, which HTTPS uses; `http` allows plain HTTP requests.
-`limits` caps concurrent connections, requests, transferred bytes, and how long a connection may last and sit idle.
+List each host by its exact name.
+`connect` is for HTTPS, and `http` for plain HTTP.
 
-Store the policy and start a sandbox with it:
+The limits are for the sandbox as a whole: here it can make 1,000 connections and transfer 1 GiB.
+
+Store the policy, and start a sandbox with it:
 
 ```sh
 capsid egress put pypi --file pypi.json
 capsid run -d --name box --egress-policy pypi docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-Capsid sets `HTTP_PROXY` and `HTTPS_PROXY` in the instance to a gateway on the host, which allows or refuses each connection.
-`pip` follows those variables, so this works:
+This works:
 
 ```sh
 capsid exec box -- pip install requests
 ```
 
-A request to any other host fails:
+And this fails:
 
 ```sh
 capsid exec box -- python3 -c "import urllib.request; urllib.request.urlopen('https://example.com')"
 ```
 
-A program that ignores the proxy variables can't connect anywhere.
+Capsid sets `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox, and the proxy checks each connection.
+Most programs use these variables.
+One that doesn't can't connect at all.
 
-To change the policy, run `capsid egress put` again with the same name.
-`capsid egress ls` lists policies, and `capsid egress status box` shows the instance's access.
+To see what's left of the limits, run `capsid egress status box`.
 
 ## Keep API keys out of the sandbox
 
-An agent that calls a model API needs a key, and anything inside the VM can read it.
-A **broker route** keeps the key on the host instead: the sandbox sends requests to a local URL, and the host forwards them to the API with the key added.
+An agent that calls a model needs an API key.
+If the key is in the sandbox, the code in there can read it, and so can anyone who talks the agent into printing it.
 
-The controller must have an unsealed keyring for this; see [Secrets and the keyring](/docs/concepts#secrets-and-the-keyring).
-Store the API key as a secret:
+With a **broker route**, the key stays on the host.
+The sandbox sends its requests to a local address, and Capsid adds the key and passes them on.
+
+First store the key as a secret, and note its ID:
 
 ```sh
 capsid secret put anthropic-key --json < api-key.txt | jq -c .reference
 ```
 
-Write a route that uses the printed reference:
+Then write the route, with that ID:
 
 ```json title="anthropic.json"
 {
@@ -106,7 +104,8 @@ Write a route that uses the printed reference:
 capsid egress put anthropic --file anthropic.json --json | jq -c .reference
 ```
 
-Add the route to a policy under a name, here `model`:
+Next, put the route into a policy.
+The name `model` is what the sandbox will use:
 
 ```json title="agent.json"
 {
@@ -130,8 +129,7 @@ capsid egress put agent --file agent.json
 capsid run -d --name agent --egress-policy agent docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-Inside the instance, `CAPSID_BROKER_URL` holds the broker's address, and each route is a path under it.
-Point the API client at the route and give it any placeholder key:
+In the sandbox, use the address from `CAPSID_BROKER_URL`, and any text as the key:
 
 ```python
 import os
@@ -140,5 +138,12 @@ from anthropic import Anthropic
 client = Anthropic(base_url=f"{os.environ['CAPSID_BROKER_URL']}/model", api_key="unused")
 ```
 
-The broker accepts only the methods and paths the route lists, drops the placeholder, and adds the real key.
-Use `--egress-policy brokered:agent` instead to give the instance the public internet as well as the routes.
+Only `POST /v1/messages` gets through.
+The agent can use up your limit, but it can't take the key home.
+
+If the sandbox should also reach the internet, start it with `--egress-policy brokered:agent`.
+
+## Next
+
+- The [policy reference](/docs/reference/egress-policy) has every field and limit.
+- [The egress gateway](/docs/architecture/egress-gateway) explains how it's enforced.

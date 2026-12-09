@@ -85,12 +85,12 @@ Its published ports must have the same number on both sides.
 `[readiness]` says when a replica can get traffic.
 `[liveness]` restarts a program that has stopped answering, and needs a `restart` policy other than `never`.
 
-| `kind`    | Other fields   | Passes when                                             |
-| --------- | -------------- | ------------------------------------------------------- |
-| `http`    | `port`, `path` | The program answers a GET request with a success status |
-| `tcp`     | `port`         | The port accepts a connection                           |
-| `command` | `argv`         | The command exits with 0                                |
-| `file`    | `path`         | The file exists. Not for `[liveness]`                   |
+| `kind`    | Other fields   | Passes when                                         |
+| --------- | -------------- | --------------------------------------------------- |
+| `http`    | `port`, `path` | The program answers a GET request with a 2xx status |
+| `tcp`     | `port`         | The port accepts a connection                       |
+| `command` | `argv`         | The command exits with 0                            |
+| `file`    | `path`         | The file exists. Not for `[liveness]`               |
 
 All kinds except `file` also take:
 
@@ -311,6 +311,7 @@ System workloads also stop the old replica first.
 
 `[job]` is for `kind = "job"`.
 A job can't have `restart`, checks, published ports, or `[update]`.
+To change a job, remove it and deploy it again.
 
 | Field          | Default  | Range           | Meaning                                                       |
 | -------------- | -------- | --------------- | ------------------------------------------------------------- |

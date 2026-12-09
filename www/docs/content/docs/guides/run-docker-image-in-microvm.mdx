@@ -1,11 +1,12 @@
 ---
-title: Run a Docker image in a Firecracker microVM
-description: Boot an existing Docker or OCI image in a Firecracker microVM with its own kernel, without rebuilding it, and map docker run flags to Capsid.
+title: Run a Docker image in a microVM
+description: Run an existing Docker image in a Firecracker microVM without changing it, and find the Capsid version of the docker commands you know.
 ---
 
-Containers share the host's kernel.
-A Firecracker microVM gives the same image its own kernel behind hardware virtualization, so the host kernel is no longer the boundary between the workload and the machine.
-Capsid boots unmodified OCI images this way: it converts the image into a disk, boots it with a pinned guest kernel, and starts the image's entrypoint with its environment, working directory, and user.
+Containers on a host share its kernel.
+In a microVM, the same image gets a kernel of its own, so a program that breaks out of its container isn't on your host yet.
+
+You don't have to change the image.
 
 ## Run an image from a registry
 
@@ -13,17 +14,18 @@ Capsid boots unmodified OCI images this way: it converts the image into a disk, 
 capsid run --rm docker.io/library/redis:8-alpine -- redis-server --version
 ```
 
-The image's `ENTRYPOINT` stays and the arguments after `--` replace its `CMD`, as with `docker run`.
-Pull an image ahead of time with `capsid pull`, so that the first run doesn't wait for the conversion:
+As with `docker run`, the image's `ENTRYPOINT` stays, and what you write after `--` replaces its `CMD`.
+
+The first run of an image takes longer, because Capsid makes a disk from it.
+You can do that ahead of time:
 
 ```sh
 capsid pull docker.io/library/postgres:18
 ```
 
-## Run an image you built locally
+## Run an image you built
 
-Capsid reads OCI archives.
-Export the image with Docker Buildx, then import it under a name:
+Export it from Docker as an OCI archive, and import it under a name:
 
 ```sh
 docker buildx build --output type=oci,dest=app.tar .
@@ -31,9 +33,33 @@ capsid image import --name app app.tar
 capsid run -d --name app -p 8000:8000 app
 ```
 
-## Save a sandbox as an image
+## From docker to capsid
 
-`capsid commit` saves what a running Firecracker sandbox changed as a new image, as `docker commit` does for a container:
+Most of it is the same:
+
+| Docker                                     | Capsid                                              |
+| ------------------------------------------ | --------------------------------------------------- |
+| `docker run IMAGE CMD...`                  | `capsid run IMAGE -- CMD...`                        |
+| `-d`, `--name`, `--rm`, `--entrypoint`     | same                                                |
+| `-e KEY=VALUE`, `-w /dir`, `-u user`       | same                                                |
+| `-p 8080:80`                               | same, but on `127.0.0.1` unless you give an address |
+| `-v data:/data`                            | `--mount volume=data,target=/data`                  |
+| `--cpus 2 --memory 1g`                     | `--cpus 2 --memory-mib 1024`                        |
+| `--restart on-failure`                     | `--restart on_failure`                              |
+| `docker exec -it NAME sh`                  | `capsid exec -it NAME -- sh`                        |
+| `docker cp`, `logs -f`, `ps`, `stop`, `rm` | same                                                |
+| `docker commit NAME IMAGE`                 | `capsid commit NAME IMAGE`                          |
+| `docker save IMAGE -o file.tar`            | `capsid image export IMAGE file.tar`                |
+| `docker push IMAGE`                        | `capsid image push IMAGE REFERENCE`                 |
+
+These things are different:
+
+- **No internet by default.** Add `--egress public`, or a [policy](/docs/guides/restrict-outbound-traffic). Published ports work either way.
+- **The disk has a fixed size.** It's 2 GiB, unless you set `--writable-mib`.
+- **You can't mount a directory of the host.** Use a volume, or `capsid cp`. Create a volume with `capsid volume create data --size 10GiB`.
+- **Ctrl-C stops the VM** if you started it without `-d`. In `capsid logs -f`, it only ends the output.
+
+## Save your changes as an image
 
 ```sh
 capsid run -d --name base --egress public docker.io/library/python:3.13-slim -- sleep infinity
@@ -42,12 +68,14 @@ capsid commit base py-requests
 capsid run --rm py-requests -- python3 -c "import requests"
 ```
 
-The sandbox pauses while its agent reads the changed files, then carries on.
-The new image runs the sandbox's command, working directory, and user by default, and keeps the base image's environment, so values passed with `-e` or as secrets stay out of it.
-Commit takes a running sandbox, and the cache must still hold its base image's source: pull or import the base again if the cache pruned it.
+The sandbox has to be running, and stops for a moment while its files are read.
+The new image has the sandbox's command, directory, and user.
+It doesn't have the variables you set with `-e`, so they can't leak that way.
 
-The image's source is an OCI layout archive.
-Write it to a file, which `docker load` and `capsid image import` read, or push it to a registry with the project's login there:
+If you get an error that the base image's source is gone, it was cleaned from the cache.
+Pull the base image again.
+
+To use the image elsewhere, write it to a file, which `docker load` can read, or push it:
 
 ```sh
 capsid image export py-requests py-requests.tar
@@ -55,44 +83,18 @@ capsid registry login registry.example.com --username ci --secret registry
 capsid image push py-requests registry.example.com/team/py-requests:1
 ```
 
-## From docker run to capsid run
+`registry` is a [secret](/docs/guides/pass-secrets) with the password.
 
-Most flags carry over:
+## Run it in a container after all
 
-| Docker                                     | Capsid                                                |
-| ------------------------------------------ | ----------------------------------------------------- |
-| `docker run IMAGE CMD...`                  | `capsid run IMAGE -- CMD...`                          |
-| `-d`, `--name`, `--rm`, `--entrypoint`     | same                                                  |
-| `-e KEY=VALUE`, `-w /dir`, `-u user`       | same                                                  |
-| `-p 8080:80`                               | same, bound to `127.0.0.1` unless you give an address |
-| `-v data:/data`                            | `--mount volume=data,target=/data`                    |
-| `--cpus 2 --memory 1g`                     | `--cpus 2 --memory-mib 1024`                          |
-| `--restart on-failure`                     | `--restart on_failure`                                |
-| `docker exec -it NAME sh`                  | `capsid exec -it NAME -- sh`                          |
-| `docker cp`, `logs -f`, `ps`, `stop`, `rm` | same                                                  |
-| `docker commit NAME IMAGE`                 | `capsid commit NAME IMAGE`                            |
-| `docker save IMAGE -o file.tar`            | `capsid image export IMAGE file.tar`                  |
-| `docker push IMAGE`                        | `capsid image push IMAGE REFERENCE`                   |
-
-A few defaults differ:
-
-- Instances can't open outbound connections unless you pass `--egress public` or an [egress policy](/docs/guides/restrict-outbound-traffic).
-  Published ports work either way.
-- Writes go to a private disk of fixed size, `--writable-mib` MiB, 2048 by default.
-- `--mount` takes named volumes only, not host paths.
-  Create one with `capsid volume create data --size 10GiB`.
-- The process gets the image's environment variables and the ones you pass with `-e`, nothing from your shell.
-- Ctrl-C in an attached `capsid run` stops the VM; in `capsid logs -f` it only detaches.
-
-## Use a container runtime instead
-
-The same image runs in a container when the daemon has a Docker socket (see [Installation](/docs/installation#docker-and-gvisor)):
+If the daemon [has access to Docker](/docs/installation#docker-and-gvisor), you can run the same image in a container:
 
 ```sh
 capsid run --rm --runtime docker docker.io/library/alpine:3.22 -- uname -r
 capsid run --rm --runtime docker --isolation gvisor docker.io/library/alpine:3.22 -- uname -r
 ```
 
-The first prints the host's kernel version.
-The second runs under gVisor, which answers system calls in a user-space kernel, and prints the version gVisor reports.
-Networking is the same as for a VM: a container gets its own interface behind the node's firewall, so `--egress`, egress policies, and private networks behave as described above and in their guides.
+The first command prints your host's kernel version.
+The second uses gVisor, which puts a kernel of its own between the program and the host.
+
+Networking works the same way as for a VM, including policies and private networks.

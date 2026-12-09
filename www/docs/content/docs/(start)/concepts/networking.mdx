@@ -1,0 +1,57 @@
+---
+title: Networking
+description: How traffic gets into and out of an instance, and how instances talk to each other.
+---
+
+An instance starts without any network.
+You open what it needs, and each direction is separate.
+
+## Out
+
+| Option                 | The instance can reach                                        |
+| ---------------------- | ------------------------------------------------------------- |
+| `--egress none`        | Nothing. This is the default                                  |
+| `--egress public`      | The public internet, but not your private network or the host |
+| `--egress-policy NAME` | Only the hosts in the policy                                  |
+
+An **egress policy** is a list of host names.
+It can also have **broker routes**, which add an API key to requests on the way out, so the key never enters the sandbox.
+See [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic).
+
+Only IPv4 works today.
+
+## In
+
+Publish a port to reach an instance from the host:
+
+```sh
+capsid run -d --name web -p 8080:80 docker.io/library/nginx:1.29
+curl http://127.0.0.1:8080
+```
+
+The port is on `127.0.0.1` unless you give an address, as in `-p 0.0.0.0:8080:80`.
+It works without `--egress`, since answering isn't the same as calling out.
+
+For a quick look, you don't need to publish anything.
+`capsid forward` connects a port on your machine to one in the instance, also when the instance is on another host.
+
+## Between instances
+
+Two instances can't reach each other, even on the same host.
+If they should, put them on a **private network**.
+There, an instance offers a service under a name, and others call it by that name:
+
+```sh
+capsid network create app --service db:5432
+capsid run -d --name db --network app --private-service db:5432 IMAGE
+capsid run -d --name api --network app --allow-service db:5432 IMAGE
+```
+
+Now `api` can connect to `db:5432`.
+Being on the network isn't enough: `api` has to say that it calls `db`, and `db` can say who may call it.
+
+If a service has several replicas, each connection goes to a ready one.
+It works across hosts too.
+
+You can also allow only certain HTTP requests, such as `GET /v1/*`.
+[Connect services on a private network](/docs/guides/connect-services) goes through all of this.

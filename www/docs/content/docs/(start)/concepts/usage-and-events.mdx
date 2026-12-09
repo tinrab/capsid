@@ -1,0 +1,57 @@
+---
+title: Usage and events
+description: See what projects use, limit it with budgets, and follow what changes in your cluster.
+---
+
+## Usage
+
+Capsid adds up what each project uses, once a minute:
+
+```sh
+capsid usage --since 24h --by resource
+capsid --project acme usage --by child
+```
+
+It counts what you asked for, not how busy it was.
+An idle instance with 2 vCPUs uses 2 vCPU seconds every second.
+
+The second command splits the numbers by the projects below, which is what you need to bill customers.
+For a billing system, `capsid usage export` returns every project's numbers hour by hour.
+
+Capsid keeps them for 35 days.
+If no controller was running for a while, at most 10 minutes of that gap are counted.
+
+## Budgets
+
+A budget limits usage for a day or a month:
+
+```sh
+capsid profile set team --budget vcpu_seconds=360000/month
+```
+
+When it's used up, the project can't start anything new.
+Add `:stop` to also stop what's running.
+The [profile reference](/docs/reference/profiles#budgets) lists what you can limit.
+
+## Events
+
+`capsid events` shows what has changed, and `--follow` keeps going:
+
+```sh
+capsid events --follow --kind workload --name web
+```
+
+You see instances starting and stopping, updates moving along, and why something is waiting.
+Capsid keeps events for a day, and at most the last 100,000.
+
+A program in a sandbox can follow the events of its own project, if you allow it with `--events`.
+
+Events say what happened.
+To see who asked for it, use `capsid activity`.
+
+## Metrics
+
+Each daemon has metrics for Prometheus at `/v1/metrics`: instances, usage, and API requests.
+They're labeled by project, not by instance, so there won't be too many of them.
+
+[Watch a cluster](/docs/guides/watch-a-cluster) sets this up.

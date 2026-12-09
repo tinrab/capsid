@@ -1,0 +1,86 @@
+---
+title: Projects
+description: How projects separate teams or customers, how profiles limit them, and how to suspend or remove one.
+---
+
+A project is a space of its own.
+It has its own instances, volumes, secrets, and names, so two projects can both have a service called `web`.
+
+```sh
+capsid project create shop
+capsid --project shop ps
+```
+
+If you don't name one, you're in the project `default`.
+Set `CAPSID_PROJECT` to work in another one for a while.
+
+## A tree of projects
+
+A project can have projects below it, up to 5 levels.
+That way, a customer of yours can have projects for teams, or for customers of their own.
+
+```sh
+capsid project create acme
+capsid project create acme/shop
+capsid project ls
+```
+
+Whoever has access to a project can also see the ones below, but nothing above or next to it.
+For them, the tree begins at their own project.
+
+A project is created, changed, and removed from the one above it.
+So nobody can raise their own limits.
+
+## Profiles
+
+A **profile** says how much a project may use and what it may do.
+Think of it as a plan:
+
+```sh
+capsid profile set small --vcpus 4 --memory 8GiB --instances 10
+capsid project set acme --profile small
+```
+
+It can set:
+
+- how much the project can have at one time, such as vCPUs and disk;
+- how big a single instance can be;
+- which runtimes, ports, and network access are allowed;
+- a budget for a day or a month.
+
+If you change a profile, all its projects change with it.
+
+Limits add up through the tree.
+If `acme` may use 4 vCPUs, that's for `acme` and everything below it together.
+
+A project's own admins can make its limits tighter, with `capsid project restrict`, but not looser.
+
+The [profile reference](/docs/reference/profiles) lists every setting.
+
+## Sharing fairly
+
+Some queues are shared by everyone, such as image downloads and waiting runs.
+One project can fill at most a quarter of such a queue, and downloads take turns between projects.
+
+## Suspending
+
+```sh
+capsid project suspend acme
+capsid project resume acme
+```
+
+Suspending stops everything in the project and below it, and refuses new work.
+Reading still works, so people can get their data out.
+Resuming starts again what was stopped, and only that.
+
+## Removing
+
+`capsid project rm` removes a project that's empty.
+
+`capsid project rm --purge` first removes everything in it, and in the projects below.
+That can take a while, and `--wait` shows what it's waiting for.
+You can still export the usage for 35 days.
+
+## Next
+
+[Build a platform](/docs/guides/build-a-platform) uses all of this to give customers their own space.

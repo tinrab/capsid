@@ -4,22 +4,24 @@ description: Build Capsid, install Firecracker, and run the Capsid daemon on a L
 icon: Download
 ---
 
-A Capsid host runs the `capsid daemon` service.
-The `capsid` CLI talks to it over a Unix socket, or over SSH from another machine.
+On a Capsid server, a service called the daemon does the work, and you talk to it with the `capsid` command.
+This page sets up both.
+
+There are no packages yet, so you build Capsid yourself.
+That's most of the work here.
 
 ## Requirements
 
 - x86-64 Linux with KVM (`/dev/kvm`), systemd, and cgroup v2.
-- Root. The daemon runs each VM under the Firecracker jailer, which needs root.
-- At least 3 GiB of free disk space under the state directory, `/var/lib/capsid` by default.
-- [Nix](https://nixos.org/download/) with flakes enabled, which pins the guest kernel and tools that the build uses.
-- A Rust toolchain from [rustup](https://rustup.rs/), with the musl target for the guest programs.
-- For workloads with network access: `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, and IPv4 forwarding enabled.
+- Root. Firecracker's jailer, which locks each VM in, needs it.
+- At least 3 GiB of free disk space in `/var/lib/capsid`. To use checkpoints, you need more than 20 GiB.
+- [Nix](https://nixos.org/download/) with flakes enabled. The build gets the kernel for the VMs and other tools from it.
+- Rust, from [rustup](https://rustup.rs/).
+- To give VMs network access: `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, and IPv4 forwarding turned on.
 
 ## Build Capsid
 
-Capsid has no prebuilt packages yet.
-Build the CLI and the guest assets from the repository:
+First the `capsid` command:
 
 ```sh
 git clone https://github.com/tinrab/capsid
@@ -30,8 +32,8 @@ cargo build --release --locked -p capsid
 sudo install target/release/capsid /usr/local/bin/
 ```
 
-The guest assets are the kernel, the guest agent, and the disks that Capsid boots to convert images.
-Build them inside the same `nix develop` shell:
+Then the **guest assets**: the kernel and the programs that run inside every VM.
+Stay in the `nix develop` shell for this:
 
 ```sh
 python3 scripts/build_builder.py --output guest-assets
@@ -39,17 +41,16 @@ sudo mkdir -p /opt/capsid
 sudo cp -r guest-assets /opt/capsid/guest
 ```
 
-The daemon reads `/opt/capsid/guest/builder.json`, which names the other files in that directory.
-
 <Callout>
 
-To use the CLI only, for example to manage a remote host, `cargo install capsid --version 0.1.0-alpha.2 --locked` is enough.
+On your laptop, you only need the command, to manage a server from there.
+Install it with `cargo install capsid --version 0.1.0-alpha.2 --locked`.
 
 </Callout>
 
 ## Install Firecracker
 
-Capsid needs the static Firecracker and jailer binaries, version 1.17.0, on the daemon's `PATH`:
+You need version 1.17.0 of `firecracker` and `jailer`:
 
 ```sh
 version=v1.17.0
@@ -64,17 +65,24 @@ sudo install "release-$version-x86_64/jailer-$version-x86_64" /usr/local/bin/jai
 sudo capsid doctor --storage-path /var/lib
 ```
 
-`capsid doctor` checks KVM, cgroups, the jailer's privileges, the Firecracker and jailer versions, and free storage.
-Each failed check prints the fix under it.
+This checks that the host has everything, such as KVM and the right versions.
+If something is missing, it tells you how to fix it.
 
 ## Run the daemon
 
-Create a seal file, which opens the keyring that seals stored secrets, then a systemd unit for the daemon:
+Capsid encrypts the secrets you store.
+The key for that is in a **seal file**, so create one:
 
 ```sh
 sudo mkdir -p /etc/capsid
 sudo capsid keyring keygen --output /etc/capsid/seal.key
 ```
+
+Make a copy of it and keep it somewhere safe, but not next to your backups.
+Without it, you can't read your secrets anymore.
+[The keyring](/docs/concepts/secrets-and-identity#the-keyring) explains other ways to do this.
+
+Now create a systemd service:
 
 ```ini title="/etc/systemd/system/capsid.service"
 [Unit]
@@ -90,10 +98,7 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-The first daemon started with a seal file creates the keyring.
-Keep the seal file outside the state directory, and keep a copy apart from backups of it; [Secrets and the keyring](/docs/concepts#secrets-and-the-keyring) describes the other ways to unseal.
-
-Start it with `capsid up`, which starts the unit and waits until the API answers:
+`capsid up` starts it and waits until it's ready:
 
 ```sh
 sudo systemctl daemon-reload
@@ -105,25 +110,27 @@ sudo capsid up
 Capsid is ready at unix:///run/capsid/api.sock (system service capsid.service)
 ```
 
-The API socket is readable only by root, so run the CLI with `sudo` or from a root shell.
+Only root can use the daemon, so run `capsid` with `sudo`, or in a root shell.
+The other pages leave out the `sudo`.
 
 ### Docker and gVisor
 
-To also run workloads in containers, point the daemon at the Docker socket.
-Add `--gvisor-runtime runsc` if gVisor is installed as a Docker runtime:
+To run containers as well as VMs, let the daemon use Docker.
+Add these options to `ExecStart` in the service, the second one only if you've installed gVisor as a Docker runtime:
 
-```sh
-capsid daemon --guest-assets /opt/capsid/guest/builder.json --docker-socket /var/run/docker.sock --gvisor-runtime runsc
+```txt
+--docker-socket /var/run/docker.sock --gvisor-runtime runsc
 ```
 
 ### The host runtime
 
-`--allow-host-runtime` lets trusted projects run images as ordinary processes of the daemon's user, without a VM or a container engine.
-It isolates nothing; see [Run an image on this machine](/docs/guides/run-image-locally) before you turn it on.
+With `--allow-host-runtime`, projects that you allow can run images as normal processes.
+That gives you no protection from them, so read [Run an image on this machine](/docs/guides/run-image-locally) first.
 
 ## Use Capsid from another machine
 
-Add a context that reaches the host over SSH, then select it:
+If you can log in to the server with SSH, that's all you need.
+Add a **context** for it, and the `capsid` command on your laptop uses the server:
 
 ```sh
 capsid context add server --endpoint ssh://root@server.example
@@ -131,6 +138,28 @@ capsid context use server
 capsid ps
 ```
 
-## Next steps
+To let people in who shouldn't have SSH access, give them a token.
+For that, the daemon has to listen on the network.
+Say the server's IP address is `203.0.113.10`.
+Add `--api-listen 203.0.113.10:7443` to the service, restart it, and run this once on the server:
 
-Run your first workload in the [quickstart](/docs/quickstart).
+```sh
+capsid cluster init --endpoint 203.0.113.10:7000
+capsid token create ana --credentials ana.json
+```
+
+Use the address itself, not a host name or `0.0.0.0`, because it's written into the file that Ana gets.
+
+Send the file to Ana in a safe way, since it's as good as a password.
+On Ana's machine:
+
+```sh
+capsid context add server --credentials ana.json
+capsid context use server
+```
+
+[Access](/docs/concepts/access) explains what a token can do.
+
+## Next
+
+Run your first VM in the [quickstart](/docs/quickstart).

@@ -1,0 +1,73 @@
+---
+title: Images
+description: Where Capsid gets images from, why the first run of an image is slow, and how to make an image from a running sandbox.
+---
+
+Capsid uses the same images as Docker.
+If it's in a registry, you can run it:
+
+```sh
+capsid run --rm docker.io/library/alpine:3.22 -- echo hello
+```
+
+A name without a registry, such as `alpine`, comes from Docker Hub, unless your project has an image with that name.
+
+## The first run is slow
+
+A VM needs a disk, and an image is a stack of compressed layers.
+So the first time you use an image, Capsid downloads it and builds a disk from it.
+After that, the disk is there and instances start from it right away.
+
+To do it ahead of time, use `capsid pull`:
+
+```sh
+capsid pull docker.io/library/python:3.13-slim
+```
+
+Tags can change, but an instance can't: it keeps the exact image it was created with.
+A workload does too, until you deploy it again.
+
+## Private registries
+
+Store the password as a secret, and tell Capsid to use it for that registry:
+
+```sh
+printf '%s' "$PASSWORD" | capsid secret put registry
+capsid registry login registry.example.com --username ci --secret registry
+```
+
+All pulls in the project then log in.
+
+## Images from a file
+
+You can run an image you built yourself without pushing it anywhere.
+Export it as an OCI archive, then import it:
+
+```sh
+docker buildx build --output type=oci,dest=app.tar .
+capsid image import --name app app.tar
+```
+
+## Images from a sandbox
+
+Set up a sandbox by hand, then save it:
+
+```sh
+capsid run -d --name setup --egress public docker.io/library/python:3.13-slim -- sleep infinity
+capsid exec setup -- pip install numpy
+capsid commit setup my-numpy
+capsid run --rm my-numpy -- python3 -c 'import numpy; print(numpy.__version__)'
+```
+
+The new image has the files you changed.
+It needs a Firecracker sandbox.
+
+Secrets that Capsid put in `/run/capsid` stay out of the image.
+If your program copied one to another file, it's in there.
+
+## Sharing with other projects
+
+An image name belongs to its project.
+`capsid image share NAME --with subtree` also lets the projects below use it.
+
+When you use a name, Capsid looks in your project first, then in the ones above it, then in what's shared with the whole cluster.

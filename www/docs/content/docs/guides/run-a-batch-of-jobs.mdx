@@ -1,0 +1,119 @@
+---
+title: Run a batch of jobs
+description: Run many jobs with Capsid, a few at a time, and wait until all of them are done.
+---
+
+When you have a hundred files to convert, you don't want a hundred VMs at once.
+A job group runs a few at a time and tells you when everything is done.
+
+## Create a group
+
+```sh
+capsid job-group create pages --concurrency 2
+```
+
+At most 2 of its jobs run at the same time.
+You can go up to 16.
+
+## Add jobs
+
+Each job is a manifest with its own name:
+
+```toml title="page.toml"
+name = "page-NUMBER"
+kind = "job"
+image = "docker.io/library/alpine:3.22"
+argv = ["/bin/sh", "-c", "echo page $PAGE; sleep 2"]
+
+[environment]
+PAGE = "NUMBER"
+
+[resources]
+vcpus = 1
+memory_mib = 128
+writable_mib = 64
+
+[job]
+timeout_ms = 60000
+retry = "on_failure"
+max_attempts = 3
+```
+
+Make one file for each page from this, and submit them:
+
+```sh
+for n in 1 2 3; do
+  sed "s/NUMBER/$n/" page.toml > "page-$n.toml"
+  capsid job-group submit pages "page-$n.toml"
+done
+```
+
+They start in the order you submit them.
+A group can have 128 jobs.
+
+To use the workers of a cluster, add a `[placement]` table with `mode = "cluster"`.
+
+## Wait for them
+
+```sh
+capsid job-group wait pages
+```
+
+```txt
+a8dc891a-2af6-4702-9a99-684229b717e2 pages succeeded: 0/2 occupied, 0 queued, 3 members
+```
+
+If a job failed after all its attempts, it says `failed`.
+
+`capsid job-group inspect pages` shows each job, with the `instance` that ran it.
+Use that ID to read the output:
+
+```sh
+capsid logs INSTANCE
+```
+
+## Get results back
+
+Reading results from logs is awkward.
+A job can post a result instead, up to 1 MiB of anything:
+
+```sh
+curl -s --data-binary @out.json http://127.0.0.1:7377/v1/result
+```
+
+Outside, `capsid result INSTANCE` prints it.
+
+For more data, let the job upload it to your storage.
+
+## Cancel and clean up
+
+```sh
+capsid job-group cancel pages
+capsid job-group rm pages
+```
+
+`cancel` stops what's running and drops what's waiting.
+`rm` removes the group with its jobs and their output.
+
+## In Python
+
+If your work is a Python function, this is shorter:
+
+```python
+import capsid
+
+app = capsid.App("pages")
+
+
+@app.function(timeout=60, retries=2)
+def convert(page):
+    return f"page {page}"
+
+
+if __name__ == "__main__":
+    with app.run():
+        for result in convert.map(range(1, 4), concurrency=2):
+            print(result)
+```
+
+Each call gets a fresh sandbox, and the return values come back to you.

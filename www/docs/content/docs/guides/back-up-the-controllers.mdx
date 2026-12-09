@@ -1,0 +1,95 @@
+---
+title: Back up and restore the controllers
+description: Save the state of a Capsid cluster to a file, and rebuild the controller from it when all controllers are lost.
+---
+
+The controllers know about your projects, workloads, secrets, and tokens.
+If you lose all of them, you need a backup.
+
+## Make a backup
+
+On the leader:
+
+```sh
+sudo capsid cluster snapshot save /var/backups/capsid-$(date +%F).snapshot
+```
+
+The file is encrypted.
+To open it, you need the seal file or the shares of the [keyring](/docs/concepts/secrets-and-identity#the-keyring), so keep a copy of those somewhere else.
+A snapshot without its key is useless.
+
+Run this from cron or a systemd timer, and copy the files to another machine.
+With three controllers, use a token with the `cluster-admin` role, so the command reaches the leader.
+
+What's in the file:
+
+| In the snapshot                                        | Not in it                                                                       |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| Projects, workloads, instances, tokens, roles, secrets | Volumes, which have [their own backups](/docs/guides/run-a-database#back-it-up) |
+| The cluster's certificate authority                    | Images and checkpoints                                                          |
+
+You can look at one without opening it:
+
+```sh
+capsid cluster snapshot inspect /var/backups/capsid-2026-12-09.snapshot
+```
+
+```txt
+id	213ccc7f-4a0c-4789-bfb0-929acbe188a5
+cluster	4231a86a-da3c-4c29-82f1-578fce9dd3d3
+authority	ba9cee16-4fff-468f-8a2f-e8cffb9b34b8
+controller	9f0bc231-fdc2-47ab-b6e7-07055d3aa4ad (member 1)
+entry	898
+schema	15
+age	12s
+opens with	seal file or shares
+```
+
+## Restore
+
+Do this only when the controllers are really lost.
+If one of three is broken, [replace it](/docs/guides/run-three-controllers#replace-a-controller) instead.
+
+Use a host with the address of the controller that made the snapshot, because that's where the workers look.
+Install the same version of Capsid, and don't start the daemon.
+
+If the old state directory is still there, move the controller's part out of the way.
+The rest, such as images, can stay:
+
+```sh
+sudo systemctl stop capsid
+sudo mkdir /var/lib/capsid-old
+sudo sh -c 'mv /var/lib/capsid/controller.db* /var/lib/capsid/cluster /var/lib/capsid-old/'
+```
+
+Then restore, and start the daemon:
+
+```sh
+sudo capsid cluster snapshot restore capsid-2026-12-09.snapshot \
+  --state-dir /var/lib/capsid --seal-file /etc/capsid/seal.key
+sudo capsid up
+```
+
+```txt
+restored entry 898 into /var/lib/capsid; start capsid daemon there, then join other controllers
+```
+
+Without a seal file, pass the shares on standard input, one on each line.
+
+## Afterwards
+
+The workers reconnect by themselves:
+
+```sh
+sudo capsid cluster nodes
+sudo capsid workload ls
+```
+
+Instances that the snapshot knows about have been running the whole time, and continue.
+Instances that were created later are stopped, because the restored controller doesn't know them.
+Other changes since the snapshot are lost too, so deploy again what you deployed since.
+
+There's now one controller.
+Add the other two [as before](/docs/guides/run-three-controllers#add-a-controller).
+
+Try this once on a test cluster, before you need it.

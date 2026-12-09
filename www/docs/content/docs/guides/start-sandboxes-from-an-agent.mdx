@@ -1,0 +1,118 @@
+---
+title: Let an agent start its own sandboxes
+description: Give a program in a Capsid sandbox a budget to start other sandboxes, so an agent can try code without access to your cluster.
+---
+
+An agent that writes code needs somewhere to run it.
+Its own sandbox isn't a good place, since broken code could take the agent down with it.
+
+You can let the agent start sandboxes itself.
+You don't have to give it a token, and it can't use more than you allow.
+
+## Write the agent
+
+This stand-in for an agent has three versions of a program, and tries each in a sandbox of its own:
+
+```python title="agent/agent.py"
+import capsid
+
+IMAGE = "docker.io/library/python:3.13-slim"
+SMALL = {"vcpus": 1, "memory_mib": 256, "writable_mib": 256}
+
+attempts = {
+    "loop": "print(sum(range(101)))",
+    "formula": "print(100 * 101 // 2)",
+    "broken": "print(sum(range(101))",
+}
+
+children = {
+    name: capsid.spawn(name, IMAGE, ["python3", "-c", code], resources=SMALL)
+    for name, code in attempts.items()
+}
+
+for name, child in children.items():
+    result = child.wait()["job"]["state"]["result"]
+    print(name, result["outcome"], child.logs()["text"].strip())
+    child.remove()
+```
+
+`capsid.spawn` starts a sandbox, and the three run at the same time.
+
+The script needs the `capsid` package.
+Copy it next to the script from a checkout of the repository, and upload both as a bundle:
+
+```sh
+cp -r capsid/sdk/python/capsid agent/
+capsid bundle push agent
+```
+
+The command prints the bundle's ID.
+You could also install the package in an image.
+
+## Give it a budget
+
+```toml title="agent.toml"
+name = "planner"
+kind = "job"
+image = "docker.io/library/python:3.13-slim"
+argv = ["python3", "/app/agent.py"]
+bundles = [{ bundle = "sha256:BUNDLE_ID", target = "/app" }]
+
+[children]
+max = 3
+vcpus = 3
+memory_mib = 768
+images = ["docker.io/library/python:3.13-slim"]
+```
+
+`[children]` is what makes it work.
+This agent can have 3 sandboxes at a time, with 3 vCPUs and 768 MiB together, from this one image.
+Without the table, it can't start any.
+
+Capsid sets the budget aside when the agent starts, so there's always room for the children.
+
+## Run it
+
+```sh
+capsid pull docker.io/library/python:3.13-slim
+capsid deploy agent.toml
+capsid logs INSTANCE
+```
+
+`INSTANCE` is the ID after `instance` in the output of `capsid deploy`.
+
+```txt
+loop {'kind': 'code', 'value': 0} 5050
+formula {'kind': 'code', 'value': 0} 5050
+broken {'kind': 'code', 'value': 1} File "<string>", line 1
+    print(sum(range(101))
+         ^
+SyntaxError: '(' was never closed
+```
+
+The broken one failed on its own, and the agent could read why.
+
+## What children can do
+
+A child never gets more than its parent.
+It has no network access unless you ask for it, and can't have any that the agent doesn't have.
+
+Children end when the agent ends, so nothing is left behind.
+
+A child can run as a service too, with `kind="service"`, and take commands through `child.exec([...])`.
+With a budget of its own, it can start children as well, up to 4 levels deep.
+
+## Without Python
+
+It's an HTTP API, so any language works:
+
+```sh
+curl -s http://127.0.0.1:7377/v1/children \
+  -H "x-capsid-request-id: $(cat /proc/sys/kernel/random/uuid)" \
+  -H 'content-type: application/json' \
+  -d '{"name": "try-1", "kind": "job", "image": "docker.io/library/alpine:3.22", "argv": ["echo", "hello"]}'
+```
+
+The [guest API](/docs/reference/guest-api#child-sandboxes) has the rest.
+
+For a larger example, where a model plans the work and others do it, see [`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers).

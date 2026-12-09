@@ -1,9 +1,9 @@
 ---
 title: Deploy a web service
-description: Deploy an HTTP service in Firecracker microVMs with Capsid, with health checks, zero-downtime rolling updates, rollback, scaling, and autoscaling.
+description: Deploy an HTTP service with Capsid, update it without downtime, roll it back, and scale it.
 ---
 
-A service is a manifest that Capsid keeps running: a number of replicas of one image, a published port that forwards to the ready ones, and a readiness check that gates traffic and updates.
+In this guide, you deploy nginx with two replicas, update it while it's serving, and go back to the old version.
 
 ## Write the manifest
 
@@ -14,9 +14,6 @@ image = "docker.io/library/nginx:1.29-alpine"
 replicas = 2
 published_ports = ["0.0.0.0:8080:80"]
 
-[environment]
-NGINX_ENTRYPOINT_QUIET_LOGS = "1"
-
 [resources]
 vcpus = 1
 memory_mib = 256
@@ -26,136 +23,33 @@ writable_mib = 512
 kind = "http"
 port = 80
 path = "/"
-interval_ms = 1000
-failure_threshold = 3
 ```
 
-A replica receives traffic once `GET /` on port 80 succeeds.
-`0.0.0.0` publishes the port on every interface; without an address, Capsid binds `127.0.0.1`.
-Replicas have no outbound network access unless the manifest sets `egress = "public"`.
+`[readiness]` is the important part.
+A replica gets traffic only when `GET /` on port 80 works, and an update goes on only when the new replica is ready.
+
+`0.0.0.0` makes the port reachable from other machines.
+Without it, only the host itself can connect.
 
 ## Deploy
 
 ```sh
 capsid deploy web.toml
+curl http://127.0.0.1:8080
 ```
 
-`capsid deploy` waits until every replica is ready, then exits.
-Check on the service with:
+The command waits until the replicas are ready.
+Later, look at the service with:
 
 ```sh
 capsid workload ls
 capsid workload inspect web
-curl http://127.0.0.1:8080
 ```
 
 ## Update
 
-Change the manifest, for example the image tag, and deploy it again:
-
-```sh
-capsid deploy web.toml
-```
-
-Each deploy creates a revision.
-By default Capsid rolls it out one replica at a time: it starts a new replica, waits until it is ready, then drains and stops an old one.
-If a new replica doesn't become ready within the update's timeout, the update fails: Capsid removes that replica, starts no other, and the old ones keep serving.
-`capsid deploy` then exits with `rollout failed` and the reason.
-
-To watch the replicas move through an update, follow the service's events in another terminal:
-
-```sh
-capsid events --follow --kind workload --name web
-```
-
-Each line is one change: a new revision, a replica bound to its instance, each rollout phase from `preparing` to `succeeded`, and the update's own state from `progressing` to `succeeded`, `paused`, `failed`, or `reverting`.
-
-Tune the rollout in an `[update]` table:
-
-```toml
-[update]
-strategy = "rolling"            # or "stop_before_start" when two versions can't run at once
-ready_timeout_ms = 60000        # how long a new replica has to become ready
-drain_timeout_ms = 5000
-max_parallel = 2                # replicas replaced at once
-min_healthy_ms = 10000          # how long a new replica stays ready before it takes over
-progress_deadline_ms = 600000   # fail the update if no replica finishes for this long
-canary = 1                      # replace this many, then wait for promotion
-canary_traffic = 10             # the canaries' percentage of traffic until promotion
-auto_revert = true              # go back to the last healthy revision when the update fails
-```
-
-`max_parallel` applies to rolling updates; `stop_before_start` always replaces one replica at a time.
-A new replica that stops being ready during `min_healthy_ms` fails the update, which catches an application that starts and then crashes.
-Each replica that finishes moves the progress deadline forward, so a long update of many replicas fails only when it stalls.
-
-### Canaries
-
-With `canary`, an update replaces that many replicas and pauses.
-The canaries serve beside the old replicas and get their share of the replicas' traffic, so one canary among four replicas takes about a quarter.
-`capsid deploy` returns once they are ready and says how to continue:
-
-```sh
-capsid workload traffic web 25  # move the canaries' share to 25%
-capsid workload promote web     # replace the remaining replicas
-capsid workload rollback web REVISION   # or put the canaries back
-```
-
-`canary_traffic` sets the canaries' share as a percentage from 1 to 99 instead, whatever the number of replicas.
-The canaries together take that percentage of new requests and connections, and the old replicas share the rest.
-`capsid workload traffic` changes the share while the update waits, so traffic can move in steps before promotion.
-Promotion, a failure, or a revert ends the split, and the update records each change as a `traffic` event.
-When the canaries have no ready replica, or every one is at its connection limit, the old replicas take the traffic instead of refusing it.
-
-The share is exact for each publisher and proxy: the canaries take every tenth pick at 10%, and every fourth at 25%.
-Private service connections split by chance, so they reach the share on average.
-
-`capsid deploy --plan` marks the replicas an update would replace first as `canary`.
-
-### Automatic revert
-
-Capsid remembers the last revision that finished an update with every replica on it and ready; `capsid workload inspect` shows it as `healthy`.
-With `auto_revert`, a failed update rolls the service back to that revision once the replicas it was replacing settle.
-`capsid deploy` then fails with `rollout failed: …; reverted to revision …`.
-Replicas that already run the healthy revision keep running, and the revert never reverts itself: if it fails too, the update stays failed.
-
-## Restart a replica that stops answering
-
-Readiness takes a replica out of traffic while its check fails and puts it back when the check passes.
-A liveness check restarts it instead:
-
-```toml
-restart = "on_failure"
-
-[liveness]
-kind = "http"
-port = 80
-path = "/healthz"
-interval_ms = 5000
-failure_threshold = 3
-```
-
-Liveness checks start once the replica is first ready, so a slow start is the ready timeout's concern.
-After `failure_threshold` failed checks in a row, the guest agent stops the application with its stop signal, then kills it after ten seconds.
-The instance's restart policy starts it again, so a manifest with `liveness` must set `restart` to `on_failure` or `unless_stopped`.
-The instance's event and `capsid inspect` say it ended with a failed liveness check.
-
-Readiness and liveness take the same kinds of check:
-
-| Kind      | Succeeds when                                                                       |
-| --------- | ----------------------------------------------------------------------------------- |
-| `http`    | `GET path` on `port` answers with a 2xx status                                      |
-| `tcp`     | a connection to `port` opens                                                        |
-| `command` | `argv` exits with status 0; it runs as the application's user, with its environment |
-| `file`    | `path` exists; readiness only                                                       |
-
-Each check except `file` takes `interval_ms`, `timeout_ms`, `success_threshold`, and `failure_threshold`.
-A command check defaults to every 5 seconds with a 2-second timeout; the others check every second with a 500 ms timeout.
-For a gRPC service, run a health probe binary from the image as a command check, such as `argv = ["/bin/grpc_health_probe", "-addr=:50051"]`.
-
-## Plan a deploy
-
-`--plan` shows what a deploy would do without doing it:
+Change something, such as the image's tag, and deploy again.
+To see first what will happen, use `--plan`:
 
 ```sh
 capsid deploy --plan web.toml
@@ -170,37 +64,91 @@ image	resolved when deployed
 apply	capsid deploy --expect 4 web.toml
 ```
 
-The first line says whether the deploy creates the service, makes a new revision, only changes the replica count, or changes nothing.
-Each `change` line names a manifest field that differs from the current revision.
-Each replica is kept, launched, replaced, or retired, in the order Capsid takes them.
-On a cluster, each launch or replacement names the worker it would get; one that would wait for room shows `blocked` and a `refused` line per worker with that worker's reason, such as `not enough unreserved memory`.
-The plan does not pull the image, so it places replicas by the resources the manifest asks for.
+The last line is the command that does exactly this.
+If someone else has changed the service since, it fails instead of overwriting their change.
 
-The last line deploys exactly what the plan showed.
-`--expect` takes the generation from the plan, or `new` for a service that must not exist yet, and the deploy fails if the service changed in between, for example because someone else deployed or scaled it.
-`capsid deploy --plan --json` prints the plan as JSON.
+Capsid replaces one replica at a time.
+It starts a new one, waits until it's ready, and then stops an old one.
+If the new one doesn't get ready within a minute, the update fails, and the old replicas go on serving.
 
-A replica that is waiting to be placed says why in `capsid workload inspect`: a `blocked` line with the reason, and on a cluster a `refused` line for each worker that turned it down.
-`capsid run` prints the same reason while a sandbox waits for room.
+In another terminal, you can watch:
+
+```sh
+capsid events --follow --kind workload --name web
+```
 
 ## Roll back
-
-List the revisions and roll back to one of them:
 
 ```sh
 capsid workload revisions web
 capsid workload rollback web REVISION
 ```
 
-## Scale
+Or let Capsid do it when an update fails:
 
-Set the replica count directly:
+```toml
+[update]
+auto_revert = true
+min_healthy_ms = 10000
+```
+
+With `min_healthy_ms`, a new replica has to stay ready for 10 seconds before it counts.
+That catches programs that start fine and crash a moment later.
+
+The [reference](/docs/reference/manifest#updates) has the other settings for updates.
+
+## Try a version on some users first
+
+A **canary** is a replica with the new version that runs next to the old ones for a while:
+
+```toml
+[update]
+canary = 1
+canary_traffic = 10
+```
+
+Now a deploy replaces one replica, gives it 10% of the traffic, and waits for you:
+
+```sh
+capsid workload traffic web 25         # give it more traffic
+capsid workload promote web            # update the rest
+capsid workload rollback web REVISION  # or go back
+```
+
+Without `canary_traffic`, the canary gets as much as any other replica.
+If it isn't ready, the old replicas take its share.
+
+## Restart a replica that hangs
+
+When a replica isn't ready, it gets no traffic, but it keeps running.
+To restart it, add a second check:
+
+```toml
+restart = "on_failure"
+
+[liveness]
+kind = "http"
+port = 80
+path = "/"
+interval_ms = 5000
+failure_threshold = 3
+```
+
+After three failures in a row, Capsid stops the program, and `restart` starts it again.
+Put `restart` at the top of the file, above the tables.
+
+The check begins when the replica has been ready once, so a slow start does no harm.
+
+A check can also open a TCP port or run a command.
+For gRPC, run a probe from your image: `argv = ["/bin/grpc_health_probe", "-addr=:50051"]`.
+
+## Scale
 
 ```sh
 capsid scale web --replicas 4
 ```
 
-Or let Capsid scale on open connections:
+Or let the number follow the traffic:
 
 ```toml
 [autoscale]
@@ -213,9 +161,11 @@ upper_connections = 8
 lower_connections = 2
 ```
 
-Capsid adds a replica when connections exceed `upper_connections` per ready replica for the scale-up window, 5 seconds by default.
-It removes one when they stay below `lower_connections` per replica for the scale-down window, 60 seconds by default.
-Pause it with `capsid workload autoscale pause web` and resume it with `capsid workload autoscale resume web`.
+With more than 8 open connections per replica for 5 seconds, you get another one.
+With fewer than 2 for a minute, one goes away.
+
+For now, this works only for services on the controller's own host, so not with `mode = "cluster"`.
+You can stop it for a while with `capsid workload autoscale pause web`.
 
 ## Remove
 

@@ -1,0 +1,117 @@
+---
+title: Find out why something won't start
+description: Where to look when a Capsid sandbox, service, or job doesn't start, with the messages you're likely to see.
+---
+
+Start with the command that failed.
+It usually prints the reason.
+If it was a while ago, or you used `-d`, ask for it:
+
+```sh
+capsid workload inspect web       # a service or job
+capsid inspect box                # a single sandbox
+capsid events --name web          # what happened, in order
+```
+
+## It's waiting for room
+
+```txt
+blocked	0	placement blocked: compatible workers lack unreserved memory; waiting for capacity
+refused	0	worker=ea4b271b-5a42-4229-b6c5-76d5bd588640	not enough unreserved memory
+```
+
+There's a `refused` line for each worker:
+
+| Message                        | What to do                                                                        |
+| ------------------------------ | --------------------------------------------------------------------------------- |
+| `not enough unreserved memory` | Ask for less, remove something, or add a worker                                   |
+| `lacks the required labels`    | Check `[placement.labels]` against `capsid cluster nodes`                         |
+| `draining or unavailable`      | The worker is offline, or someone drained it. `capsid cluster resume` undoes that |
+
+Capsid keeps trying, so the workload starts when there's room.
+
+Capsid counts what instances ask for, not what they use.
+A host can be idle and still be full.
+
+To check before you deploy, use `capsid deploy --plan`.
+It prints the same lines without starting anything.
+
+## The image can't be pulled
+
+```txt
+capsid: rollout failed: replica 0 failed: image acquisition [content_unavailable]: registry returned HTTP 404
+```
+
+A 404 means the name or tag doesn't exist.
+Some registries also answer 404 or 401 if you're [not logged in](/docs/concepts/images#private-registries).
+
+## The program exits
+
+```sh
+capsid logs INSTANCE
+capsid attempts INSTANCE
+```
+
+```txt
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import nothing
+ModuleNotFoundError: No module named 'nothing'
+```
+
+`capsid attempts` lists each start and how it ended, and `capsid logs --attempt` shows the output of an earlier one.
+
+Common causes:
+
+- The program needs the internet, and the sandbox has none. Add `--egress public`, or a [policy](/docs/guides/restrict-outbound-traffic).
+- It ran out of memory. Give it more with `--memory-mib`.
+- It runs as another user than you think, and can't write to a volume. Set the volume's owner with `--uid` and `--gid` when you create it.
+
+## The deploy worked, but the service doesn't
+
+Without a readiness check, a service counts as ready as soon as its program has started.
+If the program crashes a second later, the deploy has already succeeded.
+
+So give every service a `[readiness]` check:
+
+```toml
+[readiness]
+kind = "http"
+port = 8080
+path = "/"
+```
+
+Then a broken version fails to deploy, and the old one keeps running.
+
+## It never gets ready
+
+If the update fails because a replica wasn't ready in time, check these:
+
+- Is the port in the check the one your program listens on?
+- Does the path answer with a 2xx status? A redirect doesn't count.
+- Does it need longer to start? Raise `ready_timeout_ms` in `[update]`. The default is a minute.
+
+You can ask the program yourself, from inside:
+
+```sh
+capsid exec INSTANCE -- wget -qO- http://127.0.0.1:8080/
+```
+
+## It's not allowed
+
+| Message                                                      | Reason                                                                                                        |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `the cluster's keyring is sealed`                            | The controller has no key for the secrets. See [The keyring](/docs/concepts/secrets-and-identity#the-keyring) |
+| `admission hook NAME of project PROJECT refused the request` | A [hook](/docs/guides/check-deploys-with-a-hook) said no. The reason follows                                  |
+| `local execution needs a single controller`                  | With [three controllers](/docs/guides/run-three-controllers), use `--node` or `mode = "cluster"`              |
+
+If a limit of the project is used up, `capsid project usage` shows how much is left.
+
+## The host itself
+
+```sh
+sudo capsid doctor
+sudo journalctl -u capsid
+```
+
+`capsid doctor` checks KVM, Firecracker, free space, and more, and prints how to fix what's wrong.

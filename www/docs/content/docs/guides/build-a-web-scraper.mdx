@@ -1,10 +1,11 @@
 ---
 title: Build a web scraper
-description: Build a parallel web scraper in Python where each page is fetched in its own Firecracker microVM, with retries, timeouts, and no access to your private network.
+description: Scrape web pages in parallel with Python, with each page in its own Capsid microVM that can't reach your private network.
 ---
 
-This guide builds a scraper with the Capsid Python SDK.
-Each call of the scraping function runs in a fresh microVM, so a page that crashes the parser or hangs the fetch takes down only its own VM, and the URLs you scrape can't reach your internal network.
+In this guide, you write a Python function that fetches a web page, and run it on many pages at once.
+Each call gets a fresh VM.
+If a page crashes the parser, only that call fails, and no page can trick the scraper into calling your internal services.
 
 ## Install the SDK
 
@@ -12,7 +13,7 @@ Each call of the scraping function runs in a fresh microVM, so a page that crash
 pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
 ```
 
-The SDK runs the `capsid` CLI, which must be on `PATH` and able to reach the daemon.
+It uses the `capsid` command, which has to be installed and able to reach your daemon.
 
 ## Write the scraper
 
@@ -37,7 +38,7 @@ def scrape(url):
     return {
         "url": url,
         "status": response.status_code,
-        "title": page.title.string if page.title else None,
+        "title": page.title.get_text(strip=True) if page.title else None,
         "links": len(page.find_all("a", href=True)),
     }
 
@@ -57,22 +58,25 @@ if __name__ == "__main__":
 python3 scraper.py
 ```
 
-What each part does:
+```txt
+{'url': 'https://example.com', 'status': 200, 'title': 'Example Domain', 'links': 0}
+{'url': 'https://www.rust-lang.org', 'status': 200, 'title': 'Rust Programming Language', 'links': 35}
+{'url': 'https://firecracker-microvm.github.io', 'status': 200, 'title': 'Firecracker', 'links': 53}
+```
 
-- `packages` are installed with pip into an image that the app commits the first time it runs, so later calls start with them in place.
-- `egress="public"` lets the function reach the internet.
-  Private address ranges, loopback, and link-local addresses stay blocked, so a URL such as `http://10.0.0.5/admin` or `http://169.254.169.254/` fails.
-- `timeout=60` stops a call that runs longer than 60 seconds, and `retries=1` runs a failed call once more in a new VM.
-- `scrape.map` runs up to four calls at a time and yields results in input order.
-  Pass `order=False` to get them as they finish.
-- `app.run()` sets the app up for the duration of the `with` block and tears it down after.
+The first run takes longer, because it installs the packages into an image.
 
-Arguments and return values travel between your process and the VM with `pickle`, so return plain data rather than open objects.
+- `packages` are installed in the sandbox, not on your machine. That's why the function imports them inside.
+- `egress="public"` allows the internet, but not your private network.
+- `timeout` and `retries` apply to each call. A retry gets a new VM.
+- `concurrency=4` runs up to four calls at once. The results come in the order of your list, or as they finish with `order=False`.
 
-## Start faster with warm VMs
+Return plain data, like strings and numbers.
+The result is sent back with `pickle`, so objects from a package that you don't have installed can't be read.
 
-Booting a VM for every call adds latency.
-`warm=N` keeps N VMs booted while `app.run()` is open, and each call takes one:
+## Start faster
+
+If you make many calls, keep some VMs ready:
 
 ```python
 @app.function(packages=[...], egress="public", warm=4)
@@ -80,11 +84,9 @@ def scrape(url):
     ...
 ```
 
-Each warm VM still serves only one call and is destroyed after it.
+Each VM still handles only one call.
 
-## Call it from other code
-
-`.remote()` runs one call and returns its result, and `.spawn()` starts one and returns a handle:
+## Call it in other ways
 
 ```python
 with app.run():
@@ -93,9 +95,13 @@ with app.run():
     print(call.get())
 ```
 
-To run the scraper on a schedule, see [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python).
+`remote` waits for the result.
+`spawn` returns at once, and you get the result later.
 
-## Scrape with a headless browser
+To run it every night, see [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python).
 
-Pages that render with JavaScript need a browser.
-The repository's [`examples/crawler`](https://github.com/tinrab/capsid/tree/main/examples/crawler) runs headless Chromium crawlers as child VMs of a coordinator job, which hands out URLs and collects reports through shared logs called ledgers.
+## Pages that need a browser
+
+Some pages are empty until JavaScript has run.
+[`examples/crawler`](https://github.com/tinrab/capsid/tree/main/examples/crawler) in the repository does this with headless Chromium.
+A coordinator starts the crawlers as child sandboxes and gives them URLs.

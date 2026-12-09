@@ -1,0 +1,127 @@
+---
+title: Workloads
+description: Services, jobs, and system workloads, what Capsid does when you deploy a new version, and how to limit what's down at once.
+---
+
+A workload is something you describe in a file and hand over.
+Capsid then starts the instances, replaces them when they fail, and updates them when you change the file.
+
+```toml title="web.toml"
+name = "web"
+kind = "service"
+image = "docker.io/library/python:3.13-slim"
+argv = ["python3", "-m", "http.server", "8080"]
+replicas = 2
+published_ports = ["8080:8080"]
+```
+
+```sh
+capsid deploy web.toml
+```
+
+To see what a deploy would change before you do it, add `--plan`.
+
+Capsid makes up names for the instances of a workload.
+`capsid workload inspect web` lists their IDs, which you can use with `capsid logs` and `capsid exec`.
+
+## Services
+
+A service runs a number of identical instances, its **replicas**, and keeps them running.
+Traffic to a published port goes to the ones that are ready.
+
+When you deploy a new version, Capsid replaces the replicas one at a time.
+The new one has to be ready before the old one goes.
+If it doesn't get ready, the update stops, and the old version still serves.
+
+You can go back with `capsid workload rollback`, or try a version on a few replicas first with a canary.
+
+## Jobs
+
+A job runs until it's done.
+It can retry when it fails, have a time limit, and run on a schedule.
+
+You can't change a job by deploying it again.
+Remove it first, or use another name.
+
+A **job group** runs many jobs as one batch.
+
+## Services with their own data
+
+Databases and the like need more than identical copies: each replica has its own data, and a fixed place in the group.
+Give the service a `[volumes]` table, and it becomes **stateful**:
+
+```toml
+[volumes.data]
+size_mib = 1024
+path = "/data"
+```
+
+Each replica then has a number, starting at 0, and a volume that belongs to it, such as `db-data-0`.
+The program finds its number in `CAPSID_REPLICA_ORDINAL`.
+
+- Replicas start in order, each when the one before is ready. Set `ordering = "parallel"` to start them together.
+- Updates and scaling down begin with the highest number.
+- An update stops the old replica before it starts the new one, because a volume has one user at a time.
+
+Volumes outlive replicas.
+If you scale down and up again, the replica gets its old volume back.
+Even `capsid workload rm` keeps them, unless you add `--volumes`.
+The size of a volume can't be changed later.
+
+## One on every worker
+
+A workload with `kind = "system"` runs one replica on each worker, for things like log collectors.
+New workers get one when they join.
+
+```toml
+kind = "system"
+
+[placement]
+mode = "cluster"
+
+[placement.labels]
+role = "edge"
+```
+
+With labels, it covers only the workers that have them.
+It can cover up to 64 workers.
+It has no published ports, volumes, or number of replicas.
+A drain leaves these replicas where they are.
+
+## Keeping enough replicas up
+
+A **disruption budget** tells Capsid how many replicas it may take down on purpose:
+
+```toml
+[disruption]
+min_ready = 2 # or: max_unavailable = 1
+```
+
+It applies to draining a worker, to making room for more important work, and to updates that stop a replica first.
+A replica that's down for another reason counts too, so Capsid waits while the service is already short.
+
+It doesn't apply to your own commands, such as `capsid stop` and `capsid scale`.
+Moving a replica yourself is refused if it would break the budget, unless you add `--force`.
+
+`capsid workload inspect` shows how many replicas can go right now.
+
+## Actions
+
+An action is a command with a name that people can run in a replica:
+
+```toml
+[actions.flush]
+argv = ["/usr/local/bin/flush-cache"]
+```
+
+```sh
+capsid workload action web flush
+```
+
+It runs in the ready replica with the lowest number.
+Use `--replica 2` to pick one, or `--all` for all of them.
+
+You can let someone run actions without giving them a shell: the permission is `workload.act`, not `instance.exec`.
+Each run shows up in `capsid events`.
+
+All fields are in the [manifest reference](/docs/reference/manifest).

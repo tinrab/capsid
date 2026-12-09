@@ -1,18 +1,19 @@
 ---
 title: Connect to a database
-description: Give each Capsid sandbox attempt its own PostgreSQL user, created when the attempt starts and dropped when it ends, instead of a shared password.
+description: Let Capsid create a separate PostgreSQL user for each sandbox, and remove it when the sandbox stops.
 ---
 
-A sandbox that reads a database usually gets a password that every replica shares and nobody rotates.
-An issuer gives each attempt its own PostgreSQL user instead.
-The controller creates the user before the process starts and drops it when the attempt ends, so a password that leaks from one sandbox stops working with that sandbox.
+Usually, all copies of a program share one database password, and nobody ever changes it.
 
-The controller seals the admin password under the keyring, so start the daemon with a seal file, or unseal it, first.
+Capsid can create a PostgreSQL user for each sandbox instead.
+The user exists while the sandbox runs.
+If its password leaks, it's soon worth nothing, and the database's logs show which sandbox did what.
+
+The daemon needs a [seal file](/docs/installation#run-the-daemon), or an open keyring, to store the admin password.
 
 ## Prepare the database
 
-The issuer logs in as an admin that may create roles.
-Create that admin and a role that holds the grants the sandboxes need:
+Create a role with the permissions your sandboxes need, and an admin who can hand it out:
 
 ```sql
 CREATE ROLE capsid_admin LOGIN CREATEROLE PASSWORD 'change-me';
@@ -21,69 +22,73 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO orders_reader;
 GRANT orders_reader TO capsid_admin WITH ADMIN OPTION;
 ```
 
-The admin needs `ADMIN OPTION` on each role it hands out.
-Each user the issuer creates is a member of the roles you list and has no other grants.
+## Create an issuer
 
-## Create the issuer
-
-Store the admin URL as a secret, then create an issuer that names it:
+An **issuer** tells Capsid how to create users in this database:
 
 ```sh
 printf '%s' 'postgres://capsid_admin:change-me@db.internal:5432/orders' | capsid secret put orders-admin
 capsid issuer put orders --admin-secret orders-admin --role orders_reader
 ```
 
-The controller connects to `db.internal:5432` itself, so the project's profile has to allow that destination.
-The default project's profile allows any; for another project, list the address:
+It's the controller that connects to this address, not the sandbox.
+The connection isn't encrypted, so use a network you trust.
+Passwords of new users are never sent over it in readable form.
+
+In the project `default`, you can use any address.
+For other projects, allow it in their profile:
 
 ```sh
 capsid profile set team --issuer-destination db.internal:5432
 ```
 
-A user's lease is an hour unless you set `--lease`, such as `--lease 30m`, from five minutes to a day.
-The controller extends it at half its length while the attempt runs, so a user that outlives its attempt, because a host was lost, stops logging in when its lease ends.
-
-## Bind it in a sandbox
-
-`--credential` binds the issuer under a name:
+## Use it
 
 ```sh
 capsid run -d --name report --credential db=orders IMAGE
 capsid exec report -- cat /run/capsid/credentials/db/url
 ```
 
-The guest agent writes `username`, `password`, and `url` to `/run/capsid/credentials/db/` before the process starts.
-A manifest can also put them in environment variables:
+The directory has three files, `username`, `password`, and `url`, and they're there before your program starts.
+
+The sandbox also has to reach the database over the network.
+If it uses another address than the controller, set that with `capsid issuer put orders --guest-address db:5432`.
+
+In a manifest, you can have variables as well:
 
 ```toml
-name = "report"
-kind = "service"
-image = "IMAGE"
-
 [secrets.credentials.db]
 issuer = "orders"
 environment = { DATABASE_URL = "url" }
 ```
 
-Each replica gets its own user, and a restart or a rolling update gives the new attempt a new one.
-If the sandbox reaches the database at another address than the controller, such as a private service name, set it with `capsid issuer put orders --guest-address db:5432` and the URL uses it.
+Each replica has its own user, and gets a new one when it restarts.
 
-## See what was issued
-
-`capsid inspect report --credentials` lists the users the instance's attempts got and their state: `issuing`, `issued`, `revoking`, or `revoked`.
+## See the users
 
 ```sh
 capsid inspect report --credentials
-capsid issuer inspect orders
 ```
 
-When the database refuses a step, such as while it is down, the controller retries with a growing delay.
-The error shows in the `ERROR` column and as an instance event in `capsid events`, and a sandbox waiting for its first user stays pending until the issue succeeds.
+This lists the users of the sandbox, and an error if the database refused something.
+Capsid tries again until it works, and a new sandbox waits for its user until then.
 
-## Remove it
+## If something crashes
 
-`capsid issuer rm orders` refuses while a sandbox binds the issuer or while it has users left to drop.
-Remove the sandboxes, wait for their users to be dropped, then remove the issuer and its secret:
+Each user has an end date, an hour away, and Capsid moves it forward while the sandbox runs.
+So if a whole host is lost, its users can't log in anymore after an hour.
+You can change that with `--lease 30m`, from five minutes to a day.
+
+When Capsid removes a user, it also closes the user's connections and deletes the objects it owns.
+Don't let these users create tables that you want to keep.
+
+## Limits
+
+An issuer has at most 100 users at a time, which you can change with `--max-live`.
+A sandbox can use four issuers.
+It can't be checkpointed or moved, because the copy would have a password that's about to be removed.
+
+## Clean up
 
 ```sh
 capsid stop report && capsid rm report
@@ -91,4 +96,4 @@ capsid issuer rm orders
 capsid secret rm orders-admin
 ```
 
-A sandbox with issued users can't be checkpointed or moved, since its memory holds a password the controller is about to drop.
+Capsid keeps the issuer until its last user is gone, so you may have to try that again.

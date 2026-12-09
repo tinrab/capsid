@@ -1,0 +1,80 @@
+---
+title: Instances
+description: What a Capsid instance is, which runtime to pick, and what happens when it starts, stops, and restarts.
+---
+
+An instance is your program in an environment of its own, with its own files, processes, and limits.
+
+```sh
+capsid run -d --name box docker.io/library/alpine:3.22 -- sleep infinity
+capsid exec box -- uname -a
+capsid stop box
+```
+
+A stopped instance keeps its files, and `capsid start` brings it back.
+`capsid rm` deletes it.
+
+## Runtimes
+
+The **runtime** decides what the environment is made of.
+
+| Runtime       | What it is                                                | Use it for                              |
+| ------------- | --------------------------------------------------------- | --------------------------------------- |
+| `firecracker` | A small VM with its own kernel. The default               | Anything, and always for untrusted code |
+| `docker`      | A container. Add `--isolation gvisor` for more protection | GPUs, or hosts without KVM              |
+| `host`        | A normal process                                          | Your own tools on your own machine      |
+
+Pick one with `--runtime`.
+A daemon offers `docker` if you start it with `--docker-socket`, and `host` with `--allow-host-runtime`.
+A project's profile must allow the runtime too.
+
+`capsid run --local` uses the `host` runtime without any setup.
+See [Run an image on this machine](/docs/guides/run-image-locally).
+
+## Starting
+
+When an instance starts, this happens inside it, in order:
+
+1. **Init steps** run, one after another. Each must succeed.
+2. **Sidecars** start. These are helpers that run next to your program, such as a log shipper.
+3. Your program starts.
+4. The **readiness check** passes, if you have one. Only then does the instance get traffic.
+
+Init steps run on every start, so write them so that running them twice does no harm.
+If one fails, the start fails, and the error names the step.
+
+If a sidecar exits, it's started again, after 1 second at first and up to 30 seconds later on.
+That doesn't affect your program.
+
+## Stopping
+
+1. The `pre_stop` command runs, if there is one.
+2. Your program gets a signal, usually SIGTERM.
+3. When it has exited, the sidecars get one too.
+
+All of this has 2 seconds, and then whatever is left is killed.
+If your program needs longer, set `stop_grace_ms` in a manifest or `--stop-grace 30s` with `capsid run`.
+
+It's the same whether you stop the instance, an update replaces it, or it moves to another host.
+
+## Restarting
+
+By default, an instance that ends stays down.
+With a restart policy, Capsid starts it again:
+
+- `on_failure`: when it has failed.
+- `unless_stopped`: always, until you stop it.
+
+Each start is called an **attempt**, and `capsid attempts NAME` lists them.
+The files stay from one attempt to the next.
+
+A **liveness check** finds programs that hang instead of crashing.
+When it fails, Capsid stops the program, and the restart policy takes over.
+
+## Output
+
+`capsid logs` shows what your program prints.
+Lines from init steps, sidecars, and `pre_stop` start with their name, such as `[migrate]`.
+
+The [manifest reference](/docs/reference/manifest) has all the settings.
+`capsid run` takes most of them as options, except sidecars.

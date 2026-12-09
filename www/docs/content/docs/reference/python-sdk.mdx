@@ -22,10 +22,13 @@ def mean(values):
     return float(numpy.mean(values))
 
 
-with app.run():
-    print(mean.remote([1, 2, 3]))
-    print(list(mean.map([[1, 2], [3, 4]])))
+if __name__ == "__main__":
+    with app.run():
+        print(mean.remote([1, 2, 3]))
+        print(list(mean.map([[1, 2], [3, 4]])))
 ```
+
+Keep the `if __name__ == "__main__"` line, because the sandbox imports your file too.
 
 ### `App(name="app", ...)`
 

@@ -1,50 +1,58 @@
 ---
 title: Introduction
-description: Capsid runs Linux applications in Firecracker microVMs, or in containers under runc or gVisor, through one CLI.
+description: Capsid runs Linux applications in Firecracker microVMs, or in containers, on one server or many.
 icon: House
 ---
 
-Capsid runs ordinary Linux applications in Firecracker microVMs.
-You give it an OCI image, the same one you would give Docker, and it boots that image in a VM with its own kernel, its own disk, and network rules enforced on the host.
-The same CLI can also run the image in a Docker container under runc or gVisor.
+Capsid runs your programs in small virtual machines.
+
+You give it an image, the same kind that Docker uses, and it starts a VM from it.
+The VM has its own kernel, its own disk, and no network access until you allow it.
 
 ```sh
 capsid run --rm docker.io/library/alpine:3.22 -- uname -r
 ```
 
-## What you can run
+This feels like running a container, but a program that misbehaves is stuck in its VM.
+If you do want a container, the same command can start one, with Docker or gVisor.
 
-- Sandboxes that you run commands in, copy files to and from, snapshot, and fork, for AI agents and untrusted code.
-- Services that keep replicas running behind a published port, with readiness checks, rolling updates, rollback, and autoscaling.
-- Jobs that run to completion, with timeouts, retries, and cron schedules.
-- Python functions, where each call runs in a fresh microVM.
+## What people use it for
 
-Each workload gets no network access unless you grant it.
-You can allow the public internet, or a policy that lists the hosts it may reach and the API credentials the host adds on its behalf.
+- **Sandboxes** for AI agents and code you don't trust. Run commands in them, copy files, save them, and make copies.
+- **Services** that stay up, with several replicas and updates without downtime.
+- **Jobs** that run once, or every night.
+- **Python functions**, where each call gets a fresh VM.
+- **A platform of your own**, with a separate space and limits for each customer.
 
-## One host or many
+## One server or many
 
-Capsid starts on a single Linux server.
-When you need more capacity, other hosts join as workers and proxies, and the same commands and manifests place work across them.
+Start with a single Linux server.
+When it's full, add more, and keep using the same commands.
 
 <Callout type="warn">
 
 Capsid is alpha software.
-It runs on x86-64 Linux with KVM, and commands, manifests, and stored formats can change between releases.
+It runs on x86-64 Linux with KVM, and commands and file formats can still change between releases.
 
 </Callout>
 
 <Cards>
   <Card title="Installation" href="/docs/installation">
-    Set up a host and start the daemon.
+    Set up a server.
   </Card>
   <Card title="Quickstart" href="/docs/quickstart">
-    Run a command, a sandbox, and a service.
+    Run your first VM, and then a web service.
+  </Card>
+  <Card title="Concepts" href="/docs/concepts">
+    What the words mean.
   </Card>
   <Card title="Guides" href="/docs/guides">
-    Walkthroughs for common tasks.
+    Get one thing done, step by step.
+  </Card>
+  <Card title="Reference" href="/docs/reference">
+    Every field and limit.
   </Card>
   <Card title="Architecture" href="/docs/architecture">
-    How Capsid works underneath.
+    How it works inside.
   </Card>
 </Cards>

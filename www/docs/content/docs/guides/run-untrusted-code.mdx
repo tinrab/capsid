@@ -1,22 +1,23 @@
 ---
 title: Run untrusted code in a sandbox
-description: Execute code from users or AI agents in an isolated Firecracker microVM with no network access, resource limits, and automatic cleanup, from the CLI or Python.
+description: Run code from users or AI agents in a Firecracker microVM without network access, with limits and automatic cleanup, from the CLI or Python.
 ---
 
-Code that an AI agent writes, or that a user submits, should not run next to your application.
-A Capsid sandbox is a microVM with its own kernel and a fixed share of CPU, memory, and disk.
-It has no network access unless you grant it, and it can stop itself after a set lifetime even if the program that started it crashes.
+Code that a user sends you, or that an AI agent wrote, shouldn't run next to your application.
+Put it in a sandbox: a VM with its own kernel, a fixed size, and no network.
 
 ## From the CLI
 
-Start a sandbox that waits for commands and stops after ten minutes:
+Start a sandbox that lives for ten minutes at most:
 
 ```sh
 capsid run -d --name session-1 --lifetime 10m --cpus 1 --memory-mib 512 \
   docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-Copy the code in, run it, and read the exit status:
+It stops after that time even if your own program has crashed and forgotten about it.
+
+Copy the code in and run it:
 
 ```sh
 capsid cp main.py session-1:/root/main.py
@@ -24,9 +25,10 @@ capsid exec session-1 -- timeout 30 python3 /root/main.py
 echo $?
 ```
 
-`capsid exec` streams the command's output and exits with its status.
-Add `-i` to send your standard input to the command.
-Remove the sandbox when the session ends:
+You get the output and the exit status.
+With `-i`, the command can read your standard input.
+
+Clean up:
 
 ```sh
 capsid stop session-1 && capsid rm session-1
@@ -34,15 +36,13 @@ capsid stop session-1 && capsid rm session-1
 
 ## From Python
 
-The Python SDK isn't on PyPI yet.
-Install it from the repository:
+The SDK isn't on PyPI yet, so install it from the repository:
 
 ```sh
 pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
 ```
 
-The SDK runs the `capsid` CLI, so the CLI must be on `PATH` and able to reach the daemon.
-Pass `cli=capsid.Cli(context="server")` to use another context.
+It uses the `capsid` command, which has to be installed and able to reach your daemon.
 
 ```python title="sandbox.py"
 import capsid
@@ -58,22 +58,15 @@ with capsid.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) a
     print(process.returncode, process.text)
 ```
 
-Leaving the `with` block removes the sandbox.
-`exec` waits for the command and returns its exit status and output; `timeout=30` stops the command after 30 seconds and raises `TimeoutError`.
-Other useful calls:
+The sandbox is removed at the end of the `with` block.
+If the command takes longer than 30 seconds, it's stopped, and you get a `TimeoutError`.
 
-| Call                                                               | Does                                                               |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| `sandbox.exec(..., input=data)`                                    | Sends `data` to the command's standard input.                      |
-| `sandbox.exec(..., check=True)`                                    | Raises `ExecError` when the command fails.                         |
-| `sandbox.spawn(...)`                                               | Starts a command in the background and returns it without waiting. |
-| `sandbox.upload(local, remote)`, `sandbox.download(remote, local)` | Copy files and directories.                                        |
-| `sandbox.read(path)`, `sandbox.write(path, data)`                  | Read or write one file.                                            |
-| `capsid.Sandbox.attach(name)`                                      | Reconnect to a sandbox another process started.                    |
+The [SDK reference](/docs/reference/python-sdk#sandboxes) lists everything else a sandbox can do.
 
 ## Install packages without giving the code network access
 
-Install dependencies once in a sandbox that may reach the internet, commit its files as an image, and start the untrusted sessions from that image with no network:
+The code may need `pandas`, but you don't want it on the internet.
+So install the packages once, in a sandbox of your own, and save it as an image:
 
 ```sh
 capsid run -d --name base --egress public docker.io/library/python:3.13-slim -- sleep infinity
@@ -82,25 +75,25 @@ capsid commit base pandas
 capsid stop base && capsid rm base
 ```
 
+Then start the sandboxes from that image, without a network:
+
 ```python
 with capsid.Sandbox.create("pandas", lifetime=600) as sandbox:
     ...
 ```
 
-`capsid commit` pauses the sandbox while it reads the files the sandbox changed, saves them as a layer on top of the sandbox's image, and prepares the result like any imported image.
-The image keeps the base image's environment, so values the sandbox got at launch, such as secrets, stay out of it.
-`Sandbox.commit("pandas")` does the same from Python.
+If the code needs some hosts, allow [just those](/docs/guides/restrict-outbound-traffic).
+Even with `--egress public`, a sandbox can't reach your private network or your cloud's metadata service at `169.254.169.254`.
 
-Public egress still blocks private address ranges, loopback, and link-local addresses, including the cloud metadata service at `169.254.169.254`.
-To allow only some hosts, use an [egress policy](/docs/guides/restrict-outbound-traffic).
-
-## Fork a sandbox
-
-`fork` copies a running sandbox, with its memory, processes, and files, into new sandboxes:
+## Try several things from the same point
 
 ```python
-copies = sandbox.fork(3)
+with capsid.Sandbox.create("pandas", memory_mib=256, writable_mib=512) as sandbox:
+    copies = sandbox.fork(3)
 ```
 
-An agent can use this to try several actions from the same state and keep the one that worked.
-Open connections don't carry over to the copies.
+Each copy has the memory, programs, and files of the original.
+An agent can try a different idea in each, and keep the one that worked.
+
+Forks need small sandboxes.
+[Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) explains the limits.

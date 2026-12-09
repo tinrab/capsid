@@ -1,0 +1,107 @@
+---
+title: Checkpoint and fork a sandbox
+description: Save a running Capsid sandbox with its memory and programs, continue it later, and start several copies from the same point.
+---
+
+A checkpoint is a running VM, saved to disk.
+You can continue it later, or make copies that all start from the same moment.
+
+Use it when getting somewhere takes time, for example when an agent has set up a project and you want to try three ideas from there.
+
+## Start a small sandbox
+
+```sh
+capsid run -d --name box --memory-mib 256 --writable-mib 512 \
+  docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+The sizes matter here.
+A host has 4 GiB for checkpoints, and every copy takes as much of it as the sandbox's memory and disk together.
+This sandbox needs 768 MiB each time, so the checkpoint, the original, and three copies fit.
+The default disk of 2 GiB doesn't.
+
+The host also needs 20 GiB of free disk space on top.
+
+Start something that counts, so you can see what happens to it:
+
+```sh
+capsid exec box -- sh -c 'nohup python3 -c "
+import time
+n = 0
+while True:
+    n += 1
+    open(\"/root/n\", \"w\").write(str(n))
+    time.sleep(1)" > /dev/null 2>&1 &'
+```
+
+## Save it
+
+```sh
+capsid checkpoint create box --name ready
+capsid checkpoint ls
+```
+
+The sandbox is stopped now.
+Its memory, its programs, and its files are in the checkpoint.
+
+## Make copies
+
+```sh
+capsid checkpoint fork ready --name copy-1
+capsid exec copy-1 -- cat /root/n
+```
+
+The counter in `copy-1` goes on from where it was.
+It didn't start again at 1.
+
+You can make more copies the same way.
+They don't share anything after that, so whatever one does, the others don't see.
+
+## Go back
+
+```sh
+capsid restore ready
+```
+
+This continues `box` from the checkpoint.
+If you stop it later and restore again, you're back at the same point.
+
+## Clean up
+
+```sh
+capsid stop box
+capsid checkpoint rm ready
+capsid rm box
+```
+
+You can't remove a sandbox while it has checkpoints, not even failed ones.
+
+## From Python
+
+```python
+import capsid
+
+IMAGE = "docker.io/library/python:3.13-slim"
+
+with capsid.Sandbox.create(IMAGE, memory_mib=256, writable_mib=512) as box:
+    box.write("/root/plan", "start here")
+    copies = box.fork(2)
+    for number, copy in enumerate(copies):
+        copy.exec("sh", "-c", f"echo idea {number} >> /root/plan", check=True)
+    for copy in copies:
+        print(copy.read("/root/plan").decode())
+        copy.remove()
+```
+
+`fork` makes a checkpoint, starts the copies, continues the original, and removes the checkpoint.
+
+## Good to know
+
+- If you see `checkpoint would exceed its logical storage budget`, use a smaller sandbox, or remove old checkpoints and copies.
+- Connections to other machines don't survive. The program sees them break and has to connect again.
+- Copies start with the same memory, so anything random that your program generated before is the same in each.
+- A checkpoint contains secrets that were in memory.
+- It works only with the same CPU model, kernel, and Firecracker version. To keep files for longer, use `capsid commit` or a volume.
+- Sandboxes with volumes, shared workspaces, or a private network can't be checkpointed.
+
+[Checkpoints](/docs/architecture/checkpoints) explains how it works.

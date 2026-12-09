@@ -1,0 +1,20 @@
+{
+  "title": "Concepts",
+  "icon": "Shapes",
+  "defaultOpen": true,
+  "pages": [
+    "index",
+    "instances",
+    "images",
+    "workloads",
+    "storage",
+    "networking",
+    "durable-sandboxes",
+    "scripts",
+    "clusters",
+    "projects",
+    "access",
+    "secrets-and-identity",
+    "usage-and-events"
+  ]
+}

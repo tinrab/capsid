@@ -1,32 +1,22 @@
 ---
-title: Keep state per key with durable sandboxes
-description: Give every chat room, user, or document its own Firecracker microVM with its own volume, created on the first request, stopped when idle, and started again with its state.
+title: Keep state per key
+description: Give every chat room, user, or document its own Capsid sandbox with its own files, started by the first request and stopped when nobody needs it.
 ---
 
-A durable class declares how a sandbox starts.
-Each key of the class, such as a chat room's ID, gets one sandbox the first time a request names it.
-The sandbox keeps its files on its own volume, stops after a quiet period, and boots again with the same files on the next request.
+In this guide, you build a counter with a separate count for each chat room.
+Each room gets its own VM and its own disk, and the VM is on only while someone uses it.
 
-This guide builds a counter that keeps one count per room.
-
-## Pull the image
-
-A class starts its sandboxes from an image of the project:
-
-```sh
-capsid pull docker.io/library/python:3.13-slim
-```
-
-An image with your own packages installed works the same way; [`capsid commit`](/docs/guides/run-untrusted-code#install-packages-without-giving-the-code-network-access) makes one from a sandbox.
+This is called a [durable sandbox](/docs/concepts/durable-sandboxes).
 
 ## Write the class
+
+A class describes what the sandbox for each room looks like:
 
 ```toml title="counter.toml"
 name = "counter"
 image = "docker.io/library/python:3.13-slim"
 port = 8080
 idle_ms = 30000
-egress = "none"
 argv = [
     "python3",
     "-c",
@@ -74,19 +64,18 @@ size_mib = 64
 path = "/data"
 ```
 
-- `port` is the guest port that requests reach.
-  The class exposes it to the API without opening a port on the host.
+- `port` is where requests go. It isn't open on the host.
 - `idle_ms` stops a sandbox after 30 seconds without a request.
-- `[readiness]` holds requests until the server answers; without it, a request can arrive before the server listens.
-- `[volume]` gives each key a 64 MiB volume at `/data`.
-  Add `backups = { schedule = "0 * * * *", keep = 24 }` to it to keep hourly copies, which a sandbox restarts from if its worker is lost.
-- `node` names the worker for the class's sandboxes and their volumes; without it, a sandbox with a volume runs on the controller's host.
+- `[readiness]` makes the first request wait until the server is up.
+- `[volume]` gives each room 64 MiB for its files.
 
-The repository's [`examples/durable`](https://github.com/tinrab/capsid/tree/main/examples/durable) has the same class with a `/greeting` route for trying updates.
+The program has two counters.
+`/count` is stored in a file, and `/hits` only in memory.
 
-Create the class:
+A class doesn't pull its image, so do that first:
 
 ```sh
+capsid pull docker.io/library/python:3.13-slim
 capsid durable class create counter.toml
 ```
 
@@ -98,37 +87,35 @@ capsid durable fetch counter/room-42 /count   # 2
 capsid durable fetch counter/room-7 /count    # 1
 ```
 
-The first request to `room-42` creates its volume and boots its instance, so it takes a few seconds; the second reaches the running sandbox.
-`room-7` is a different key with its own sandbox and its own count.
+The first request to a room takes a few seconds, because its VM starts.
+`room-7` has its own VM, so it has its own count.
 
-`fetch` sends one HTTP request and prints the response body; `-X` sets the method and `-d` sends a body.
-For any other protocol, forward a local port:
+`fetch` takes `-X` for the method and `-d` for a body.
+For anything else than HTTP, or to use your own client, open a local port:
 
 ```sh
 capsid durable forward counter/room-42 9000
 curl http://127.0.0.1:9000/count
 ```
 
-`forward` starts the sandbox on each new connection and keeps it up while connections are open.
+## Watch it sleep
 
-## Watch it stop and start
+Wait 30 seconds and look:
 
 ```sh
-capsid durable ls counter
 capsid durable inspect counter/room-42
 ```
 
-Thirty seconds after the last request, the state turns from `running` to `stopped` and the instance stops.
-The next `fetch` boots it again, and the count continues from where it was, because it is on the volume.
+The state is now `stopped`.
+Send another request, and the count goes on at 3, because it's on the volume.
 
-## Resume instead of booting
+## Keep the memory too
 
-A stop loses what the program held in memory.
-The `/hits` route counts requests in memory, so it starts over after each stop.
-Add `idle = "checkpoint"` to the class to capture an idle sandbox's memory instead of stopping it:
+`/hits` starts again at 1 after each stop.
+To keep what's in memory, save a checkpoint instead of stopping.
+Add this line to the class, above the tables:
 
 ```toml title="counter.toml"
-idle_ms = 30000
 idle = "checkpoint"
 ```
 
@@ -139,25 +126,30 @@ capsid durable fetch counter/room-42 /hits   # 1
 capsid durable fetch counter/room-42 /hits   # 2
 ```
 
-The request after the idle time resumes the server where it paused, with its memory, rather than booting it.
-`capsid durable inspect` shows the checkpoint while the sandbox waits, and the checkpoint is discarded once the sandbox resumes from it.
-Checkpoints need the Firecracker runtime and count toward the project's snapshot quota.
-An update that changes only `idle`, `idle_ms`, or `ready_timeout_ms` keeps the revision, so the change applies to running sandboxes without replacing them.
+The program continues where it was, and doesn't notice the break.
+This needs the Firecracker runtime.
 
-## Update the class
+## Change the class
 
-Edit `counter.toml`, for example to raise `memory_mib`, and apply it:
+Edit the file and run `capsid durable class update counter counter.toml` again.
+A sandbox that's running keeps the old version until it has stopped.
+To not wait for that, run `capsid durable restart counter/room-42`.
 
-```sh
-capsid durable class update counter counter.toml
+## Protect the data
+
+The volume is on one host.
+Add backups, so a room can start again on another host if that one is lost:
+
+```toml
+[volume]
+size_mib = 64
+path = "/data"
+backups = { schedule = "0 * * * *", keep = 24 }
 ```
 
-The update makes a new revision, unless it changes only `idle`, `idle_ms`, or `ready_timeout_ms`.
-A running sandbox finishes on the revision it started with; the first request after it stops boots an instance of the new revision with the same volume.
-To replace one sandbox's instance without waiting, run `capsid durable restart counter/room-42`.
-An update cannot change the volume or the node; make a new class for that.
+You can't change the volume of an existing class, so decide this at the beginning.
 
-## Remove keys and the class
+## Clean up
 
 ```sh
 capsid durable rm counter/room-42
@@ -165,5 +157,7 @@ capsid durable rm counter/room-7
 capsid durable class rm counter
 ```
 
-`durable rm` removes the sandbox with its instance and its volume, and the next request to the key starts from 1.
-A class is removed only after all its sandboxes are.
+This deletes the rooms' files too.
+If the last command says that the class still holds sandboxes, wait a few seconds and try again.
+
+The [class reference](/docs/reference/durable-class) has all fields.

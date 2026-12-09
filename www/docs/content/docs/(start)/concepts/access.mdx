@@ -1,0 +1,61 @@
+---
+title: Access
+description: API tokens, roles, and hooks that can check or change every deploy.
+---
+
+On the daemon's host, root can do everything.
+For everyone else, there are **tokens**.
+
+## Tokens
+
+```sh
+capsid --project shop token create ci
+```
+
+A token belongs to a project.
+It lasts 90 days unless you say otherwise.
+
+See [Use Capsid from another machine](/docs/installation#use-capsid-from-another-machine) for the setup.
+
+## Roles
+
+What a token can do depends on its **role**:
+
+| Role            | In short                                               |
+| --------------- | ------------------------------------------------------ |
+| `viewer`        | Can look, but not at logs                              |
+| `member`        | Can run and change things. The default for a new token |
+| `admin`         | Can also manage tokens and the projects below          |
+| `operator`      | Manages projects without seeing what's in them         |
+| `cluster-admin` | Can do everything                                      |
+
+You can give a role for the whole cluster, for a project, or for a single thing:
+
+```sh
+capsid access grant viewer --on project/shop --to token/support
+capsid access grant member --on instance/web --to token/ci --ttl 7d
+```
+
+If none of these fit, make your own role from single permissions.
+The [role reference](/docs/reference/roles) lists them.
+
+Nobody can give away more than they have.
+
+## Hooks
+
+Sometimes you need a rule that roles and profiles can't express, such as "only images from our registry".
+An **admission hook** is a script, or a web server of yours, that Capsid asks before each deploy or run.
+It can say no, or change the request.
+
+```sh
+capsid hook set policy --script policy --on deploy,run
+```
+
+A hook applies to its project and all projects below it.
+Those projects can't see it, change it, or get around it.
+
+[Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook) builds one.
+
+## Who did what
+
+`capsid activity` lists the requests that changed something, and who sent them.

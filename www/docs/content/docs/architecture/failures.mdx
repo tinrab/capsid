@@ -101,7 +101,7 @@ Workers and proxies need a controller to renew their certificates, and stop work
 Their VMs go on, but you then have to recover each host by hand.
 
 If enough controllers come back in time, everything continues by itself.
-If they don't, restore a [snapshot](/docs/concepts#backups) into a new controller.
+If they don't, restore a [snapshot](/docs/guides/back-up-the-controllers) into a new controller.
 The workers connect to it, and it learns from them what's really running.
 
 Take snapshots regularly, and keep the seal file somewhere else.

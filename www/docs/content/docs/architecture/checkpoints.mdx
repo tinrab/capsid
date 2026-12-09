@@ -63,7 +63,12 @@ Instances with volumes, shared workspaces, a private network, or issued database
 Service replicas and instances started with `--rm` can't be either.
 Durable sandboxes are the exception for volumes: their idle checkpoint is only ever restored in the same place, with the same volume.
 
-A host keeps at most 4 GiB of checkpoints.
+A host has 4 GiB for all of this.
+Each checkpoint counts with its memory and its writable disk, and so does each sandbox restored from one, for as long as it runs.
+Before a checkpoint starts, there must be room for it twice: once for the checkpoint, and once for a copy to restore.
+A sandbox with 512 MiB of memory and a 1 GiB disk fits, and one with the default 2 GiB disk doesn't.
+
+The host's disk must also have 20 GiB left afterwards.
 
 ## Boot snapshots
 

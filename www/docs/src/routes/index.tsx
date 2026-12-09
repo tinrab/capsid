@@ -19,15 +19,16 @@ function Home() {
       links={[
         { text: 'Docs', url: '/docs' },
         { text: 'Guides', url: '/docs/guides' },
+        { text: 'Architecture', url: '/docs/architecture' },
       ]}
     >
       <main className="flex flex-1 flex-col items-center justify-center gap-8 px-4 py-16">
         <div className="max-w-2xl text-center">
           <h1 className="mb-4 text-4xl font-semibold tracking-tight">Capsid</h1>
           <p className="text-lg text-fd-muted-foreground">
-            Run ordinary Linux applications in Firecracker microVMs, or in containers under runc or
-            gVisor, through one CLI. Start with one server and add hosts without changing how you
-            deploy.
+            Run Docker images in small virtual machines, each with its own kernel. Use them as
+            sandboxes for AI agents, or for your services and jobs. Start with one server and add
+            more when you need them.
           </p>
         </div>
         <pre className="w-full max-w-3xl overflow-x-auto rounded-lg border bg-fd-card p-4 text-[13px]">

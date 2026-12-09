@@ -1,0 +1,122 @@
+---
+title: Check every deploy with an admission hook
+description: Write a small script that Capsid asks before each deploy or run, and refuse images that don't come from your registry.
+---
+
+A hook is a piece of your own code that Capsid asks before it starts something.
+In this guide, you write one that accepts only images from your registry.
+
+It applies to a project and everything below, so you need a project to put it on.
+Here that's `platform`, with the project `team` below it.
+
+## Write the hook
+
+A hook can be a [script](/docs/concepts/scripts).
+It gets a JSON request, and answers with `allow`:
+
+```toml title="policy/script.toml"
+name = "image-policy"
+main = "index.js"
+```
+
+```js title="policy/index.js"
+export default {
+  async fetch(request) {
+    const { spec } = await request.json();
+    if (!spec.image.startsWith('registry.example.com/')) {
+      return Response.json({ allow: false, reason: 'use an image from registry.example.com' });
+    }
+    return Response.json({ allow: true });
+  },
+};
+```
+
+The request has these fields:
+
+| Field        | Meaning                                                              |
+| ------------ | -------------------------------------------------------------------- |
+| `operation`  | `deploy`, `create`, or `run`                                         |
+| `project`    | The project it's for, such as `platform/team`                        |
+| `principal`  | Who's asking                                                         |
+| `request_id` | The request's ID                                                     |
+| `spec`       | What they want to start, like a [manifest](/docs/reference/manifest) |
+
+## Turn it on
+
+The project `platform` needs a script host on the controller's host.
+[Run JavaScript handlers](/docs/guides/run-javascript-handlers#start-a-script-host) shows how to start one.
+
+Then deploy the script and make it a hook:
+
+```sh
+capsid --project platform script deploy policy
+capsid --project platform hook set image-policy --script image-policy --on deploy,create,run
+```
+
+## Try it
+
+```sh
+capsid --project platform/team run --rm docker.io/library/alpine:3.22 -- true
+```
+
+```txt
+capsid: admission hook image-policy of project platform refused the request: use an image from registry.example.com
+```
+
+`capsid deploy --plan` asks the hook too, so people can check before they deploy.
+
+The team can't see the hook in their list, and can't remove it.
+They do see what it refused:
+
+```sh
+capsid --project platform/team events --kind admission
+```
+
+## Change a request
+
+With `--mode mutate`, a hook can also change what's being deployed.
+It returns the whole `spec`:
+
+```js
+export default {
+  async fetch(request) {
+    const { spec } = await request.json();
+    spec.environment = { ...spec.environment, LOG_SERVER: 'logs.example.com:5140' };
+    return Response.json({ allow: true, spec });
+  },
+};
+```
+
+Hooks that change something run first, then the ones that only check.
+In each group, the project's own hooks come first and the ones above it after.
+So the hook at the top has the last word.
+
+## When the hook doesn't answer
+
+A hook has 2 seconds.
+If it fails or takes longer, the request is refused.
+
+That's the safe choice, but think about your script host: the hook also applies to the project it's in.
+If the host is gone, the hook can't answer, and refuses the new host as well.
+Remove the hook, start the host, and set the hook again.
+
+For a hook that only watches, let requests through instead:
+
+```sh
+capsid --project platform hook set audit --url https://hooks.example.com/admit --failure allow --timeout 1s
+```
+
+`capsid hook ls` shows the last failure of each hook.
+
+## Use your own server
+
+With `--url`, Capsid sends the same JSON to your server as a POST request.
+It has to be HTTPS, at a public address, and answer without a redirect.
+
+With three controllers, this is the only kind that works, because a script host can't run on a controller there.
+
+## Remove it
+
+```sh
+capsid --project platform hook rm image-policy
+```

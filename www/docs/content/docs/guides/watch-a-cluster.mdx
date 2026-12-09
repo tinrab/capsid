@@ -1,0 +1,118 @@
+---
+title: Watch a cluster
+description: Follow what happens in a Capsid cluster with events, and collect metrics from it with Prometheus.
+---
+
+## Follow events
+
+```sh
+capsid events --follow
+```
+
+Every change is a line, such as an instance that starts or an update that moves on:
+
+```txt
+SEQUENCE  TIME                  PROJECT  KIND      NAME   CHANGE   STATE    DETAILS
+133       2026-12-09T17:17:16Z  default  instance  box    updated  running  -
+152       2026-12-09T17:18:59Z  default  instance  box    updated  stopped  reason: ended with signal 15
+```
+
+You can narrow it down:
+
+```sh
+capsid events --follow --kind workload --name web
+capsid --all-projects events --kind instance
+```
+
+Capsid keeps events for a day, and at most 100,000.
+If you need them for longer, store them yourself.
+
+## Process them in a program
+
+With `--json`, you get the events in a form that's easy to parse.
+Remember the last `sequence` you've seen, and pass it as `--after` when you start again.
+
+If you were away for too long, some events are gone, and the API answer has `truncated` set.
+Then read the current state once, with `capsid ps` for example, and continue from there.
+
+A program in a sandbox can follow its own project's events without a token, if you allow the kinds:
+
+```sh
+capsid run -d --name watcher --events workload,instance IMAGE
+```
+
+```python
+import capsid
+
+for event in capsid.events(["workload"]):
+    print(event)
+```
+
+## Collect metrics
+
+Every daemon serves metrics for Prometheus at `/v1/metrics`.
+You can look at them on the host:
+
+```sh
+sudo curl -s --unix-socket /run/capsid/api.sock http://capsid/v1/metrics
+```
+
+```txt
+capsid_instances{project="default",state="running"} 3
+capsid_usage_milli{project="default",meter="vcpu_seconds"} 2340873
+capsid_api_requests_total{route="/v1/backups",status="200"} 1
+```
+
+| Metric                      | Meaning                                                |
+| --------------------------- | ------------------------------------------------------ |
+| `capsid_instances`          | Instances by project and state                         |
+| `capsid_project_suspended`  | Suspended projects                                     |
+| `capsid_usage_milli`        | Usage by project and meter, in thousandths             |
+| `capsid_api_requests_total` | Requests this daemon has answered, by route and status |
+
+There's nothing for each single instance.
+
+### Set up Prometheus
+
+Prometheus needs the network API.
+Start the daemon with `--api-listen 10.0.0.10:7443`, on a host where you've run `capsid cluster init`.
+
+Create a token.
+The `operator` role can read metrics, but can't look into projects:
+
+```sh
+capsid token create prometheus --role operator --on cluster --credentials prometheus.json
+jq -r .token prometheus.json > token
+jq -r .ca_certificate prometheus.json > ca.pem
+jq -r '.servers[0].node' prometheus.json
+```
+
+The last command prints the controller's ID.
+Its certificate is made out to a name with that ID, so Prometheus has to expect it:
+
+```yaml title="prometheus.yml"
+scrape_configs:
+  - job_name: capsid
+    scheme: https
+    metrics_path: /v1/metrics
+    authorization:
+      credentials_file: token
+    tls_config:
+      ca_file: ca.pem
+      server_name: controller-CONTROLLER_ID.capsid.invalid
+    static_configs:
+      - targets: ['10.0.0.10:7443']
+```
+
+With three controllers, add one job for each, because each has its own name.
+
+The token is valid for 90 days.
+Make a new one before that.
+
+## What to watch
+
+- **Workers that go offline.** `capsid cluster nodes` shows them. There's no metric for it yet.
+- **The age of your last [snapshot](/docs/guides/back-up-the-controllers).** `capsid cluster snapshot inspect` prints it.
+- **Failed requests.** Look at `capsid_api_requests_total` with a status of 500 or higher.
+
+`capsid activity` shows who changed what, and `capsid usage` who uses how much.

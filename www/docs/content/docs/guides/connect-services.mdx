@@ -1,0 +1,127 @@
+---
+title: Connect services on a private network
+description: Let Capsid sandboxes call each other by name without publishing ports, and choose who may call what.
+---
+
+Sandboxes can't reach each other, not even on the same host.
+In this guide, you put two of them on a private network, so that `api` can call `db` and nobody else can.
+
+It needs a daemon that runs as root, like the one from [Installation](/docs/installation).
+
+## Create the network
+
+A network has a list of services, each with a name and a port:
+
+```sh
+capsid network create app --service db:5432
+```
+
+## Add the two sides
+
+To keep it short, `db` is just a web server on port 5432:
+
+```sh
+capsid run -d --name db --network app --private-service db:5432 \
+  docker.io/library/python:3.13-slim -- python3 -m http.server 5432
+capsid run -d --name api --network app --allow-service db:5432 \
+  docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+`--private-service` says "I am this service", and `--allow-service` says "I want to call it".
+
+Now call it by name:
+
+```sh
+capsid exec api -- python3 -c \
+  'import urllib.request; print(urllib.request.urlopen("http://db:5432").status)'
+```
+
+```txt
+200
+```
+
+A sandbox on the same network without `--allow-service` doesn't even find the name.
+
+## Say who may call
+
+By default, `db` accepts everyone on the network who asks for it.
+To accept only `api`, start it with:
+
+```sh
+--allow-caller instance/api
+```
+
+For the replicas of a service, write `workload/NAME`.
+
+## In a manifest
+
+A manifest needs the network's ID, which `capsid network create` and `capsid network ls` print:
+
+```toml
+[private_network]
+network = "96e84b14-ac05-4168-87af-5adfffdb17be"
+provide = ["api:8080"]
+allow = ["db:5432"]
+callers = ["workload/web"]
+```
+
+When a service has several replicas, each connection goes to one that's ready.
+
+## Allow only some requests
+
+If the service speaks HTTP, you can decide by method and path:
+
+```toml
+[[private_network.http]]
+service = "api:8080"
+path = "/v1/*"
+methods = ["GET", "POST"]
+
+[[private_network.http]]
+service = "api:8080"
+path = "/admin/*"
+callers = ["workload/ops"]
+```
+
+Here, everyone can use `/v1/`, and only `ops` can use `/admin/`.
+Anything else gets a 403, and never reaches your program.
+
+With rules on a port, your program also learns who's calling, from the `capsid-caller` header.
+It says `workload/web`, for example, and callers can't fake it.
+
+The port then takes only HTTP/1.1.
+The path is cleaned up before it's compared, so `/v1/../admin` doesn't get around a rule.
+For WebSockets, add `upgrade = true` to the rule.
+
+With `capsid run`, a rule looks like this: `--http-rule 'api:8080 GET,POST /v1/*'`.
+
+## Reach one replica
+
+The replicas of a database often need to talk to a certain other replica.
+Give the service numbered names:
+
+```sh
+capsid network create store --service kv:8080 --ordinals kv=3
+```
+
+Then `0.kv`, `1.kv`, and `2.kv` each lead to one replica, and `kv` to any of them.
+A service can have up to 16 of these.
+
+A program can also look them up in DNS, with an SRV query for `_kv._tcp.kv`, or wait for changes with the [guest API](/docs/reference/guest-api#private-services).
+
+## When a call doesn't work
+
+```sh
+capsid network inspect app
+```
+
+This lists every member, what it can reach right now, and the reason if it can't.
+These are the usual ones:
+
+- The caller has no `--allow-service`.
+- The service isn't ready yet, or has stopped.
+- The service has more network access than the caller. A sandbox without internet can't call one that has it, because that would be a way around its own limits.
+
+To remove a network, first remove everything on it.
+
+[Private services](/docs/architecture/private-services) explains how the connections travel between hosts.

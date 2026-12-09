@@ -74,6 +74,8 @@ curl http://127.0.0.1:8080
 Only the host itself can reach it; write `0.0.0.0:8080:80` to let other machines in.
 
 `--readiness-http 80:/` tells Capsid how to check that nginx is up: ask for `/` on port 80.
+`-d` doesn't wait for that, so if `curl` fails, try again in a few seconds.
+`capsid ps` shows `ready` when it's up.
 
 ## Deploy a service
 

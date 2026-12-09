@@ -1,0 +1,89 @@
+---
+title: Clusters
+description: Controllers, workers, and proxies, where Capsid runs your workloads, and what to back up.
+---
+
+You can start with one host and add others later.
+Your commands and manifests stay the same.
+
+## Roles
+
+| Role       | Runs                                                                      | How many            |
+| ---------- | ------------------------------------------------------------------------- | ------------------- |
+| Controller | The daemon. It keeps the records and decides what runs where              | One, or three       |
+| Worker     | Instances                                                                 | As many as you need |
+| Proxy      | Published ports of a service, for example on a host with a public address | Optional            |
+
+With three controllers, you can lose one and go on.
+With two, you can't, so don't use two.
+
+[Add workers to a cluster](/docs/guides/add-workers) and [Run three controllers](/docs/guides/run-three-controllers) show how.
+
+## Where things run
+
+With one controller, `capsid run` uses the controller's own host, unless you name a worker with `--node`.
+
+A workload does too, until you tell it to use the cluster:
+
+```toml
+[placement]
+mode = "cluster"
+```
+
+Then Capsid picks a worker for each replica, one that has room, and spreads the replicas out.
+
+With three controllers, nothing runs on the controllers themselves, so you always use workers.
+
+## Steering the choice
+
+Workers can have **labels**:
+
+```sh
+capsid worker --state-dir /var/lib/capsid-worker --label zone=a --label disk=ssd
+```
+
+A workload can require labels, prefer them, or spread over them:
+
+```toml
+[placement]
+mode = "cluster"
+spread = "zone"
+max_per_worker = 1
+avoid = ["cache"]
+
+[placement.labels]
+disk = "ssd"
+```
+
+This runs only on workers with an SSD, divides the replicas between the zones, puts at most one on each worker, and stays away from the workload `cache`.
+
+A **taint** does the opposite.
+It keeps everything off a worker, except what tolerates it.
+Use one to reserve expensive hosts.
+A project's profile decides which taints its workloads may tolerate.
+
+If there's no suitable worker, the replica waits, and `capsid workload inspect` says why.
+
+## When it's full
+
+Every instance has a priority, 50 by default.
+If there's no room for a replica, Capsid can stop something with a lower priority.
+That can be another service in the same project or one below it, or anything marked `preemptible`.
+It never stops jobs or instances with volumes.
+
+## When a worker goes away
+
+To update a worker or take it out, **drain** it first: `capsid cluster drain NODE` moves its work elsewhere.
+
+If a worker vanishes, Capsid doesn't know whether it's broken or just can't be reached, so by default it waits.
+[Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host) covers both.
+
+## Backups
+
+`capsid cluster snapshot save FILE` saves what the controllers know: projects, workloads, secrets in encrypted form, and so on.
+If you lose all controllers, you can build a new one from it, and the workers reconnect.
+
+A snapshot doesn't contain volumes or images.
+Volumes have their own [backups](/docs/concepts/storage#backups).
+
+See [Back up and restore the controllers](/docs/guides/back-up-the-controllers).

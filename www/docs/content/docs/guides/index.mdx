@@ -1,51 +1,49 @@
 ---
 title: Guides
-description: Step-by-step guides for running containers, sandboxes, services, scrapers, and scheduled jobs in Firecracker microVMs with Capsid.
+description: Step-by-step guides for sandboxes, services, jobs, networks, and clusters with Capsid.
 icon: Compass
 ---
 
-Each guide starts from a host with a running daemon.
-If you don't have one yet, follow [Installation](/docs/installation) first.
+Each guide gets one thing done.
+You need a host with a running daemon, so start with [Installation](/docs/installation) if you don't have one.
 
-<Cards>
-  <Card
-    title="Run a Docker image in a Firecracker microVM"
-    href="/docs/guides/run-docker-image-in-microvm"
-  >
-    Boot an existing container image in its own VM, and map familiar `docker run` flags.
-  </Card>
-  <Card title="Run an image on this machine" href="/docs/guides/run-image-locally">
-    Run a trusted image as an ordinary process with `capsid run --local`, with no root and no VM.
-  </Card>
-  <Card title="Run untrusted code in a sandbox" href="/docs/guides/run-untrusted-code">
-    Execute code from users or AI agents in a VM with no network, from the CLI or Python.
-  </Card>
-  <Card title="Deploy a web service" href="/docs/guides/deploy-a-web-service">
-    Readiness checks, rolling updates, rollback, and autoscaling.
-  </Card>
-  <Card title="Keep state per key" href="/docs/guides/keep-state-per-key">
-    Give each chat room or user its own microVM and volume, started on demand and stopped when idle.
-  </Card>
-  <Card title="Run JavaScript handlers in V8 isolates" href="/docs/guides/run-javascript-handlers">
-    Deploy fetch and cron handlers to script hosts, with routes, secrets, limits, and rollback.
-  </Card>
-  <Card title="Build a web scraper" href="/docs/guides/build-a-web-scraper">
-    Fetch pages in parallel with Python, each in a fresh microVM.
-  </Card>
-  <Card title="Restrict outbound traffic" href="/docs/guides/restrict-outbound-traffic">
-    Allow a sandbox to reach only listed hosts, and use API keys it can't read.
-  </Card>
-  <Card title="Verify a sandbox's identity" href="/docs/guides/verify-sandbox-identity">
-    Give a sandbox short-lived tokens and certificates that other services, such as AWS IAM, can
-    check.
-  </Card>
-  <Card title="Connect to a database" href="/docs/guides/connect-to-a-database">
-    Give each sandbox attempt its own PostgreSQL user, dropped when the attempt ends.
-  </Card>
-  <Card title="Schedule cron jobs" href="/docs/guides/schedule-cron-jobs">
-    Run a container on a schedule, with timeouts and retries.
-  </Card>
-  <Card title="Build a platform" href="/docs/guides/build-a-platform">
-    Give each customer a project, a token, and budgets, and bill from the usage export.
-  </Card>
-</Cards>
+## Sandboxes
+
+- [Run a Docker image in a microVM](/docs/guides/run-docker-image-in-microvm): start here if you know Docker.
+- [Run untrusted code](/docs/guides/run-untrusted-code): for code from users or AI agents, from the CLI or Python.
+- [Run an image on this machine](/docs/guides/run-image-locally): without a VM or a daemon, for images you trust.
+- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): save a running sandbox, and make copies of it.
+- [Keep sandboxes warm with a pool](/docs/guides/keep-sandboxes-warm): so that nobody waits for a boot.
+- [Let an agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): within a budget you set.
+- [Keep state per key](/docs/guides/keep-state-per-key): a sandbox for each user or chat room, on only when it's used.
+
+## Services and jobs
+
+- [Deploy a web service](/docs/guides/deploy-a-web-service): checks, updates, rollback, and scaling.
+- [Run a database](/docs/guides/run-a-database): PostgreSQL with a volume and backups.
+- [Schedule cron jobs](/docs/guides/schedule-cron-jobs): run something every night.
+- [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs): many jobs, a few at a time.
+- [Run JavaScript handlers](/docs/guides/run-javascript-handlers): small scripts that answer HTTP requests.
+- [Build a web scraper](/docs/guides/build-a-web-scraper): Python functions, each in its own VM.
+- [Find out why something won't start](/docs/guides/find-out-why-it-wont-start): where to look, and what the messages mean.
+
+## Network and secrets
+
+- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic): allow only some hosts, and keep API keys out of the sandbox.
+- [Connect services on a private network](/docs/guides/connect-services): let sandboxes call each other by name.
+- [Pass secrets to a sandbox](/docs/guides/pass-secrets): and change them without downtime.
+- [Verify a sandbox's identity](/docs/guides/verify-sandbox-identity): log in to AWS and others without a stored key.
+- [Connect to a database](/docs/guides/connect-to-a-database): a separate PostgreSQL user for each sandbox.
+
+## Clusters
+
+- [Add workers to a cluster](/docs/guides/add-workers): use more than one host.
+- [Run three controllers](/docs/guides/run-three-controllers): so you can lose one.
+- [Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host): for maintenance and for bad days.
+- [Back up and restore the controllers](/docs/guides/back-up-the-controllers): for very bad days.
+- [Watch a cluster](/docs/guides/watch-a-cluster): events, and metrics for Prometheus.
+
+## Platforms
+
+- [Build a platform](/docs/guides/build-a-platform): a project, a plan, and a bill for each customer.
+- [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook): enforce your own rules.

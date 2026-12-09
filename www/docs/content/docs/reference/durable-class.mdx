@@ -4,7 +4,7 @@ description: Every field of a durable class file, and what happens to its sandbo
 ---
 
 A class describes a kind of [durable sandbox](/docs/guides/keep-state-per-key).
-Create it with `capsid durable class create FILE`, and change it with `capsid durable class update FILE`.
+Create it with `capsid durable class create FILE`, and change it with `capsid durable class update NAME FILE`.
 
 ```toml title="counter.toml"
 name = "counter"
@@ -61,6 +61,9 @@ A change to `idle`, `idle_ms`, or `ready_timeout_ms` applies at once.
 Any other change makes a new revision of the class.
 A running sandbox keeps its revision until it has stopped, and the next request starts the new one with the same volume.
 To replace it sooner, use `capsid durable restart`.
+
+You can't change the volume or the node.
+Make a new class for that.
 
 ## Removing
 

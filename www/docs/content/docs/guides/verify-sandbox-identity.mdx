@@ -1,29 +1,29 @@
 ---
 title: Verify a sandbox's identity
-description: Give a Capsid sandbox short-lived JWTs and X.509 certificates that name its attempt, check them with the published keys, and trust them from AWS IAM.
+description: Give a Capsid sandbox short-lived tokens that prove who it is, check them, and use them to log in to AWS without a stored key.
 ---
 
-A sandbox that calls another service needs a credential that service can check.
-Capsid signs short-lived tokens and certificates for each attempt and publishes the keys that verify them, so a sandbox needs no stored secret to prove which project and workload it belongs to.
+When a sandbox calls another service, it has to show who it is.
+Usually that means storing a key somewhere.
 
-## Ask for a token
+Capsid can give it a token instead.
+The token says which project and workload the sandbox belongs to, and it's valid for 15 minutes.
+Any service can check it with your cluster's public keys.
 
-The controller signs with keys sealed under the keyring, so start the daemon with a seal file, or unseal it, first.
+The daemon needs a [seal file](/docs/installation#run-the-daemon), or an open keyring, because the signing keys are stored encrypted.
 
-```sh
-capsid keyring keygen --output ./seal.key
-capsid daemon --seal-file ./seal.key
-```
-
-Run a sandbox that asks for a token with the audience `sts.amazonaws.com`, written to `aws.jwt`:
+## Get a token
 
 ```sh
-capsid run -d --name api --identity-token aws=sts.amazonaws.com docker.io/library/alpine:3.22 -- sleep 3600
+capsid run -d --name api --identity-token aws=sts.amazonaws.com \
+  docker.io/library/alpine:3.22 -- sleep 3600
 capsid exec api -- cat /run/capsid/identity/aws.jwt
 ```
 
-The guest agent writes the token before the process starts and replaces it at half its lifetime.
-In a manifest, the same request is an `[identity]` table:
+`aws` is the name of the file, and `sts.amazonaws.com` is the audience, the service that the token is for.
+The file is there before your program starts, and Capsid replaces it in time.
+
+In a manifest:
 
 ```toml
 [[identity.tokens]]
@@ -31,21 +31,36 @@ name = "aws"
 audience = "sts.amazonaws.com"
 ```
 
-## Verify it
-
-`capsid identity verify` checks a token against the cluster's keys and prints its claims:
+## Check it
 
 ```sh
-capsid exec api -- cat /run/capsid/identity/aws.jwt | capsid identity verify --audience sts.amazonaws.com
+capsid exec api -- cat /run/capsid/identity/aws.jwt \
+  | capsid identity verify --audience sts.amazonaws.com
 ```
 
-The subject is the sandbox's SPIFFE ID, and the `capsid` claim names the project, the instance, and the attempt.
-The command fails for a token that has expired, names another audience, or was signed by a key the cluster no longer publishes.
+```txt
+aud: sts.amazonaws.com
+capsid:
+  attempt: acd4d566-7cf1-4773-9b55-ddc9908232c4
+  instance: b692c214-f4d1-41c8-b177-bb8e7c807905
+  instance_name: api
+  project: 00000000-0000-0000-0000-000000000001
+  project_path: default
+exp: 1796838372
+iss: spiffe://fa7558b6-a3bb-4a6c-9db9-465c2d29e604
+sub: spiffe://fa7558b6-a3bb-4a6c-9db9-465c2d29e604/project/default/instance/api
+```
 
-## Trust it from AWS
+`sub` is the sandbox's name for others.
+For a replica of a service, it ends in `/workload/NAME`, so all replicas have the same one.
 
-AWS IAM fetches the discovery document from the issuer URL over HTTPS with a publicly trusted certificate, so publish the two documents on a host that has one.
-Set the issuer first, because the discovery document names it, and a trust domain for the SPIFFE IDs the role will match:
+The first part is your **trust domain**.
+By default it's a random ID, and you can choose something readable.
+
+## Log in to AWS
+
+AWS has to find your public keys on the web.
+Choose an address with a normal HTTPS certificate, and tell Capsid about it:
 
 ```sh
 capsid identity set --issuer https://id.example.com --trust-domain prod.example
@@ -54,12 +69,18 @@ capsid identity discovery > public/.well-known/openid-configuration
 capsid identity jwks > public/.well-known/jwks.json
 ```
 
-Serve `public/` at `https://id.example.com`, and publish `jwks.json` again after each rotation, since a new key is published an hour before it signs.
-Then add the issuer as an identity provider and let a role trust the sandbox's subject:
+Serve the `public` directory at `https://id.example.com`.
+
+Capsid makes new keys every 30 days, and publishes each one an hour before using it.
+So update `jwks.json` regularly, every half hour for example.
+
+Now let AWS trust it:
 
 ```sh
 aws iam create-open-id-connect-provider --url https://id.example.com --client-id-list sts.amazonaws.com
 ```
+
+And say which sandbox may use a role:
 
 ```json title="trust-policy.json"
 {
@@ -80,7 +101,7 @@ aws iam create-open-id-connect-provider --url https://id.example.com --client-id
 }
 ```
 
-Inside the sandbox, the AWS SDKs read the token from the file that `AWS_WEB_IDENTITY_TOKEN_FILE` names and assume the role in `AWS_ROLE_ARN`:
+In the sandbox, the AWS SDKs need two variables and do the rest:
 
 ```sh
 capsid run -d --name api --identity-token aws=sts.amazonaws.com \
@@ -89,4 +110,18 @@ capsid run -d --name api --identity-token aws=sts.amazonaws.com \
   my-image
 ```
 
-Capsid's tests check tokens with `capsid identity verify`; they do not call AWS.
+We haven't tested the AWS part ourselves.
+Capsid's own tests check the tokens with `capsid identity verify`.
+
+## Get a certificate
+
+For services that use TLS on both sides, ask for a certificate with `--identity-certificate`.
+You get `certificate.pem`, `key.pem`, and `bundle.pem` in the same directory.
+It carries the same `spiffe://` name.
+
+## When a token leaks
+
+You can't take back a single token, but it's only valid for 15 minutes, and an hour at most if you change that.
+A stopped sandbox gets no new ones.
+
+If a signing key has leaked, replace it at once with `capsid identity rotate --now`.
