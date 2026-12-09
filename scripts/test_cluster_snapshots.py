@@ -212,6 +212,11 @@ def main():
         second.wait(lambda: not second.json("keyring", "inspect")["sealed"], 60)
         assert {s["name"] for s in second.json("secret", "ls")} == {"kept"}
         report.check("a_controller_joins_the_restored_one")
+
+        # Stop the worker while both controllers hold quorum, so the leader
+        # commits the worker's departure before it loses its peer.
+        cluster.stop(0)
+        second.stop_daemon()
         report.succeed()
 
 

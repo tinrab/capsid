@@ -100,7 +100,7 @@ class GroupObserver:
                         f"live VMM has neither an application record nor a management grant: {attempt}"
                     ) from None
                 # capsid-model/src/versions.rs: STATE_RECORD
-                assert job["version"] == 3, job["version"]
+                assert job["schema_version"] == 3, job["schema_version"]
                 assert job["config"]["purpose"]["kind"] == "files", job["config"]
                 assert job["config"]["attempt"] == attempt
                 assert (

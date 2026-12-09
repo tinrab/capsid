@@ -232,7 +232,7 @@ class Fixture:
         path = self.session.root / "attempts" / instance["attempt"] / "startup.json"
         timeline = json.loads(path.read_text())
         assert (
-            timeline["version"] == STATE_RECORD_VERSION
+            timeline["schema_version"] == STATE_RECORD_VERSION
             and timeline["attempt"] == instance["attempt"]
         )
         names = [

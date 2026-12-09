@@ -212,7 +212,12 @@ def main():
             timeout=120,
         )
         assert fetch(port) == b"first\n"
-        assert "serving" in session.command(*dev, "logs", "web")
+        # The supervisor persists the log on its next poll after the output.
+        session.wait(
+            lambda: "serving" in session.command(*dev, "logs", "web"),
+            10,
+            description="the host runtime's output in its log",
+        )
         servers = [
             pid
             for pid, argv in processes()
