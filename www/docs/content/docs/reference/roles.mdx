@@ -1,0 +1,73 @@
+---
+title: Roles
+description: The actions that Capsid checks, the roles that come with it, and how to write and grant your own.
+---
+
+A role is a list of actions.
+You grant it to a token, on the cluster, a project, or a single object.
+
+## Built-in roles
+
+| Role            | What it can do                                                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer`        | See everything in a project, but no logs or other output                                                                         |
+| `member`        | Everything with a project's instances, workloads, volumes, secrets, and so on, including `exec`                                  |
+| `admin`         | What `member` can do, and manage tokens, access, hooks, restrictions, and the projects, profiles, and roles below                |
+| `operator`      | Manage projects, profiles, hooks, tokens, and access, and read usage, metrics, and activity. It can't see what's in the projects |
+| `cluster-admin` | Everything                                                                                                                       |
+
+You can't change or remove these.
+
+`capsid token create` gives the token `member` on the current project, unless you use `--role` and `--on`.
+
+## Actions
+
+An action is a kind and a verb, such as `instance.exec`.
+
+| Verb     | Allows                                                                                             |
+| -------- | -------------------------------------------------------------------------------------------------- |
+| `read`   | Listing and inspecting                                                                             |
+| `write`  | Creating, changing, and removing                                                                   |
+| `output` | Logs, results, and command output, which often contain secrets                                     |
+| `exec`   | Running commands, copying files, and forwarding ports                                              |
+| `act`    | Running the [actions](/docs/reference/manifest#actions) that a workload declares, and nothing else |
+
+The kinds are:
+
+- **In a project:** `instance`, `workload`, `job_group`, `pool`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `workspace`, `secret`, `egress`
+- **To manage it:** `project`, `token`, `access`, `role`, `profile`, `restriction`, `hook`, `activity`, `usage`
+- **For the whole cluster:** `cluster`, `metrics`
+
+A `*` stands for all: `volume.*`, `*.read`, or just `*`.
+
+## Your own roles
+
+```sh
+capsid role create log-reader --action instance.read --action instance.output
+capsid access grant log-reader --on instance/web --to token/support --ttl 7d
+capsid access ls --subject token/support
+```
+
+A role can have up to 64 actions.
+It belongs to the project you create it in, and you can grant it there and below.
+
+## Where a grant applies
+
+| Granted on                  | Applies to                          |
+| --------------------------- | ----------------------------------- |
+| `cluster`                   | Every project                       |
+| `project` or `project/NAME` | That project, and the ones below it |
+| `instance/web`, for example | That one object                     |
+
+You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `workspace`, and `secret`.
+A token with grants only on some objects sees only those in lists.
+
+You can't give away more than you have.
+Granting a role takes `access.write` on the object, and every action in the role.
+
+## Tokens
+
+A token lasts 90 days unless you set another time, and at most a year.
+
+Commands on the daemon's own Unix socket need no token and can do everything.
+Only the daemon's user can open that socket.

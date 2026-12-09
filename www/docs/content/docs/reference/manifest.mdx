@@ -1,0 +1,340 @@
+---
+title: Workload manifest
+description: Every field of the TOML file that capsid deploy reads, with its default and limits.
+---
+
+A manifest describes one workload, and `capsid deploy FILE` creates or updates it.
+It's a TOML file of at most 64 KiB.
+Unknown fields are errors, so a typo doesn't go unnoticed.
+
+```toml title="web.toml"
+name = "web"
+kind = "service"
+image = "docker.io/library/python:3.13-slim"
+argv = ["python3", "-m", "http.server", "8080"]
+replicas = 2
+published_ports = ["8080:8080"]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/"
+```
+
+Only `name`, `kind`, and `image` are required.
+In TOML, put plain fields like `replicas` before the first `[table]`.
+
+## The workload
+
+| Field      | Default   | Meaning                                                                                                                                              |
+| ---------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`     | required  | Up to 63 characters. Deploying the same name again updates the workload                                                                              |
+| `kind`     | required  | `service`, `job`, or `system`                                                                                                                        |
+| `replicas` | 1         | How many copies to run, 0 to 16. Jobs and system workloads leave it out                                                                              |
+| `failover` | `retain`  | When a worker can't be reached: `retain` waits for it, `replace_unreachable` starts a replacement. The second needs a service with cluster placement |
+| `ordering` | `ordered` | For services with `[volumes]`: `ordered` starts replicas one after another, `parallel` all at once                                                   |
+
+## The program
+
+| Field               | Default     | Meaning                                                                     |
+| ------------------- | ----------- | --------------------------------------------------------------------------- |
+| `image`             | required    | An image reference, or the name of an image you committed                   |
+| `pull_policy`       | `missing`   | `missing` pulls the image if it isn't there, `never` doesn't pull           |
+| `argv`              | the image's | The command and its arguments, as a list                                    |
+| `entrypoint`        | the image's | Replaces the image's entrypoint                                             |
+| `environment`       | empty       | A table of variables, added to the image's                                  |
+| `working_directory` | the image's | An absolute path                                                            |
+| `user`              | the image's | A name or number, with an optional group, such as `1000:1000`               |
+| `stop_signal`       | the image's | A signal number, such as `15` for SIGTERM                                   |
+| `stop_grace_ms`     | 2,000       | How long the program has after the signal before it's killed, up to 300,000 |
+| `pre_stop`          | none        | A command to run before the signal, as a list                               |
+| `restart`           | `never`     | `never`, `on_failure`, or `unless_stopped`. Jobs use `[job]` instead        |
+| `lifetime_ms`       | no limit    | Stops each attempt after this long, up to 30 days                           |
+
+A command has at most 128 arguments of 4,096 bytes each.
+The environment has at most 128 variables, with values of up to 4,096 bytes.
+
+Each replica also gets `CAPSID_WORKLOAD`, `CAPSID_REPLICA`, and `CAPSID_REPLICA_ORDINAL` in its environment.
+
+### `[resources]`
+
+| Field          | Default | Range                      |
+| -------------- | ------- | -------------------------- |
+| `vcpus`        | 1       | 1 to 32                    |
+| `memory_mib`   | 512     | 128 to 32,768              |
+| `writable_mib` | 2,048   | 32 to 262,144              |
+| `gpus`         | 0       | Needs the `docker` runtime |
+
+### Runtime
+
+| Field       | Default       | Meaning                                       |
+| ----------- | ------------- | --------------------------------------------- |
+| `runtime`   | `firecracker` | `firecracker`, `docker`, or `host`            |
+| `isolation` | `standard`    | `gvisor` runs a Docker container under gVisor |
+
+The `docker` runtime has no workspaces.
+The `host` runtime needs `egress = "public"`, and has no volumes, workspaces, private networks, or GPUs.
+Its published ports must have the same number on both sides.
+
+## Checks
+
+`[readiness]` says when a replica can get traffic.
+`[liveness]` restarts a program that has stopped answering, and needs a `restart` policy other than `never`.
+
+| `kind`    | Other fields   | Passes when                                             |
+| --------- | -------------- | ------------------------------------------------------- |
+| `http`    | `port`, `path` | The program answers a GET request with a success status |
+| `tcp`     | `port`         | The port accepts a connection                           |
+| `command` | `argv`         | The command exits with 0                                |
+| `file`    | `path`         | The file exists. Not for `[liveness]`                   |
+
+All kinds except `file` also take:
+
+| Field               | Default                    | Range                              |
+| ------------------- | -------------------------- | ---------------------------------- |
+| `interval_ms`       | 1,000; 5,000 for `command` | 100 to 60,000                      |
+| `timeout_ms`        | 500; 2,000 for `command`   | 50 to 30,000, at most the interval |
+| `success_threshold` | 1                          | 1 to 10                            |
+| `failure_threshold` | 3                          | 1 to 10                            |
+
+## Init steps and sidecars
+
+Each `[[init]]` is a command that has to finish with 0 before the program starts.
+They run in order.
+Each `[[sidecars]]` entry is a process that runs next to the program, and is started again when it exits.
+
+```toml
+[[init]]
+name = "migrate"
+argv = ["/app/migrate"]
+timeout_ms = 60000
+
+[[sidecars]]
+name = "shipper"
+argv = ["/app/ship-logs"]
+readiness = { kind = "file", path = "/tmp/shipping" }
+```
+
+| Field                                      | For      | Meaning                                     |
+| ------------------------------------------ | -------- | ------------------------------------------- |
+| `name`                                     | both     | Required, and different for each            |
+| `argv`                                     | both     | Required                                    |
+| `environment`, `user`, `working_directory` | both     | The program's own values if left out        |
+| `timeout_ms`                               | init     | Fails the step after this long, up to a day |
+| `readiness`                                | sidecars | A check. The program starts when it passes  |
+
+A workload has at most 8 of each.
+
+## Network
+
+| Field             | Default | Meaning                                                                             |
+| ----------------- | ------- | ----------------------------------------------------------------------------------- |
+| `egress`          | `none`  | `none`, `public`, or an [egress policy](/docs/reference/egress-policy#use-a-policy) |
+| `published_ports` | none    | A list of `[ADDRESS:]HOST_PORT:GUEST_PORT`. The address is `127.0.0.1` if left out  |
+| `exposed_ports`   | none    | Guest ports that `capsid forward` can reach without publishing them                 |
+
+### `[private_network]`
+
+| Field     | Meaning                                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------ |
+| `network` | The network's ID. Required                                                                                         |
+| `provide` | The services this workload answers, such as `["api:8080"]`                                                         |
+| `allow`   | The services it may call, in the same form                                                                         |
+| `callers` | Who may call it, as `workload/NAME` or `instance/NAME`. If left out, anyone on the network who lists it in `allow` |
+
+Each `[[private_network.http]]` entry allows some HTTP requests on a port you provide.
+A port with at least one rule speaks only HTTP/1.1 and refuses everything else.
+There can be at most 32 rules.
+
+| Field     | Meaning                                                |
+| --------- | ------------------------------------------------------ |
+| `service` | The port, such as `api:8080`. Required                 |
+| `path`    | An exact path, or a prefix that ends in `/*`. Required |
+| `methods` | A list such as `["GET"]`. If left out, any             |
+| `callers` | Narrows the callers for this rule                      |
+| `headers` | Headers a request must have. `*` means any value       |
+| `upgrade` | `true` allows upgrades, such as WebSocket              |
+
+### `[http]`
+
+Makes the published ports speak HTTP, so that Capsid can hold a request while a replica starts.
+It's for services that run on the controller's host and publish on a loopback address.
+
+| Field                   | Default | Range                  |
+| ----------------------- | ------- | ---------------------- |
+| `max_connections`       | 64      | 1 to 128               |
+| `max_waiting`           | 32      | 1 to 128               |
+| `max_active`            | 16      | 1 to 64                |
+| `header_bytes`          | 16,384  | 8,192 to 65,536        |
+| `body_bytes`            | 1 MiB   | up to 8 MiB            |
+| `buffer_bytes`          | 8 MiB   | `body_bytes` to 16 MiB |
+| `header_timeout_ms`     | 10,000  | up to an hour          |
+| `body_timeout_ms`       | 30,000  | up to an hour          |
+| `activation_timeout_ms` | 60,000  | up to an hour          |
+| `upstream_timeout_ms`   | 30,000  | up to an hour          |
+| `response_timeout_ms`   | 300,000 | up to an hour          |
+
+## Storage
+
+Each `[[mounts]]` entry mounts a volume that you created with `capsid volume create`.
+A workload with one can have only one replica.
+
+| Field       | Default  | Meaning                 |
+| ----------- | -------- | ----------------------- |
+| `volume`    | required | The volume's name or ID |
+| `target`    | required | Where to mount it       |
+| `read_only` | `false`  |                         |
+
+Each `[volumes.NAME]` table gives every replica a volume of its own, and makes the service stateful.
+Capsid creates them as `WORKLOAD-NAME-ORDINAL`, such as `kv-data-0`.
+There can be at most 4.
+
+| Field        | Default  | Meaning                                                                                  |
+| ------------ | -------- | ---------------------------------------------------------------------------------------- |
+| `size_mib`   | required | 32 MiB to 1 TiB                                                                          |
+| `path`       | required | Where to mount it                                                                        |
+| `uid`, `gid` | 0        | Who owns the top directory                                                               |
+| `backups`    | none     | A schedule and a count, such as `{ schedule = "0 3 * * *", keep = 7 }`. Times are in UTC |
+
+Each `[[workspaces]]` entry mounts a shared workspace: `workspace`, `target`, which is a path below `/workspaces`, and `access`, which is `read_only` unless you set `read_write`.
+
+Each `[[bundles]]` entry puts a code bundle into the guest: `bundle`, its digest, and `target`.
+There can be at most 4.
+
+## Secrets and identity
+
+`[secrets.environment]` sets variables from secrets, and `[secrets.files]` writes them to `/run/capsid/secrets/`.
+
+```toml
+[secrets.environment]
+API_KEY = "api-key"
+
+[secrets.files]
+"tls.pem" = "tls:SIGHUP"
+```
+
+A value names a secret of the project, with two optional parts:
+
+| Form           | Meaning                                                                |
+| -------------- | ---------------------------------------------------------------------- |
+| `NAME`         | The newest revision                                                    |
+| `NAME@3`       | Always revision 3                                                      |
+| `NAME:restart` | Replace the replicas one by one when the secret changes. Services only |
+| `NAME:SIGHUP`  | Send the program a signal when the file has changed. Files only        |
+
+Files follow a new revision by themselves.
+A variable keeps its value until the next start.
+A secret in a variable can have up to 4,096 bytes, and a file up to 64 KiB.
+There can be at most 16 files.
+
+Each `[secrets.credentials.NAME]` table asks an issuer for a database user: `issuer`, and `environment`, which maps variables to `username`, `password`, or `url`.
+The same parts are written to `/run/capsid/credentials/NAME/`.
+There can be at most 4.
+
+`[identity]` asks for proofs of who the workload is, in `/run/capsid/identity/`:
+
+| Field         | Meaning                                                                                                  |
+| ------------- | -------------------------------------------------------------------------------------------------------- |
+| `certificate` | `true` writes `certificate.pem`, `key.pem`, and `bundle.pem`                                             |
+| `tokens`      | Up to 8 tables with `name`, `audience`, and optionally `lifetime_seconds`. Each is written to `NAME.jwt` |
+
+## Placement
+
+Without a `[placement]` table, a workload runs on the controller's own host.
+
+| Field            | Meaning                                                   |
+| ---------------- | --------------------------------------------------------- |
+| `mode`           | `local` or `cluster`. The other fields need `cluster`     |
+| `labels`         | Labels a worker must have                                 |
+| `prefer`         | Up to 8 tables with `labels` and a `weight` from 1 to 100 |
+| `spread`         | A label, such as `zone`, to spread the replicas over      |
+| `max_per_worker` | The most replicas on one worker                           |
+| `avoid`          | Up to 8 workloads to stay away from                       |
+| `tolerate`       | Taints to accept                                          |
+
+Two fields outside the table decide who gives way when the cluster is full:
+
+| Field         | Default | Meaning                                                    |
+| ------------- | ------- | ---------------------------------------------------------- |
+| `priority`    | 50      | 0 to 100                                                   |
+| `preemptible` | `false` | Whether work with a higher priority may stop this workload |
+
+### `[disruption]`
+
+Set one of `min_ready` and `max_unavailable`.
+Drains, preemption, and updates that stop a replica first wait until they can keep to it.
+
+## Updates
+
+`[update]` is for services and system workloads.
+
+| Field                  | Default     | Range          | Meaning                                                          |
+| ---------------------- | ----------- | -------------- | ---------------------------------------------------------------- |
+| `strategy`             | `rolling`   |                | `stop_before_start` stops the old replica first                  |
+| `max_parallel`         | 1           | 1 to 16        | Replicas to replace at once                                      |
+| `ready_timeout_ms`     | 60,000      | 100 to 600,000 | How long a new replica has to get ready                          |
+| `min_healthy_ms`       | 0           | up to 600,000  | How long it must stay ready before it takes over                 |
+| `drain_timeout_ms`     | 5,000       | up to 300,000  | How long the old one has to finish its connections               |
+| `canary`               | 0           | 0 to 16        | Replicas to replace before waiting for `capsid workload promote` |
+| `canary_traffic`       | their share | 1 to 99        | Percent of the traffic for the canaries                          |
+| `progress_deadline_ms` | 0, none     | up to a day    | Fails an update that replaces nothing for this long              |
+| `auto_revert`          | `false`     |                | Goes back to the last healthy version after a failure            |
+
+Workloads with volumes always use `stop_before_start`, one replica at a time.
+System workloads also stop the old replica first.
+
+## Autoscaling
+
+`[autoscale]` is for services on the controller's own host, without volumes.
+
+| Field                  | Default | Meaning                                               |
+| ---------------------- | ------- | ----------------------------------------------------- |
+| `min_replicas`         | 1       | 0 is possible with an `http` or `queue` source        |
+| `max_replicas`         | 2       | Up to 16                                              |
+| `scale_up_window_ms`   | 5,000   | How long the load must be high                        |
+| `scale_down_window_ms` | 60,000  | How long it must be low. Longer than the other window |
+| `cooldown_ms`          | 15,000  | The least time between two changes                    |
+
+`[autoscale.source]` says what to measure:
+
+| `kind`        | Fields                                                                                   |
+| ------------- | ---------------------------------------------------------------------------------------- |
+| `connections` | `upper_connections` and `lower_connections`, for each replica. Without a source, 8 and 2 |
+| `http`        | `concurrency_per_replica`, 1 to 1,024. Needs `[http]`                                    |
+| `queue`       | `capacity_per_replica`, `report_ttl_ms`, and `idle_timeout_ms`. You report the length    |
+
+## Jobs
+
+`[job]` is for `kind = "job"`.
+A job can't have `restart`, checks, published ports, or `[update]`.
+
+| Field          | Default  | Range           | Meaning                                                       |
+| -------------- | -------- | --------------- | ------------------------------------------------------------- |
+| `retry`        | `never`  |                 | `on_failure` tries again                                      |
+| `max_attempts` | 1        | 1 to 16         | Needs `retry = "on_failure"` to be more than 1                |
+| `backoff_ms`   | 1,000    | 100 to 60,000   | The first wait. It grows with each attempt, up to a minute    |
+| `timeout_ms`   | no limit | 100 ms to a day | How long one attempt may run                                  |
+| `schedule`     | none     |                 | A cron expression, with an optional field for seconds first   |
+| `timezone`     | UTC      |                 | Such as `Europe/Ljubljana`                                    |
+| `concurrency`  | `skip`   |                 | If the last run is still going: `skip`, `queue`, or `replace` |
+
+If the controller was down for several scheduled times, it starts one run, not one for each.
+
+## Actions
+
+Each `[actions.NAME]` table is a command that people can run with `capsid workload action`, even if they may not use `capsid exec`.
+It has `argv`, and optionally `user`, `working_directory`, and `environment`.
+There can be at most 16.
+
+## Access to Capsid from inside
+
+| Field         | Meaning                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `[children]`  | Lets the program start sandboxes: `max` (up to 256), `vcpus`, `memory_mib`, and `images`. All are required |
+| `[[ledgers]]` | Up to 16 ledgers, each with `name` and `access`, which is `read` or `append`                               |
+| `events`      | The kinds of project events it may read, such as `["workload", "job_run"]`                                 |
+| `script_host` | `true` for the service that runs the project's [scripts](/docs/reference/script)                           |

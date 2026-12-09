@@ -1,0 +1,20 @@
+{
+  "title": "Reference",
+  "description": "Every field, limit, and rule",
+  "icon": "List",
+  "root": true,
+  "pages": [
+    "index",
+    "---Files---",
+    "manifest",
+    "durable-class",
+    "script",
+    "egress-policy",
+    "---Projects---",
+    "profiles",
+    "roles",
+    "---Inside a sandbox---",
+    "guest-api",
+    "python-sdk"
+  ]
+}

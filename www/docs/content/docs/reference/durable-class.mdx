@@ -1,0 +1,78 @@
+---
+title: Durable class
+description: Every field of a durable class file, and what happens to its sandboxes when they're idle, updated, or lose their host.
+---
+
+A class describes a kind of [durable sandbox](/docs/guides/keep-state-per-key).
+Create it with `capsid durable class create FILE`, and change it with `capsid durable class update FILE`.
+
+```toml title="counter.toml"
+name = "counter"
+image = "docker.io/library/python:3.13-slim"
+port = 8080
+idle_ms = 30000
+argv = ["python3", "/app/counter.py"]
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[volume]
+size_mib = 64
+path = "/data"
+```
+
+| Field              | Default               | Meaning                                                                 |
+| ------------------ | --------------------- | ----------------------------------------------------------------------- |
+| `name`             | required              | At most 50 characters                                                   |
+| `image`            | required              | An image that's already here. A class never pulls                       |
+| `port`             | required              | The guest port that requests go to                                      |
+| `idle_ms`          | 300,000               | Stops a sandbox after this long without a request, 1 second to a day    |
+| `idle`             | `stop`                | `checkpoint` saves the memory too, so programs continue where they were |
+| `ready_timeout_ms` | 60,000                | How long a request waits for the sandbox to start, up to 600,000        |
+| `node`             | the controller's host | The ID of the worker that runs the sandboxes                            |
+| `argv`             | the image's           | The command                                                             |
+| `environment`      | empty                 | A table of variables                                                    |
+| `egress`           | `none`                | As in a [manifest](/docs/reference/manifest#network)                    |
+| `[resources]`      | as in a manifest      | `vcpus`, `memory_mib`, and `writable_mib`                               |
+| `[readiness]`      | none                  | A [check](/docs/reference/manifest#checks)                              |
+| `[volume]`         | none                  | A volume for each key: `size_mib`, `path`, `uid`, `gid`, and `backups`  |
+
+A cluster can have 64 classes, and a class 4,096 sandboxes.
+
+## Idle sandboxes
+
+Each request starts the idle time again, and `capsid durable forward` keeps the sandbox up while a connection is open.
+For a sandbox that's starting, the time counts from when it's ready.
+One that still isn't ready `ready_timeout_ms` after its idle time is stopped.
+
+With `idle = "checkpoint"`, the checkpoint stays on the sandbox's worker and counts toward the project's snapshot quota.
+It can resume only that sandbox, and only once.
+A move, a volume restored from a backup, and `capsid durable rm` throw it away.
+If saving or resuming fails, the sandbox stops or boots normally, and `capsid durable inspect` shows the reason as `checkpoint_error`.
+
+A sandbox that crashes is started again at once.
+One that you stop, or that stops because its project is suspended, stays down until the next request.
+
+## Updates
+
+A change to `idle`, `idle_ms`, or `ready_timeout_ms` applies at once.
+Any other change makes a new revision of the class.
+A running sandbox keeps its revision until it has stopped, and the next request starts the new one with the same volume.
+To replace it sooner, use `capsid durable restart`.
+
+## Removing
+
+`capsid durable rm` removes a sandbox with its volume, and the next request for that key starts from nothing.
+You can remove a class when it has no sandboxes left.
+
+## When a worker drains or is lost
+
+A drain moves a sandbox together with its volume.
+If a worker is lost for good, its sandboxes start on another one from the latest backup of their volume.
+Without `backups`, they can't come back.
+
+## Access
+
+Starting a sandbox needs `durable.write` on its class, and sending requests to it needs `instance.exec`.

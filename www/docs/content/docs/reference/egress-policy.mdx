@@ -1,0 +1,120 @@
+---
+title: Egress policy
+description: Every field of the JSON files for egress policies and broker routes, with their limits.
+---
+
+An egress policy lists the hosts an instance may reach.
+A broker route sends requests to one API and adds a credential on the way.
+Both are JSON files that you store with `capsid egress put NAME --file FILE`.
+[Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) shows them in use.
+
+## Policy
+
+```json title="pypi.json"
+{
+  "kind": "policy",
+  "spec": {
+    "permissions": [
+      {
+        "destination": { "host": "pypi.org", "port": 443 },
+        "operation": "connect"
+      }
+    ],
+    "limits": {
+      "concurrent": 16,
+      "requests": 1000,
+      "bytes": 1073741824,
+      "lifetime_seconds": 600,
+      "idle_seconds": 60
+    }
+  }
+}
+```
+
+| Field         | Meaning                                                                          |
+| ------------- | -------------------------------------------------------------------------------- |
+| `permissions` | Up to 128 entries. The list is required, but may be empty if you have brokers    |
+| `brokers`     | Up to 8 broker routes: a name for the guest, and the route's `id` and `revision` |
+| `limits`      | See [Limits](#limits). Required                                                  |
+
+Each permission has:
+
+| Field              | Meaning                                                               |
+| ------------------ | --------------------------------------------------------------------- |
+| `destination.host` | An exact host name. There are no wildcards, and no IP addresses       |
+| `destination.port` | The port                                                              |
+| `operation`        | `connect` for HTTPS and other tunnels, `http` for plain HTTP requests |
+
+`pypi.org` doesn't include `files.pypi.org` or any other name below it.
+
+## Broker route
+
+```json title="anthropic.json"
+{
+  "kind": "broker",
+  "spec": {
+    "upstream": { "host": "api.anthropic.com", "port": 443 },
+    "methods": ["POST"],
+    "paths": ["/v1/messages"],
+    "secret": { "id": "SECRET_ID", "revision": 1 },
+    "credential_header": "x-api-key",
+    "credential_prefix": "",
+    "request_headers": ["anthropic-version", "content-type"],
+    "limits": {
+      "concurrent": 4,
+      "requests": 1000,
+      "bytes": 1073741824,
+      "lifetime_seconds": 600,
+      "idle_seconds": 60
+    }
+  }
+}
+```
+
+| Field               | Meaning                                                                     |
+| ------------------- | --------------------------------------------------------------------------- |
+| `upstream`          | The API's `host` and `port`. The connection always uses TLS                 |
+| `methods`           | Up to 8 of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS`   |
+| `paths`             | Up to 64 exact paths. A path doesn't include the ones below it              |
+| `secret`            | The `id` and `revision` of the secret with the credential                   |
+| `credential_header` | `authorization` or `x-api-key`                                              |
+| `credential_prefix` | Text before the credential, such as `"Bearer "`. Required, but may be empty |
+| `request_headers`   | Up to 16 more headers to pass to the API, in lowercase                      |
+| `response_headers`  | Up to 16 more headers to pass back                                          |
+| `limits`            | See [Limits](#limits). Required                                             |
+
+Headers with credentials or routing, such as `cookie`, `host`, and `x-forwarded-for`, can't be passed.
+
+## Limits
+
+All five fields are required.
+
+| Field              | Range             | Limits                               |
+| ------------------ | ----------------- | ------------------------------------ |
+| `concurrent`       | 1 to 64           | Connections at the same time         |
+| `requests`         | 1 to 1,000,000    | Connections and requests in total    |
+| `bytes`            | 1 to 1 TiB        | Data in both directions, in total    |
+| `lifetime_seconds` | 1 to 3,600        | How long one connection may last     |
+| `idle_seconds`     | 1 to the lifetime | How long one connection may be quiet |
+
+## Use a policy
+
+On the command line, name it:
+
+| Option                          | The instance reaches                          |
+| ------------------------------- | --------------------------------------------- |
+| `--egress-policy NAME`          | Only what the policy lists                    |
+| `--egress-policy brokered:NAME` | The public internet, and the policy's brokers |
+
+`capsid run` and `capsid deploy` both take it.
+
+In a manifest, use the ID and revision that `capsid egress inspect NAME` prints:
+
+```toml
+egress = { restricted = { id = "POLICY_ID", revision = 1 } }
+```
+
+Use `brokered` in place of `restricted` for the second kind.
+
+Putting a policy again makes a new revision.
+Instances keep the one they started with.

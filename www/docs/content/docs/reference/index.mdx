@@ -1,0 +1,47 @@
+---
+title: Reference
+description: Every field, limit, and rule of Capsid's files, project settings, guest API, and Python SDK.
+---
+
+Look things up here when you already know what you want to do.
+To learn how to do something, start with the [guides](/docs/guides).
+
+| Page                                           | What it lists                                        |
+| ---------------------------------------------- | ---------------------------------------------------- |
+| [Workload manifest](/docs/reference/manifest)  | The file for `capsid deploy`                         |
+| [Durable class](/docs/reference/durable-class) | The file for `capsid durable class create`           |
+| [Script](/docs/reference/script)               | `script.toml`, handlers, and the JavaScript APIs     |
+| [Egress policy](/docs/reference/egress-policy) | The files for `capsid egress put`                    |
+| [Profiles](/docs/reference/profiles)           | Quotas, ceilings, policies, and budgets of a project |
+| [Roles](/docs/reference/roles)                 | Actions, and the roles that come with Capsid         |
+| [Guest API](/docs/reference/guest-api)         | What a program in a sandbox can ask Capsid           |
+| [Python SDK](/docs/reference/python-sdk)       | Functions, sandboxes, and helpers for guests         |
+
+For commands, run `capsid COMMAND --help`.
+
+## Request IDs
+
+Commands that change something print a request ID.
+If you don't know whether a command worked, because the connection dropped for example, run it again with `--request-id ID`.
+You get the first result back, and nothing happens twice.
+
+Capsid remembers a request ID for 24 hours.
+A removed record also stays around for 24 hours, so you can still read the logs of a finished `capsid run --rm`.
+
+## Errors
+
+With `--json`, and in the API, an error has one of these categories:
+
+| Category            | HTTP status | Meaning                                    |
+| ------------------- | ----------- | ------------------------------------------ |
+| `invalid_input`     | 400         | Something in the request is wrong          |
+| `unauthenticated`   | 401         | The token is missing, expired, or revoked  |
+| `permission_denied` | 403         | You may not do this                        |
+| `not_found`         | 404         | It doesn't exist, or you may not see it    |
+| `conflict`          | 409         | It clashes with the current state          |
+| `quota_exceeded`    | 429         | A quota, budget, or rate is used up        |
+| `internal`          | 500         | A bug, or a failure in the host            |
+| `unsupported`       | 501         | This host, runtime, or version can't do it |
+| `busy`              | 503         | Not now. Try again later                   |
+| `timed_out`         | 504         | It took too long                           |
+| `storage_full`      | 507         | There's no disk space left                 |

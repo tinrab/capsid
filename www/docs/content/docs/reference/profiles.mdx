@@ -1,0 +1,163 @@
+---
+title: Profiles
+description: Every quota, ceiling, default, policy setting, and budget that a Capsid profile can set for a project, and how they add up across the project tree.
+---
+
+A profile is a set of limits with a name, like a plan that a provider sells.
+Every project at the top of the tree has one.
+
+```sh
+capsid profile set free \
+  --vcpus 2 --memory 4GiB --instances 5 \
+  --ceiling instance_vcpus=1 --ceiling script_cpu_ms=50 \
+  --default script_cpu_ms=10 \
+  --budget vcpu_seconds=36000/month \
+  --egress policies
+capsid project create acme --profile free
+```
+
+A change to a profile applies at once to all projects that use it.
+
+## Quota
+
+How much a project can have at one time.
+
+| Option              | Limits                                            | If it isn't set |
+| ------------------- | ------------------------------------------------- | --------------- |
+| `--vcpus`           | vCPUs of its instances                            | No limit        |
+| `--memory`          | Memory of its instances                           | No limit        |
+| `--gpus`            | GPUs                                              | No limit        |
+| `--instances`       | Instances                                         | No limit        |
+| `--disk`            | Volumes and writable disks                        | No limit        |
+| `--snapshots`       | Backups and checkpoints                           | No limit        |
+| `--sessions`        | Open terminals and similar streams on each daemon | 8               |
+| `--networks`        | Private networks                                  | 16              |
+| `--ledgers`         | Ledgers                                           | 32              |
+| `--pools`           | Pools                                             | 4               |
+| `--durable-classes` | Durable classes                                   | 8               |
+| `--scripts`         | Scripts                                           | 128             |
+| `--workloads`       | Workloads                                         | 16              |
+| `--job-groups`      | Job groups                                        | 16              |
+| `--workspaces`      | Workspaces                                        | 64              |
+| `--tokens`          | API tokens                                        | 512             |
+| `--projects`        | Projects below it, at all levels                  | 2,048           |
+
+Where there's a number in the last column, the whole cluster can hold eight times as many, except for sessions, where a daemon has 16.
+The project named `default` can use all of it.
+
+`--unset NAME` clears a limit.
+
+## Ceilings
+
+The largest single thing a project can create, as `--ceiling NAME=VALUE`.
+
+| Name                    | Most that Capsid allows |
+| ----------------------- | ----------------------- |
+| `instance_vcpus`        | 32                      |
+| `instance_memory_mib`   | 32,768                  |
+| `instance_writable_mib` | 262,144                 |
+| `instance_gpus`         | 255                     |
+| `instance_priority`     | 100                     |
+| `workload_replicas`     | 16                      |
+| `job_timeout_ms`        | 86,400,000, a day       |
+| `job_attempts`          | 16                      |
+| `script_cpu_ms`         | 300,000                 |
+| `script_memory_mib`     | 512                     |
+| `script_wall_ms`        | 600,000                 |
+| `script_subrequests`    | 10,000                  |
+| `script_wait_until_ms`  | 600,000                 |
+
+A ceiling is checked when something is created or changed.
+Lowering one doesn't stop what's there, with two exceptions: a job's timeout is cut to the ceiling when its next attempt runs, and scripts get the lower limits with their next request.
+
+## Defaults
+
+`--default NAME=VALUE` fills in a value that a job or script leaves out.
+It works for `job_timeout_ms` and the `script_` names above.
+
+## Policy
+
+What a project may do.
+
+| Option                 | Values                                                                  | `default` profile              | `unrestricted` profile |
+| ---------------------- | ----------------------------------------------------------------------- | ------------------------------ | ---------------------- |
+| `--runtimes`           | `firecracker`, `docker`, `docker/gvisor`, `host`                        | `firecracker`, `docker/gvisor` | All but `host`         |
+| `--gpus-allowed`       | `true`, `false`                                                         | `false`                        | `true`                 |
+| `--host-ports`         | A range such as `20000-20999`, or `none`                                | `none`                         | All                    |
+| `--public-bind`        | Whether ports can be published on addresses other than loopback         | `false`                        | `true`                 |
+| `--egress`             | `none`, `policies`, or `public`                                         | `public`                       | `public`               |
+| `--placement`          | Labels that workers must have                                           | None                           | None                   |
+| `--tolerations`        | Taints its instances tolerate: a list, `any`, or `none`                 | `none`                         | `any`                  |
+| `--issuer-destination` | Where its database issuers may connect: `any`, `public`, or `HOST:PORT` | Nowhere                        | `any`                  |
+
+With a list of tolerations, all instances of the project tolerate those taints without asking.
+
+To give a customer workers of their own, put a label and a taint on the workers, and both in the profile:
+
+```sh
+capsid worker --state-dir /var/lib/capsid-worker --label pool=x --taint pool=x
+capsid profile set pool-x --placement pool=x --tolerations pool=x
+capsid project set x --profile pool-x
+```
+
+## Budgets
+
+How much a project can use in a day or a month, as `--budget METER=AMOUNT/PERIOD`:
+
+```sh
+capsid profile set team \
+  --budget vcpu_seconds=360000/month \
+  --budget instance_seconds=86400/day:stop
+```
+
+| Meter                  | Counts                                                                |
+| ---------------------- | --------------------------------------------------------------------- |
+| `vcpu_seconds`         | vCPUs of running instances, and what they reserve for child sandboxes |
+| `memory_mib_seconds`   | Memory of running instances                                           |
+| `gpu_seconds`          | GPUs of running instances                                             |
+| `instance_seconds`     | Running instances                                                     |
+| `disk_mib_seconds`     | Volumes and writable disks, also of stopped instances                 |
+| `snapshot_mib_seconds` | Backups and checkpoints                                               |
+| `script_invocations`   | Script requests                                                       |
+| `script_cpu_ms`        | CPU time of scripts                                                   |
+
+When a budget is used up, new instances are refused.
+With `:stop`, the project is also suspended, and stays that way until you run `capsid project resume`.
+For the script meters, the script hosts answer 429 until the next period.
+
+Days and months are in UTC.
+Usage is added up once a minute, so a project can go over by about that much.
+`--budget` replaces all budgets of the profile, and `--clear-budgets` removes them.
+A profile can have 16.
+
+## Request rates
+
+`--requests-per-minute` limits the API requests of a project, and `--token-requests-per-minute` those of each token.
+Each daemon counts for itself, so with three controllers a client can get up to three times as many.
+
+## Profiles that come with Capsid
+
+`default` is for projects at the top that don't name another.
+You can change it.
+It also sets the `instance_priority` ceiling to 50, so its projects can't push others aside.
+
+`unrestricted` is what the project named `default` uses.
+You can't change it.
+
+## Several levels
+
+In a tree of projects, every level counts:
+
+- For each limit, the lowest one on the path applies.
+- A quota covers everything below it. If a parent has 16 vCPUs, its children share them.
+- Something is allowed only if all levels allow it.
+- A default comes from the nearest level that has one.
+
+A project below another can use one of its parent's profiles, or none, and is then limited only by what's above it.
+A project can't write a profile that gives more than it has itself.
+
+A project's own admins can lower its limits further, with `capsid project restrict`.
+It takes the options for quotas, ceilings, budgets, and rates.
+Setting something higher than the profile has no effect.
+
+`capsid project inspect` shows each limit and the level it comes from, and `capsid project usage` shows how much is used.

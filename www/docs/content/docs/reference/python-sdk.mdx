@@ -1,0 +1,178 @@
+---
+title: Python SDK
+description: The functions and classes of the capsid Python package, for running functions in sandboxes, driving a sandbox, and using Capsid from inside one.
+---
+
+The `capsid` package does three things: it runs Python functions in sandboxes, it controls single sandboxes, and it talks to the [guest API](/docs/reference/guest-api) from inside one.
+
+Outside a sandbox, it uses the `capsid` command, so that has to be installed and able to reach a daemon.
+
+## Functions
+
+```python
+import capsid
+
+app = capsid.App("numbers", packages=["numpy"])
+
+
+@app.function(memory_mib=1024, timeout=60)
+def mean(values):
+    import numpy
+
+    return float(numpy.mean(values))
+
+
+with app.run():
+    print(mean.remote([1, 2, 3]))
+    print(list(mean.map([[1, 2], [3, 4]])))
+```
+
+### `App(name="app", ...)`
+
+| Argument   | Default               | Meaning                                                |
+| ---------- | --------------------- | ------------------------------------------------------ |
+| `image`    | `python:VERSION-slim` | The image for all functions, for your Python's version |
+| `packages` | none                  | Packages to install with pip                           |
+| `cluster`  | `False`               | Run calls on the cluster's workers                     |
+| `labels`   | none                  | Labels those workers must have                         |
+| `cli`      | `Cli()`               | How to reach Capsid                                    |
+
+| Method             | Does                                                                                                  |
+| ------------------ | ----------------------------------------------------------------------------------------------------- |
+| `app.run()`        | A `with` block. It uploads your code, and makes remote calls possible inside                          |
+| `app.deploy()`     | Deploys web endpoints and scheduled functions, and returns the URLs. They stay when your program ends |
+| `App.lookup(name)` | The URLs of an app that's deployed                                                                    |
+
+### `@app.function(...)`
+
+| Argument       | Default   | Meaning                                                                       |
+| -------------- | --------- | ----------------------------------------------------------------------------- |
+| `image`        | the app's | Another image                                                                 |
+| `packages`     | none      | More packages, added to the app's                                             |
+| `cpus`         | 1         |                                                                               |
+| `memory_mib`   | 512       |                                                                               |
+| `writable_mib` | 2,048     |                                                                               |
+| `timeout`      | none      | Seconds until a call is stopped                                               |
+| `retries`      | 0         | How often to run a failed call again, in a new sandbox                        |
+| `egress`       | `"none"`  | `"public"` for internet access                                                |
+| `env`          | none      | Variables                                                                     |
+| `secrets`      | none      | Variables from secrets, such as `{"API_KEY": "api-key"}`                      |
+| `warm`         | 0         | Sandboxes to keep ready while `app.run()` is open                             |
+| `schedule`     | none      | A cron expression, for `app.deploy()`                                         |
+| `timezone`     | UTC       | For the schedule                                                              |
+| `concurrency`  | `"skip"`  | If the last scheduled run is still going: `"skip"`, `"queue"`, or `"replace"` |
+
+The function can then be called in these ways:
+
+| Call                                       | Does                                                                    |
+| ------------------------------------------ | ----------------------------------------------------------------------- |
+| `f(x)`                                     | Runs it here, as usual                                                  |
+| `f.remote(x)`                              | Runs it in a new sandbox, and returns the value or raises the exception |
+| `f.spawn(x)`                               | Starts it and returns a call with `get()`, `cancel()`, and `logs()`     |
+| `f.map(inputs, concurrency=8, order=True)` | Calls it for each input, and yields the results                         |
+
+### `@app.web(...)`
+
+Turns a function that serves HTTP into a service.
+
+| Argument    | Default    | Meaning                                                            |
+| ----------- | ---------- | ------------------------------------------------------------------ |
+| `port`      | 8000       | The port your function listens on                                  |
+| `path`      | `"/"`      | A path that answers when it's ready                                |
+| `replicas`  | 1          |                                                                    |
+| `host_port` | a free one | The port on the host. Set it if the daemon runs on another machine |
+| `children`  | 0          | How many of the app's functions each replica can call at once      |
+
+It also takes `image`, `packages`, `cpus`, `memory_mib`, `writable_mib` (1,024 by default), `egress`, and `env`.
+After `app.run()` or `app.deploy()`, the address is in `f.url`.
+
+## Sandboxes
+
+```python
+from capsid import Sandbox
+
+box = Sandbox.create("docker.io/library/python:3.13-slim")
+try:
+    box.write("/tmp/hello.py", "print('hello')")
+    print(box.exec("python3", "/tmp/hello.py", check=True).text)
+finally:
+    box.remove()
+```
+
+### `Sandbox.create(image, ...)`
+
+| Argument       | Default               | Meaning                                                   |
+| -------------- | --------------------- | --------------------------------------------------------- |
+| `name`         | made up               |                                                           |
+| `cpus`         | 1                     |                                                           |
+| `memory_mib`   | 512                   |                                                           |
+| `writable_mib` | 1,024                 |                                                           |
+| `egress`       | `"none"`              | `"public"` for internet access                            |
+| `env`          | none                  | Variables                                                 |
+| `secrets`      | none                  | Variables from secrets                                    |
+| `secret_files` | none                  | Files from secrets, in `/run/capsid/secrets`              |
+| `workdir`      | the image's           | The directory for commands                                |
+| `node`         | the controller's host | A worker                                                  |
+| `lifetime`     | no limit              | Seconds until it's stopped, even if your program has died |
+
+`Sandbox.attach(name)` opens one that's already running.
+
+### Methods
+
+| Method                               | Does                                                          |
+| ------------------------------------ | ------------------------------------------------------------- |
+| `exec(*argv, ...)`                   | Runs a command, waits, and returns a `Process`                |
+| `spawn(*argv, ...)`                  | Starts a command and returns a `Process` at once              |
+| `write(path, data)`, `read(path)`    | Writes or reads one file                                      |
+| `upload(local, remote)`              | Copies a file or directory in                                 |
+| `download(remote, local)`            | Copies one out, to a path that doesn't exist yet              |
+| `commit(name)`                       | Saves the files as an image                                   |
+| `checkpoint(name=None, resume=True)` | Saves memory, programs, and files, and returns a `Checkpoint` |
+| `fork(n=1)`                          | Starts `n` copies from the current state                      |
+| `move(node=None)`                    | Moves it to another worker                                    |
+| `inspect()`                          | Its record, as a dictionary                                   |
+| `stop()`                             | Stops it, and keeps its files                                 |
+| `remove()`                           | Stops it, and deletes it                                      |
+
+`exec` and `spawn` take `env`, `workdir`, and `user`.
+`exec` also takes `input` for standard input, `timeout` in seconds, `stream=True` to print the output as it comes, and `check=True` to raise `ExecError` if the command fails.
+
+A `Process` has `stdout` and `stderr` as bytes, `text` for standard output as a string, and `returncode`.
+`wait()` waits for a spawned command, and `kill()` sends it SIGTERM.
+
+A `Checkpoint` has `fork(n=1)`, `restore()` to take the original back to that point, `export()` to keep a copy on the controllers, and `remove()`.
+
+## Inside a sandbox
+
+These use the [guest API](/docs/reference/guest-api).
+
+| Function                               | Does                                                                |
+| -------------------------------------- | ------------------------------------------------------------------- |
+| `capsid.identity()`                    | Who this sandbox is                                                 |
+| `capsid.token(audience)`               | A signed token for another service                                  |
+| `capsid.certificate()`                 | A certificate with its key                                          |
+| `capsid.result(data)`                  | Posts up to 1 MiB as the result                                     |
+| `capsid.broker(name)`                  | The URL of a broker route. `capsid.brokers()` lists all             |
+| `capsid.events(kinds)`                 | Yields the project's events, forever                                |
+| `capsid.service(name)`                 | A private service. `.follow()` yields it again whenever it changes  |
+| `capsid.spawn(name, image, argv, ...)` | Starts a child and returns a `Child`. `capsid.children()` lists all |
+| `capsid.Ledger(name)`                  | A shared ledger                                                     |
+
+A `Child` has `inspect()`, `wait()`, `logs()`, `follow()`, `exec(argv)`, `result()`, and `remove()`.
+
+A `Ledger` has `append(data)`, `read(start)`, `follow(start)`, and `snapshot(index, data)`.
+`with ledger.hold():` makes this sandbox the only writer for the block.
+
+## Connection and errors
+
+`Cli(binary, socket, context, credentials, project)` says which `capsid` program and which daemon to use.
+All arguments are optional, and you can pass it as `cli=` to `App` and `Sandbox`.
+
+| Exception      | Raised when                                                     |
+| -------------- | --------------------------------------------------------------- |
+| `SandboxError` | A sandbox couldn't start, or the daemon refused something       |
+| `ExecError`    | A command failed and you used `check=True`                      |
+| `CliError`     | The `capsid` command failed                                     |
+| `RemoteError`  | A remote call failed, and its exception can't be raised here    |
+| `BundleError`  | Your code can't be uploaded                                     |
+| `CapsidError`  | The guest API refused a request. It has `status` and `category` |

@@ -19,12 +19,12 @@ First, Capsid crosses out the workers that can't take the replica:
 
 Then it ranks what's left, in this order:
 
-1. the most of your preferences met;
+1. the highest total weight of your preferences that it meets;
 2. the fewest replicas of this workload in the same group, if you spread by a label such as `zone`;
 3. the fewest replicas of this workload on the worker;
 4. the least CPU already promised to others.
 
-There are no weights to tune, and the same situation always gives the same answer.
+A later step only breaks a tie in the ones before it, and the same situation always gives the same answer.
 
 If no worker is left, the replica waits, and `capsid workload inspect` tells you why each worker was crossed out.
 
@@ -52,15 +52,16 @@ From that it works out how many replicas the service should have.
 It adds replicas after about 5 seconds of high load, and removes them after a minute of low load.
 Being slow to remove is on purpose, because a quiet moment in a busy hour isn't worth a round of stopping and starting.
 
-Autoscaling only changes a number.
-The new replicas are then scheduled like any others.
+Autoscaling works only for services on the controller's own host today.
+For a service on workers, change the number yourself with `capsid scale`.
 
 ## Preemption
 
 When the cluster is full, an important replica can take the place of a less important one.
-Both sides have to agree: the one that's stopped must be marked `preemptible`, and must have a lower priority.
+Only work with a lower priority can be stopped, and only if it's a service replica in the same project or one below it, or marked `preemptible`.
+Jobs and instances with volumes are never stopped this way.
 
-Capsid looks for the worker where it has to stop the fewest instances, and keeps the room free until the new one is there.
+Capsid looks for the worker where it has to stop the fewest instances, and keeps the room free for up to five minutes while the new one moves in.
 
 ## Drains
 

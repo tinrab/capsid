@@ -1,0 +1,102 @@
+---
+title: Guest API
+description: The HTTP API that a program in a Capsid sandbox can use to learn who it is, get secrets and tokens, post a result, and start other sandboxes.
+---
+
+Every sandbox can talk to Capsid over HTTP, without a token.
+Capsid knows which sandbox is asking, and answers only for that one.
+
+```sh
+curl -s http://127.0.0.1:7377/v1/self
+curl -s --unix-socket /run/capsid/capsid.sock http://capsid/v1/self
+```
+
+Both do the same.
+In the [host runtime](/docs/guides/run-image-locally), only the socket works.
+
+From Python, the [SDK](/docs/reference/python-sdk#inside-a-sandbox) has a function for each of these.
+
+## Conventions
+
+- Bodies and answers are JSON, unless noted.
+- Requests that start or change something, marked with **ID** below, need an `x-capsid-request-id` header with a new UUID. If you repeat a request with the same ID, nothing happens twice.
+- With `wait_ms`, a request waits up to 30 seconds for something new instead of returning at once.
+- Errors use the same [categories](/docs/reference#errors) as everywhere else.
+
+Every process in the sandbox can use the API.
+If you run untrusted code next to your own in one sandbox, it can read the same secrets.
+
+## Identity and secrets
+
+| Request                         | Does                                                                                         |
+| ------------------------------- | -------------------------------------------------------------------------------------------- |
+| `GET /v1/self`                  | Returns the instance, attempt, name, workload, replica, node, resources, and what it may use |
+| `POST /v1/identity`             | Returns a signed token for `audience`, optionally with `lifetime_seconds`                    |
+| `POST /v1/identity/certificate` | Returns a certificate, its key, and the CA certificates                                      |
+| `POST /v1/secrets`              | Returns the secrets bound to the sandbox                                                     |
+| `POST /v1/credentials`          | Returns the database users issued for it                                                     |
+| `GET /v1/brokers`               | Lists its broker routes, with their URLs and what's left of their limits                     |
+
+```sh
+curl -s http://127.0.0.1:7377/v1/identity \
+  -H 'content-type: application/json' \
+  -d '{"audience": "sts.amazonaws.com"}'
+```
+
+## Results
+
+`POST /v1/result` stores up to 1 MiB of any data as the attempt's result.
+Posting again replaces it.
+Read it on the outside with `capsid result NAME`.
+
+## Events
+
+`GET /v1/events` returns changes in the sandbox's project, of the kinds that its `events` setting allows.
+Pass `next` from one page as `after` for the next one.
+
+## Private services
+
+`GET /v1/services/NAME` returns the address of a service that the sandbox may call, the ports, and how many backends are ready.
+To wait for a change, pass the `version` you have as `after`, with `wait_ms`.
+
+## Ledgers
+
+A ledger is a list of JSON entries that several sandboxes can share.
+The sandbox must have it in its `ledgers` setting.
+
+| Request                          | Does                                                                                           |
+| -------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `GET /v1/ledgers`                | Lists the sandbox's ledgers                                                                    |
+| `POST /v1/ledgers/NAME/entries`  | **ID.** Adds an entry and returns its index. With `expect_next`, only if that's the next index |
+| `GET /v1/ledgers/NAME/entries`   | Returns entries, from index `from`, up to `limit`. Takes `wait_ms`                             |
+| `POST /v1/ledgers/NAME/snapshot` | **ID.** Stores a summary of everything up to `index`, and deletes those entries                |
+| `POST /v1/ledgers/NAME/lease`    | Takes or renews the right to be the only writer, for `ttl_ms`. `release=true` gives it up      |
+
+While a lease is held, writes need its token in an `x-capsid-lease` header.
+A lease lasts 30 seconds unless you say otherwise, and at most 10 minutes.
+
+An entry can have up to 64 KiB, a snapshot 1 MiB, and a page 256 entries.
+A ledger holds 100,000 entries and 64 MiB unless it was created with other limits.
+
+## Child sandboxes
+
+A sandbox with a `[children]` budget can start others.
+
+| Request                         | Does                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------- |
+| `GET /v1/children`              | Lists them                                                                      |
+| `POST /v1/children`             | **ID.** Starts one. The body is a [manifest](/docs/reference/manifest), as JSON |
+| `GET /v1/children/NAME`         | Inspects one. With `wait_ms`, waits for a job to finish                         |
+| `DELETE /v1/children/NAME`      | **ID.** Removes one                                                             |
+| `GET /v1/children/NAME/logs`    | Returns output from `offset`                                                    |
+| `GET /v1/children/NAME/result`  | Returns a part of the result that the child posted, from `offset`               |
+| `POST /v1/children/NAME/exec`   | **ID.** Runs a command, given as `argv`                                         |
+| `GET /v1/children/NAME/exec/ID` | Returns the state of that command. Needs the `attempt` from the first answer    |
+
+A child gets the runtime of its parent and can't have more than its parent: not more resources than the budget, and no images, ledgers, bundles, or events that the parent doesn't have.
+Children can start children of their own if you let them, up to 4 levels.
+They end when the parent ends.
+
+## For script hosts
+
+`/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a sandbox with `script_host` set.

@@ -1,0 +1,124 @@
+---
+title: Script
+description: The fields of script.toml, the handlers a script can export, the JavaScript APIs it can use, and its limits.
+---
+
+A script is a folder with a `script.toml` and some JavaScript modules.
+Deploy it with `capsid script deploy DIRECTORY`.
+[Run JavaScript handlers](/docs/guides/run-javascript-handlers) shows how to set up a host for it.
+
+```toml title="script.toml"
+name = "hello"
+main = "index.js"
+routes = [{ host = "hello.example.com", path = "/" }]
+crons = ["*/5 * * * *"]
+
+[vars]
+GREETING = "Hello"
+
+[secrets]
+API_KEY = "api-key"
+
+[limits]
+cpu_ms = 1000
+memory_mib = 64
+```
+
+| Field       | Meaning                                                                                             |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `name`      | Required                                                                                            |
+| `main`      | The module that exports the handlers. Required                                                      |
+| `routes`    | Up to 16 tables with `host` and `path`. Without `host`, any host matches. `path` is `/` if left out |
+| `crons`     | Up to 4 cron expressions, in UTC                                                                    |
+| `[vars]`    | Plain values for `env`, up to 5 KiB each                                                            |
+| `[secrets]` | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                  |
+| `[limits]`  | See [Limits](#limits)                                                                               |
+
+Variables and secrets together can be at most 128, and their names can't start with `CAPSID_`.
+
+## Routes
+
+A path matches whole segments: `/api` matches `/api` and `/api/users`, but not `/apis`.
+When several routes match, one with a host wins, and then the longest path.
+
+`capsid script fetch` reaches a script by its name and ignores routes.
+
+## Modules
+
+A script can import only its own files, by relative path.
+Files ending in `.js` or `.mjs` are modules, `.json` files are parsed, and `.txt`, `.html`, `.css`, `.md`, and `.svg` are imported as text.
+There can be at most 256 files, with 1 MiB in total.
+
+To use packages from npm, bundle them into your files first.
+
+## Handlers
+
+```js title="index.js"
+export default {
+  async fetch(request, env, ctx) {
+    ctx.waitUntil(report(env));
+    return new Response(`${env.GREETING} from ${new URL(request.url).pathname}`);
+  },
+
+  async scheduled(event, env, ctx) {
+    console.log(`${event.cron} at ${new Date(event.scheduledTime).toISOString()}`);
+  },
+};
+```
+
+`fetch` gets each request and must return a `Response`.
+`scheduled` runs for each cron, once, on one of the hosts.
+If no host was up for a while, only the latest missed time runs.
+
+`ctx.waitUntil(promise)` lets work go on after the response is sent.
+
+## JavaScript APIs
+
+Besides the language itself, a script has:
+
+- `fetch`, `Request`, `Response`, `Headers`, `URL`, `URLSearchParams`
+- `TextEncoder`, `TextDecoder`, `atob`, `btoa`, `structuredClone`
+- `crypto.getRandomValues`, `crypto.randomUUID`, and `crypto.subtle.digest`
+- `setTimeout`, `setInterval`, `queueMicrotask`, `performance.now`
+- `Event`, `EventTarget`, `CustomEvent`, `AbortController`, `AbortSignal`, `DOMException`
+- `console`
+
+There's no file system, no `eval`, and no WebAssembly.
+Request and response bodies are read into memory, and can have up to 32 MiB.
+
+`fetch` uses the script host's network, so the host's egress setting applies to all scripts on it.
+With a brokered policy, the broker's address is in `env.CAPSID_BROKER_URL`.
+
+## Limits
+
+| Field           | Default | Range        | Limits                                        | Over the limit |
+| --------------- | ------- | ------------ | --------------------------------------------- | -------------- |
+| `cpu_ms`        | 30,000  | 1 to 300,000 | CPU time for one request, without waiting     | 503            |
+| `memory_mib`    | 128     | 16 to 512    | Memory of the isolate, shared by its requests | 503            |
+| `wall_ms`       | 60,000  | 1 to 600,000 | Time until the response                       | 504            |
+| `subrequests`   | 1,000   | 0 to 10,000  | Calls to `fetch`                              | The call fails |
+| `wait_until_ms` | 30,000  | 0 to 600,000 | Work after the response                       | It's stopped   |
+
+A project's profile can set other defaults, and ceilings.
+A deploy that asks for more than the ceiling is refused, and lowering a ceiling affects versions that are already running.
+A script that takes more than a second of CPU to load fails to deploy.
+
+A host gives isolates at most three quarters of its memory.
+It drops idle ones to make room.
+
+## Versions
+
+Each deploy makes a version, named by a hash of its files.
+A version takes over when a host has loaded it without an error.
+The hosts look for changes every second, so the old version can answer for a moment longer.
+
+Deploying the same files again reuses their version.
+`capsid script rollback` goes back to the previous one, and a script keeps its latest 16.
+
+A host reads secrets when it loads a version, and keeps those values while the version is loaded.
+
+## Logs
+
+Each request writes one line of JSON to its host's output.
+`capsid script logs NAME` collects them from all hosts.
+A line has the outcome, the status, CPU and wall time, what the script wrote to `console`, and the exception if there was one.
