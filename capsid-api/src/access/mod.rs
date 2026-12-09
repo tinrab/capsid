@@ -129,6 +129,7 @@ fn entry(pattern: &str) -> Option<Entry> {
         | CLUSTER_PEER_REPLACE
         | CLUSTER_RELAYS
         | CLUSTER_NODES
+        | CLUSTER_SNAPSHOTS
         | CLUSTER_NODE_DRAIN
         | CLUSTER_NODE_RESUME
         | CLUSTER_NODE_REVOKE

@@ -54,6 +54,9 @@ pub enum Error {
     #[error("invalid snapshot: {0}")]
     InvalidSnapshot(&'static str),
 
+    #[error("a restore writes only new files; {0} exists")]
+    Exists(std::path::PathBuf),
+
     #[error("snapshot lacks database {0}")]
     MissingDatabase(String),
 

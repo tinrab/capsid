@@ -633,6 +633,25 @@ The connection does not use TLS, but the password crosses it only as a SCRAM-SHA
 When guests reach the database at another address than the controller does, `--guest-address HOST:PORT` sets the address in the URL they get.
 A sandbox with issued users cannot be checkpointed or moved.
 
+## Backups
+
+`capsid cluster snapshot save FILE` writes the controllers' replicated state and the cluster's certificate authority to one file.
+Only the leader makes one, at a committed entry; another controller refuses with a busy error, and a token needs `cluster.write` on the cluster.
+The file is encrypted under a new key for each snapshot, which the keyring's root key seals, so the keyring must be unsealed.
+It also carries the root key as the seal file seals it, when the keyring has a seal file.
+
+`capsid cluster snapshot inspect FILE` prints the cluster, the entry, the schema, and the age without opening the file.
+
+When every controller is lost, `capsid cluster snapshot restore FILE --state-dir DIR --seal-file SEAL` builds a controller in `DIR` before any daemon starts there.
+Without `--seal-file`, it reads the Shamir shares from standard input, one per line.
+It refuses a directory that already holds a controller, and a snapshot from another schema version.
+Move the old `controller.db*`, `registry.db*`, and `cluster/` aside to restore into the same state directory and keep its images; otherwise import them again.
+
+The restored controller is the only voter, at the address it had; join the others with `capsid node join-controller` as on a new cluster.
+Workers keep their membership and reconnect, since the restored controller starts a newer controller era than any they accepted.
+Each worker reports all its instances again: one that the snapshot holds keeps running, and the worker stops one created after the snapshot.
+Everything else made after the snapshot is lost: secrets, deploys, projects, tokens, and the history of events.
+
 ## Workload identity
 
 A sandbox can carry credentials that name its current attempt and that services outside Capsid can check.

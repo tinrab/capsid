@@ -531,3 +531,66 @@ fn test_a_fork_on_another_worker_sends_the_source_worker_an_export() -> Result {
     assert_eq!(sent[0].export, Some(Export::Requested));
     Ok(())
 }
+
+#[test]
+fn test_after_a_restore_a_worker_channel_adopts_its_receipt_and_names_strays() -> Result {
+    let mut store = testing::store()?;
+    let node = NodeId::new();
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .instance;
+    let first = store.worker_command(node, None)?.ok_or("no command")?;
+    store.worker_command(node, Some(&first.receipt()?))?;
+
+    // The worker accepted two more commands from a controller whose history
+    // the restore lost.
+    let mut later = first.clone();
+    later.sequence = NonZeroU64::new(3).ok_or("zero")?;
+    let received = later.receipt()?;
+    assert!(store.worker_command(node, Some(&received)).is_err());
+
+    let tx = store.connection.write()?;
+    tx.execute(
+        "UPDATE execution_channels
+         SET record = json_set(
+            record, '$.adopt', json('true'), '$.restored', json('true'), '$.resend', json('true')
+         )",
+        [],
+    )?;
+    tx.commit()?;
+    assert!(
+        !store.take_worker_resend(node)?,
+        "a resend waits for the adoption"
+    );
+    let next = store
+        .worker_command(node, Some(&received))?
+        .ok_or("no command after adoption")?;
+    assert_eq!(next.sequence.get(), 4);
+    assert_eq!(next.instance.id, instance.id);
+
+    // An instance the restored controller never made is a stray.
+    let mut unknown = observation(
+        &later,
+        1,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+            sidecars: Vec::new(),
+        },
+        CleanupState::Pending,
+    )?;
+    unknown.instance.id = InstanceId::new();
+    if let Some(ownership) = &mut unknown.ownership {
+        ownership.instance = unknown.instance.id;
+    }
+    assert!(store.take_worker_resend(node)?);
+    assert!(!store.take_worker_resend(node)?);
+    store.worker_observation(node, &unknown)?;
+    assert_eq!(store.worker_strays(node)?, [unknown.instance.id]);
+
+    // Once the worker reports it stopped, it is no longer a stray.
+    unknown.instance.observed = ObservedState::Stopped { outcome: None };
+    store.worker_observation(node, &unknown)?;
+    assert!(store.worker_strays(node)?.is_empty());
+    Ok(())
+}

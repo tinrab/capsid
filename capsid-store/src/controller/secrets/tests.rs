@@ -769,3 +769,55 @@ fn test_removal_names_every_kind_of_record_that_still_uses_a_secret() -> Result 
     }
     Ok(())
 }
+
+#[test]
+fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
+    use capsid_authority::{read_header, restore_snapshot, snapshot_id, write_snapshot};
+    use capsid_model::{ClusterId, NodeId, snapshot::SnapshotHeader, versions};
+
+    let root = tempfile::tempdir()?;
+    let path = root.path().controller_db();
+    let authority = Authority::isolated(&path)?;
+    let mut store = ControllerStore::open(&authority)?;
+    let key = keyring(&mut store)?;
+    let secret = store.put_secret(
+        RequestId::new(),
+        &key,
+        "database",
+        None,
+        b"kept-credential",
+        UnixMillis::now(),
+    )?;
+    let mut backup = authority.backup()?;
+    let header = SnapshotHeader {
+        format: 0,
+        id: snapshot_id(),
+        cluster: ClusterId::new(),
+        authority: backup.epoch.uuid(),
+        controller: NodeId::new(),
+        member: backup.member,
+        index: backup.index,
+        schema: versions::STORE_SCHEMA,
+        created_at: UnixMillis::now(),
+        data_key: Vec::new(),
+        root_seal: Vec::new(),
+    };
+    let mut file = Vec::new();
+    write_snapshot(&mut file, header, &key.root()?, b"{}", &mut backup.file)?;
+    drop(store);
+    drop(authority);
+    assert_eq!(read_header(&mut file.as_slice())?.index, backup.index);
+
+    let target = tempfile::tempdir()?;
+    let restored = target.path().controller_db();
+    restore_snapshot(&mut file.as_slice(), &restored, &key.root()?, |_| Ok(()))?;
+    let store = ControllerStore::open(&Authority::isolated(&restored)?)?;
+    store.verify_root(&key.root()?)?;
+    assert_eq!(
+        store
+            .resolve_secret(&key, Scope::All, secret.reference)?
+            .expose(),
+        b"kept-credential"
+    );
+    Ok(())
+}

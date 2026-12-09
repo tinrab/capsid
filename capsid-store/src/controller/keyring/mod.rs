@@ -390,6 +390,14 @@ impl ControllerStore {
         Ok(Some(root))
     }
 
+    // The root key sealed by the seal file, as a snapshot carries it.
+    pub fn file_seal_envelope(&self) -> Result<Option<Vec<u8>>> {
+        Ok(
+            records::value::<Option<Vec<u8>>>(&self.connection, SEAL_ENVELOPE, [SealKind::File])?
+                .flatten(),
+        )
+    }
+
     pub fn shamir_threshold(&self) -> Result<Option<u8>> {
         Ok(
             records::value::<Option<u8>>(&self.connection, SEAL_THRESHOLD, [SealKind::Shamir])?

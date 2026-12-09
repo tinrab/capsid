@@ -405,6 +405,11 @@ test-node-drain *args:
 test-worker-loss *args:
     {{ python }} scripts/test_worker_loss.py "$@"
 
+# Save a snapshot of the controllers, then restore the cluster from it.
+[positional-arguments]
+test-cluster-snapshots *args:
+    {{ python }} scripts/test_cluster_snapshots.py "$@"
+
 # Qualify durable grouped jobs through two control-only workers and real VMs.
 [positional-arguments]
 test-job-groups *args:

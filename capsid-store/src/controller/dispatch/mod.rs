@@ -5,11 +5,12 @@ use std::{
 };
 
 use capsid_authority::Transaction;
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{Checkpoint, RestoreSource},
     execution::{COLLECTION_BATCH, Command, MAX_COMMAND_BYTES, Observation, Receipt},
+    is_default,
     logs::LogStream,
     management::Intent,
     versions,
@@ -58,6 +59,25 @@ const SAVE_CHANNEL: &str = "
 struct Channel {
     accepted: Option<Receipt>,
     pending: Option<Command>,
+
+    // Set by a restore: the next poll takes the worker's receipt as accepted,
+    // since the worker may have accepted commands after the snapshot.
+    #[serde(default, skip_serializing_if = "is_default")]
+    adopt: bool,
+
+    // The worker outlived a restore, so it may run instances the restored
+    // controller never made.
+    #[serde(default, skip_serializing_if = "is_default")]
+    restored: bool,
+
+    // Those instances, which the worker stops.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    strays: BTreeSet<InstanceId>,
+
+    // The worker reports an instance only when it changes, so after a
+    // restore the next poll asks it to report every one again.
+    #[serde(default, skip_serializing_if = "is_default")]
+    resend: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -146,6 +166,23 @@ fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignme
     )
 }
 
+// Takes a worker's accepted sequence as the base of its assignments and
+// clears their fingerprints, so each instance gets a new command after it.
+fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
+    let instances: Vec<Instance> = records::list(connection, NODE_INSTANCES, [node])?;
+    for instance in instances {
+        if let Some(mut entry) = assignment(connection, instance.id)? {
+            entry.command = entry.command.max(accepted);
+            entry.fingerprint.clear();
+            connection.execute(
+                SAVE_ASSIGNMENT,
+                params![instance.id, records::encode(&entry)?],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>> {
     records::get(
         connection,
@@ -228,6 +265,31 @@ impl ControllerStore {
         Ok(instance)
     }
 
+    // Instances a worker runs that this controller, restored from an older
+    // snapshot, never made.
+    pub fn worker_strays(&self, node: NodeId) -> Result<Vec<InstanceId>> {
+        Ok(channel(&self.connection, node)?
+            .map(|channel| channel.strays.into_iter().collect())
+            .unwrap_or_default())
+    }
+
+    // Whether the worker should report every instance again; a restored
+    // channel asks once.
+    pub fn take_worker_resend(&mut self, node: NodeId) -> Result<bool> {
+        let tx = self.connection.write()?;
+        let Some(mut channel) = channel(&tx, node)? else {
+            return Ok(false);
+        };
+        if !channel.resend || channel.adopt {
+            return Ok(false);
+        }
+
+        channel.resend = false;
+        tx.execute(SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn worker_command(
         &mut self,
         node: NodeId,
@@ -235,6 +297,16 @@ impl ControllerStore {
     ) -> Result<Option<Command>> {
         let tx = self.connection.write()?;
         let mut channel = channel(&tx, node)?.unwrap_or_default();
+        if channel.adopt {
+            if let Some(received) = received {
+                adopt(&tx, node, received.sequence)?;
+                channel.accepted = Some(received.clone());
+            }
+
+            channel.pending = None;
+            channel.adopt = false;
+        }
+
         if let Some(pending) = &channel.pending {
             let receipt = pending.receipt()?;
             if received == Some(&receipt) {
@@ -276,6 +348,27 @@ impl ControllerStore {
             Err(StoreError::NotFound { .. })
                 if observation.instance.observed == ObservedState::Removed =>
             {
+                return Ok(());
+            }
+            // An instance made after the snapshot this controller was
+            // restored from: the worker stops it when the reply names it.
+            Err(StoreError::NotFound { .. }) => {
+                let mut channel = channel(&self.connection, node)?.unwrap_or_default();
+                if !channel.restored {
+                    return Err(StoreError::not_found(Resource::Instance, id.to_string()));
+                }
+
+                let changed = match observation.instance.observed {
+                    ObservedState::Pending { .. } | ObservedState::Running { .. } => {
+                        channel.strays.insert(id)
+                    }
+                    _ => channel.strays.remove(&id),
+                };
+                if changed {
+                    let tx = self.connection.write()?;
+                    tx.execute(SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+                    tx.commit()?;
+                }
                 return Ok(());
             }
             current => current?,

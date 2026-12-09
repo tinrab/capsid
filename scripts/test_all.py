@@ -69,6 +69,7 @@ HOST = [
     ("scaling", "cluster", "test_scaling.py", [UNJAILED]),
     ("node-drain", "cluster", "test_node_drain.py", []),
     ("worker-loss", "cluster", "test_worker_loss.py", []),
+    ("cluster-snapshots", "cluster", "test_cluster_snapshots.py", []),
     ("stateful-cluster", "cluster", "test_stateful_cluster.py", []),
     ("disruption", "cluster", "test_disruption.py", []),
     ("system", "cluster", "test_system.py", []),

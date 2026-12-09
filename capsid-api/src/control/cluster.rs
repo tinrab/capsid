@@ -1,16 +1,19 @@
 use std::net::SocketAddr;
 
-use capsid_authority::{ControllerStatus, ReplicatedConnection};
+use capsid_authority::{Backup, ControllerStatus, ReplicatedConnection, snapshot_id};
 use capsid_cluster::controllers;
 use capsid_cluster_registry::{self as registry, Registry};
 use capsid_controller::{Context, Request};
-use capsid_error::Result;
+use capsid_error::{Error, Result};
+use capsid_host::{StateLayout, secret::SealingKey};
 use capsid_identity::Identity;
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
     access::ApiEndpoint,
     drain::{DrainRequest, Inspection as Drain, Policy},
     failure::{Loss, LostWorker},
+    snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
+    versions,
 };
 use capsid_placement::node::Report;
 
@@ -188,5 +191,56 @@ impl Request for Resume {
         Ok(context
             .store
             .resume_node(self.node, self.request.request_id, context.wall)?)
+    }
+}
+
+// What a snapshot file holds, gathered on the leader; the API layer
+// encrypts it away from the control actor.
+pub(crate) struct SnapshotSource {
+    pub header: SnapshotHeader,
+
+    pub root: SealingKey,
+
+    pub identity: Vec<u8>,
+
+    pub backup: Backup,
+}
+
+pub(crate) struct Snapshot;
+
+impl Request for Snapshot {
+    type Reply = SnapshotSource;
+
+    fn run(self, context: Context<'_>) -> Result<SnapshotSource> {
+        let root = context
+            .keyring
+            .root()
+            .map_err(|_| Error::conflict("unseal the keyring before saving a snapshot"))?;
+        let identity = Identity::load_if_present(context.root)?.ok_or_else(|| {
+            Error::conflict(
+                "a snapshot is of a cluster's controllers; run capsid cluster init first",
+            )
+        })?;
+        let bytes = std::fs::read(context.root.cluster_identity())?;
+        let backup = context.store.authority().backup()?;
+        let header = SnapshotHeader {
+            format: SNAPSHOT_FORMAT,
+            id: snapshot_id(),
+            cluster: identity.info.id,
+            authority: backup.epoch.uuid(),
+            controller: identity.node,
+            member: backup.member,
+            index: backup.index,
+            schema: versions::STORE_SCHEMA,
+            created_at: context.wall,
+            data_key: Vec::new(),
+            root_seal: context.store.file_seal_envelope()?.unwrap_or_default(),
+        };
+        Ok(SnapshotSource {
+            header,
+            root,
+            identity: bytes,
+            backup,
+        })
     }
 }

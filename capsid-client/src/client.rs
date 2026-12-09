@@ -573,6 +573,17 @@ impl Client {
         Ok(serde_json::from_slice(&reply)?)
     }
 
+    // A POST whose reply is bytes rather than JSON, such as a snapshot file.
+    pub async fn post_for_bytes<T: Serialize>(&self, path: &str, value: &T) -> Result<Vec<u8>> {
+        self.send_buffered(
+            Method::POST,
+            path,
+            Bytes::from(serde_json::to_vec(value)?),
+            HeaderMap::new(),
+        )
+        .await
+    }
+
     async fn post_bytes<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<T> {
         Ok(serde_json::from_slice(
             &self

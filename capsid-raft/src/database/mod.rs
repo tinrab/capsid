@@ -1,3 +1,5 @@
+mod backup;
+
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -13,6 +15,8 @@ use rusqlite::{
     Connection, Error as SqliteError, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension,
     backup::Progress, params, session::ConflictAction,
 };
+
+pub use backup::{Restored, backup, backup_index, restore, seed};
 
 use crate::{
     BasicNode, Error, MemberId, Outcome, Result, TypeConfig,
