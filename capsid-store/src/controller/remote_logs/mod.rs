@@ -44,7 +44,7 @@ impl ControllerStore {
                 records::encode(&completion.serial)?
             ],
         )?;
-        tx.execute(TRIM_LOGS, [COMPLETION_RETENTION as i64])?;
+        tx.execute(TRIM_LOGS, [COMPLETION_RETENTION])?;
         tx.commit()?;
         Ok(())
     }

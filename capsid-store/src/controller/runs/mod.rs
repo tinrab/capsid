@@ -562,7 +562,7 @@ fn place(
             tx,
             ACTIVE_ON_WORKER,
             [node],
-            ACTIVE_CAPACITY as u64,
+            ACTIVE_CAPACITY,
             StoreError::quota_exceeded(
                 "worker accepted-instance capacity reached; remove stopped instances before adding work",
             ),

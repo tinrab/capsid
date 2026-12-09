@@ -140,17 +140,13 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume>
 }
 
 fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Result<()> {
-    let (reserved, inodes): (i64, i64) = connection.query_row(
+    let (reserved, inodes): (u64, u64) = connection.query_row(
         VOLUME_RESERVATIONS,
-        params![volume.id, workspace::METADATA_BYTES as i64],
+        params![volume.id, workspace::METADATA_BYTES],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     // Leave room for the journal, per-workspace server roots, ext4 metadata,
     // and root-reserved blocks. Reserving quotas never overcommits data.
-    let reserved = u64::try_from(reserved)
-        .map_err(|_| StoreError::corrupt("stored workspace reservations are corrupt"))?;
-    let inodes = u64::try_from(inodes)
-        .map_err(|_| StoreError::corrupt("stored workspace reservations are corrupt"))?;
     let capacity = mib(volume.spec.size_mib) * 7 / 10;
     let inode_capacity = mib(volume.spec.size_mib) / 16384 * 7 / 10;
     if reserved.saturating_add(quota.bytes + workspace::METADATA_BYTES) > capacity

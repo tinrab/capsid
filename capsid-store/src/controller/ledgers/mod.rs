@@ -1,4 +1,4 @@
-use capsid_core::range;
+use capsid_core::{len_u64, range};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, Instance, LeaseToken, LedgerId, ProjectId, RequestId, Valid,
@@ -101,11 +101,6 @@ fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
         records::encode(ledger)?
     ])?;
     Ok(())
-}
-
-// The SQL position of a ledger index; indexes past the stored range never fit.
-fn sql_position(index: u64) -> Result<i64> {
-    i64::try_from(index).map_err(|_| StoreError::quota_exceeded("ledger index limit reached"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -319,7 +314,7 @@ impl ControllerStore {
             )));
         }
 
-        let size = data.len() as u64;
+        let size = len_u64(data.len());
         if current.entries() >= current.limits.entries
             || current.bytes + size > current.limits.bytes
         {
@@ -337,8 +332,8 @@ impl ControllerStore {
         };
         tx.prepare_cached(INSERT_ENTRY)?.execute(params![
             ledger,
-            sql_position(entry.index)?,
-            records::signed(size)?,
+            entry.index,
+            size,
             records::encode(&entry)?
         ])?;
         tx.ledger_appended(ledger);
@@ -453,13 +448,11 @@ impl ControllerStore {
             ));
         }
 
-        let position = sql_position(request.index)?;
-        let released: i64 = tx
+        let released: u64 = tx
             .prepare_cached(RELEASED_THROUGH)?
-            .query_row(params![ledger, position], |row| row.get(0))?;
-        let released = records::unsigned(released)?;
+            .query_row(params![ledger, request.index], |row| row.get(0))?;
         tx.prepare_cached(DELETE_THROUGH)?
-            .execute(params![ledger, position])?;
+            .execute(params![ledger, request.index])?;
         let snapshot = Snapshot {
             index: request.index,
             writer,
@@ -539,20 +532,18 @@ impl ControllerStore {
 
         let limit = query.limit.clamp(1, MAX_READ_ENTRIES);
         // No entry lies past the tail, so a later start reads nothing either way.
-        let start = sql_position(from.min(current.next))?;
+        let start = from.min(current.next);
         let rows = self
             .connection
             .prepare_cached(READ_ENTRIES)?
-            .query_map(
-                params![ledger, start, records::signed(limit as u64)?],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )?
+            .query_map(params![ledger, start, limit], |row| {
+                Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         let mut entries = Vec::new();
         let mut bytes = 0;
         for (size, record) in rows {
-            let size = records::unsigned(size)?;
-            if !entries.is_empty() && bytes + size > MAX_READ_BYTES as u64 {
+            if !entries.is_empty() && bytes + size > len_u64(MAX_READ_BYTES) {
                 break;
             }
 

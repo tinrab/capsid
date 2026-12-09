@@ -194,7 +194,7 @@ fn buckets(
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
-                row.get::<_, i64>(5)?,
+                row.get::<_, u64>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -206,7 +206,7 @@ fn buckets(
                 meter: meter.parse()?,
                 resource,
                 name,
-                milli: records::unsigned(milli)?,
+                milli,
             })
         })
         .collect()
@@ -235,7 +235,7 @@ impl ControllerStore {
                         reading.meter.as_str(),
                         reading.resource,
                         reading.name,
-                        records::signed(reading.units.saturating_mul(end - start))?
+                        reading.units.saturating_mul(end - start)
                     ])?;
                 }
             }
@@ -333,7 +333,7 @@ pub(crate) fn add(
         meter.as_str(),
         resource,
         name,
-        records::signed(milli)?
+        milli
     ])?;
     Ok(())
 }
@@ -350,12 +350,12 @@ pub(crate) fn metered_since(
     meter: Meter,
     from: UnixMillis,
 ) -> Result<u64> {
-    let milli: Option<i64> = records::value(
+    let milli: Option<u64> = records::value(
         connection,
         SINCE,
         params![scope.glob(), meter.as_str(), hour_of(from)],
     )?;
-    records::unsigned(milli.unwrap_or_default())
+    Ok(milli.unwrap_or_default())
 }
 
 #[cfg(test)]

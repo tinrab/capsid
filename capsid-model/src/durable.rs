@@ -18,10 +18,10 @@ use crate::{
 };
 
 // The most classes the cluster holds across every project.
-pub const MAX_CLASSES: u32 = 64;
+pub const MAX_CLASSES: u64 = 64;
 
 // The most sandboxes, removed ones aside, that one class holds.
-pub const MAX_DURABLES_PER_CLASS: u32 = 4096;
+pub const MAX_DURABLES_PER_CLASS: u64 = 4096;
 
 // A class name leaves room in an instance name for the key's hash.
 const MAX_CLASS_NAME_LEN: usize = 50;

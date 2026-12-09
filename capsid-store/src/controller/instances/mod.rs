@@ -1,4 +1,5 @@
 use capsid_authority::Transaction;
+use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
@@ -170,7 +171,7 @@ fn save_completion(
         "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)",
         params![instance.id, &application.bytes, &serial.bytes],
     )?;
-    connection.execute(TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION as i64])?;
+    connection.execute(TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION])?;
     update_instance(connection, instance)
 }
 
@@ -484,7 +485,7 @@ impl ControllerStore {
         };
         let bytes = records::value::<Vec<u8>>(&self.connection, query, [id])?.unwrap_or_default();
         let start = end
-            .checked_sub(bytes.len() as u64)
+            .checked_sub(len_u64(bytes.len()))
             .ok_or_else(|| StoreError::corrupt("stored completion log offsets are corrupt"))?;
         let log = RetainedLog { start, end, bytes };
         log.validate()?;
@@ -977,7 +978,7 @@ pub(crate) fn bind_copy_in(
         connection,
         "SELECT COUNT(*) FROM copy_requests WHERE instance = ?1",
         [instance],
-        capsid_protocol::copy::MAX_HISTORY as u64,
+        len_u64(capsid_protocol::copy::MAX_HISTORY),
         StoreError::quota_exceeded(
             "copy request history limit reached for this instance; existing receipts remain available",
         ),

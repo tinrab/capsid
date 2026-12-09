@@ -1,5 +1,6 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
+use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, sql::Transactions};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Validate,
@@ -103,16 +104,11 @@ pub(crate) fn get_receipt(connection: &Connection) -> Result<Option<Receipt>> {
         ));
     }
 
-    let (sequence, digest): (i64, Option<ContentDigest>) =
+    let (sequence, digest): (u64, Option<ContentDigest>) =
         connection.query_row(HEAD, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    match (sequence, digest) {
-        (0, None) => Ok(None),
-        (sequence, Some(digest)) if sequence > 0 => Ok(Some(Receipt {
-            sequence: NonZeroU64::new(records::unsigned(sequence)?).ok_or_else(|| {
-                StoreError::corrupt("stored worker execution sequence is corrupt")
-            })?,
-            digest,
-        })),
+    match (NonZeroU64::new(sequence), digest) {
+        (None, None) => Ok(None),
+        (Some(sequence), Some(digest)) => Ok(Some(Receipt { sequence, digest })),
         _ => Err(StoreError::corrupt("worker execution history is invalid")),
     }
 }
@@ -224,10 +220,7 @@ impl WorkerJournal {
         management::accept(&tx, command)?;
         bind_attempts(&tx, delivery)?;
         save(&tx, &next_intent(delivery, previous, &ownership.granted)?)?;
-        tx.execute(
-            SET_HEAD,
-            params![records::signed(receipt.sequence.get())?, receipt.digest],
-        )?;
+        tx.execute(SET_HEAD, params![receipt.sequence, receipt.digest])?;
         tx.commit()?;
         Ok(receipt)
     }
@@ -268,7 +261,7 @@ impl WorkerJournal {
             COLLECTIONS,
             params![
                 after.map(|id| id.to_string()).unwrap_or_default(),
-                COLLECTION_BATCH as i64
+                COLLECTION_BATCH
             ],
         )?;
         let mut pending = Vec::new();
@@ -506,9 +499,7 @@ struct CommandOwnership {
 
 fn checked_receipt(command: &execution::Command) -> Result<Receipt> {
     let bytes = serde_json::to_vec(command)?;
-    if command.protocol != versions::CLUSTER_PROTOCOL
-        || bytes.len() > execution::MAX_COMMAND_BYTES
-        || command.sequence.get() > i64::MAX as u64
+    if command.protocol != versions::CLUSTER_PROTOCOL || bytes.len() > execution::MAX_COMMAND_BYTES
     {
         return Err(StoreError::invalid(
             "unsupported or oversized execution command",
@@ -540,7 +531,7 @@ fn check_command(connection: &Connection, delivery: &Delivery) -> Result<Command
     }
 
     let attempts: HashSet<_> = command.attempts.iter().map(|a| a.id).collect();
-    if command.attempts.len() > HISTORY_CAPACITY + 1
+    if len_u64(command.attempts.len()) > HISTORY_CAPACITY + 1
         || attempts.len() != command.attempts.len()
         || !attempts.contains(&incoming.attempt)
         || command.attempts.iter().any(|a| a.instance != incoming.id)
@@ -655,7 +646,7 @@ fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<()> {
         connection,
         ACTIVE_INTENTS,
         [],
-        execution::ACTIVE_CAPACITY as u64,
+        execution::ACTIVE_CAPACITY,
         StoreError::quota_exceeded("worker accepted instance capacity reached"),
     )?;
     if command.instance.previous_attempt.is_some() || command.attempts.len() != 1 {

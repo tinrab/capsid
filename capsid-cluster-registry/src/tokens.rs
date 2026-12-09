@@ -13,9 +13,9 @@ use crate::{
     ensure_capacity,
 };
 
-const MAX_TOKENS: u32 = 4096;
+const MAX_TOKENS: u64 = 4096;
 
-const MAX_NODES: u32 = 1024;
+const MAX_NODES: u64 = 1024;
 
 const MAX_TOKEN_TTL_SECONDS: u32 = 3600;
 
@@ -70,7 +70,7 @@ impl Registry {
     ) -> Result<u64> {
         let hash = ContentDigest::of(token.as_bytes());
         let tx = self.connection.write()?;
-        let retained: Option<(i64, NodeId, String)> = tx
+        let retained: Option<(u64, NodeId, String)> = tx
             .query_row(
                 "SELECT member,node,address FROM controllers WHERE join_token=?1",
                 [&hash],
@@ -83,7 +83,7 @@ impl Registry {
                     "controller credential was already used by another node",
                 ));
             }
-            return Ok(member as u64);
+            return Ok(member);
         }
 
         match token_record(&tx, &hash)? {
@@ -107,7 +107,7 @@ impl Registry {
             "INSERT INTO nodes(id,role) VALUES(?1,?2)",
             params![node, Role::Controller],
         )?;
-        let member: i64 = tx.query_row(
+        let member: u64 = tx.query_row(
             "SELECT COALESCE(MAX(member),0)+1 FROM controllers",
             [],
             |r| r.get(0),
@@ -123,7 +123,7 @@ impl Registry {
             ],
         )?;
         tx.commit()?;
-        Ok(member as u64)
+        Ok(member)
     }
 
     pub fn token(&mut self, role: Role, ttl: u32, current: UnixMillis) -> Result<Grant> {

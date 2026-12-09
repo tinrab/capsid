@@ -135,10 +135,11 @@ impl StoreError {
     }
 
     pub fn is_infrastructure(&self) -> bool {
-        matches!(
-            self,
-            Self::Io(_) | Self::Sqlite(_) | Self::Json(_) | Self::Authority(_)
-        )
+        match self {
+            Self::Sqlite(rusqlite::Error::ToSqlConversionFailure(_)) => false,
+            Self::Io(_) | Self::Sqlite(_) | Self::Json(_) | Self::Authority(_) => true,
+            _ => false,
+        }
     }
 
     pub fn category(&self) -> Category {
@@ -151,6 +152,10 @@ impl StoreError {
             {
                 Category::StorageFull
             }
+            // Only an integer above `i64::MAX` fails to bind, and what the
+            // store binds beyond its own counters comes from the caller. A
+            // stored value that does not fit fails on read and stays internal.
+            Self::Sqlite(rusqlite::Error::ToSqlConversionFailure(_)) => Category::InvalidInput,
             Self::Raft(
                 capsid_raft::Error::NotLeader { .. }
                 | capsid_raft::Error::NoLeader

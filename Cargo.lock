@@ -980,6 +980,7 @@ dependencies = [
  "capsid-authority",
  "capsid-cluster-protocol",
  "capsid-core",
+ "capsid-database",
  "capsid-error",
  "capsid-host",
  "capsid-identity",

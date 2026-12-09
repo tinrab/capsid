@@ -9,10 +9,7 @@ use capsid_model::{
     time::UnixMillis,
     workload::{Spec, Workload},
 };
-use rusqlite::{
-    Connection, Error::FromSqlConversionFailure, OptionalExtension, Params, Row, params,
-    types::Type,
-};
+use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -152,7 +149,7 @@ fn insert_receipt(
         RequestKind::JobGroup,
         scope,
         reserved,
-        group::MAX_REQUESTS as u64,
+        group::MAX_REQUESTS,
     )?;
     receipts::insert(connection, scope, RequestKind::JobGroup, id, receipt)
 }
@@ -192,21 +189,13 @@ pub(crate) fn update_group(connection: &Connection, group: &Group) -> Result<()>
 }
 
 fn member(row: &Row<'_>) -> rusqlite::Result<Membership> {
-    let ordinal = |index: usize| -> rusqlite::Result<u64> {
-        let value: i64 = row.get(index)?;
-        u64::try_from(value)
-            .map_err(|error| FromSqlConversionFailure(index, Type::Integer, Box::new(error)))
-    };
     Ok(Membership {
         group: row.get(0)?,
         workload: row.get(1)?,
         submission: row.get(2)?,
-        queue_order: ordinal(3)?,
+        queue_order: row.get(3)?,
         slot: row.get(4)?,
-        slot_order: row
-            .get::<_, Option<i64>>(5)?
-            .map(|_| ordinal(5))
-            .transpose()?,
+        slot_order: row.get(5)?,
         cancel: row.get(6)?,
         remove: row.get(7)?,
     })
@@ -321,7 +310,7 @@ pub(crate) fn retry_member(
         "SELECT COUNT(*) FROM job_runs WHERE workload = ?1",
         [workload],
     )?;
-    if retained > group::MAX_RETAINED_RUNS as u64 {
+    if retained > group::MAX_RETAINED_RUNS {
         return Err(StoreError::quota_exceeded(
             "group member retained-run limit reached; submit a new member",
         ));
@@ -351,21 +340,20 @@ pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId
         connection,
         MEMBER_RECEIPTS,
         params![RequestKind::Workload, workload, receipts::horizon()],
-        group::MAX_MEMBER_REQUESTS as u64,
+        group::MAX_MEMBER_REQUESTS,
         StoreError::quota_exceeded(
             "group member receipt history is full; replay the original removal request",
         ),
     )
 }
 
-fn next_order(connection: &Connection) -> Result<i64> {
-    let last: i64 = connection.query_row(
+fn next_order(connection: &Connection) -> Result<u64> {
+    let last: u64 = connection.query_row(
         "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members",
         [],
         |row| row.get(0),
     )?;
-    let next = records::next_sequence(records::unsigned(last)?, "job-group queue order")?;
-    records::signed(next)
+    records::next_sequence(last, "job-group queue order")
 }
 
 impl ControllerStore {

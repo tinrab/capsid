@@ -1,4 +1,5 @@
 use capsid_cluster_protocol::{BindRequest, Binding, node_role};
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_identity::{MemberInfo, PeerDigest};
 use capsid_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis, versions};
@@ -8,9 +9,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{Registry, authorize, ensure_capacity};
 
-const MAX_RECEIPTS_PER_NODE: u32 = 32;
+const MAX_RECEIPTS_PER_NODE: u64 = 32;
 
-const MAX_BINDINGS: u32 = 4096;
+const MAX_BINDINGS: u64 = 4096;
 
 pub fn authorize_peer(
     connection: &Connection,
@@ -203,7 +204,7 @@ impl Registry {
             bindings.push(binding);
         }
 
-        if bindings.len() > MAX_BINDINGS as usize {
+        if len_u64(bindings.len()) > MAX_BINDINGS {
             return Err(Error::quota_exceeded(
                 "peer binding inspection capacity exceeded",
             ));

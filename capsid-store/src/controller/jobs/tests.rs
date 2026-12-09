@@ -1,4 +1,4 @@
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, len_u64, testing::Result};
 use capsid_model::{Instance, OperationKind, Valid, time::UnixMillis, workload::Spec};
 use capsid_placement::node::Capability;
 
@@ -409,7 +409,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     ));
     assert_eq!(store.find_workload("batch")?, selected);
     assert_eq!(
-        store.list_job_runs("batch")?.len(),
+        len_u64(store.list_job_runs("batch")?.len()),
         capsid_model::job::group::MAX_RETAINED_RUNS
     );
     assert!(

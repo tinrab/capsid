@@ -65,7 +65,7 @@ impl Binding {
     }
 }
 
-pub const MAX_LEDGERS: usize = 256;
+pub const MAX_LEDGERS: u64 = 256;
 
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
 

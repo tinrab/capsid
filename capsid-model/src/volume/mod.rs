@@ -13,7 +13,7 @@ use crate::{
     error::{Error, Result},
 };
 
-pub const MAX_PROVISIONING_JOBS: usize = 2;
+pub const MAX_PROVISIONING_JOBS: u64 = 2;
 
 pub const PROVISIONER_MEMORY_MIB: u64 = 256;
 

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use capsid_core::units::mib;
+use capsid_core::{len_u64, units::mib};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ClusterId, NodeId, ObservedState, versions,
@@ -28,7 +28,7 @@ impl ControllerStore {
             &self.connection,
             PENDING_ON_WORKER,
             [node],
-            MAX_PROVISIONING_JOBS as u64,
+            MAX_PROVISIONING_JOBS,
             StoreError::busy("owning worker volume provisioning or deletion capacity is busy"),
         )?;
 
@@ -90,7 +90,7 @@ impl ControllerStore {
         report: &protocol::Report,
     ) -> Result<()> {
         if report.protocol != versions::CLUSTER_PROTOCOL
-            || report.volumes.len() > protocol::CAPACITY
+            || len_u64(report.volumes.len()) > protocol::CAPACITY
         {
             return Err(StoreError::invalid("invalid worker volume report"));
         }

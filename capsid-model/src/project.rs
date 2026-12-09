@@ -517,13 +517,13 @@ impl Limit {
     pub fn cluster_cap(self) -> Option<u64> {
         match self {
             Self::Networks => Some(private_network::MAX_NETWORKS),
-            Self::Ledgers => Some(ledger::MAX_LEDGERS as u64),
-            Self::Pools => Some(u64::from(pool::MAX_POOLS)),
-            Self::DurableClasses => Some(u64::from(durable::MAX_CLASSES)),
-            Self::Scripts => Some(u64::from(script::MAX_SCRIPTS)),
-            Self::Workloads => Some(workload::MAX_WORKLOADS as u64),
-            Self::JobGroups => Some(group::MAX_GROUPS as u64),
-            Self::Workspaces => Some(workspace::MAX_WORKSPACES as u64),
+            Self::Ledgers => Some(ledger::MAX_LEDGERS),
+            Self::Pools => Some(pool::MAX_POOLS),
+            Self::DurableClasses => Some(durable::MAX_CLASSES),
+            Self::Scripts => Some(script::MAX_SCRIPTS),
+            Self::Workloads => Some(workload::MAX_WORKLOADS),
+            Self::JobGroups => Some(group::MAX_GROUPS),
+            Self::Workspaces => Some(workspace::MAX_WORKSPACES),
             Self::Tokens => Some(access::MAX_TOKENS),
             Self::Projects => Some(MAX_PROJECTS),
             Self::Vcpus

@@ -28,7 +28,7 @@ use crate::ingress::{self, Configuration};
 
 const MAX_SERVICE_BYTES: usize = 128;
 
-const MAX_PROXY_ROUTES: u32 = 1024;
+const MAX_PROXY_ROUTES: u64 = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

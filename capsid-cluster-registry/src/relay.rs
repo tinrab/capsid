@@ -17,7 +17,7 @@ use crate::{
 
 const LEASE_MS: u64 = 4000;
 
-const MAX_RELAYS: u32 = 1024;
+const MAX_RELAYS: u64 = 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

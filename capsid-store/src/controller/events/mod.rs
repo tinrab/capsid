@@ -1,6 +1,7 @@
+use capsid_core::len_u64;
 use capsid_database::{
     Result,
-    records::{self, decode, encode},
+    records::{decode, encode},
 };
 use capsid_model::{
     Instance, InstanceId, NodeId, ObservedState, ProjectId, RequestId, RevisionId,
@@ -15,7 +16,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::{controller::ControllerStore, scope::Scope};
+use crate::{controller::ControllerStore, conversion::to_u64, scope::Scope};
 
 const REMOVED: &str = "removed";
 
@@ -461,10 +462,10 @@ fn append(
         event.name,
         encode(&event)?,
     ])?;
-    let sequence = records::unsigned(connection.last_insert_rowid())?;
+    let sequence = to_u64(connection.last_insert_rowid(), "event sequence")?;
     connection.prepare_cached(TRIM)?.execute(params![
         UnixMillis::from_ms(event.at.as_ms().saturating_sub(RETENTION_MS)),
-        records::signed(sequence.saturating_sub(MAX_EVENTS))?,
+        sequence.saturating_sub(MAX_EVENTS),
     ])?;
     Ok(())
 }
@@ -631,12 +632,11 @@ impl ControllerStore {
     // passes every event this read considered, so a reader that filters
     // most events out still moves forward.
     pub fn list_events(&self, filter: &EventFilter) -> Result<Page> {
-        let (first, last): (Option<i64>, Option<i64>) = self
+        let (first, last): (Option<u64>, Option<u64>) = self
             .connection
             .prepare_cached(BOUNDS)?
             .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let first = first.map(records::unsigned).transpose()?;
-        let last = last.map(records::unsigned).transpose()?.unwrap_or(0);
+        let last = last.unwrap_or(0);
         let after = filter.after.unwrap_or(0);
         let truncated =
             filter.after.is_some() && first.is_some_and(|first| after.saturating_add(1) < first);
@@ -649,9 +649,11 @@ impl ControllerStore {
         )?;
         let mut statement = self.connection.prepare_cached(PAGE)?;
         let rows = statement.query_map(
+            // A cursor past the newest event reads nothing either way, and
+            // the caller's cursor may not fit an SQLite integer.
             params![
-                records::signed(after)?,
-                records::signed(last)?,
+                after.min(last),
+                last,
                 filter.scope.glob(),
                 kinds,
                 filter.name,
@@ -659,7 +661,7 @@ impl ControllerStore {
             ],
             |row| {
                 Ok((
-                    row.get::<_, i64>(0)?,
+                    row.get::<_, u64>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
                 ))
@@ -669,12 +671,12 @@ impl ControllerStore {
         for row in rows {
             let (sequence, record, path) = row?;
             let mut event: Event = decode(&record)?;
-            event.sequence = records::unsigned(sequence)?;
+            event.sequence = sequence;
             event.project_name = path;
             events.push(event);
         }
 
-        let full = events.len() >= usize::try_from(filter.limit).unwrap_or(usize::MAX);
+        let full = len_u64(events.len()) >= u64::from(filter.limit);
         let next = match events.last() {
             Some(event) if full => event.sequence,
             _ => last.max(after),

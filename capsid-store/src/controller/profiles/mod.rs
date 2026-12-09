@@ -119,15 +119,13 @@ impl ControllerStore {
         }
 
         profiles.sort_by(|first, second| first.name.cmp(&second.name));
-        let counted: Vec<(String, i64)> = self
+        let projects = self
             .connection
             .prepare_cached(USERS)?
-            .query_map([owner_column(owner)], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let projects = counted
-            .into_iter()
-            .map(|(name, count)| Ok((name, records::unsigned(count)?)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
+            .query_map([owner_column(owner)], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         Ok(ProfileList { profiles, projects })
     }
 

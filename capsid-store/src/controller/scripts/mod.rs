@@ -308,7 +308,7 @@ impl ControllerStore {
                 tx.prepare_cached(INSERT_VERSION)?.execute(params![
                     script.id,
                     version.id,
-                    records::signed(version.number)?,
+                    version.number,
                     version.state.as_str(),
                     records::encode(&version)?,
                     records::encode(&modules)?
@@ -441,9 +441,8 @@ impl ControllerStore {
     ) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let sequence = records::signed(report.sequence)?;
-        let last: Option<i64> = records::value(&tx, REPORTED, [attempt])?;
-        if last.is_some_and(|last| last >= sequence) {
+        let last: Option<u64> = records::value(&tx, REPORTED, [attempt])?;
+        if last.is_some_and(|last| last >= report.sequence) {
             return Ok(());
         }
 
@@ -476,7 +475,7 @@ impl ControllerStore {
         }
 
         tx.prepare_cached(PUT_REPORTED)?
-            .execute(params![attempt, sequence, now])?;
+            .execute(params![attempt, report.sequence, now])?;
         let expired = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
         tx.prepare_cached(PRUNE_REPORTED)?.execute([expired])?;
         tx.commit()?;

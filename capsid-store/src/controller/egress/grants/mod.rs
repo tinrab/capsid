@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{ControllerStore, egress::resolve_any, instances::find_instance},
+    conversion::to_i64,
     receipts::{self, RequestKind},
     scope::Scope as StoreScope,
 };
@@ -160,7 +161,7 @@ fn scope(grant: &Grant, handle: &Handle) -> Result<()> {
 
 // The grant record keeps signed milliseconds, as the egress wire messages do.
 fn millis(now: UnixMillis) -> Result<i64> {
-    records::signed(now.as_ms())
+    to_i64(now.as_ms(), "network grant clock")
 }
 
 fn clock(grant: &Grant, now_ms: i64) -> Result<()> {

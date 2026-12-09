@@ -362,8 +362,7 @@ impl ControllerStore {
     }
 
     pub fn expire_management(&mut self, now: UnixMillis) -> Result<()> {
-        let cutoff = records::signed(now.as_ms())?;
-        if !records::exists(&self.connection, EXPIRED_LEASES, [cutoff])? {
+        if !records::exists(&self.connection, EXPIRED_LEASES, [now])? {
             return Ok(());
         }
 
@@ -382,10 +381,8 @@ impl ControllerStore {
     pub fn management_accepted(&self, id: AttemptId) -> Result<bool> {
         let lease = self.find_management_lease(id)?;
         let accepted =
-            records::value::<Option<i64>>(&self.connection, ACCEPTED_SEQUENCE, [lease.node])?
-                .flatten()
-                .map(records::unsigned)
-                .transpose()?;
+            records::value::<Option<u64>>(&self.connection, ACCEPTED_SEQUENCE, [lease.node])?
+                .flatten();
         Ok(lease
             .command
             .is_some_and(|issued| accepted.is_some_and(|accepted| accepted >= issued.get())))

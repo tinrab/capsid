@@ -22,7 +22,7 @@ pub const CONTROL_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(8787);
 pub const SCRIPT_HEADER: &str = "x-capsid-script";
 
 // The most scripts the cluster holds across every project.
-pub const MAX_SCRIPTS: u32 = 1024;
+pub const MAX_SCRIPTS: u64 = 1024;
 
 // The versions a script keeps; deploying past this drops the oldest ones
 // that are not active.

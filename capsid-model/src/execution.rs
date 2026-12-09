@@ -15,9 +15,9 @@ use crate::{
 
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 
-pub const ACTIVE_CAPACITY: i64 = 128;
+pub const ACTIVE_CAPACITY: u64 = 128;
 
-pub const HISTORY_CAPACITY: usize = 16;
+pub const HISTORY_CAPACITY: u64 = 16;
 
 pub const COLLECTION_BATCH: usize = 8;
 

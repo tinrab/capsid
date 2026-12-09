@@ -35,7 +35,7 @@ use crate::{
     volume::{Claim, Owner},
 };
 
-pub const MAX_WORKLOADS: usize = 128;
+pub const MAX_WORKLOADS: u64 = 128;
 
 pub const MAX_REPLICAS: u16 = 16;
 

@@ -84,19 +84,14 @@ impl fmt::Display for UnixMillis {
 #[cfg(feature = "sql")]
 impl rusqlite::ToSql for UnixMillis {
     fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        let value = i64::try_from(self.0)
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        Ok(rusqlite::types::ToSqlOutput::from(value))
+        rusqlite::ToSql::to_sql(&self.0)
     }
 }
 
 #[cfg(feature = "sql")]
 impl rusqlite::types::FromSql for UnixMillis {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        let value = i64::column_result(value)?;
-        u64::try_from(value)
-            .map(Self)
-            .map_err(|_| rusqlite::types::FromSqlError::OutOfRange(value))
+        <u64 as rusqlite::types::FromSql>::column_result(value).map(Self)
     }
 }
 
@@ -142,7 +137,7 @@ impl fmt::Display for BootId {
 #[cfg(feature = "sql")]
 impl rusqlite::ToSql for BootId {
     fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        self.0.to_sql()
+        rusqlite::ToSql::to_sql(&self.0)
     }
 }
 

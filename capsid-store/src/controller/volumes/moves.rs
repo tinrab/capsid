@@ -149,7 +149,7 @@ impl ControllerStore {
             &tx,
             RETAINED_ON_WORKER,
             [node],
-            CAPACITY as u64,
+            CAPACITY,
             StoreError::quota_exceeded(
                 "worker volume catalogue is full, including retained removal records",
             ),

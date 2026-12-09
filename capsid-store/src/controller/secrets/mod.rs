@@ -169,7 +169,7 @@ pub(crate) fn metadata(
     let row = connection
         .prepare_cached(METADATA)?
         .query_row(params![name, project], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
         })
         .optional()?;
     row.map(|(id, revision)| stored_metadata(project, name.to_owned(), id, revision))
@@ -180,7 +180,7 @@ fn stored_metadata(
     project: ProjectId,
     name: String,
     id: String,
-    revision: i64,
+    revision: u64,
 ) -> Result<SecretMetadata> {
     Ok(SecretMetadata {
         project,
@@ -188,7 +188,7 @@ fn stored_metadata(
         reference: SecretReference {
             id: Uuid::parse_str(&id)
                 .map_err(|_| StoreError::corrupt("stored secret identity is corrupt"))?,
-            revision: NonZeroU64::new(records::unsigned(revision)?)
+            revision: NonZeroU64::new(revision)
                 .ok_or_else(|| StoreError::corrupt("stored secret revision is corrupt"))?,
         },
     })
@@ -205,22 +205,17 @@ fn resolve(
     let (project, generation, envelope) = connection
         .prepare_cached(REVISION_ENVELOPE)?
         .query_row(
-            params![
-                reference.id.to_string(),
-                records::signed(reference.revision.get())?,
-                scope.glob()
-            ],
+            params![reference.id.to_string(), reference.revision, scope.glob()],
             |row| {
                 Ok((
                     row.get::<_, ProjectId>(0)?,
-                    row.get::<_, i64>(1)?,
+                    row.get::<_, u64>(1)?,
                     row.get::<_, Vec<u8>>(2)?,
                 ))
             },
         )
         .optional()?
         .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
-    let generation = records::unsigned(generation)?;
     let context = Context::value(
         authority,
         project.as_uuid(),
@@ -401,7 +396,7 @@ impl ControllerStore {
                     row.get::<_, ProjectId>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
+                    row.get::<_, u64>(3)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -470,23 +465,18 @@ impl ControllerStore {
             name: name.to_owned(),
             reference,
         };
-        let stored_revision = records::signed(revision)?;
         let (generation, key) = current_project_key(&tx, &root, authority, project)?;
         let envelope = key.seal(
             Context::value(authority, project.as_uuid(), id, revision, generation)?,
             plaintext,
         )?;
 
-        tx.prepare_cached(PUT_SECRET)?.execute(params![
-            id.to_string(),
-            name,
-            stored_revision,
-            project
-        ])?;
+        tx.prepare_cached(PUT_SECRET)?
+            .execute(params![id.to_string(), name, revision, project])?;
         tx.prepare_cached(INSERT_REVISION)?.execute(params![
             id.to_string(),
-            stored_revision,
-            records::signed(generation)?,
+            revision,
+            generation,
             envelope
         ])?;
         let receipt = Receipt {

@@ -11,6 +11,7 @@ use std::{iter, net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc};
 
 pub use bindings::authorize_peer;
 use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
+use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, present};
 use capsid_identity::{Identity, PeerDigest};
@@ -50,7 +51,7 @@ pub fn controller_node(connection: &Connection, member: u64) -> Result<Option<No
     Ok(connection
         .query_row(
             "SELECT node FROM controllers WHERE member=?1",
-            [member as i64],
+            [member],
             |row| row.get(0),
         )
         .optional()?)
@@ -75,12 +76,11 @@ pub fn controllers(connection: &Connection) -> Result<Vec<Endpoint>> {
 }
 
 pub fn controller_epoch(connection: &Connection) -> Result<u64> {
-    let generation: i64 = connection.query_row(
+    Ok(connection.query_row(
         "SELECT generation FROM controller_epoch WHERE id=1",
         [],
         |r| r.get(0),
-    )?;
-    Ok(u64::try_from(generation)?)
+    )?)
 }
 
 pub(crate) fn accepted_epoch(connection: &Connection) -> Result<NonZeroU64> {
@@ -93,11 +93,10 @@ pub fn ensure_capacity(
     connection: &Connection,
     sql: &str,
     params: impl Params,
-    maximum: u32,
+    maximum: u64,
     full: &'static str,
 ) -> Result<()> {
-    let count: u32 = connection.query_row(sql, params, |r| r.get(0))?;
-    if count >= maximum {
+    if records::count(connection, sql, params)? >= maximum {
         return Err(Error::quota_exceeded(full));
     }
     Ok(())
@@ -135,7 +134,7 @@ impl Registry {
             tx.execute(
                 "INSERT INTO controllers(member,node,address) VALUES(?1,?2,?3)",
                 params![
-                    FIRST_MEMBER as i64,
+                    FIRST_MEMBER,
                     identity.node,
                     SocketAddr::from(identity.endpoint).to_string()
                 ],
@@ -274,7 +273,6 @@ impl Registry {
 
     pub fn remove_controller(&mut self, member: u64) -> Result<()> {
         let tx = self.connection.write()?;
-        let member = i64::try_from(member)?;
         let node: Option<NodeId> = tx
             .query_row(
                 "SELECT node FROM controllers WHERE member=?1",

@@ -292,5 +292,5 @@ pub struct Health {
 
     pub max_routed_targets: usize,
 
-    pub historical_attempt_capacity: usize,
+    pub historical_attempt_capacity: u64,
 }

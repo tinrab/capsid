@@ -104,8 +104,8 @@ fn test_activity_drops_entries_past_retention_and_the_row_limit() -> Result {
     store.connection.execute_unreplicated(
         "INSERT INTO activity (sequence, at, principal, record) VALUES (?1, ?2, '{}', ?3)",
         rusqlite::params![
-            i64::try_from(MAX_ENTRIES + 1)?,
-            i64::try_from(RETENTION_MS)?,
+            MAX_ENTRIES + 1,
+            RETENTION_MS,
             serde_json::to_string(&entry(RETENTION_MS, Principal::Root, None))?,
         ],
     )?;

@@ -340,7 +340,6 @@ impl ControllerStore {
 
     pub fn worker_observation(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
         let id = observation.instance.id;
-        check_sequences(observation)?;
         check_accepted(&self.connection, node, observation)?;
         let current = match find_instance(&self.connection, id) {
             // The reaper deleted the instance a day after its removal; a
@@ -662,17 +661,6 @@ fn next_command(
         ));
     }
     Ok(Some(command))
-}
-
-fn check_sequences(observation: &Observation) -> Result<()> {
-    if observation.sequence.get() > i64::MAX as u64
-        || observation.command_sequence.get() > i64::MAX as u64
-    {
-        return Err(StoreError::conflict(
-            "worker observation sequence exceeds its supported range",
-        ));
-    }
-    Ok(())
 }
 
 fn replayed(assigned: &Assignment, observation: &Observation, digest: &str) -> Result<bool> {

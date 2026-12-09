@@ -411,7 +411,7 @@ impl ControllerStore {
                     &tx,
                     LIVE_IN_CLASS,
                     [record.id],
-                    u64::from(MAX_DURABLES_PER_CLASS),
+                    MAX_DURABLES_PER_CLASS,
                     StoreError::quota_exceeded("the durable class holds its maximum of sandboxes"),
                 )?;
                 // Another key's hash or an instance of the project's own may

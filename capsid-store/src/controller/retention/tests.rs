@@ -1,5 +1,5 @@
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
 
@@ -20,7 +20,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories() -> Resul
         let instance = store
             .create_instance(NewInstance::new(RequestId::new(), spec))?
             .instance;
-        for _ in 0..(HISTORY_CAPACITY + COLLECTION_BATCH) {
+        for _ in 0..(HISTORY_CAPACITY + len_u64(COLLECTION_BATCH)) {
             let attempt = Attempt {
                 id: AttemptId::new(),
                 instance: instance.id,

@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use capsid_database::{Result, StoreError, records, sql::Transactions};
+use capsid_database::{Result, StoreError, sql::Transactions};
 use capsid_model::{
     AgentId, AgentTag,
     cluster::{Role, WorkerSession},
@@ -44,7 +44,7 @@ pub(crate) fn check_session(connection: &Connection, session: &WorkerSession) ->
 }
 
 pub(crate) fn find_state(connection: &Connection) -> Result<AgentState> {
-    let row: Option<(i64, Option<AgentId>, i64)> = connection
+    let row: Option<(u64, Option<AgentId>, u64)> = connection
         .query_row(STATE, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .optional()?;
     match row {
@@ -52,14 +52,14 @@ pub(crate) fn find_state(connection: &Connection) -> Result<AgentState> {
             agent: None,
             controller_epoch: 0,
         }),
-        Some((generation, Some(id), epoch)) if generation > 0 && epoch >= 0 => Ok(AgentState {
+        Some((generation, Some(id), controller_epoch)) => Ok(AgentState {
             agent: Some(AgentTag {
                 id,
-                generation: NonZeroU64::new(records::unsigned(generation)?).ok_or_else(|| {
+                generation: NonZeroU64::new(generation).ok_or_else(|| {
                     StoreError::corrupt("stored worker agent generation is corrupt")
                 })?,
             }),
-            controller_epoch: records::unsigned(epoch)?,
+            controller_epoch,
         }),
         _ => Err(StoreError::corrupt(
             "worker agent history is missing or invalid",
@@ -99,7 +99,7 @@ impl WorkerJournal {
             id: AgentId::new(),
             generation,
         };
-        tx.execute(BEGIN, params![tag.id, records::signed(generation.get())?])?;
+        tx.execute(BEGIN, params![tag.id, generation])?;
         tx.commit()?;
         Ok(StartedAgent {
             tag,
@@ -110,14 +110,13 @@ impl WorkerJournal {
     pub fn accept_controller_epoch(&mut self, epoch: NonZeroU64) -> Result<()> {
         let tx = self.connection.write()?;
         let state = find_state(&tx)?;
-        let stored = i64::try_from(epoch.get());
-        if state.agent.is_none() || epoch.get() < state.controller_epoch || stored.is_err() {
+        if state.agent.is_none() || epoch.get() < state.controller_epoch {
             return Err(StoreError::conflict(
                 "controller epoch moved backwards or is invalid; restore accepted controller history",
             ));
         }
 
-        tx.execute(ACCEPT_EPOCH, [records::signed(epoch.get())?])?;
+        tx.execute(ACCEPT_EPOCH, [epoch])?;
         tx.commit()?;
         Ok(())
     }

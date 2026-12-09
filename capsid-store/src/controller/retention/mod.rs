@@ -62,14 +62,12 @@ const PRUNABLE_OPERATIONS: &str = "
         AND json_extract(record, '$.attempt') = ?2
         AND json_extract(record, '$.source') IN ('restart', 'job')";
 
-pub(crate) fn history_count(connection: &rusqlite::Connection, id: InstanceId) -> Result<usize> {
-    let count = records::count(
+pub(crate) fn history_count(connection: &rusqlite::Connection, id: InstanceId) -> Result<u64> {
+    records::count(
         connection,
         "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1",
         [id],
-    )?;
-    usize::try_from(count)
-        .map_err(|_| StoreError::corrupt("stored historical attempt count is corrupt"))
+    )
 }
 
 pub(crate) fn remote_candidates(
@@ -83,15 +81,15 @@ pub(crate) fn remote_candidates(
             instance.id,
             instance.attempt,
             instance.previous_attempt,
-            (HISTORY_CAPACITY - 1) as i64,
-            COLLECTION_BATCH as i64
+            HISTORY_CAPACITY - 1,
+            COLLECTION_BATCH
         ],
     )
 }
 
 impl ControllerStore {
     #[cfg(any(test, feature = "testing"))]
-    pub fn history_count(&self, id: InstanceId) -> Result<usize> {
+    pub fn history_count(&self, id: InstanceId) -> Result<u64> {
         history_count(&self.connection, id)
     }
 
@@ -103,11 +101,7 @@ impl ControllerStore {
         records::list(
             &self.connection,
             HISTORY_CANDIDATES,
-            params![
-                (HISTORY_CAPACITY - 1) as i64,
-                COLLECTION_BATCH as i64,
-                after
-            ],
+            params![HISTORY_CAPACITY - 1, COLLECTION_BATCH, after],
         )
     }
 

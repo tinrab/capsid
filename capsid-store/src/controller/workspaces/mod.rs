@@ -128,9 +128,9 @@ fn insert_receipt(
     scope: Scope,
     id: RequestId,
     receipt: &Receipt,
-    limit: usize,
+    limit: u64,
 ) -> Result<()> {
-    receipts::ensure_capacity(connection, RequestKind::Workspace, scope, 0, limit as u64)?;
+    receipts::ensure_capacity(connection, RequestKind::Workspace, scope, 0, limit)?;
     receipts::insert(connection, scope, RequestKind::Workspace, id, receipt)
 }
 

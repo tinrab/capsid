@@ -170,11 +170,11 @@ fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> R
             .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
             .is_none()
     );
-    let count: i64 =
+    let count: usize =
         store
             .connection
             .query_row("SELECT count(*) FROM remote_attempt_logs", [], |r| r.get(0))?;
-    assert_eq!(count, COMPLETION_RETENTION as i64);
+    assert_eq!(count, COMPLETION_RETENTION);
     let invalid = Completion {
         application: RetainedLog {
             start: 1,

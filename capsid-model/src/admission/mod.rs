@@ -12,7 +12,7 @@ use crate::{
     time::UnixMillis,
 };
 
-pub const MAX_HOOKS: usize = 16;
+pub const MAX_HOOKS: u64 = 16;
 
 pub const DEFAULT_TIMEOUT_MS: u32 = 2_000;
 

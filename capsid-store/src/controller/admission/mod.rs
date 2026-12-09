@@ -55,7 +55,7 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let current: Option<Hook> = records::get(&tx, BY_NAME, params![project, name])?;
-        if current.is_none() && records::count(&tx, COUNT, [project])? >= MAX_HOOKS as u64 {
+        if current.is_none() && records::count(&tx, COUNT, [project])? >= MAX_HOOKS {
             return Err(StoreError::conflict(format!(
                 "a project has at most {MAX_HOOKS} hooks"
             )));

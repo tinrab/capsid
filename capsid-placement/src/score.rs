@@ -465,7 +465,7 @@ fn missing_capability(
 // What the residents of a worker use.
 #[derive(Default)]
 struct Usage {
-    active: i64,
+    active: u64,
     cpu: u64,
     gpus: usize,
     memory_mib: u64,
@@ -513,7 +513,7 @@ fn load(
         0
     };
     let mut own = Usage {
-        active: i64::from(request.restarting.is_none()),
+        active: u64::from(request.restarting.is_none()),
         cpu: u64::from(demand.resources.vcpus),
         gpus: usize::from(demand.resources.gpus),
         memory_mib: memory(demand)

@@ -198,7 +198,7 @@ impl Registry {
             .ok_or_else(|| Error::internal("controller incarnation counter exhausted"))?;
         tx.execute(
             "UPDATE controller_epoch SET generation=?1 WHERE id=1",
-            [i64::try_from(epoch.get())?],
+            [epoch],
         )?;
         tx.commit()?;
         Ok(epoch)

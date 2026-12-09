@@ -1,5 +1,5 @@
 use capsid_authority::Authority;
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
@@ -730,7 +730,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     )?;
     store.finish_workload_removal(deleting.id, UnixMillis::now())?;
     let accepted = store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now())?;
-    assert_eq!(store.list_workloads()?.len(), MAX_WORKLOADS);
+    assert_eq!(len_u64(store.list_workloads()?.len()), MAX_WORKLOADS);
     assert_eq!(
         store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now())?,
         accepted

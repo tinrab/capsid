@@ -3,7 +3,7 @@ use std::{
     path::Path,
 };
 
-use capsid_core::frame;
+use capsid_core::{frame, len_u64};
 use capsid_database::{AuthorityEpoch, Result, StoreError};
 use capsid_host::secret::{Context, MAX_SECRET_BYTES, SealingKey};
 use capsid_model::{
@@ -101,11 +101,11 @@ pub fn write_snapshot(
     frame::write_prefixed(out, &encoded, MAX_HEADER_BYTES)?;
     let inner = serde_json::to_vec(&authenticated(&header))?;
     let inner_length = frame::header(inner.len(), MAX_HEADER_BYTES)?;
-    let length = u64::try_from(identity.len())
-        .ok()
-        .filter(|length| *length <= MAX_IDENTITY_BYTES)
-        .ok_or_else(|| invalid_snapshot("identity is too large"))?
-        .to_be_bytes();
+    let length = len_u64(identity.len());
+    if length > MAX_IDENTITY_BYTES {
+        return Err(invalid_snapshot("identity is too large"));
+    }
+    let length = length.to_be_bytes();
     let mut payload = inner_length
         .as_slice()
         .chain(inner.as_slice())
@@ -152,7 +152,7 @@ fn read_frame(input: &mut impl Read, max: usize) -> Result<Vec<u8>> {
 fn read_chunk(input: &mut impl Read) -> Result<Vec<u8>> {
     let mut chunk = Vec::with_capacity(MAX_SECRET_BYTES);
     input
-        .take(MAX_SECRET_BYTES as u64)
+        .take(len_u64(MAX_SECRET_BYTES))
         .read_to_end(&mut chunk)?;
     Ok(chunk)
 }
@@ -290,10 +290,7 @@ pub fn restore_snapshot(
     let member = header.member;
     {
         let registry = Connection::open(&registry)?;
-        registry.execute(
-            OTHER_CONTROLLERS,
-            [i64::try_from(member).map_err(|_| invalid_snapshot("member is out of range"))?],
-        )?;
+        registry.execute(OTHER_CONTROLLERS, [member])?;
         registry.execute(RESTORE_ERA, [])?;
         Connection::open(controller)?.execute(ADOPT_CHANNELS, [])?;
     }

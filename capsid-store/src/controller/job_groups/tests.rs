@@ -1,5 +1,5 @@
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{Valid, time::UnixMillis, workload::Kind};
 
@@ -310,7 +310,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     assert_eq!(store.find_job_group(retired.id)?.state, State::Removed);
     let tx = store.connection.write()?;
     let count = receipts::count(&tx, RequestKind::JobGroup, Scope::All)?;
-    for _ in count..group::MAX_REQUESTS as u64 - 2 {
+    for _ in count..group::MAX_REQUESTS - 2 {
         insert_receipt(
             &tx,
             Scope::All,
@@ -389,7 +389,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
     assert_eq!(
         receipts::count(&store.connection, RequestKind::JobGroup, Scope::All)?,
-        group::MAX_REQUESTS as u64
+        group::MAX_REQUESTS
     );
     Ok(())
 }
@@ -477,7 +477,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
             MEMBER_RECEIPTS,
             params![RequestKind::Workload, workload.id, receipts::horizon()]
         )?,
-        group::MAX_MEMBER_REQUESTS as u64
+        group::MAX_MEMBER_REQUESTS
     );
     Ok(())
 }
@@ -516,9 +516,9 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
         receipts::get::<Request>(&store.connection, Scope::All, RequestKind::JobGroup, excess)?
             .is_none()
     );
-    assert_eq!(store.list_workloads()?.len(), group::MAX_MEMBERS);
+    assert_eq!(len_u64(store.list_workloads()?.len()), group::MAX_MEMBERS);
     assert_eq!(
-        store.inspect_job_group("batch")?.members.len(),
+        len_u64(store.inspect_job_group("batch")?.members.len()),
         group::MAX_MEMBERS
     );
     assert_eq!(

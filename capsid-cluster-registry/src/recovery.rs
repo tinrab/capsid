@@ -13,7 +13,7 @@ use crate::{
 
 const MAX_CSR_BYTES: usize = 16 * 1024;
 
-const MAX_RECOVERIES: u32 = 4096;
+const MAX_RECOVERIES: u64 = 4096;
 
 impl Registry {
     pub fn recover_credentials(

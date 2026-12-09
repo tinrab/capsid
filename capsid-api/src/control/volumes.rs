@@ -82,7 +82,7 @@ impl Request for Create {
         volume::check_backend(context.root)?;
         if volume::reservations(context.root, context.store)?.memory_mib
             / VOLUME_PROVISIONING_MEMORY_MIB
-            >= MAX_PROVISIONING_JOBS as u64
+            >= MAX_PROVISIONING_JOBS
         {
             return Err(Error::busy(
                 "volume provisioning capacity is busy; deleting and failed workers retain their reservations until termination",

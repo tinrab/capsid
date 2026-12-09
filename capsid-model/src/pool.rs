@@ -13,12 +13,12 @@ use crate::{
     time::{BootTime, UnixMillis},
 };
 
-pub const MAX_POOLS: u32 = 32;
+pub const MAX_POOLS: u64 = 32;
 
 pub const MAX_MEMBERS: u16 = 16;
 
 // The most members that are not removed across every pool in the cluster.
-pub const MAX_LIVE_MEMBERS: u32 = 4096;
+pub const MAX_LIVE_MEMBERS: u64 = 4096;
 
 pub const MAX_REQUESTS: u32 = 8192;
 

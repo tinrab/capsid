@@ -200,13 +200,12 @@ fn open_password(
     authority: Uuid,
     credential: &Credential,
 ) -> Result<Value> {
-    let (generation, envelope): (Option<i64>, Option<Vec<u8>>) = connection
+    let (generation, envelope): (Option<u64>, Option<Vec<u8>>) = connection
         .prepare_cached(ENVELOPE)?
         .query_row([credential.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let (Some(generation), Some(envelope)) = (generation, envelope) else {
         return Err(StoreError::conflict("the credential's password is gone"));
     };
-    let generation = records::unsigned(generation)?;
     let key = project_key(connection, root, authority, credential.project, generation)?;
     Ok(key.open(context(authority, credential, generation)?, &envelope)?)
 }
@@ -248,7 +247,7 @@ impl ControllerStore {
         }
 
         let current: Option<Issuer> = records::get(&tx, BY_NAME, params![project, name])?;
-        if current.is_none() && records::count(&tx, COUNT, [project])? >= MAX_ISSUERS as u64 {
+        if current.is_none() && records::count(&tx, COUNT, [project])? >= MAX_ISSUERS {
             return Err(StoreError::conflict(format!(
                 "a project has at most {MAX_ISSUERS} issuers"
             )));
@@ -277,10 +276,9 @@ impl ControllerStore {
     pub fn inspect_issuer(&self, name: &str) -> Result<IssuerInspection> {
         validate_issuer_name(name)?;
         let issuer = issuer_by_name(&self.connection, self.project(), name)?;
-        let live = records::count(&self.connection, LIVE, [issuer.id])?;
         Ok(IssuerInspection {
             credentials: records::list(&self.connection, UNREVOKED, [issuer.id])?,
-            live: u32::try_from(live).unwrap_or(u32::MAX),
+            live: records::count(&self.connection, LIVE, [issuer.id])?,
             issuer,
         })
     }
@@ -653,7 +651,7 @@ fn create(
         credential.attempt,
         name,
         credential.state.as_str(),
-        records::signed(generation)?,
+        generation,
         envelope,
         records::encode(&credential)?
     ])?;

@@ -1,6 +1,6 @@
 use std::{fs, mem, num::NonZeroU64};
 
-use capsid_core::testing::Result;
+use capsid_core::{len_u64, testing::Result};
 use capsid_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
@@ -139,7 +139,7 @@ impl Fixture {
         Ok(())
     }
 
-    fn count(&self) -> Result<usize> {
+    fn count(&self) -> Result<u64> {
         Ok(self.source.history_count(self.id)?)
     }
 }
@@ -298,7 +298,7 @@ fn test_repeated_retained_starts_keep_runtime_history_and_files_bounded() -> Res
         f.worker.collect_remote_history(&mut f.journal)?;
         f.pump()?;
         assert!(f.count()? < HISTORY_CAPACITY);
-        assert!(f.journal.list_execution_attempts(f.id)?.len() <= HISTORY_CAPACITY);
+        assert!(len_u64(f.journal.list_execution_attempts(f.id)?.len()) <= HISTORY_CAPACITY);
     }
     let files = fs::read_dir(f.root.path().join("worker/attempts"))?.count();
     assert!(files <= 16);

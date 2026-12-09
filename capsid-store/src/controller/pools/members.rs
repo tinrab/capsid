@@ -128,7 +128,7 @@ impl ControllerStore {
             &tx,
             LIVE_MEMBERS,
             [],
-            u64::from(pool::MAX_LIVE_MEMBERS),
+            pool::MAX_LIVE_MEMBERS,
             StoreError::quota_exceeded("the cluster holds its maximum of pool members"),
         )?;
 

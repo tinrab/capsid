@@ -14,7 +14,7 @@ use crate::{
     time::UnixMillis,
 };
 
-pub const MAX_ISSUERS: usize = 32;
+pub const MAX_ISSUERS: u64 = 32;
 
 const MAX_ROLES: usize = 8;
 
@@ -168,7 +168,7 @@ pub struct IssuerInspection {
 
     // Users that exist or may exist in the database: issued, or not yet
     // revoked.
-    pub live: u32,
+    pub live: u64,
 
     // The credentials not yet revoked, newest first.
     pub credentials: Vec<Credential>,

@@ -75,11 +75,7 @@ fn resolve(connection: &Connection, scope: Scope, reference: PolicyReference) ->
     let entry: Entry = records::get(
         connection,
         REVISION,
-        params![
-            reference.id.to_string(),
-            records::signed(reference.revision.get())?,
-            scope.glob()
-        ],
+        params![reference.id.to_string(), reference.revision, scope.glob()],
     )?
     .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
     entry
@@ -227,11 +223,7 @@ impl ControllerStore {
             && !records::exists(
                 &tx,
                 SECRET_REVISION_EXISTS,
-                params![
-                    route.secret.id.to_string(),
-                    records::signed(route.secret.revision.get())?,
-                    project
-                ],
+                params![route.secret.id.to_string(), route.secret.revision, project],
             )?
         {
             return Err(StoreError::conflict("broker secret revision unavailable"));
@@ -243,16 +235,15 @@ impl ControllerStore {
             reference,
             definition,
         };
-        let stored = records::signed(reference.revision.get())?;
         tx.prepare_cached(PUT_CATALOG)?.execute(params![
             reference.id.to_string(),
             name,
-            stored,
+            reference.revision,
             project
         ])?;
         tx.prepare_cached(INSERT_REVISION)?.execute(params![
             reference.id.to_string(),
-            stored,
+            reference.revision,
             records::encode(&entry)?
         ])?;
         let receipt = Receipt {
@@ -284,10 +275,9 @@ impl ControllerStore {
         }
 
         let entry = named(&tx, self.scope, reference)?;
-        let changed = tx.prepare_cached(RELEASE_NAME)?.execute(params![
-            reference.id.to_string(),
-            records::signed(reference.revision.get())?
-        ])?;
+        let changed = tx
+            .prepare_cached(RELEASE_NAME)?
+            .execute(params![reference.id.to_string(), reference.revision])?;
         if changed != 1 {
             return Err(StoreError::conflict(
                 "network revision is not current or name is already removed",

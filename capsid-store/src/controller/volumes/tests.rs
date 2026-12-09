@@ -162,7 +162,7 @@ fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> 
     assert!(f.source.observe_volumes(&original, &report).is_err());
     assert_eq!(f.source.find_volume("data")?.state, State::Creating);
     let mut oversized = original;
-    oversized.volumes = vec![f.volume; protocol::CAPACITY + 1];
+    oversized.volumes = vec![f.volume; usize::try_from(protocol::CAPACITY + 1)?];
     assert!(protocol::digest(&oversized).is_err());
     Ok(())
 }

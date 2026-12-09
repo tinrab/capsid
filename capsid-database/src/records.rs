@@ -71,20 +71,9 @@ pub fn value<T: FromSql>(
 }
 
 pub fn count(connection: &Connection, sql: &str, params: impl Params) -> Result<u64> {
-    let count: i64 = connection
+    Ok(connection
         .prepare_cached(sql)?
-        .query_row(params, |row| row.get(0))?;
-    unsigned(count)
-}
-
-// SQLite stores integers as `i64`; a negative value where the store wrote an
-// unsigned one means the record is damaged.
-pub fn unsigned(value: i64) -> Result<u64> {
-    u64::try_from(value).map_err(|_| StoreError::corrupt("negative stored integer"))
-}
-
-pub fn signed(value: u64) -> Result<i64> {
-    i64::try_from(value).map_err(|_| StoreError::invalid("integer exceeds the stored range"))
+        .query_row(params, |row| row.get(0))?)
 }
 
 // The value after `current` in a counter stored as an SQLite integer.

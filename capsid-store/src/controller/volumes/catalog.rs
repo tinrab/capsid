@@ -102,7 +102,7 @@ pub(crate) fn insert_new(
         tx,
         PROVISIONING,
         [worker],
-        MAX_PROVISIONING_JOBS as u64,
+        MAX_PROVISIONING_JOBS,
         StoreError::busy("volume provisioning capacity is busy"),
     )?;
     if let Some(node) = worker {
@@ -111,7 +111,7 @@ pub(crate) fn insert_new(
             tx,
             RETAINED_ON_WORKER,
             [node],
-            CAPACITY as u64,
+            CAPACITY,
             StoreError::quota_exceeded(
                 "worker volume catalogue is full, including retained removal records",
             ),

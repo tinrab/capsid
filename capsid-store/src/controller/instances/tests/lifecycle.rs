@@ -260,13 +260,13 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
         assert!(store.begin_auto_remove(instance.id, instance.attempt, &app, &app)?);
         store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
     }
-    let (rows, bytes): (i64, i64) = store.connection.query_row(
+    let (rows, bytes): (usize, usize) = store.connection.query_row(
         "SELECT COUNT(*), SUM(length(application)+length(serial)) FROM completion_logs",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    assert_eq!(rows, COMPLETION_RETENTION as i64);
-    assert_eq!(bytes, (2 * LOG_CAPACITY * COMPLETION_RETENTION) as i64);
+    assert_eq!(rows, COMPLETION_RETENTION);
+    assert_eq!(bytes, 2 * LOG_CAPACITY * COMPLETION_RETENTION);
     let id = first.ok_or("missing first result")?;
     let evicted = store
         .get_completion_log(id, LogStream::Application)?

@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, ToSql, params, types::ToSqlOutput}
 
 use crate::{Registry, ensure_capacity};
 
-const MAX_CERTIFICATES_PER_NODE: u32 = 64;
+const MAX_CERTIFICATES_PER_NODE: u64 = 64;
 
 pub(crate) enum Receipt {
     Join(ContentDigest),

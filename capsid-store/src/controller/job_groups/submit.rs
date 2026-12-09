@@ -151,7 +151,7 @@ impl ControllerStore {
             JOIN workloads w ON w.id = m.workload
             WHERE m.group_id = ?1 AND w.state <> 'removed'",
             [group.id],
-            group::MAX_MEMBERS as u64,
+            group::MAX_MEMBERS,
             StoreError::quota_exceeded("retained job-group membership is full"),
         )?;
         if records::exists(

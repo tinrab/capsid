@@ -35,6 +35,8 @@ pub(crate) fn connect(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
+// A read range's bound; an unbounded end is `u64::MAX`, past every position
+// SQLite can hold.
 fn position(index: u64) -> i64 {
     i64::try_from(index).unwrap_or(i64::MAX)
 }
@@ -67,15 +69,11 @@ pub(crate) fn write_meta<T: Serialize>(
 }
 
 pub(crate) fn first_index(connection: &Connection) -> Result<Option<u64>> {
-    let first: Option<i64> =
-        connection.query_row("SELECT MIN(position) FROM raft_log", [], |row| row.get(0))?;
-    Ok(first.and_then(|first| u64::try_from(first).ok()))
+    Ok(connection.query_row("SELECT MIN(position) FROM raft_log", [], |row| row.get(0))?)
 }
 
 pub(crate) fn last_index(connection: &Connection) -> Result<Option<u64>> {
-    let last: Option<i64> =
-        connection.query_row("SELECT MAX(position) FROM raft_log", [], |row| row.get(0))?;
-    Ok(last.and_then(|last| u64::try_from(last).ok()))
+    Ok(connection.query_row("SELECT MAX(position) FROM raft_log", [], |row| row.get(0))?)
 }
 
 pub(crate) fn entries(
@@ -127,7 +125,7 @@ impl LogStore {
         for entry in entries {
             transaction.execute(
                 "INSERT OR REPLACE INTO raft_log(position,record) VALUES(?1,?2)",
-                params![position(entry.log_id.index), serde_json::to_string(&entry)?],
+                params![entry.log_id.index, serde_json::to_string(&entry)?],
             )?;
         }
 
@@ -139,10 +137,7 @@ impl LogStore {
         let mut connection = lock(&self.connection);
         let transaction = connection.transaction()?;
         write_meta(&transaction, PURGED, &log_id)?;
-        transaction.execute(
-            "DELETE FROM raft_log WHERE position<=?1",
-            [position(log_id.index)],
-        )?;
+        transaction.execute("DELETE FROM raft_log WHERE position<=?1", [log_id.index])?;
         transaction.commit()?;
         Ok(())
     }
@@ -226,10 +221,7 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         log_id: LogId<MemberId>,
     ) -> std::result::Result<(), StorageError<MemberId>> {
         lock(&self.connection)
-            .execute(
-                "DELETE FROM raft_log WHERE position>=?1",
-                [position(log_id.index)],
-            )
+            .execute("DELETE FROM raft_log WHERE position>=?1", [log_id.index])
             .map_err(storage)?;
         Ok(())
     }

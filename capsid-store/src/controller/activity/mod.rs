@@ -1,6 +1,6 @@
 use capsid_database::{
     Result,
-    records::{self, decode, encode},
+    records::{decode, encode},
 };
 use capsid_model::{
     TokenId,
@@ -12,6 +12,7 @@ use rusqlite::params;
 
 use crate::{
     controller::{ControllerStore, projects},
+    conversion::to_u64,
     scope::Scope,
 };
 
@@ -46,12 +47,12 @@ impl ControllerStore {
                 encode(entry)?,
             ],
         )?;
-        let sequence = records::unsigned(tx.last_insert_rowid())?;
+        let sequence = to_u64(tx.last_insert_rowid(), "activity sequence")?;
         tx.execute(
             "DELETE FROM activity WHERE at < ?1 OR sequence <= ?2",
             params![
                 UnixMillis::from_ms(entry.at.as_ms().saturating_sub(RETENTION_MS)),
-                records::signed(sequence.saturating_sub(MAX_ENTRIES))?,
+                sequence.saturating_sub(MAX_ENTRIES),
             ],
         )?;
         tx.commit()?;
@@ -80,7 +81,7 @@ impl ControllerStore {
             ],
             |row| {
                 Ok((
-                    row.get::<_, i64>(0)?,
+                    row.get::<_, u64>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
                 ))
@@ -91,7 +92,7 @@ impl ControllerStore {
             .map(|row| {
                 let (sequence, record, path) = row?;
                 let mut entry: Entry = decode(&record)?;
-                entry.sequence = records::unsigned(sequence)?;
+                entry.sequence = sequence;
                 entry.project_name = path.and_then(|path| projects::shown(&path, home.as_deref()));
                 Ok(entry)
             })
