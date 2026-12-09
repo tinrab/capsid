@@ -1,11 +1,12 @@
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::{len_u64, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
 
 use crate::{
     NewInstance,
     controller::{instances::request_in_transaction, retention::*},
-    testing::{self, Result},
+    testing,
 };
 
 #[test]
@@ -19,14 +20,14 @@ fn test_collection_batches_rotate_between_owners_with_large_histories() -> Resul
         let instance = store
             .create_instance(NewInstance::new(RequestId::new(), spec))?
             .instance;
-        for _ in 0..(HISTORY_CAPACITY + COLLECTION_BATCH) {
+        for _ in 0..(HISTORY_CAPACITY + len_u64(COLLECTION_BATCH)) {
             let attempt = Attempt {
                 id: AttemptId::new(),
                 instance: instance.id,
                 observed: ObservedState::Stopped { outcome: None },
             };
             store.connection.execute_unreplicated(
-                "INSERT INTO attempt_history (id,instance,record) VALUES (?1,?2,?3)",
+                "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
                 params![attempt.id, instance.id, serde_json::to_string(&attempt)?],
             )?;
         }
@@ -48,7 +49,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories() -> Resul
 fn test_collection_bounds_history_and_internal_receipts_without_forgetting_operator_replay()
 -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"history", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},
@@ -85,7 +86,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     store.observe_instance(id, current.attempt, stopped.clone())?;
     assert!(matches!(
         store.request_operation(id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let stop_request = RequestId::new();
     let stop = store.request_operation(id, stop_request, OperationKind::Stop)?;

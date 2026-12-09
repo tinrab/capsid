@@ -8,6 +8,7 @@ use std::{
     time::Instant,
 };
 
+use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_host::testing::free_address;
 use capsid_model::{RevisionId, publication::Split, versions};
 use capsid_relay::StopFlag;
@@ -16,7 +17,7 @@ use capsid_runtime::Channel;
 use super::*;
 use crate::{
     routing::{Backends, Upstream},
-    testing::{self, Result},
+    testing,
 };
 
 struct TestGuest {
@@ -96,7 +97,7 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     )?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -116,9 +117,7 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     reader.read_exact(&mut bytes)?;
     assert_eq!(&bytes, b"closed");
     until(|| Ok(ports.snapshot().active.is_empty()))?;
-    backend
-        .join()
-        .map_err(|_| io::Error::other("backend thread failed"))??;
+    backend.join_named("backend thread")??;
     Ok(())
 }
 
@@ -140,7 +139,7 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> Result {
     )?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -178,9 +177,7 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> Result {
         response.to_lowercase().contains("x-result: verified\r\n"),
         "{response}"
     );
-    backend
-        .join()
-        .map_err(|_| io::Error::other("backend thread failed"))??;
+    backend.join_named("backend thread")??;
     Ok(())
 }
 
@@ -234,7 +231,7 @@ fn test_http_waiting_client_disconnect_releases_demand_and_body_reservation() ->
         Routing::default(),
     )?;
     ports.policy(&Policy {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         generation: 4,
         accepting: true,
     });
@@ -268,7 +265,7 @@ fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> R
     )?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing.clone())?;
     ports.policy(&Policy {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -300,9 +297,7 @@ fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> R
     until(|| Ok(ports.snapshot().active.is_empty()))?;
     // Keep-alive remains connected after the response and no longer counts as load.
     assert_eq!(ports.snapshot().waiting, 0);
-    backend
-        .join()
-        .map_err(|_| io::Error::other("backend thread failed"))??;
+    backend.join_named("backend thread")??;
     Ok(())
 }
 
@@ -331,7 +326,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing.clone())?;
     ports.policy(&Policy {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -402,12 +397,16 @@ fn test_http_dispatch_falls_through_from_a_busy_canary_to_the_other_revision() -
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing)?;
     ports.policy(&Policy {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
     // At 99 percent, every pick but the first of each hundred tries the
     // canary first.
+    #[expect(
+        clippy::collection_is_never_read,
+        reason = "the leases hold their connection slots until the test ends"
+    )]
     let mut leases = Vec::new();
     let mut cursor = 1;
     for _ in 0..forwarding::MAX_CONNECTIONS {
@@ -457,7 +456,7 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing)?;
     ports.policy(&Policy {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -498,8 +497,6 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
             .any(|(failure, count)| failure.as_str().contains("deadline")
                 || *failure == Failure::ResponseTimeout && *count > 0)
     );
-    backend
-        .join()
-        .map_err(|_| io::Error::other("backend thread failed"))??;
+    backend.join_named("backend thread")??;
     Ok(())
 }

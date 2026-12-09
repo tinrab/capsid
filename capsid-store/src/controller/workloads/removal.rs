@@ -1,6 +1,6 @@
 use capsid_database::{Result, target::Target};
 use capsid_model::{
-    DesiredState, OperationKind, RequestId, WorkloadId,
+    DesiredState, OperationKind, RequestId, WorkloadId, run,
     time::{BootTime, UnixMillis},
     workload::{Lifecycle, State, Workload},
 };
@@ -10,8 +10,9 @@ use crate::{
         ControllerStore, autoscale,
         instances::{get_intent, update_intent},
         job_groups, jobs,
-        workloads::{Request, cleanup_request, created, find, find_by_id, update_workload},
+        workloads::{Request, cleanup_request, created, find, update_workload},
     },
+    named,
     receipts::{self, RequestKind},
 };
 
@@ -42,10 +43,10 @@ impl ControllerStore {
             },
         )?;
         if let Some(workload) = replayed {
-            return find_by_id(&tx, workload);
+            return find(&tx, workload);
         }
 
-        let mut workload = find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         job_groups::admit_member_removal(&tx, workload.id)?;
         if workload.state == Lifecycle::Active {
             jobs::deleting(&tx, &workload, boot)?;
@@ -81,9 +82,9 @@ impl ControllerStore {
                     cleanup_request(&tx, instance.id, stop, OperationKind::Stop)?;
                 }
                 if let Some(mut intent) = get_intent(&tx, request)?
-                    && matches!(intent.state, capsid_model::run::State::Pending { .. })
+                    && matches!(intent.state, run::State::Pending { .. })
                 {
-                    intent.state = capsid_model::run::State::Cancelled;
+                    intent.state = run::State::Cancelled;
                     update_intent(&tx, &intent)?;
                 }
             }
@@ -104,7 +105,7 @@ impl ControllerStore {
     }
 
     pub fn finish_workload_removal(&mut self, id: WorkloadId, wall: UnixMillis) -> Result<()> {
-        let mut workload = find_by_id(&self.connection, id)?;
+        let mut workload = find(&self.connection, id)?;
         if workload.state != Lifecycle::Deleting
             || workload
                 .replicas

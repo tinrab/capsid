@@ -8,12 +8,13 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::{IgnoreNotFound, thread::JoinExt as _, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::{StateRoot, VolumeDir};
 use capsid_model::{
-    AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId, mib,
+    AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId,
     time::BootId,
     volume::{PROVISIONER_MEMORY_MIB, Spec, Volume},
 };
@@ -24,15 +25,13 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{CONFIG, DATA, FAILED, PREPARED, READY, STAGING, WORKER, check_backend};
+use crate::check_backend;
 
 // A provisioning worker and its formatter can coexist. Bound both processes
 // and reserve their combined address-space budget alongside applications.
 const MAX_OPEN_FILES: u64 = 128;
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(180);
-
-const FORMAT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 const MAX_DIAGNOSTIC_BYTES: usize = 4096;
 
@@ -50,7 +49,7 @@ pub(crate) struct Config {
 pub(crate) struct WorkerStatus {
     pub(crate) id: VolumeId,
     pub(crate) attempt: AttemptId,
-    pub(crate) boot: BootId,
+    pub(crate) host_boot_id: BootId,
     pub(crate) process: ProcessIdentity,
 }
 
@@ -63,25 +62,27 @@ pub(crate) struct Publication {
     bytes: u64,
 }
 
-pub(crate) fn dead(root: &Path, volume: &Volume) -> Result<bool> {
-    let path = root.volume(volume.id).join(WORKER);
-    let Some(status): Option<WorkerStatus> = capsid_host::read_json_optional(&path)? else {
+pub(crate) fn dead(root: &StateRoot, volume: &Volume) -> Result<bool> {
+    let Some(status): Option<WorkerStatus> =
+        capsid_host::read_json_optional(&root.volume(volume.id).worker())?
+    else {
         return Ok(true);
     };
     if status.id != volume.id || status.attempt != volume.attempt {
-        return Err(Error::internal("volume worker identity mismatch"));
+        return Err(Error::corrupt("volume worker status names another volume"));
     }
-    Ok(status.boot != capsid_host::boot_id()? || !capsid_host::process_is_live(&status.process)?)
+    Ok(status.host_boot_id != capsid_host::boot_id()?
+        || !capsid_host::process_is_live(&status.process)?)
 }
 
 pub(crate) fn verify_publication(
-    root: &Path,
+    root: &StateRoot,
     id: VolumeId,
     attempt: AttemptId,
     size_mib: u64,
     publication: &Publication,
 ) -> Result<()> {
-    let metadata = fs::symlink_metadata(root.volume(id).join(DATA))?;
+    let metadata = fs::symlink_metadata(root.volume(id).data())?;
     if publication.id != id
         || publication.attempt != attempt
         || !metadata.is_file()
@@ -100,13 +101,13 @@ pub(crate) fn verify_publication(
 
 // Publishes a volume whose data.ext4 a worker imported from another worker.
 // The import may be sparse; the publication requires every block allocated.
-pub(crate) fn publish_import(root: &Path, volume: &Volume) -> Result<()> {
+pub(crate) fn publish_import(root: &StateRoot, volume: &Volume) -> Result<()> {
     let path = root.volume(volume.id);
-    let Some(config): Option<Config> = capsid_host::read_json_optional(&path.join(CONFIG))? else {
+    let Some(config): Option<Config> = capsid_host::read_json_optional(&path.config())? else {
         return Err(Error::busy("the imported volume has no configuration yet"));
     };
     let mode = config.mode;
-    let data = path.join(DATA);
+    let data = path.data();
     let file = fs::OpenOptions::new().write(true).open(&data)?;
     fallocate(&file, FallocateFlags::empty(), 0, mib(volume.spec.size_mib))?;
     file.sync_all()?;
@@ -129,20 +130,20 @@ pub(crate) fn publish_import(root: &Path, volume: &Volume) -> Result<()> {
         volume.spec.size_mib,
         &publication,
     )?;
-    capsid_host::atomic_json(&path.join(READY), &publication)?;
+    capsid_host::atomic_json(&path.ready(), &publication)?;
     Ok(())
 }
 
-pub fn run_provisioner(root: &Path, id: VolumeId) -> Result<()> {
+pub fn run_provisioner(root: &StateRoot, id: VolumeId) -> Result<()> {
     capsid_host::limit_resources(&[
         (Resource::As, mib(PROVISIONER_MEMORY_MIB)),
         (Resource::Nofile, MAX_OPEN_FILES),
     ])?;
     let path = root.volume(id);
     check_backend(&path)?;
-    let config: Config = capsid_host::read_json(&path.join(CONFIG))?;
+    let config: Config = capsid_host::read_json(&path.config())?;
     if config.id != id {
-        return Err(Error::internal("volume configuration identity mismatch"));
+        return Err(Error::corrupt("volume configuration names another volume"));
     }
 
     config.spec.validate()?;
@@ -158,30 +159,30 @@ pub fn run_provisioner(root: &Path, id: VolumeId) -> Result<()> {
 
     capsid_host::detach_supervisor_session()?;
     capsid_host::atomic_json(
-        &path.join(WORKER),
+        &path.worker(),
         &WorkerStatus {
             id,
             attempt: config.attempt,
-            boot: capsid_host::boot_id()?,
+            host_boot_id: capsid_host::boot_id()?,
             process: capsid_host::process_identity(process::id())?,
         },
     )?;
     let result = prepare(root, &config, &mut claims);
     if let Err(error) = &result {
-        capsid_host::atomic_json(&path.join(FAILED), &reason::of(&error))?;
+        capsid_host::atomic_json(&path.failed(), &reason::of(&error))?;
     }
     result
 }
 
-fn finished(path: &Path) -> Result<bool> {
-    Ok(path.join(READY).try_exists()? || path.join(FAILED).try_exists()?)
+fn finished(path: &VolumeDir) -> Result<bool> {
+    Ok(path.ready().try_exists()? || path.failed().try_exists()?)
 }
 
-fn prepare(root: &Path, config: &Config, claims: &mut DiskClaims) -> Result<()> {
+fn prepare(root: &StateRoot, config: &Config, claims: &mut DiskClaims) -> Result<()> {
     let path = root.volume(config.id);
-    let stage = path.join(STAGING);
-    let data = path.join(DATA);
-    let proof = path.join(PREPARED);
+    let stage = path.staging();
+    let data = path.data();
+    let proof = path.prepared();
     if !proof.try_exists()? {
         if data.try_exists()? {
             return Err(Error::conflict(
@@ -212,13 +213,13 @@ fn prepare(root: &Path, config: &Config, claims: &mut DiskClaims) -> Result<()> 
 
     File::open(&data)?.sync_all()?;
     claims.release()?;
-    capsid_host::atomic_json(&path.join(READY), &publication)?;
+    capsid_host::atomic_json(&path.ready(), &publication)?;
     fault::point(root, "volume_published", config.attempt)?;
     Ok(())
 }
 
 fn format(
-    root: &Path,
+    root: &StateRoot,
     config: &Config,
     claims: &mut DiskClaims,
     stage: &Path,
@@ -263,17 +264,10 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
         .name("volume-diagnostic".into())
         .stack_size(DIAGNOSTIC_STACK_BYTES)
         .spawn(move || read_tail(&mut stderr))?;
-    let Some(status) = capsid_host::poll_until(FORMAT_TIMEOUT, FORMAT_POLL_INTERVAL, || {
-        formatter.try_wait()
-    })?
-    else {
-        formatter.kill()?;
-        formatter.wait()?;
+    let Some(status) = capsid_host::wait_bounded(&mut formatter, FORMAT_TIMEOUT)? else {
         return Err(capsid_host::timed_out("volume formatting").into());
     };
-    let diagnostic = reader
-        .join()
-        .map_err(|_| Error::internal("formatter diagnostic worker failed"))??;
+    let diagnostic = reader.join_named("formatter diagnostic worker")??;
     if !status.success() {
         return Err(Error::internal(format!(
             "volume formatting failed: {}",

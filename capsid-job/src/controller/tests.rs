@@ -1,28 +1,30 @@
 #[cfg(feature = "fault-injection")]
 use std::fs;
-use std::{path::PathBuf, slice};
+use std::slice;
 
 use capsid_authority::Authority;
-use capsid_controller::Core;
+use capsid_controller::{Core, testing};
+use capsid_core::{Category, testing::Result};
 use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     grants::{Handle, Issue, Scope, Target},
 };
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 #[cfg(feature = "fault-injection")]
 use capsid_model::PendingReason;
 use capsid_model::{
-    Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
+    EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
+    workload,
 };
-use capsid_store::{NewInstance, Placement, WorkerPresence, testing::Result};
+use capsid_store::{NewInstance, Placement, WorkerPresence};
 
 use super::*;
 
 struct Fixture {
     _root: tempfile::TempDir,
-    state: PathBuf,
+    state: StateRoot,
     core: Core,
     workload: Workload,
     instance: Instance,
@@ -42,8 +44,8 @@ impl Fixture {
 
     fn on(node: Option<NodeId>) -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let state = root.path().join("node");
-        let mut core = capsid_controller::testing::core(&state)?;
+        let state = StateRoot::new(root.path().join("node"));
+        let mut core = testing::core(&state)?;
         let store = &mut core.store;
         let policy = store.put_egress(
             RequestId::new(),
@@ -64,7 +66,7 @@ impl Fixture {
                 },
             }))?,
         )?;
-        let spec: capsid_model::workload::Spec = serde_json::from_value(serde_json::json!({
+        let spec: workload::Spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"hello",
             "egress":EgressPolicy::Restricted(policy.reference),
             "job":{"retry":"on_failure", "max_attempts":3,"backoff_ms":100,"timeout_ms":100}
@@ -178,7 +180,7 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
     let flag = fixture.state.join("faults/worker_admission_busy");
     fs::create_dir_all(flag.parent().ok_or("missing faults directory")?)?;
     fs::write(&flag, b"busy")?;
-    for millis in [1000, 61000, 121000] {
+    for millis in [1000, 61000, 121_000] {
         fixture.core.worker.reconcile(&mut fixture.core.store)?;
         fixture.poll(millis)?;
         let run = fixture.run()?;
@@ -209,7 +211,7 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
         OperationKind::Stop,
     )?;
     fixture.core.worker.reconcile(&mut fixture.core.store)?;
-    fixture.poll(122000)?;
+    fixture.poll(122_000)?;
     assert_eq!(fixture.run()?.attempts, 0);
     let stopped = fixture.core.store.find_instance(fixture.instance.id)?;
     assert_eq!(stopped.observed, ObservedState::Stopped { outcome: None });
@@ -242,24 +244,24 @@ fn test_preparation_survives_controller_reopen_without_spending_attempts_or_time
     let path = fixture.state.controller_db();
     drop(fixture.core.store);
     fixture.core.store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    fixture.poll(121000)?;
+    fixture.poll(121_000)?;
     assert_eq!(fixture.run()?, before);
     fixture.observe(ObservedState::Pending {
         stage: StartupStage::Boot,
         reason: None,
     })?;
-    fixture.poll(121000)?;
+    fixture.poll(121_000)?;
     assert_eq!(fixture.run()?.attempts, 1);
     assert_eq!(
         fixture.run()?.state,
         State::Watching {
             attempt: fixture.instance.attempt,
-            started: boot_at(121000)
+            started: boot_at(121_000)
         }
     );
-    fixture.poll(121099)?;
+    fixture.poll(121_099)?;
     assert!(matches!(fixture.run()?.state, State::Watching { .. }));
-    fixture.poll(121100)?;
+    fixture.poll(121_100)?;
     assert!(matches!(
         fixture.run()?.state,
         State::Stopping {
@@ -304,7 +306,7 @@ fn test_unknown_preparation_is_charged_once_and_never_automatically_retried() ->
     let unknown = fixture.run()?;
     assert_eq!(unknown.attempts, 1);
     assert!(matches!(unknown.state, State::Unknown { .. }));
-    fixture.poll(121000)?;
+    fixture.poll(121_000)?;
     assert_eq!(fixture.run()?, unknown);
     assert_eq!(
         fixture
@@ -462,7 +464,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     let next = fixture.core.store.find_instance(instance.id)?;
     assert_ne!(next.attempt, instance.attempt);
     assert_eq!(next.spec.egress, EgressPolicy::Restricted(grant.policy));
-    fixture.poll(121000)?;
+    fixture.poll(121_000)?;
     assert_eq!(fixture.run()?.attempts, 1);
     assert_eq!(
         fixture.run()?.state,
@@ -489,9 +491,9 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         stage: StartupStage::Boot,
         reason: None,
     })?;
-    fixture.poll(121000)?;
+    fixture.poll(121_000)?;
     assert_eq!(fixture.run()?.attempts, 2);
-    fixture.poll(121001)?;
+    fixture.poll(121_001)?;
     assert_eq!(fixture.run()?.attempts, 2);
     Ok(())
 }

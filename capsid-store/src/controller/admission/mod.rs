@@ -1,6 +1,6 @@
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    HookId, ProjectId, RequestId,
+    HookId, ProjectId, RequestId, Validate,
     admission::{
         Admitted, Decision, Hook, HookFailure, HookSpec, MAX_HOOKS, Mode, Operation, Outcome,
         bounded_reason, validate_hook_name,
@@ -13,7 +13,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{ControllerStore, events, projects},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const BY_NAME: &str = "SELECT record FROM admission_hooks WHERE project = ?1 AND name = ?2";
@@ -22,22 +22,26 @@ const BY_ID: &str = "SELECT record FROM admission_hooks WHERE id = ?1";
 
 const OF_PROJECT: &str = "SELECT record FROM admission_hooks WHERE project = ?1 ORDER BY name";
 
-const LIST: &str = "
+const LIST_ADMISSION_HOOKS: &str = concat!(
+    "
     SELECT record FROM admission_hooks
-    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
-    ORDER BY name";
+    WHERE ",
+    in_scope!("?1"),
+    "
+    ORDER BY name"
+);
 
 const COUNT: &str = "SELECT COUNT(*) FROM admission_hooks WHERE project = ?1";
 
-const PUT: &str = "
+const PUT_ADMISSION_HOOK: &str = "
     INSERT INTO admission_hooks (id, project, name, record) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
-const DELETE: &str = "DELETE FROM admission_hooks WHERE id = ?1";
+const DELETE_ADMISSION_HOOK: &str = "DELETE FROM admission_hooks WHERE id = ?1";
 
 fn by_name(connection: &Connection, project: ProjectId, name: &str) -> Result<Hook> {
     records::get(connection, BY_NAME, params![project, name])?
-        .ok_or_else(|| StoreError::not_found(Resource::Hook, name.to_owned()))
+        .ok_or_else(|| StoreError::missing(Resource::Hook, name.to_owned()))
 }
 
 // A hook along a request's path, with the path of the project it belongs to.
@@ -55,10 +59,10 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let current: Option<Hook> = records::get(&tx, BY_NAME, params![project, name])?;
-        if current.is_none() && records::count(&tx, COUNT, [project])? >= MAX_HOOKS as u64 {
-            return Err(StoreError::conflict(format!(
-                "a project has at most {MAX_HOOKS} hooks"
-            )));
+        if current.is_none() {
+            records::ensure_capacity(&tx, COUNT, [project], MAX_HOOKS, || {
+                StoreError::quota_exceeded(format!("a project has at most {MAX_HOOKS} hooks"))
+            })?;
         }
 
         let hook = Hook {
@@ -70,18 +74,17 @@ impl ControllerStore {
             spec,
             last_failure: current.and_then(|current| current.last_failure),
         };
-        tx.prepare_cached(PUT)?.execute(params![
-            hook.id,
-            project,
-            name,
-            records::encode(&hook)?
-        ])?;
+        records::execute(
+            &tx,
+            PUT_ADMISSION_HOOK,
+            params![hook.id, project, name, records::encode(&hook)?],
+        )?;
         tx.commit()?;
         Ok(hook)
     }
 
     pub fn list_hooks(&self) -> Result<Vec<Hook>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_ADMISSION_HOOKS, [self.scope.glob()])
     }
 
     pub fn remove_hook(&mut self, name: &str) -> Result<Hook> {
@@ -89,7 +92,7 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let hook = by_name(&tx, project, name)?;
-        tx.prepare_cached(DELETE)?.execute([hook.id])?;
+        records::execute(&tx, DELETE_ADMISSION_HOOK, [hook.id])?;
         tx.commit()?;
         Ok(hook)
     }
@@ -99,11 +102,12 @@ impl ControllerStore {
     // the tree, then validating hooks in the same order, so the hooks of the
     // projects above see their tenants' changes and decide last.
     pub fn admission_hooks(&self, operation: Operation) -> Result<Vec<PathHook>> {
-        let mut path = projects::path_to(&self.connection, self.project())?;
+        let tx = self.connection.snapshot()?;
+        let mut path = projects::path_to(&tx, self.project())?;
         path.reverse();
         let mut along = Vec::new();
         for project in path {
-            let hooks: Vec<Hook> = records::list(&self.connection, OF_PROJECT, [project.id])?;
+            let hooks: Vec<Hook> = records::list(&tx, OF_PROJECT, [project.id])?;
             along.extend(
                 hooks
                     .into_iter()
@@ -125,8 +129,7 @@ impl ControllerStore {
     pub fn project_path(&self) -> Result<String> {
         Ok(projects::path_to(&self.connection, self.project())?
             .pop()
-            .map(|project| project.path)
-            .unwrap_or_default())
+            .map_or_default(|project| project.path))
     }
 
     // What hooks admitted under the request ID, if they ran for it.
@@ -172,12 +175,11 @@ impl ControllerStore {
                     at: wall,
                     reason: bounded_reason(reason),
                 });
-                tx.prepare_cached(PUT)?.execute(params![
-                    hook.id,
-                    hook.project,
-                    hook.name,
-                    records::encode(&hook)?
-                ])?;
+                records::execute(
+                    &tx,
+                    PUT_ADMISSION_HOOK,
+                    params![hook.id, hook.project, hook.name, records::encode(&hook)?],
+                )?;
             }
         }
 

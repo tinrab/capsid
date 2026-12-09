@@ -1,16 +1,17 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
 use axum::{
-    Router,
     http::header,
     response::{IntoResponse, Response},
     routing::get,
 };
+use capsid_core::sync;
 use capsid_error::Result;
-use capsid_model::api::route;
+use capsid_model::{access::ObjectKind, api::route};
 
 use crate::{
     ApiState,
+    access::{Routes, on_cluster},
     control::metrics::{Gauges, Measure},
 };
 
@@ -20,12 +21,12 @@ pub(crate) struct Requests(Mutex<BTreeMap<(String, u16), u64>>);
 
 impl Requests {
     pub(crate) fn count(&self, route: &str, status: u16) {
-        let mut counts = capsid_host::lock(&self.0);
+        let mut counts = sync::lock(&self.0);
         *counts.entry((route.to_owned(), status)).or_default() += 1;
     }
 
     fn snapshot(&self) -> BTreeMap<(String, u16), u64> {
-        capsid_host::lock(&self.0).clone()
+        sync::lock(&self.0).clone()
     }
 }
 
@@ -81,8 +82,12 @@ async fn metrics(state: ApiState) -> Result<Response> {
     Ok(([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], text).into_response())
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new().route(route::METRICS, get(metrics))
+pub(crate) fn routes() -> Routes {
+    Routes::new().route(
+        route::METRICS,
+        on_cluster(ObjectKind::Metrics),
+        get(metrics),
+    )
 }
 
 #[cfg(test)]

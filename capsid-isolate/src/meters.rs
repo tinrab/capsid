@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use capsid_guest::lock;
+use capsid_core::sync::lock;
 use capsid_model::{
     script::{MAX_METERED_SCRIPTS, MeterReport, ScriptMeter},
     time::UnixMillis,
@@ -95,8 +95,9 @@ impl Meters {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_report_is_sent_again_until_taken() -> Result {

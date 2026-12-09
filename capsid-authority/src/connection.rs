@@ -8,11 +8,12 @@ use std::{
     },
 };
 
-use capsid_database::{AuthorityEpoch, Result, StoreError, schema};
+use capsid_core::sync;
+use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema};
 use capsid_model::LedgerId;
 use capsid_raft::{BasicNode, ChangeMembers, MemberId, replicated_tables};
 use rusqlite::{
-    Connection as Sqlite, OptionalExtension, TransactionBehavior,
+    Connection as Sqlite, TransactionBehavior,
     hooks::{AuthAction, AuthContext, Authorization},
     session::Session,
 };
@@ -25,7 +26,12 @@ use crate::{
     replica::{Authority, Leadership, Replica},
 };
 
-const HISTORY_TABLE: &str = "controller_history";
+const HISTORY_EXISTS: &str = "
+    SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'controller_history')";
+
+const HISTORY_EPOCH: &str = "SELECT epoch FROM controller_history WHERE id = 1";
+
+const INSERT_HISTORY: &str = "INSERT OR IGNORE INTO controller_history (id, epoch) VALUES (1, ?1)";
 
 pub struct ReplicatedConnection {
     pub(crate) projection: Sqlite,
@@ -35,21 +41,10 @@ pub struct ReplicatedConnection {
 }
 
 pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>> {
-    let exists: bool = projection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-        [HISTORY_TABLE],
-        |row| row.get(0),
-    )?;
-    if !exists {
+    if !records::exists(projection, HISTORY_EXISTS, [])? {
         return Ok(None);
     }
-    Ok(projection
-        .query_row(
-            &format!("SELECT epoch FROM {HISTORY_TABLE} WHERE id=1"),
-            [],
-            |row| row.get::<_, AuthorityEpoch>(0),
-        )
-        .optional()?)
+    records::value(projection, HISTORY_EPOCH, [])
 }
 
 impl ReplicatedConnection {
@@ -78,10 +73,7 @@ impl ReplicatedConnection {
         if history(&connection.projection)?.is_none() && connection.leader() {
             let epoch = connection.replica.epoch.clone();
             let tx = connection.write()?;
-            tx.execute(
-                &format!("INSERT OR IGNORE INTO {HISTORY_TABLE} (id, epoch) VALUES (1, ?1)"),
-                [epoch],
-            )?;
+            records::execute(&tx, INSERT_HISTORY, [epoch])?;
             tx.commit()?;
         }
         Ok(connection)
@@ -226,11 +218,12 @@ impl ReplicatedConnection {
     pub fn write(&mut self) -> Result<Transaction<'_>> {
         let permit = MutationPermit::new(&self.permit);
         let mut session = Session::new(&self.projection)?;
-        for table in replicated_tables(&self.projection)? {
+        let tables = replicated_tables(&self.projection)?;
+        for table in tables {
             session.attach(Some(table.as_str()))?;
         }
 
-        let writer = capsid_host::lock(&self.replica.writers[&self.database]);
+        let writer = sync::lock(&self.replica.writers[&self.database]);
         self.replica.settle()?;
         let transaction =
             rusqlite::Transaction::new_unchecked(&self.projection, TransactionBehavior::Immediate)?;
@@ -350,7 +343,7 @@ impl Transaction<'_> {
         // The group's state machine applies the accepted changeset through its
         // own connection, so the local transaction must not hold the write lock.
         transaction.rollback()?;
-        let outcome = match replica.group.propose(database.name(), payload) {
+        let outcome = match replica.group.propose(database.as_str(), payload) {
             Ok(Proposal::Applied) => Ok(()),
             // Only the leader accepts changes; nothing changed, so the
             // caller may retry against the leader.

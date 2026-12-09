@@ -1,16 +1,16 @@
 pub mod prune;
 pub mod pull;
 
+use capsid_core::{is_default, named_enum};
 use capsid_protocol::{
     ContentDigest, VERSION as GUEST_PROTOCOL,
     builder::{BLOCK_SIZE, MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, PREPARER, VERSION as BUILDER_VERSION},
     image::{FailureCategory, ImageDefaults},
-    named_enum,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, PreparationId, ProjectId, RegistryReference, RequestId, Result, Runtime, is_default,
+    AttemptId, PreparationId, ProjectId, RegistryReference, RequestId, Result, Runtime,
     worker::CleanupState,
 };
 
@@ -130,6 +130,29 @@ pub enum State {
     Unknown {
         reason: String,
     },
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Queued = "queued",
+        Preparing = "preparing",
+        Ready = "ready",
+        Failed = "failed",
+        Unknown = "unknown",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Queued => StateKind::Queued,
+            Self::Preparing { .. } => StateKind::Preparing,
+            Self::Ready { .. } => StateKind::Ready,
+            Self::Failed { .. } => StateKind::Failed,
+            Self::Unknown { .. } => StateKind::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

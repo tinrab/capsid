@@ -7,10 +7,11 @@ use std::{
     process, thread,
 };
 
+use capsid_core::{Category, IgnoreNotFound, files, units::MINUTE_MS};
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
+use capsid_host::{FileLock, IMAGE_MANIFEST, StateRoot};
 use capsid_model::{
-    AttemptId, Category, PreparationId, ProcessIdentity, TransferId,
+    AttemptId, PreparationId, ProcessIdentity, TransferId,
     image::ObjectSpec,
     time::{BootId, UnixMillis},
     versions,
@@ -25,7 +26,7 @@ const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 
 const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 
-const TRANSFER_RETENTION_MS: u64 = 60_000;
+const TRANSFER_RETENTION_MS: u64 = MINUTE_MS;
 
 const UPLOAD_DEADLINE_MS: u64 = 120_000;
 
@@ -155,6 +156,8 @@ struct Config {
     limit_bytes: u64,
 }
 
+capsid_host::versioned!(Config => versions::ARTIFACT_CACHE);
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TransferReceipt {
     pub transfer: TransferId,
@@ -180,7 +183,7 @@ pub struct Usage {
 
 #[derive(Debug, Clone)]
 pub struct ArtifactCache {
-    root: PathBuf,
+    root: StateRoot,
 }
 
 pub struct CacheLock {
@@ -189,21 +192,15 @@ pub struct CacheLock {
 }
 
 impl ArtifactCache {
-    pub fn create(root: &Path, limit_bytes: Option<u64>) -> Result<Self> {
+    pub fn create(root: &StateRoot, limit_bytes: Option<u64>) -> Result<Self> {
         let cache = Self {
             root: root.to_owned(),
         };
-        capsid_host::private_directory(&root.cache())?;
-        capsid_host::private_directory(&root.cache_leases())?;
+        files::private_directory(&root.cache())?;
+        files::private_directory(&root.cache().leases())?;
         let guard = cache.lock()?;
-        let path = root.cache_config();
-        let existing = capsid_host::read_json_optional::<Config>(&path)?;
-        if existing
-            .as_ref()
-            .is_some_and(|config| config.schema_version != versions::ARTIFACT_CACHE)
-        {
-            return Err(Error::internal("unsupported artifact-cache schema"));
-        }
+        let path = root.cache().config();
+        let existing = capsid_host::read_record_optional::<Config>(&path)?;
 
         let limit = limit_bytes
             .or_else(|| existing.as_ref().map(|config| config.limit_bytes))
@@ -225,14 +222,14 @@ impl ArtifactCache {
         Ok(cache)
     }
 
-    pub fn open(root: &Path) -> Self {
+    pub fn open(root: &StateRoot) -> Self {
         Self {
             root: root.to_owned(),
         }
     }
 
     pub fn lock(&self) -> Result<CacheLock> {
-        let file = capsid_host::lock_file(&self.root.cache_lock())?;
+        let file = capsid_host::lock_file(&self.root.cache().lock())?;
         Ok(CacheLock {
             cache: self.clone(),
             _file: file,
@@ -242,7 +239,7 @@ impl ArtifactCache {
     // `None` while another process holds the cache accounting lock.
     pub fn lock_if_free(&self) -> Result<Option<CacheLock>> {
         Ok(
-            capsid_host::try_lock_file(&self.root.cache_lock())?.map(|file| CacheLock {
+            capsid_host::try_lock_file(&self.root.cache().lock())?.map(|file| CacheLock {
                 cache: self.clone(),
                 _file: file,
             }),
@@ -269,7 +266,7 @@ impl ArtifactCache {
     // hashes its whole body even when the content is cached, so holding the
     // objects proves the caller has their bytes.
     pub fn transfer_holds(&self, transfer: TransferId, objects: &[ObjectSpec]) -> Result<bool> {
-        let mut guard = self.lock()?;
+        let guard = self.lock()?;
         guard.reap()?;
         let uploaded: Vec<CacheLease> = guard
             .leases()?
@@ -285,7 +282,7 @@ impl ArtifactCache {
     }
 
     pub fn reuse(&self, transfer: TransferId, object: &ObjectSpec) -> Result<Option<Writer>> {
-        let mut guard = self.lock()?;
+        let guard = self.lock()?;
         let path = self.root.artifact(&object.digest);
         match fs::symlink_metadata(&path).ignore_not_found()? {
             Some(metadata) if metadata.is_file() && metadata.len() == object.bytes => {}
@@ -305,7 +302,7 @@ impl ArtifactCache {
 
 impl CacheLock {
     fn reserve_writer(
-        &mut self,
+        &self,
         transfer: TransferId,
         mut objects: Vec<ObjectSpec>,
         manifest: Option<ManifestSpec>,
@@ -313,7 +310,7 @@ impl CacheLock {
     ) -> Result<Writer> {
         self.reap()?;
         if self.leases()?.len() >= MAX_LEASES {
-            return Err(Error::new(
+            return Err(Error::failure(
                 Category::StorageFull,
                 "cache transfer receipt limit reached",
             ));
@@ -343,7 +340,7 @@ impl CacheLock {
             },
         };
         let usage = self.usage()?;
-        let added = self.remaining(&lease)?;
+        let added = self.remaining(&lease);
         if (added.bytes > 0
             && usage
                 .used_bytes
@@ -357,7 +354,7 @@ impl CacheLock {
                     .saturating_add(added.objects)
                     > MAX_OBJECTS)
         {
-            return Err(Error::new(
+            return Err(Error::failure(
                 Category::StorageFull,
                 format!(
                     "cache quota exhausted: {} bytes stored, {} reserved, {} requested, limit {}",
@@ -366,9 +363,9 @@ impl CacheLock {
             ));
         }
 
-        let leases = self.cache.root.cache_leases();
+        let leases = self.cache.root.cache().leases();
         let directory = leases.join(Uuid::new_v4().to_string());
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         capsid_host::atomic_json(&directory.join(LEASE_RECORD), &lease)?;
         capsid_host::sync_directory(leases)?;
         Ok(Writer {
@@ -392,12 +389,12 @@ impl CacheLock {
 
     fn leases(&self) -> Result<Vec<(PathBuf, CacheLease)>> {
         let mut leases = Vec::new();
-        for entry in fs::read_dir(self.cache.root.cache_leases())? {
+        for entry in fs::read_dir(self.cache.root.cache().leases())? {
             let entry = entry?;
-            if !entry
+            if entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| Uuid::parse_str(name).is_ok())
+                .is_none_or(|name| Uuid::parse_str(name).is_err())
             {
                 return Err(Error::internal("unexpected cache lease directory"));
             }
@@ -413,7 +410,7 @@ impl CacheLock {
         Ok(leases)
     }
 
-    fn reap(&mut self) -> Result<()> {
+    fn reap(&self) -> Result<()> {
         let boot = capsid_host::boot_id()?;
         let now = UnixMillis::now();
         for (directory, lease) in self.leases()? {
@@ -424,9 +421,9 @@ impl CacheLock {
         Ok(())
     }
 
-    fn remaining(&self, lease: &CacheLease) -> Result<Reservation> {
+    fn remaining(&self, lease: &CacheLease) -> Reservation {
         if !matches!(lease.state, LeaseState::Writing { .. }) {
-            return Ok(Reservation::default());
+            return Reservation::default();
         }
 
         let mut bytes = 0u64;
@@ -444,21 +441,21 @@ impl CacheLock {
             bytes = bytes.saturating_add(charged(manifest.bytes));
             objects += 1;
         }
-        Ok(Reservation { bytes, objects })
+        Reservation { bytes, objects }
     }
 
     pub fn usage(&self) -> Result<Usage> {
         let root = &self.cache.root;
-        let config: Config = capsid_host::read_json(&root.cache_config())?;
+        let config: Config = capsid_host::read_record(&root.cache().config())?;
         let mut inodes = HashSet::new();
         let mut used = 0u64;
         for (parent, nested) in [(root.artifacts(), false), (root.images(), true)] {
             for entry in fs::read_dir(parent)? {
                 let entry = entry?;
-                if !entry
+                if entry
                     .file_name()
                     .to_str()
-                    .is_some_and(|name| ContentDigest::from_hex(name).is_ok())
+                    .is_none_or(|name| ContentDigest::from_hex(name).is_err())
                 {
                     continue;
                 }
@@ -495,12 +492,13 @@ impl CacheLock {
             .collect::<Vec<_>>();
         let reserved = leases
             .iter()
-            .try_fold(Reservation::default(), |total, (_, lease)| {
-                self.remaining(lease).map(|item| Reservation {
+            .fold(Reservation::default(), |total, (_, lease)| {
+                let item = self.remaining(lease);
+                Reservation {
                     bytes: total.bytes.saturating_add(item.bytes),
                     objects: total.objects.saturating_add(item.objects),
-                })
-            })?;
+                }
+            });
         Ok(Usage {
             limit_bytes: config.limit_bytes,
             used_bytes: used,

@@ -1,10 +1,8 @@
-use std::path::Path;
-
 use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{ClusterId, NodeId, cluster::Role};
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::{WorkerJournal, authority};
 
@@ -24,33 +22,34 @@ const HAS_ATTEMPTS: &str = "SELECT EXISTS(SELECT 1 FROM attempts)";
 
 pub(crate) fn find_identity(connection: &Connection) -> Result<NodeId> {
     records::value(connection, IDENTITY, [])?.ok_or_else(|| {
-        StoreError::conflict("worker node identity is missing; restore its worker journal")
+        StoreError::corrupt("worker node identity is missing; restore its worker journal")
     })
 }
 
 pub(crate) fn create_identity(connection: &Connection) -> Result<()> {
-    connection.execute(CREATE_IDENTITY, [NodeId::new()])?;
+    records::execute(connection, CREATE_IDENTITY, [NodeId::new()])?;
     Ok(())
 }
 
 pub(crate) fn find_role(connection: &Connection) -> Result<Role> {
-    Ok(connection.query_row(ROLE, [], |row| row.get(0))?)
+    records::one(connection, ROLE, [])
 }
 
 pub(crate) fn get_cluster(connection: &Connection) -> Result<Option<(ClusterId, ContentDigest)>> {
-    let record: Option<(Option<ClusterId>, Option<ContentDigest>)> = connection
-        .query_row(CLUSTER, [], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
+    let record: Option<(Option<ClusterId>, Option<ContentDigest>)> =
+        records::row(connection, CLUSTER, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     match record {
         Some((None, None)) => Ok(None),
         Some((Some(cluster), Some(ca))) => Ok(Some((cluster, ca))),
-        _ => Err(StoreError::conflict(
+        _ => Err(StoreError::corrupt(
             "worker cluster ownership is missing or invalid",
         )),
     }
 }
 
-pub fn cluster_worker(root: &Path) -> Result<bool> {
+pub fn cluster_worker(root: &StateRoot) -> Result<bool> {
     let Some(connection) = schema::open_read_only(&root.worker_db())? else {
         return Ok(false);
     };
@@ -81,8 +80,8 @@ impl WorkerJournal {
             }
             Some(_) => {}
             None => {
-                tx.execute(JOIN_CLUSTER, params![cluster, ca])?;
-                tx.execute(SET_ROLE, [role])?;
+                records::execute(&tx, JOIN_CLUSTER, params![cluster, ca])?;
+                records::execute(&tx, SET_ROLE, [role])?;
             }
         }
 
@@ -96,14 +95,14 @@ impl WorkerJournal {
 }
 
 pub fn check_worker_cluster(
-    root: &Path,
+    root: &StateRoot,
     node: NodeId,
     cluster: ClusterId,
     ca: &ContentDigest,
     role: Role,
 ) -> Result<()> {
     let connection = schema::open_read_only(&root.worker_db())?
-        .ok_or_else(|| StoreError::conflict("worker journal is missing or uninitialized"))?;
+        .ok_or_else(|| StoreError::corrupt("worker journal is missing or uninitialized"))?;
     if find_identity(&connection)? != node
         || get_cluster(&connection)? != Some((cluster, ca.clone()))
         || find_role(&connection)? != role
@@ -116,7 +115,7 @@ pub fn check_worker_cluster(
 }
 
 pub fn check_enrollment_state(
-    root: &Path,
+    root: &StateRoot,
     cluster: ClusterId,
     ca: &ContentDigest,
     role: Role,

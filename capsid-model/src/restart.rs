@@ -1,6 +1,5 @@
-use std::str::FromStr;
-
-use capsid_protocol::{ExitOutcome, named_enum};
+use capsid_core::{named_enum, units::MINUTE_MS};
+use capsid_protocol::ExitOutcome;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -31,16 +30,6 @@ impl Policy {
             ));
         }
         Ok(())
-    }
-}
-
-impl FromStr for Policy {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::from_name(value).ok_or_else(|| {
-            Error::invalid("restart policy requires never, on_failure, or unless_stopped")
-        })
     }
 }
 
@@ -123,9 +112,9 @@ impl Control {
 
 pub const INITIAL_DELAY_MS: u64 = 1_000;
 
-pub const MAX_DELAY_MS: u64 = 60_000;
+pub const MAX_DELAY_MS: u64 = MINUTE_MS;
 
-pub const RESET_AFTER_MS: u64 = 60_000;
+pub const RESET_AFTER_MS: u64 = MINUTE_MS;
 
 pub fn delay_ms(consecutive: u32) -> u64 {
     Backoff {

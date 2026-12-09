@@ -9,19 +9,11 @@ over.
 """
 
 import json
-import shutil
-import sys
-import traceback
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
-
-REPO = Path(__file__).resolve().parent.parent
 
 # Prints `got-term` on SIGTERM, then takes three seconds to finish.
 SLOW_EXIT = (
@@ -39,56 +31,67 @@ TICKER = (
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-l-", default_dir="/var/tmp"))
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    image = f"{registry.authority}/test/app:latest"
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        args.assets,
-        daemon_args=("--registry-http-loopback", registry.authority),
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
-    clean = False
-    names = []
-
-    def run(name, program, *flags, expected=0, timeout=300):
-        names.append(name)
-        return session.execute(
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--memory-mib",
-            "128",
-            "--writable-mib",
-            "32",
-            "--user",
-            "0:0",
-            *flags,
-            "--entrypoint",
-            "/bin/sh",
-            image,
-            "--",
-            "-c",
-            program,
-            expected=expected,
-            timeout=timeout,
+    with suite(args, "capsid-l-") as report:
+        root = report.root
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        report.defer(registry.close)
+        image = f"{registry.authority}/test/app:latest"
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets,
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
+        report.defer(session.stop_daemon)
+        names = []
 
-    def observed(name):
-        return session.json("inspect", name)["observed"]
+        # Leave no VM behind when a check failed midway.
+        @report.defer
+        def remove_instances():
+            if (
+                report.passed
+                or session.daemon is None
+                or session.daemon.poll() is not None
+            ):
+                return
+            for workload in session.json("workload", "ls"):
+                session.command("workload", "rm", workload["id"], timeout=300)
+            for name in names:
+                session.execute("stop", name, expected=None, timeout=60)
+                session.execute("rm", name, expected=None, timeout=120)
 
-    def logs(name):
-        return session.command("logs", name)
+        def run(name, program, *flags, expected=0, timeout=300):
+            names.append(name)
+            return session.execute(
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--memory-mib",
+                "128",
+                "--writable-mib",
+                "32",
+                "--user",
+                "0:0",
+                *flags,
+                "--entrypoint",
+                "/bin/sh",
+                image,
+                "--",
+                "-c",
+                program,
+                expected=expected,
+                timeout=timeout,
+            )
 
-    try:
+        def observed(name):
+            return session.json("inspect", name)["observed"]
+
+        def logs(name):
+            return session.command("logs", name)
+
         session.start()
 
         run(
@@ -103,7 +106,7 @@ def main():
         data = session.command("exec", "init-ok", "--", "/bin/cat", "/tmp/www/data")
         assert data.strip() == "from-init", data
         session.wait(lambda: "[init-2] second step" in logs("init-ok"), 30)
-        checked("init_steps_run_in_order_before_the_application")
+        report.check("init_steps_run_in_order_before_the_application")
 
         refused = run(
             "init-bad", "exec sleep 600", "--init", "echo failing; exit 3", expected=1
@@ -113,7 +116,7 @@ def main():
         assert failed["stage"] == "init", failed
         assert "init step init-1 ended with exit status 3" in failed["reason"], failed
         assert "[init-1] failing" in logs("init-bad")
-        checked("a_failing_init_step_fails_the_start_at_the_init_stage")
+        report.check("a_failing_init_step_fails_the_start_at_the_init_stage")
 
         manifest = root / "ticker.toml"
         manifest.write_text(
@@ -147,9 +150,9 @@ def main():
         assert "[ticker] tick" in output, output
         assert "[ticker] ended with signal 15; starting again in 1 s" in output, output
         assert observed(instance)["kind"] == "running"
-        checked("a_sidecar_gates_the_application_and_starts_again_when_it_exits")
+        report.check("a_sidecar_gates_the_application_and_starts_again_when_it_exits")
 
-        run("graceful", SLOW_EXIT, "--stop-grace-seconds", "10")
+        run("graceful", SLOW_EXIT, "--stop-grace", "10s")
         run("hurried", SLOW_EXIT)
         for name in ("graceful", "hurried"):
             session.wait(lambda name=name: observed(name)["kind"] == "running", 120)
@@ -165,15 +168,15 @@ def main():
         )
         assert hurried["outcome"] != {"kind": "code", "value": 0}, hurried
         assert "finished" not in logs("hurried")
-        checked("the_stop_grace_decides_whether_the_application_finishes")
+        report.check("the_stop_grace_decides_whether_the_application_finishes")
 
         run(
             "hooked",
             SLOW_EXIT,
             "--pre-stop",
             "echo draining; sleep 1; echo drained",
-            "--stop-grace-seconds",
-            "10",
+            "--stop-grace",
+            "10s",
         )
         session.wait(lambda: observed("hooked")["kind"] == "running", 120)
         session.command("stop", "hooked", timeout=60)
@@ -181,39 +184,14 @@ def main():
         output = logs("hooked")
         drained = output.index("[pre-stop] drained")
         assert drained < output.index("got-term"), output
-        checked("the_pre_stop_hook_runs_before_the_stop_signal")
+        report.check("the_pre_stop_hook_runs_before_the_stop_signal")
 
         session.command("workload", "rm", "ticker", timeout=300)
         for name in names:
             session.execute("stop", name, expected=None, timeout=60)
             session.command("rm", name, timeout=120)
         report.succeed(diagnostic=args.diagnostic_unjailed)
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        try:
-            # Leave no VM behind when a check failed midway.
-            if not clean and session.daemon and session.daemon.poll() is None:
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"], timeout=300)
-                for name in names:
-                    session.execute("stop", name, expected=None, timeout=60)
-                    session.execute("rm", name, expected=None, timeout=120)
-        except Exception:
-            report["cleanup_error"] = traceback.format_exc()
-        finally:
-            session.stop_daemon()
-            registry.close()
-        report["state_root"] = None if clean else str(root)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

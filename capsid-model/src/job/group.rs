@@ -1,6 +1,6 @@
 use std::num::NonZeroU16;
 
-use capsid_protocol::named_enum;
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,17 +11,17 @@ use crate::{
     workload,
 };
 
-pub const MAX_GROUPS: usize = 128;
+pub const MAX_GROUPS: u64 = 128;
 
-pub const MAX_MEMBERS: usize = 128;
+pub const MAX_MEMBERS: u64 = 128;
 
 pub const MAX_CONCURRENCY: u16 = 16;
 
-pub const MAX_REQUESTS: usize = 8192;
+pub const MAX_REQUESTS: u64 = 8192;
 
-pub const MAX_RETAINED_RUNS: usize = 32;
+pub const MAX_RETAINED_RUNS: u64 = 32;
 
-pub const MAX_MEMBER_REQUESTS: usize = MAX_RETAINED_RUNS + 1;
+pub const MAX_MEMBER_REQUESTS: u64 = MAX_RETAINED_RUNS + 1;
 
 pub const DISPATCH_BUDGET: usize = 8;
 
@@ -34,8 +34,6 @@ pub struct Spec {
 }
 
 impl Validate for Spec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.concurrency.get() > MAX_CONCURRENCY {
             return Err(Error::invalid("group concurrency must be 1..16"));
@@ -136,11 +134,10 @@ pub struct Inspection {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::{Category, testing::Result};
+
     use super::*;
-    use crate::{
-        Category,
-        testing::{Result, valid_name},
-    };
+    use crate::testing::valid_name;
 
     #[test]
     fn test_concurrency_limit_is_reported_as_invalid_input() -> Result {

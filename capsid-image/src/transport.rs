@@ -4,8 +4,10 @@ use std::{
     io::{self, Read, Write},
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
+    str,
 };
 
+use capsid_core::len_u64;
 use capsid_protocol::ContentDigest;
 use rustix::{
     fd::{AsFd, OwnedFd},
@@ -13,8 +15,7 @@ use rustix::{
 };
 
 use crate::{
-    BLOBS_DIR, Error, INDEX_FILE, ImageLimits, LAYOUT_FILE, Result, archive,
-    error::{Limit, input_error, invalid},
+    BLOBS_DIR, Error, INDEX_FILE, ImageLimits, LAYOUT_FILE, Result, archive, error::Limit,
 };
 
 // Packs an OCI layout directory into the tar transport that `unpack_transport`
@@ -34,12 +35,12 @@ pub fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<()> {
             continue;
         }
 
-        if names.len() as u64 >= ImageLimits::default().files - 2 {
+        if len_u64(names.len()) >= ImageLimits::default().files - 2 {
             return Err(Error::Limit(Limit::LayoutFiles));
         }
 
-        let name =
-            std::str::from_utf8(name).map_err(|_| invalid("OCI layout blob name is not UTF-8"))?;
+        let name = str::from_utf8(name)
+            .map_err(|_| Error::invalid("OCI layout blob name is not UTF-8"))?;
         ContentDigest::from_hex(name)?;
         names.push(name.to_owned());
     }
@@ -82,7 +83,9 @@ fn append(
     let mut file = File::from(fd);
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > limit {
-        return Err(invalid("OCI layout inputs must be bounded regular files"));
+        return Err(Error::invalid(
+            "OCI layout inputs must be bounded regular files",
+        ));
     }
 
     let mut header = tar::Header::new_ustar();
@@ -114,13 +117,13 @@ struct BoundedWriter<'a> {
 
 impl Write for BoundedWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() as u64 > self.remaining {
+        if len_u64(bytes.len()) > self.remaining {
             self.exceeded = true;
             return Err(io::ErrorKind::FileTooLarge.into());
         }
 
         let count = self.output.write(bytes)?;
-        self.remaining -= count as u64;
+        self.remaining -= len_u64(count);
         Ok(count)
     }
 
@@ -142,14 +145,14 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
 
         let path = normalized(Path::new(OsStr::from_bytes(&entry.path)))?;
         if path == Path::new("manifest.json") {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "Docker-save archives are unsupported; export an OCI layout archive",
             ));
         }
 
         if entry.header.entry_type().is_dir() {
             if !matches!(path.to_str(), Some("" | "blobs" | BLOBS_DIR)) {
-                return Err(invalid("unexpected transport directory"));
+                return Err(Error::invalid("unexpected transport directory"));
             }
 
             fs::create_dir_all(destination.join(path))?;
@@ -157,7 +160,9 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
         }
 
         if !entry.header.entry_type().is_file() {
-            return Err(invalid("transport links and special files are unsupported"));
+            return Err(Error::invalid(
+                "transport links and special files are unsupported",
+            ));
         }
 
         let valid = matches!(path.to_str(), Some(LAYOUT_FILE | INDEX_FILE))
@@ -167,7 +172,7 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
                 .and_then(|path| path.to_str())
                 .is_some_and(|hash| ContentDigest::from_hex(hash).is_ok());
         if !valid {
-            return Err(invalid("unexpected OCI transport path"));
+            return Err(Error::invalid("unexpected OCI transport path"));
         }
 
         total = total
@@ -181,11 +186,11 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
         }
 
         let mut output = File::options().write(true).create_new(true).open(target)?;
-        let mut buffer = [0_u8; 64 * 1024];
+        let mut buffer = vec![0_u8; 64 * 1024];
         loop {
             let count = match body.read(&mut buffer) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                result => result.map_err(input_error)?,
+                result => result.map_err(Error::input)?,
             };
             if count == 0 {
                 break;
@@ -195,7 +200,7 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
         }
         Ok(())
     })?;
-    io::copy(&mut source, &mut io::sink()).map_err(input_error)?;
+    io::copy(&mut source, &mut io::sink()).map_err(Error::input)?;
     if maximum - source.limit() > limits.source_bytes {
         return Err(Error::Limit(Limit::TransportBytes));
     }
@@ -208,7 +213,7 @@ fn normalized(path: &Path) -> Result<PathBuf> {
         match component {
             Component::Normal(value) => result.push(value),
             Component::CurDir => {}
-            _ => return Err(invalid("transport path escapes its layout")),
+            _ => return Err(Error::invalid("transport path escapes its layout")),
         }
     }
     Ok(result)
@@ -218,8 +223,9 @@ fn normalized(path: &Path) -> Result<PathBuf> {
 mod tests {
     use std::{io::Seek, os::unix::fs::symlink};
 
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_layout_packaging_is_stable_bounded_and_rejects_source_links() -> Result {
@@ -284,7 +290,7 @@ mod tests {
         header.set_cksum();
         writer.append_data(&mut header, "index.json", &b"x"[..])?;
         let mut bytes = writer.into_inner()?;
-        let limit = bytes.len() as u64;
+        let limit = len_u64(bytes.len());
         bytes.extend_from_slice(b"over budget");
         let root = tempfile::tempdir()?;
         let limits = ImageLimits {

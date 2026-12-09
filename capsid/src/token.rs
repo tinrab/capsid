@@ -7,6 +7,7 @@ use std::{
 };
 
 use capsid_client::{Client, Credentials, Server};
+use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_host::atomic_json;
 use capsid_model::{
@@ -17,18 +18,16 @@ use capsid_model::{
 };
 use clap::Subcommand;
 
-use crate::{cli::RequestArgs, output};
-
-const MINUTE: Duration = Duration::from_secs(60);
-
-const HOUR: Duration = Duration::from_secs(60 * 60);
-
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+use crate::{
+    cli::{RequestArgs, parse},
+    output::{self, Output},
+};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    // Creates a token that holds a role on an object: the selected project
-    // by default, or `cluster`, `project/NAME`, or `KIND/NAME`.
+    #[command(
+        about = "Creates a token that holds a role on an object: the selected project by default, or `cluster`, `project/NAME`, or `KIND/NAME`"
+    )]
     Create {
         name: String,
 
@@ -38,18 +37,20 @@ pub(crate) enum Command {
         #[arg(long)]
         on: Option<ObjectTarget>,
 
-        // Lifetime such as 30d, 12h, or 90m.
-        #[arg(long, value_parser = parse_ttl)]
-        ttl: Option<u64>,
+        #[arg(
+            long,
+            value_parser = parse::duration,
+            help = "Lifetime with a unit, such as 30d, 12h, or 90m"
+        )]
+        ttl: Option<Duration>,
 
-        // Writes a credentials file for `capsid context add --credentials` or
-        // CAPSID_CREDENTIALS instead of printing the token.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Writes a credentials file for `capsid context add --credentials` or CAPSID_CREDENTIALS instead of printing the token"
+        )]
         credentials: Option<PathBuf>,
 
-        // A controller's network API as NODE=HOST:PORT; by default the
-        // credentials name the controller that answers.
-        #[arg(long = "server", value_parser = parse_server, requires = "credentials")]
+        #[arg(long = "server", value_parser = parse_server, requires = "credentials", help = "A controller's network API as NODE=HOST:PORT; by default the credentials name the controller that answers")]
         servers: Vec<Server>,
 
         #[command(flatten)]
@@ -67,27 +68,8 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) fn parse_ttl(value: &str) -> Result<u64> {
-    let invalid =
-        || Error::invalid("a lifetime is a number of days, hours, or minutes, such as 30d");
-    let (number, unit) = value.split_at(value.len().saturating_sub(1));
-    let number: u64 = number.parse().map_err(|_| invalid())?;
-    let unit = match unit {
-        "d" => DAY,
-        "h" => HOUR,
-        "m" => MINUTE,
-        _ => return Err(invalid()),
-    };
-    u64::try_from(unit.as_millis())
-        .ok()
-        .and_then(|unit| unit.checked_mul(number))
-        .ok_or_else(invalid)
-}
-
 fn parse_server(value: &str) -> Result<Server> {
-    let (node, address) = value
-        .split_once('=')
-        .ok_or_else(|| Error::invalid("a server is NODE=HOST:PORT"))?;
+    let (node, address) = parse::pair(value, "--server", "NODE=HOST:PORT")?;
     Ok(Server {
         node: node.parse()?,
         address: address.to_owned(),
@@ -124,7 +106,7 @@ async fn servers(client: &Client, given: Vec<Server>) -> Result<Vec<Server>> {
     Ok(servers)
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Create {
             name,
@@ -136,11 +118,11 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             request,
         } => {
             let request = CreateTokenRequest {
-                request_id: request.announce("token", json),
+                request_id: request.announce("token", output),
                 name,
                 role,
                 on,
-                ttl_ms: ttl.unwrap_or(DEFAULT_TOKEN_TTL_MS),
+                ttl_ms: ttl.map_or(DEFAULT_TOKEN_TTL_MS, millis),
             };
             let created: Created = client.post(route::TOKENS, &request).await?;
             let project = created.token.project_name.clone();
@@ -157,18 +139,16 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                     project,
                 )
                 .write(&path)?;
-                if !json {
-                    eprintln!(
-                        "token {} ({}) written to {}",
-                        created.token.name,
-                        created.token.id,
-                        path.display()
-                    );
-                }
+                output.progress(format_args!(
+                    "token {} ({}) written to {}",
+                    created.token.name,
+                    created.token.id,
+                    path.display()
+                ));
 
-                output::describe(json, &created.token)?;
-            } else if json {
-                output::describe(json, &created)?;
+                output.describe(&created.token)?;
+            } else if output.json {
+                output.describe(&created)?;
             } else {
                 eprintln!(
                     "token {} ({}); the secret below is shown only once",
@@ -179,23 +159,25 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Ls => {
             let tokens: Vec<Token> = client.get(route::TOKENS).await?;
-            output::describe(json, &tokens)?;
+            output.describe(&tokens)?;
         }
         Command::Inspect { target } => {
             let token: Token = client.get(&route::token(target)).await?;
-            output::describe(json, &token)?;
+            output.describe(&token)?;
         }
         Command::Revoke { target } => {
-            let token: Token = client
-                .post(&route::token_revoke(target), &serde_json::json!({}))
-                .await?;
-            output::describe(json, &token)?;
+            let token: Token = client.post_empty(&route::token_revoke(target)).await?;
+            output.describe(&token)?;
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) async fn whoami(client: &Client, kept: Option<&Path>, json: bool) -> Result<ExitCode> {
+pub(crate) async fn whoami(
+    client: &Client,
+    kept: Option<&Path>,
+    output: Output,
+) -> Result<ExitCode> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
     if let Some(path) = kept
         && refresh_servers(path, &whoami)?
@@ -203,7 +185,7 @@ pub(crate) async fn whoami(client: &Client, kept: Option<&Path>, json: bool) -> 
         eprintln!("updated the context's controller endpoints");
     }
 
-    output::describe(json, &whoami)?;
+    output.describe(&whoami)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -238,12 +220,13 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     use capsid_client::{Credentials, Server};
+    use capsid_core::testing::Result;
     use capsid_model::{
         NodeId,
         access::{ApiEndpoint, Principal, Whoami},
     };
 
-    use crate::{testing::Result, token::refresh_servers};
+    use crate::token::refresh_servers;
 
     #[test]
     fn test_whoami_rewrites_kept_credentials_when_the_controllers_change() -> Result {

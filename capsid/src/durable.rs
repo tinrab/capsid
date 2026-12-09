@@ -7,21 +7,28 @@ use std::{
 };
 
 use capsid_client::{Attachment, Client};
+use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
 use capsid_model::{
+    Selector,
     api::route,
     durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, parse_target},
 };
-use capsid_protocol::ErrorReport;
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::{
+    io,
     net::{TcpListener, TcpStream},
     time::interval,
 };
 
-use crate::{cli::RequestArgs, definition::read_definition, http, output};
+use crate::{
+    cli::{RequestArgs, TargetArgs},
+    definition::read_definition,
+    http,
+    output::Output,
+};
 
 const MAX_CONNECTIONS: usize = 16;
 
@@ -33,33 +40,35 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Class(ClassCommand),
 
-    // The sandboxes of a class.
+    #[command(about = "List the sandboxes of a class")]
     Ls {
-        class: String,
+        class: Selector,
     },
 
     Inspect {
         target: String,
     },
 
-    // Starts the sandbox for a key, creating it on first use, and waits until
-    // it is ready.
+    #[command(
+        about = "Start the sandbox for a key, creating it on first use, and wait until it is ready"
+    )]
     Activate {
         target: String,
     },
 
-    // Replaces the sandbox's instance; its volume stays.
+    #[command(about = "Replace the sandbox's instance; its volume stays")]
     Restart {
         target: String,
     },
 
-    // Removes the sandbox with its instance and volume.
+    #[command(about = "Remove the sandbox with its instance and volume")]
     Rm {
         target: String,
     },
 
-    // Forwards a local port to the class port of the sandbox, keeping it up
-    // while connections are open.
+    #[command(
+        about = "Forward a local port to the class port of the sandbox, keeping it up while connections are open"
+    )]
     Forward {
         target: String,
 
@@ -67,7 +76,7 @@ pub(crate) enum Command {
         local_port: u16,
     },
 
-    // Sends one HTTP request to the class port and prints the response body.
+    #[command(about = "Send one HTTP request to the class port and print the response body")]
     Fetch {
         target: String,
 
@@ -91,10 +100,11 @@ pub(crate) enum ClassCommand {
         request: RequestArgs,
     },
 
-    // Applies a changed definition; a change to what the sandboxes run makes
-    // a new revision, which each sandbox moves to the next time it starts.
+    #[command(
+        about = "Apply a changed definition; a change to what the sandboxes run makes a new revision, which each sandbox moves to the next time it starts"
+    )]
     Update {
-        target: String,
+        target: Selector,
 
         file: PathBuf,
 
@@ -104,32 +114,26 @@ pub(crate) enum ClassCommand {
 
     Ls,
 
-    Inspect {
-        target: String,
-    },
+    Inspect(TargetArgs),
 
-    Rm {
-        target: String,
-    },
+    Rm(TargetArgs),
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Class(command) => class(command, client, json).await?,
+        Command::Class(command) => class(command, client, output).await?,
         Command::Ls { class } => {
-            let result: Vec<Durable> = client
-                .get(&route::durables(route::selector(&class)?))
-                .await?;
-            output::describe(json, &result)?;
+            let result: Vec<Durable> = client.get(&route::durables(&class)).await?;
+            output.describe(&result)?;
         }
         Command::Inspect { target } => {
             let (class, key) = parse_target(&target)?;
             let result: Inspection = client.get(&route::durable(class, key)).await?;
-            output::describe(json, &result)?;
+            output.describe(&result)?;
         }
         Command::Activate { target } => {
             let result = activate(client, &target).await?;
-            output::show(json, &result, |out| match &result.instance {
+            output.show(&result, |out| match &result.instance {
                 Some(instance) => writeln!(out, "{}", instance.id),
                 None => Ok(()),
             })?;
@@ -137,14 +141,16 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         Command::Restart { target } => {
             let (class, key) = parse_target(&target)?;
             let result: Durable = client
-                .post(&route::durable_restart(class, key), &())
+                .post_empty(&route::durable_restart(class, key))
                 .await?;
-            output::describe(json, &result)?;
+            output.describe(&result)?;
         }
         Command::Rm { target } => {
             let (class, key) = parse_target(&target)?;
-            let result: Durable = client.post(&route::durable_remove(class, key), &()).await?;
-            output::describe(json, &result)?;
+            let result: Durable = client
+                .post_empty(&route::durable_remove(class, key))
+                .await?;
+            output.describe(&result)?;
         }
         Command::Forward { target, local_port } => forward(client, &target, local_port).await?,
         Command::Fetch {
@@ -157,15 +163,15 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-async fn class(command: ClassCommand, client: &Client, json: bool) -> Result<()> {
+async fn class(command: ClassCommand, client: &Client, output: Output) -> Result<()> {
     match command {
         ClassCommand::Create { file, request } => {
             let request = ClassRequest {
                 spec: read_definition::<ClassSpec>(&file)?,
-                request_id: request.announce("durable class", json),
+                request_id: request.announce("durable class", output),
             };
             let result: DurableClass = client.post(route::DURABLE_CLASSES, &request).await?;
-            output::describe(json, &result)?;
+            output.describe(&result)?;
         }
         ClassCommand::Update {
             target,
@@ -174,26 +180,24 @@ async fn class(command: ClassCommand, client: &Client, json: bool) -> Result<()>
         } => {
             let request = ClassRequest {
                 spec: read_definition::<ClassSpec>(&file)?,
-                request_id: request.announce("durable class", json),
+                request_id: request.announce("durable class", output),
             };
-            let path = route::durable_class_update(route::selector(&target)?);
+            let path = route::durable_class_update(&target);
             let result: DurableClass = client.post(&path, &request).await?;
-            output::describe(json, &result)?;
+            output.describe(&result)?;
         }
         ClassCommand::Ls => {
             let result: Vec<DurableClass> = client.get(route::DURABLE_CLASSES).await?;
-            output::describe(json, &result)?;
+            output.describe(&result)?;
         }
-        ClassCommand::Inspect { target } => {
-            let result: DurableClass = client
-                .get(&route::durable_class(route::selector(&target)?))
-                .await?;
-            output::describe(json, &result)?;
+        ClassCommand::Inspect(args) => {
+            let result: DurableClass = client.get(&route::durable_class(&args.target)).await?;
+            output.describe(&result)?;
         }
-        ClassCommand::Rm { target } => {
-            let path = route::durable_class_remove(route::selector(&target)?);
-            let result: DurableClass = client.post(&path, &()).await?;
-            output::describe(json, &result)?;
+        ClassCommand::Rm(args) => {
+            let path = route::durable_class_remove(&args.target);
+            let result: DurableClass = client.post_empty(&path).await?;
+            output.describe(&result)?;
         }
     }
     Ok(())
@@ -202,7 +206,7 @@ async fn class(command: ClassCommand, client: &Client, json: bool) -> Result<()>
 async fn activate(client: &Client, target: &str) -> Result<Inspection> {
     let (class, key) = parse_target(target)?;
     client
-        .post(&route::durable_activate(class, key), &())
+        .post_empty(&route::durable_activate(class, key))
         .await
         .map_err(Error::from)
 }
@@ -253,7 +257,7 @@ async fn forward(client: &Client, target: &str, local_port: u16) -> Result<()> {
 async fn relay(client: &Client, target: &str, class: &DurableClass, mut socket: TcpStream) {
     let result = async {
         let mut remote = connect(client, target, class).await?;
-        tokio::io::copy_bidirectional(&mut socket, &mut remote).await?;
+        io::copy_bidirectional(&mut socket, &mut remote).await?;
         Ok::<_, Error>(())
     }
     .await;

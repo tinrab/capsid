@@ -1,9 +1,9 @@
 mod error;
+mod spawn;
 mod task;
-#[cfg(test)]
-mod testing;
 
 pub use crate::{
     error::{Error, Result},
-    task::{Invocation, SUBCOMMAND, Task, executable},
+    spawn::{Placement, spawn_helper},
+    task::{Invocation, SUBCOMMAND, Task, TaskKind, executable},
 };

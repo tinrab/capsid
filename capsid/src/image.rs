@@ -1,9 +1,10 @@
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Category, IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
+    IMAGE_ALIAS, RegistryReference, RequestId, Runtime, Selector,
     api::{CacheUsage, CommitRequest, ShareRequest, route},
     image::{
         Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PushReceipt,
@@ -17,8 +18,7 @@ use clap::{Args, Subcommand};
 
 use crate::{
     cli::RequestArgs,
-    output,
-    project::{self, ProjectNames},
+    output::{Output, Table},
     wait,
 };
 
@@ -35,15 +35,15 @@ pub(crate) enum Command {
 
     Pull(PullArgs),
 
-    // Saves a running Firecracker sandbox's changes as an image with its
-    // command, working directory, and user; the environment stays the base
-    // image's.
+    #[command(
+        about = "Save a running Firecracker sandbox's changes as an image with its command, working directory, and user; the environment stays the base image's"
+    )]
     Commit(CommitArgs),
 }
 
 #[derive(Args)]
 pub(crate) struct CommitArgs {
-    sandbox: String,
+    sandbox: Selector,
 
     name: String,
 
@@ -62,23 +62,26 @@ pub(crate) struct PullArgs {
     request: RequestArgs,
 }
 
+#[derive(Args)]
+pub(crate) struct ImportArgs {
+    archive: PathBuf,
+
+    #[arg(long)]
+    name: String,
+
+    #[arg(long)]
+    reference: Option<String>,
+
+    #[arg(long, default_value = "firecracker")]
+    runtime: Runtime,
+
+    #[command(flatten)]
+    request: RequestArgs,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum ImageCommand {
-    Import {
-        archive: PathBuf,
-
-        #[arg(long)]
-        name: String,
-
-        #[arg(long)]
-        reference: Option<String>,
-
-        #[arg(long, default_value = "firecracker")]
-        runtime: Runtime,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
+    Import(ImportArgs),
 
     Ls,
 
@@ -86,24 +89,27 @@ pub(crate) enum ImageCommand {
         name: String,
     },
 
-    // Writes an image's source, an OCI layout tar that `image import` and
-    // `docker load` read, to a new file.
+    #[command(
+        about = "Write an image's source, an OCI layout tar that `image import` and `docker load` read, to a new file"
+    )]
     Export {
         name: String,
 
         file: PathBuf,
     },
 
-    // Pushes an image to a registry tag, with the project's login for that
-    // registry.
+    #[command(
+        about = "Push an image to a registry tag, with the project's login for that registry"
+    )]
     Push {
         name: String,
 
         reference: RegistryReference,
     },
 
-    // Shares a name of the selected project with the projects below it, or
-    // with every project, which takes a cluster admin; `private` stops sharing.
+    #[command(
+        about = "Share a name of the selected project with the projects below it, or with every project, which takes a cluster admin; `private` stops sharing"
+    )]
     Share {
         name: String,
 
@@ -122,38 +128,71 @@ pub(crate) enum ImageCommand {
     },
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Pull(args) => pull(client, args, json).await?,
-        Command::Image(command) => image(client, command, json).await?,
-        Command::Commit(args) => commit(client, args, json).await?,
+        Command::Pull(args) => pull(client, args, output).await,
+        Command::Commit(args) => commit(client, args, output).await,
+        Command::Image(ImageCommand::Import(args)) => {
+            let request = Import {
+                request_id: args.request.announce("image import", output),
+                archive: args.archive,
+                name: args.name,
+                reference: args.reference,
+                runtime: args.runtime,
+            };
+            import(client, request, output).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Image(ImageCommand::Ls) => list(client, output).await,
+        Command::Image(ImageCommand::Inspect { name }) => {
+            let image: ImageInspection = client.get(&image_route(&name)?).await?;
+            output.describe(&image)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Image(ImageCommand::Export { name, file }) => {
+            let digest = client.export_image(&name, &file).await?;
+            output.show(&digest, |out| writeln!(out, "{digest}"))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Image(ImageCommand::Push { name, reference }) => {
+            push(client, name, reference, output).await
+        }
+        Command::Image(ImageCommand::Share { name, with }) => {
+            let request = ShareRequest {
+                name: Some(name),
+                share: with,
+            };
+            let image: ImageInspection = client.post(route::IMAGE_SHARES, &request).await?;
+            output.describe(&image)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Image(ImageCommand::Usage) => usage(client, output).await,
+        Command::Image(ImageCommand::Prune { all, request }) => {
+            prune(client, all, request, output).await
+        }
     }
-    Ok(ExitCode::SUCCESS)
 }
 
-async fn commit(client: &Client, args: CommitArgs, json: bool) -> Result<()> {
+async fn commit(client: &Client, args: CommitArgs, output: Output) -> Result<ExitCode> {
     let request = CommitRequest {
-        request_id: args.request.announce("commit", json),
+        request_id: args.request.announce("commit", output),
         name: args.name,
     };
     let preparation: Preparation = client
         .post(&route::instance_commit(&args.sandbox), &request)
         .await?;
-    if !json {
-        eprintln!(
-            "image preparation {} attempt {}",
-            preparation.id, preparation.attempt
-        );
-    }
-
-    let preparation = wait_preparation(client, preparation, json).await?;
-    output::show(json, &preparation, |out| writeln!(out, "{}", request.name))?;
-    Ok(())
+    output.progress(format_args!(
+        "image preparation {} attempt {}",
+        preparation.id, preparation.attempt
+    ));
+    let preparation = wait_preparation(client, preparation, output).await?;
+    output.show(&preparation, |out| writeln!(out, "{}", request.name))?;
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
+async fn pull(client: &Client, args: PullArgs, output: Output) -> Result<ExitCode> {
     let request = PullRequest {
-        request_id: args.request.announce("pull", json),
+        request_id: args.request.announce("pull", output),
         reference: args.image,
         runtime: args.runtime,
         project: None,
@@ -168,17 +207,14 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
             let operation: PullOperation = observed.next().await?;
             let stage = pull_stage(&operation.state);
             if stage != previous {
-                if !json {
-                    eprintln!("pull {}: {stage}", request.request_id);
-                }
-
+                output.progress(format_args!("pull {}: {stage}", request.request_id));
                 previous = stage;
             }
 
             match &operation.state {
                 pull::State::Ready => Ok(Some(operation)),
-                pull::State::Failed { reason, category } => Err(Error::new(
-                    Category::from_failure(*category),
+                pull::State::Failed { reason, category } => Err(Error::failure(
+                    Category::from(*category),
                     category.diagnostic("image acquisition", reason),
                 )),
                 _ => Ok(None),
@@ -202,10 +238,8 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
         ));
     }
 
-    output::show(json, &operation, |out| {
-        writeln!(out, "{}", request.reference)
-    })?;
-    Ok(())
+    output.show(&operation, |out| writeln!(out, "{}", request.reference))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn pull_stage(state: &pull::State) -> String {
@@ -222,112 +256,86 @@ fn pull_stage(state: &pull::State) -> String {
     }
 }
 
-async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()> {
-    match command {
-        ImageCommand::Import {
-            archive,
-            name,
-            reference,
-            runtime,
-            request,
-        } => {
-            let request = Import {
-                request_id: request.announce("image import", json),
-                archive,
-                name,
-                reference,
-                runtime,
-            };
-            import(client, request, json).await?;
-        }
-        ImageCommand::Export { name, file } => {
-            let digest = client.export_image(&name, &file).await?;
-            output::show(json, &digest, |out| writeln!(out, "{digest}"))?;
-        }
-        ImageCommand::Push { name, reference } => {
-            let receipt: PushReceipt = client
-                .post(route::IMAGE_PUSHES, &PushRequest { name, reference })
-                .await?;
-            output::show(json, &receipt, |out| {
-                writeln!(out, "{}@{}", receipt.reference, receipt.manifest)
-            })?;
-        }
-        ImageCommand::Ls => {
-            let images: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-            let projects = project::column(client).await?;
-            let projects = projects.as_ref();
-            output::show(json, &images, |out| {
-                writeln!(
-                    out,
-                    "{}NAME\tRUNTIME\tSTATE\tPREPARATION\tFROM",
-                    ProjectNames::header(projects)
-                )?;
-                for entry in &images {
-                    writeln!(
-                        out,
-                        "{}{}\t{}\t{}\t{}\t{}",
-                        ProjectNames::cell(projects, entry.project),
-                        entry.name,
-                        entry.preparation.request.runtime,
-                        preparation_name(&entry.preparation.state),
-                        entry.preparation.id,
-                        if entry.shared { "shared" } else { "project" }
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
-        ImageCommand::Inspect { name } => {
-            let image: ImageInspection = client.get(&image_route(&name)?).await?;
-            output::describe(json, &image)?;
-        }
-        ImageCommand::Share { name, with } => {
-            let request = ShareRequest {
-                name: Some(name),
-                share: with,
-            };
-            let image: ImageInspection = client.post(route::IMAGE_SHARES, &request).await?;
-            output::describe(json, &image)?;
-        }
-        ImageCommand::Usage => {
-            let usage: CacheUsage = client.get(route::CACHE).await?;
-            output::show(json, &usage, |out| {
-                writeln!(
-                    out,
-                    "{} bytes stored, {} reserved, limit {}, {} leases",
-                    usage.used_bytes, usage.reserved_bytes, usage.limit_bytes, usage.leases
-                )?;
-                writeln!(
-                    out,
-                    "{} boot snapshots, {} bytes",
-                    usage.snapshots, usage.snapshot_bytes
-                )
-            })?;
-        }
-        ImageCommand::Prune { all, request } => {
-            let request = PruneRequest {
-                request_id: request.announce("cache prune", json),
-                all,
-            };
-            let operation: PruneOperation = client.post(route::CACHE_PRUNES, &request).await?;
-            let operation = wait_prune(client, operation, request.request_id).await?;
-            let prune::State::Complete {
-                images,
-                artifacts,
-                reclaimed_bytes,
-            } = &operation.state
-            else {
-                return Err(Error::internal("cache prune ended without completing"));
-            };
-            output::show(json, &operation, |out| {
-                writeln!(
-                    out,
-                    "removed {images} images and {artifacts} artifacts; reclaimed {reclaimed_bytes} bytes"
-                )
-            })?;
-        }
+async fn push(
+    client: &Client,
+    name: String,
+    reference: RegistryReference,
+    output: Output,
+) -> Result<ExitCode> {
+    let receipt: PushReceipt = client
+        .post(route::IMAGE_PUSHES, &PushRequest { name, reference })
+        .await?;
+    output.show(&receipt, |out| {
+        writeln!(out, "{}@{}", receipt.reference, receipt.manifest)
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn list(client: &Client, output: Output) -> Result<ExitCode> {
+    let images: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
+    let mut table = Table::listing(client, "NAME\tRUNTIME\tSTATE\tPREPARATION\tFROM").await?;
+    for entry in &images {
+        table.project_row(
+            entry.project,
+            format_args!(
+                "{}\t{}\t{}\t{}\t{}",
+                entry.name,
+                entry.preparation.request.runtime,
+                entry.preparation.state.kind(),
+                entry.preparation.id,
+                if entry.shared { "shared" } else { "project" }
+            ),
+        );
     }
-    Ok(())
+
+    output.table(&images, table)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn usage(client: &Client, output: Output) -> Result<ExitCode> {
+    let usage: CacheUsage = client.get(route::CACHE).await?;
+    output.show(&usage, |out| {
+        writeln!(
+            out,
+            "{} bytes stored, {} reserved, limit {}, {} leases",
+            usage.used_bytes, usage.reserved_bytes, usage.limit_bytes, usage.leases
+        )?;
+        writeln!(
+            out,
+            "{} boot snapshots, {} bytes",
+            usage.snapshots, usage.snapshot_bytes
+        )
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn prune(
+    client: &Client,
+    all: bool,
+    request: RequestArgs,
+    output: Output,
+) -> Result<ExitCode> {
+    let request = PruneRequest {
+        request_id: request.announce("cache prune", output),
+        all,
+    };
+    let operation: PruneOperation = client.post(route::CACHE_PRUNES, &request).await?;
+    let operation = wait_prune(client, operation, request.request_id).await?;
+    let prune::State::Complete {
+        images,
+        artifacts,
+        reclaimed_bytes,
+    } = &operation.state
+    else {
+        return Err(Error::internal("cache prune ended without completing"));
+    };
+    output.show(&operation, |out| {
+        writeln!(
+            out,
+            "removed {images} images and {artifacts} artifacts; reclaimed {reclaimed_bytes} bytes"
+        )
+    })?;
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn wait_prune(
@@ -352,16 +360,6 @@ async fn wait_prune(
     .await
 }
 
-fn preparation_name(state: &PreparationState) -> &'static str {
-    match state {
-        PreparationState::Queued => "queued",
-        PreparationState::Preparing { .. } => "preparing",
-        PreparationState::Ready { .. } => "ready",
-        PreparationState::Failed { .. } => "failed",
-        PreparationState::Unknown { .. } => "unknown",
-    }
-}
-
 pub(crate) struct Import {
     pub(crate) request_id: RequestId,
     pub(crate) archive: PathBuf,
@@ -371,7 +369,7 @@ pub(crate) struct Import {
 }
 
 // Uploads an OCI archive or layout and waits until the image is prepared.
-pub(crate) async fn import(client: &Client, import: Import, json: bool) -> Result<()> {
+pub(crate) async fn import(client: &Client, import: Import, output: Output) -> Result<()> {
     let archive = client.upload_image(&import.archive).await?;
     let request = ImportRequest {
         request_id: import.request_id,
@@ -382,22 +380,19 @@ pub(crate) async fn import(client: &Client, import: Import, json: bool) -> Resul
         runtime: import.runtime,
     };
     let preparation: Preparation = client.post(route::IMAGE_IMPORTS, &request).await?;
-    if !json {
-        eprintln!(
-            "image preparation {} attempt {}",
-            preparation.id, preparation.attempt
-        );
-    }
-
-    let preparation = wait_preparation(client, preparation, json).await?;
-    output::show(json, &preparation, |out| writeln!(out, "{}", request.name))?;
+    output.progress(format_args!(
+        "image preparation {} attempt {}",
+        preparation.id, preparation.attempt
+    ));
+    let preparation = wait_preparation(client, preparation, output).await?;
+    output.show(&preparation, |out| writeln!(out, "{}", request.name))?;
     Ok(())
 }
 
 async fn wait_preparation(
     client: &Client,
     preparation: Preparation,
-    json: bool,
+    output: Output,
 ) -> Result<Preparation> {
     let id = preparation.id;
     let path = route::image_preparation(id);
@@ -409,14 +404,11 @@ async fn wait_preparation(
             let preparation = observed.next().await?;
             let progress = match &preparation.state {
                 PreparationState::Preparing { stage } => stage.as_str(),
-                state => preparation_name(state),
+                state => state.kind().as_str(),
             };
             if progress != previous {
-                if !json {
-                    eprintln!("image preparation {id}: {progress}");
-                }
-
-                previous = progress.to_owned();
+                output.progress(format_args!("image preparation {id}: {progress}"));
+                progress.clone_into(&mut previous);
             }
 
             match &preparation.state {
@@ -426,8 +418,8 @@ async fn wait_preparation(
                     ))
                 }
                 PreparationState::Ready { .. } => Ok(Some(preparation)),
-                PreparationState::Failed { reason, category } => Err(Error::new(
-                    Category::from_failure(*category),
+                PreparationState::Failed { reason, category } => Err(Error::failure(
+                    Category::from(*category),
                     category.diagnostic("image preparation", reason),
                 )),
                 PreparationState::Unknown { reason } => Err(Error::internal(reason.clone())),

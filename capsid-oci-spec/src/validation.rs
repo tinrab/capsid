@@ -1,28 +1,16 @@
 use std::collections::BTreeMap;
 
+#[cfg(feature = "image")]
+use time::format_description::well_known::Rfc3339;
+
 #[cfg(any(feature = "image", feature = "distribution"))]
-use crate::{Extensions, ValidationKind};
+use crate::Extensions;
 use crate::{Validate, ValidationError};
-
-#[cfg(any(feature = "image", feature = "distribution"))]
-pub(crate) fn invalid(message: &'static str) -> ValidationError {
-    ValidationError::new(ValidationKind::Invalid, message)
-}
-
-#[cfg(feature = "distribution")]
-pub(crate) fn missing(message: &'static str) -> ValidationError {
-    ValidationError::new(ValidationKind::Missing, message)
-}
-
-#[cfg(any(feature = "image", feature = "distribution"))]
-pub(crate) fn conflict(message: &'static str) -> ValidationError {
-    ValidationError::new(ValidationKind::Conflict, message)
-}
 
 #[cfg(any(feature = "image", feature = "distribution"))]
 pub(crate) fn identifier(value: &str) -> Result<(), ValidationError> {
     if value.is_empty() || value.chars().any(char::is_control) {
-        return Err(invalid(
+        return Err(ValidationError::invalid(
             "expected a nonempty identifier without control characters",
         ));
     }
@@ -33,7 +21,7 @@ pub(crate) fn identifier(value: &str) -> Result<(), ValidationError> {
 pub(crate) fn extensions(value: &Extensions, known: &[&str]) -> Result<(), ValidationError> {
     for name in value.keys() {
         if known.contains(&name.as_str()) {
-            return Err(conflict("extension shadows a known field").at(name));
+            return Err(ValidationError::conflict("extension shadows a known field").at(name));
         }
     }
     Ok(())
@@ -41,8 +29,8 @@ pub(crate) fn extensions(value: &Extensions, known: &[&str]) -> Result<(), Valid
 
 #[cfg(feature = "image")]
 pub(crate) fn timestamp(value: &str) -> Result<(), ValidationError> {
-    time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
-        .map_err(|_| invalid("expected an RFC 3339 timestamp"))?;
+    time::OffsetDateTime::parse(value, &Rfc3339)
+        .map_err(|_| ValidationError::invalid("expected an RFC 3339 timestamp"))?;
     Ok(())
 }
 
@@ -73,8 +61,17 @@ impl<T: Validate> Validate for BTreeMap<String, T> {
     }
 }
 
+// Values with no constraint of their own beyond their type.
 macro_rules! scalar {
-    ($($typ:ty),*) => { $(impl Validate for $typ { fn validate(&self) -> Result<(), ValidationError> { Ok(()) } })* };
+    ($($typ:ty),*) => {
+        $(
+            impl Validate for $typ {
+                fn validate(&self) -> Result<(), ValidationError> {
+                    Ok(())
+                }
+            }
+        )*
+    };
 }
 
 scalar!(String, bool, u8, u16, u32, u64, i32, i64, serde_json::Value);

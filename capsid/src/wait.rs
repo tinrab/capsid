@@ -8,7 +8,9 @@ use tokio::time::{Instant, sleep};
 pub(crate) const INTERVAL: Duration = Duration::from_millis(100);
 
 // Like `capsid_host::poll_until_async`, but the probe may keep state between
-// observations, such as the last progress line it printed.
+// observations, such as the last progress line it printed. That takes an
+// `AsyncFnMut`, whose futures the compiler cannot prove `Send`, which the
+// host's callers on worker tasks need.
 pub(crate) async fn poll<T>(
     timeout: Duration,
     mut probe: impl AsyncFnMut() -> Result<Option<T>>,

@@ -1,3 +1,4 @@
+use capsid_core::Category;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -19,7 +20,7 @@ pub const GUEST_ROOT: &str = "/workspaces";
 
 pub const MIN_STORAGE_UID: u32 = 1_000_000;
 
-pub const MAX_STORAGE_UID: u32 = i32::MAX as u32;
+pub const MAX_STORAGE_UID: u32 = i32::MAX.unsigned_abs();
 
 pub fn is_storage_uid(uid: u32) -> bool {
     (MIN_STORAGE_UID..=MAX_STORAGE_UID).contains(&uid)
@@ -213,6 +214,8 @@ pub enum StorageResult {
     },
 
     Error {
+        category: Category,
+
         message: String,
     },
 }
@@ -269,7 +272,7 @@ impl Quota {
             || !self.bytes.is_multiple_of(4096)
             || !(16..=65536).contains(&self.inodes)
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "workspace quota requires 64 KiB to 256 MiB in whole 4 KiB blocks and 16 to 65536 inodes",
             ));
         }
@@ -293,7 +296,7 @@ pub fn validate_target(target: &str) -> Result<()> {
             })
     });
     if !valid || target.len() > 1024 {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "workspace target must be a normal path below /workspaces with at most eight components",
         ));
     }
@@ -309,6 +312,7 @@ pub fn target_path(target: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::path;
 
     #[test]
     fn test_targets_stay_below_the_reserved_directory() {
@@ -331,10 +335,7 @@ mod tests {
         ] {
             assert!(validate_target(target).is_err(), "{target:?}");
         }
-        assert!(crate::path::overlap(
-            "/workspaces/a",
-            "/workspaces/a/result"
-        ));
-        assert!(!crate::path::overlap("/workspaces/a", "/workspaces/ab"));
+        assert!(path::overlap("/workspaces/a", "/workspaces/a/result"));
+        assert!(!path::overlap("/workspaces/a", "/workspaces/ab"));
     }
 }

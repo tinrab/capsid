@@ -1,5 +1,3 @@
-mod error;
-
 use std::{
     io::{self, Read, Write},
     mem,
@@ -12,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::{millis, thread::JoinExt as _};
 use capsid_protocol::{
     Error as ProtocolError,
     forwarding::{
@@ -20,8 +19,6 @@ use capsid_protocol::{
     },
 };
 use socket2::Socket;
-
-pub use error::Error;
 
 pub const WORKER_STACK_BYTES: usize = 256 * 1024;
 
@@ -148,7 +145,7 @@ struct Activity {
 impl Activity {
     fn touch(&self) {
         self.last
-            .fetch_max(self.origin.elapsed().as_millis() as u64, Ordering::Relaxed);
+            .fetch_max(millis(self.origin.elapsed()), Ordering::Relaxed);
     }
 
     fn fail(&self) {
@@ -289,9 +286,7 @@ pub fn relay(tcp: Socket, mut transport: Socket, stop: StopFlag) -> io::Result<(
         activity.fail();
     }
 
-    let returned = worker
-        .join()
-        .map_err(|_| io::Error::other(Error::WorkerPanicked))?;
+    let returned = worker.join_named("TCP relay worker")?;
     result.and(returned)?;
     send(&mut transport, RECEIPT, &activity)?;
     let mut receipt = [0; RECEIPT.len()];

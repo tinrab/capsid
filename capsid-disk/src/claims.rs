@@ -1,26 +1,25 @@
 use std::{
     fs,
-    io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{self, Child, Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use capsid_attempt::{ProcessState, run_recorded, spawn_recorded};
+use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateRoot;
 use capsid_model::{AttemptId, versions, volume::Ownership};
 
 use crate::{
-    lease::{DiskLease, Launch, busy, spawn_recorded},
+    lease::{DiskLease, busy},
     record::{
         Disk, GroupPhase, GroupRecord, Owner, Record, State, group_path, read_record, record_path,
     },
 };
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
-
-const FORMAT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 pub struct DiskClaims {
     pub(crate) leases: Vec<DiskLease>,
@@ -29,62 +28,38 @@ pub struct DiskClaims {
 }
 
 impl DiskClaims {
-    pub fn format(&mut self, root: &Path, command: &mut Command) -> Result<()> {
+    pub fn format(&mut self, root: &StateRoot, command: &mut Command) -> Result<()> {
         if !matches!(self.record.phase, GroupPhase::Reserved) {
             return Err(Error::internal("disk group is not reserved for formatting"));
         }
 
-        let deadline = Instant::now() + FORMAT_TIMEOUT;
-        self.save(GroupPhase::FormattingStarting)?;
-        let mut child = match command.stdin(Stdio::piped()).spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                self.save(GroupPhase::Reserved)?;
-                return Err(error.into());
-            }
-        };
-        let execution = (|| -> Result<()> {
-            let process = match capsid_host::process_identity(child.id()) {
-                Ok(process) => process,
-                Err(_) if child.try_wait()?.is_some() => return Ok(()),
-                Err(error) => return Err(error.into()),
-            };
-            self.save(GroupPhase::Formatting { process })?;
-            if Instant::now() >= deadline {
-                return Err(Error::timed_out("private disk formatting deadline expired"));
-            }
+        let stop = root.attempt(self.record.owner.attempt).stop();
+        let status = run_recorded(
+            command.stdin(Stdio::piped()),
+            "private disk formatting",
+            FORMAT_TIMEOUT,
+            |state| {
+                self.save(match state {
+                    ProcessState::Starting => GroupPhase::FormattingStarting,
+                    ProcessState::Running { process } => GroupPhase::Formatting { process },
+                    ProcessState::NotStarted | ProcessState::Exited { .. } => GroupPhase::Reserved,
+                })
+            },
+            |child| {
+                // The formatter waits for this token, sent only once its
+                // identity is recorded.
+                if let Some(mut stdin) = child.stdin.take() {
+                    capsid_host::send_start_token(&mut stdin)?;
+                }
 
-            child
-                .stdin
-                .take()
-                .ok_or_else(|| Error::internal("missing formatter authorization pipe"))?
-                .write_all(b"G")?;
-            let stop = root.attempt(self.record.owner.attempt).stop();
-            capsid_host::poll_until(
-                deadline.saturating_duration_since(Instant::now()),
-                FORMAT_POLL_INTERVAL,
-                || {
-                    if child.try_wait()?.is_some() {
-                        return Ok(Some(()));
-                    }
-
-                    if stop.try_exists()? {
-                        return Err(Error::conflict(
-                            "private disk formatting cancelled by stop request",
-                        ));
-                    }
-                    Ok(None)
-                },
-            )?
-            .ok_or_else(|| Error::timed_out("private disk formatting timed out"))
-        })();
-        if child.try_wait()?.is_none() {
-            child.kill()?;
-        }
-
-        let status = child.wait()?;
-        self.save(GroupPhase::Reserved)?;
-        execution?;
+                if stop.try_exists()? {
+                    return Err(Error::conflict(
+                        "private disk formatting cancelled by stop request",
+                    ));
+                }
+                Ok(())
+            },
+        )?;
         if !status.success() {
             return Err(Error::internal(format!(
                 "private disk formatter exited with {status}"
@@ -93,7 +68,7 @@ impl DiskClaims {
         Ok(())
     }
 
-    pub fn acquire(root: &Path, mut disks: Vec<Disk>, attempt: AttemptId) -> Result<Self> {
+    pub fn acquire(root: &StateRoot, mut disks: Vec<Disk>, attempt: AttemptId) -> Result<Self> {
         if disks.is_empty() {
             return Err(Error::internal("a disk claim requires at least one disk"));
         }
@@ -126,17 +101,15 @@ impl DiskClaims {
             supervisor: capsid_host::process_identity(process::id())?,
         };
         let path = group_path(root, &owner);
-        capsid_host::private_directory(&root.disk_lease_owners())?;
-        if let Some(previous) = capsid_host::read_json_optional::<GroupRecord>(&path)?
-            && (previous.version != versions::STATE_RECORD
-                || previous.owner != owner
-                || previous.disks != disks)
+        files::private_directory(&root.disk_lease_owners())?;
+        if let Some(previous) = capsid_host::read_record_optional::<GroupRecord>(&path)?
+            && (previous.owner != owner || previous.disks != disks)
         {
             return Err(Error::internal("attempt cannot change its owned disk set"));
         }
 
         let record = GroupRecord {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             owner,
             disks,
             phase: GroupPhase::Reserved,
@@ -164,7 +137,7 @@ impl DiskClaims {
 
     pub(crate) fn save(&mut self, phase: GroupPhase) -> Result<()> {
         let record = GroupRecord {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             owner: self.record.owner.clone(),
             disks: self.record.disks.clone(),
             phase,
@@ -189,12 +162,12 @@ impl DiskClaims {
             return Err(Error::internal("disk group is not reserved for launch"));
         }
 
-        spawn_recorded(command, |launch| {
-            self.save(match launch {
-                Launch::Starting => GroupPhase::Starting,
-                Launch::NotStarted => GroupPhase::Reserved,
-                Launch::Running(process) => GroupPhase::Running { process },
-                Launch::Ended => GroupPhase::Exited,
+        spawn_recorded(command, |state| {
+            self.save(match state {
+                ProcessState::Starting => GroupPhase::Starting,
+                ProcessState::NotStarted => GroupPhase::Reserved,
+                ProcessState::Running { process } => GroupPhase::Running { process },
+                ProcessState::Exited { .. } => GroupPhase::Exited,
             })
         })
     }
@@ -213,7 +186,7 @@ impl DiskClaims {
     }
 }
 
-pub fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
+pub fn collect_attempt(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     let directory = root.disk_lease_owners();
     let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
         return Ok(());
@@ -228,16 +201,15 @@ pub fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
         }
 
         let path = entry.path();
-        let group: GroupRecord = capsid_host::read_json(&path)?;
-        if group.version != versions::STATE_RECORD
-            || group.owner.attempt != attempt
-            || path != group_path(root, &group.owner)
-        {
-            return Err(Error::internal("historical disk owner identity mismatch"));
+        let group: GroupRecord = capsid_host::read_record(&path)?;
+        if group.owner.attempt != attempt || path != group_path(root, &group.owner) {
+            return Err(Error::corrupt(
+                "historical disk owner is stored under another name",
+            ));
         }
 
-        if group.owner.host_boot_id == boot
-            && (capsid_host::process_is_live(&group.owner.supervisor)? || !group.available(root)?)
+        if group.owner.live(&boot)?
+            || (group.owner.host_boot_id == boot && !group.available(root)?)
         {
             return Err(Error::busy("historical disk owner is not terminated"));
         }
@@ -270,7 +242,7 @@ pub struct RecoveryInventory {
     pub unresolved_groups: Vec<AttemptId>,
 }
 
-pub fn recovery_inventory(root: &Path) -> Result<RecoveryInventory> {
+pub fn recovery_inventory(root: &StateRoot) -> Result<RecoveryInventory> {
     let mut disks = Vec::new();
     let mut groups = Vec::new();
     for path in capsid_host::sorted_entries(&root.disk_leases())? {
@@ -279,9 +251,9 @@ pub fn recovery_inventory(root: &Path) -> Result<RecoveryInventory> {
         }
 
         capsid_host::require_regular_file(&path)?;
-        let record: Record = capsid_host::read_json(&path)?;
+        let record: Record = capsid_host::read_record(&path)?;
         if path != record_path(root, record.disk) {
-            return Err(Error::internal("disk receipt path and identity disagree"));
+            return Err(Error::corrupt("disk receipt is stored under another name"));
         }
 
         disks.push((record.disk, DiskLease::ownership(root, record.disk)?));
@@ -290,9 +262,9 @@ pub fn recovery_inventory(root: &Path) -> Result<RecoveryInventory> {
     let boot = capsid_host::boot_id()?;
     for path in capsid_host::sorted_entries(&root.disk_lease_owners())? {
         capsid_host::require_regular_file(&path)?;
-        let group: GroupRecord = capsid_host::read_json(&path)?;
-        if group.version != versions::STATE_RECORD || path != group_path(root, &group.owner) {
-            return Err(Error::internal("disk group identity or version mismatch"));
+        let group: GroupRecord = capsid_host::read_record(&path)?;
+        if path != group_path(root, &group.owner) {
+            return Err(Error::corrupt("disk group is stored under another name"));
         }
 
         if group.owner.host_boot_id == boot && !group.available(root)? {

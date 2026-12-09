@@ -8,6 +8,7 @@ use std::{
     str::FromStr,
 };
 
+use capsid_core::{range, string_newtype};
 use capsid_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,7 @@ use crate::{
     AttemptId, DesiredState, Instance, InstanceId, Name, NetworkId, NodeId, ObservedState,
     ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
     error::{Error, Result},
+    name::NameRule,
     script,
 };
 
@@ -26,55 +28,25 @@ pub const MAX_PORTS: usize = 16;
 
 pub const MAX_CALLERS: usize = 16;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct DnsLabel(String);
+string_newtype! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct DnsLabel(String);
+    error = Error;
+}
+
+const PRIVATE_NAME_MESSAGE: &str =
+    "private names must be lowercase DNS labels, excluding numeric labels, UUIDs, and localhost";
+
+const PRIVATE_NAME: NameRule = NameRule::dns_label(PRIVATE_NAME_MESSAGE);
 
 impl DnsLabel {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl FromStr for DnsLabel {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-        if value.is_empty()
-            || value.len() > 63
-            || value == "localhost"
-            || value.bytes().all(|b| b.is_ascii_digit())
-            || value.parse::<NetworkId>().is_ok()
-            || !value.bytes().all(|b| alnum(b) || b == b'-')
-            || !value.as_bytes().first().is_some_and(|&b| alnum(b))
-            || !value.as_bytes().last().is_some_and(|&b| alnum(b))
-        {
-            return Err(Error::invalid(
-                "private names must be lowercase DNS labels, excluding numeric labels, UUIDs, and localhost",
-            ));
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        PRIVATE_NAME.validate(&value)?;
+        if value == "localhost" || value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(Error::invalid(PRIVATE_NAME_MESSAGE));
         }
-        Ok(Self(value.to_owned()))
-    }
-}
-
-impl fmt::Display for DnsLabel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl TryFrom<String> for DnsLabel {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<DnsLabel> for String {
-    fn from(value: DnsLabel) -> Self {
-        value.0
+        Ok(Self(value))
     }
 }
 
@@ -106,8 +78,8 @@ impl FromStr for ServicePort {
 }
 
 impl fmt::Display for ServicePort {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.service, self.port)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.service, self.port)
     }
 }
 
@@ -160,10 +132,10 @@ impl FromStr for Caller {
 }
 
 impl fmt::Display for Caller {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Workload(name) => write!(f, "workload/{name}"),
-            Self::Instance(name) => write!(f, "instance/{name}"),
+            Self::Workload(name) => write!(formatter, "workload/{name}"),
+            Self::Instance(name) => write!(formatter, "instance/{name}"),
         }
     }
 }
@@ -205,7 +177,28 @@ pub struct Attachment {
 }
 
 impl Attachment {
-    pub fn validate(&self) -> Result<()> {
+    // The rules of the provided `port`.
+    pub fn rules(&self, port: &ServicePort) -> Vec<HttpRule> {
+        self.http
+            .iter()
+            .filter(|rule| rule.service == *port)
+            .cloned()
+            .collect()
+    }
+
+    // Whether the provided services admit a caller with this instance name
+    // and, for a replica, this workload name.
+    pub fn admits(&self, instance: &Name, workload: Option<&str>) -> bool {
+        self.callers.is_empty()
+            || self.callers.iter().any(|caller| match caller {
+                Caller::Workload(name) => workload == Some(name.as_str()),
+                Caller::Instance(name) => name == instance,
+            })
+    }
+}
+
+impl Validate for Attachment {
+    fn validate(&self) -> Result<()> {
         if self.provide.len() > MAX_PORTS
             || self.allow.len() > MAX_PORTS
             || self.callers.len() > MAX_CALLERS
@@ -246,25 +239,6 @@ impl Attachment {
         ServicePort::validate_distinct(&self.provide)?;
         ServicePort::validate_distinct(&self.allow)
     }
-
-    // The rules of the provided `port`.
-    pub fn rules(&self, port: &ServicePort) -> Vec<HttpRule> {
-        self.http
-            .iter()
-            .filter(|rule| rule.service == *port)
-            .cloned()
-            .collect()
-    }
-
-    // Whether the provided services admit a caller with this instance name
-    // and, for a replica, this workload name.
-    pub fn admits(&self, instance: &Name, workload: Option<&str>) -> bool {
-        self.callers.is_empty()
-            || self.callers.iter().any(|caller| match caller {
-                Caller::Workload(name) => workload == Some(name.as_str()),
-                Caller::Instance(name) => name == instance,
-            })
-    }
 }
 
 pub const MAX_SERVICES: usize = 64;
@@ -287,8 +261,6 @@ pub struct NetworkSpec {
 }
 
 impl Validate for NetworkSpec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.services.is_empty() || self.services.len() > MAX_SERVICES {
             return Err(Error::invalid(
@@ -303,11 +275,7 @@ impl Validate for NetworkSpec {
                 ));
             }
 
-            if !(1..=MAX_ORDINALS).contains(count) {
-                return Err(Error::invalid(
-                    "a service has between 1 and 16 ordinal names",
-                ));
-            }
+            range::check("ordinal name count", *count, 1..=MAX_ORDINALS)?;
         }
         ServicePort::validate_distinct(&self.services)
     }
@@ -400,8 +368,10 @@ impl Service {
             return Some(Addressed::Service);
         }
 
-        let ordinal = self.ordinals.iter().position(|a| *a == address)?;
-        Some(Addressed::Ordinal(u16::try_from(ordinal).ok()?))
+        (0u16..)
+            .zip(&self.ordinals)
+            .find(|(_, ordinal)| **ordinal == address)
+            .map(|(ordinal, _)| Addressed::Ordinal(ordinal))
     }
 
     // The service's addresses with what each reaches.
@@ -667,8 +637,9 @@ impl Routes {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_rejects_ambiguous_names_ports_and_duplicates() -> Result {
@@ -762,7 +733,7 @@ mod tests {
             http: Vec::new(),
         };
         network.validate_attachment(&attachment)?;
-        assert!(attachment.allow.is_empty());
+        assert_eq!(attachment.allow, [] as [ServicePort; 0]);
         attachment.allow.push("db:5433".parse()?);
         assert!(network.validate_attachment(&attachment).is_err());
         attachment.allow.clear();

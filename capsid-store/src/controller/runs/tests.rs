@@ -1,14 +1,16 @@
-use capsid_database::StoreError;
-use capsid_host::StateLayout;
+use std::io;
+
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
     RunSpec, Runtime,
-    run::{RunSource, RunStage},
+    run::{self, RunSource, RunStage},
 };
 
 use crate::{
     controller::*,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn input(name: &str) -> RunSpec {
@@ -58,7 +60,7 @@ fn spec(run: &RunSpec) -> InstanceSpec {
     }
 }
 
-fn named(run: &RunSpec) -> Result<NamedCreation, std::io::Error> {
+fn named(run: &RunSpec) -> Result<NamedCreation, io::Error> {
     Ok(NamedCreation {
         run: run.clone(),
         manifest: capsid_protocol::ContentDigest::read(b"source manifest".as_slice())?,
@@ -81,7 +83,7 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
     let overflow = RequestId::new();
     assert!(matches!(
         store.begin_run(overflow, input("overflow"), source()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(store.get_run_intent(overflow)?.is_none());
     store.cancel_run(first)?;
@@ -93,7 +95,7 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
 #[test]
 fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically() -> Result {
     let temporary = tempfile::tempdir()?;
-    let path = temporary.path().controller_db();
+    let path = StateRoot::new(temporary.path()).controller_db();
     let request = RequestId::new();
     let run = input("pending");
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
@@ -130,13 +132,13 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     assert_eq!(reopened.list_pending_runs()?, vec![original]);
     let created =
         reopened.create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))?;
-    assert!(reopened.list_pending_runs()?.is_empty());
+    assert_eq!(reopened.list_pending_runs()?, []);
     assert_eq!(
         reopened
             .get_run_intent(request)?
             .ok_or("missing intent")?
             .state,
-        capsid_model::run::State::Created {
+        run::State::Created {
             instance: created.instance.id
         }
     );
@@ -165,7 +167,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
     let run = input("cancelled");
     store.begin_run(request, run.clone(), source())?;
     let cancelled = store.cancel_run(request)?;
-    assert_eq!(cancelled.state, capsid_model::run::State::Cancelled);
+    assert_eq!(cancelled.state, run::State::Cancelled);
     assert_eq!(store.cancel_run(request)?, cancelled);
     assert!(
         store
@@ -176,7 +178,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
     assert_eq!(
         store.advance_run(
             request,
-            capsid_model::run::State::Pending {
+            run::State::Pending {
                 stage: RunStage::Preparing,
                 blocked: None,
             }
@@ -185,7 +187,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
     );
     store.begin_run(RequestId::new(), run, source())?;
     assert_eq!(store.list_pending_runs()?.len(), 1);
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -197,7 +199,7 @@ fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> 
     store.begin_run(request, run.clone(), source())?;
     let failed = store.advance_run(
         request,
-        capsid_model::run::State::Failed {
+        run::State::Failed {
             reason: "source unavailable".to_owned(),
         },
     )?;

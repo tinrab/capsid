@@ -1,15 +1,12 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use capsid_core::{ErrorReport, diagnostic, diagnostic::Repeated, throttle::Every};
 use capsid_error::Result;
-use capsid_host::{
-    diagnostic,
-    secret::{Keyring, SealingKey},
-};
+use capsid_host::secret::{Keyring, SealingKey};
 use capsid_model::time::UnixMillis;
-use capsid_protocol::ErrorReport;
 use capsid_store::{ControllerStore, NewSeal};
 
-use crate::actor::{due, report};
+use crate::actor::report;
 
 // How often a sealed controller tries its seal file again.
 const UNSEAL_INTERVAL: Duration = Duration::from_secs(1);
@@ -21,35 +18,41 @@ const REWRAP_INTERVAL: Duration = Duration::from_secs(1);
 // identity keys.
 const IDENTITY_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
 pub(crate) struct Sealing {
-    attempted: Option<Instant>,
-    rewrapped: Option<Instant>,
-    identity: Option<Instant>,
-    reported: Option<String>,
+    attempted: Every,
+    rewrapped: Every,
+    identity: Every,
+    reported: Repeated,
+}
+
+impl Default for Sealing {
+    fn default() -> Self {
+        Self {
+            attempted: Every::new(UNSEAL_INTERVAL),
+            rewrapped: Every::new(REWRAP_INTERVAL),
+            identity: Every::new(IDENTITY_INTERVAL),
+            reported: Repeated::default(),
+        }
+    }
 }
 
 impl Sealing {
     pub(crate) fn poll(&mut self, store: &mut ControllerStore, keyring: &Keyring, leading: bool) {
         if keyring.is_sealed() {
-            if due(&mut self.attempted, UNSEAL_INTERVAL) {
+            if self.attempted.due() {
                 let error = unseal(store, keyring, leading)
                     .err()
                     .map(|error| error.report().to_string());
-                if error.is_some() && error != self.reported {
-                    diagnostic::error!("keyring: {}", error.as_deref().unwrap_or_default());
-                }
-
-                self.reported = error;
+                self.reported.update("keyring", error);
             }
             return;
         }
 
-        if leading && due(&mut self.rewrapped, REWRAP_INTERVAL) {
+        if leading && self.rewrapped.due() {
             report("keyring rewrap", rewrap(store, keyring));
         }
 
-        if leading && due(&mut self.identity, IDENTITY_INTERVAL) {
+        if leading && self.identity.due() {
             report("workload identity keys", maintain_identity(store, keyring));
         }
     }

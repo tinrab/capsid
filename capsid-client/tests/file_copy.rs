@@ -1,11 +1,13 @@
 use std::{
     fs,
     io::{self, Read, Write},
-    os::unix::net::UnixListener,
-    thread,
+    os::unix::net::{UnixListener, UnixStream},
+    str, thread,
+    time::Duration,
 };
 
 use capsid_client::{Client, Result};
+use capsid_core::thread::JoinExt as _;
 use capsid_file::{Root, Snapshot};
 use capsid_model::{
     RequestId,
@@ -57,9 +59,7 @@ async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_ho
     assert!(result.is_err());
     assert_eq!(fs::read(output.join("sentinel"))?, b"untouched host data");
     assert!(!output.join("expected").exists());
-    server
-        .join()
-        .map_err(|_| io::Error::other("test peer stopped unexpectedly"))??;
+    server.join_named("test peer")??;
     Ok(())
 }
 
@@ -101,9 +101,7 @@ async fn test_upload_sender_runs_outside_runtime_threads_and_receives_a_confirme
         )
         .await?;
     assert_eq!(receipt.bytes, 8 * 1024 * 1024);
-    server
-        .join()
-        .map_err(|_| io::Error::other("test upload peer stopped unexpectedly"))??;
+    server.join_named("test upload peer")??;
     Ok(())
 }
 
@@ -158,18 +156,14 @@ async fn test_receiver_rejection_cancels_a_backpressured_upload_without_hiding_i
             .contains("test receiver has no free space"),
         "{error}"
     );
-    server
-        .join()
-        .map_err(|_| io::Error::other("test rejecting peer stopped unexpectedly"))??;
+    server.join_named("test rejecting peer")??;
     Ok(())
 }
 
-fn connection(
-    listener: &UnixListener,
-) -> io::Result<(std::os::unix::net::UnixStream, CopyRequest)> {
+fn connection(listener: &UnixListener) -> io::Result<(UnixStream, CopyRequest)> {
     let (mut stream, _) = listener.accept()?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut header = Vec::new();
     while !header.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
@@ -179,7 +173,7 @@ fn connection(
             return Err(io::Error::other("oversized test request"));
         }
     }
-    let header = std::str::from_utf8(&header).map_err(io::Error::other)?;
+    let header = str::from_utf8(&header).map_err(io::Error::other)?;
     let length = header
         .lines()
         .filter_map(|line| line.split_once(':'))

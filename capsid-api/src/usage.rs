@@ -1,25 +1,31 @@
-use axum::{Json, Router, extract::Query, routing::get};
+use axum::{Json, extract::Query, routing::get};
 use capsid_error::Result;
 use capsid_model::{
+    access::ObjectKind,
     api::route,
     usage::{self, Export, ExportQuery, Total},
 };
 
-use crate::{ApiState, control::usage as control};
+use crate::{
+    ApiState,
+    access::{Routes, collection, on_cluster},
+    control::usage as control,
+};
 
 async fn totals(state: ApiState, Query(query): Query<usage::Query>) -> Result<Json<Vec<Total>>> {
-    state.call(control::Totals { query }).await.map(Json)
+    state.reply(control::Totals { query }).await
 }
 
 async fn export(state: ApiState, Query(query): Query<ExportQuery>) -> Result<Json<Export>> {
-    state
-        .call(control::Exported { after: query.after })
-        .await
-        .map(Json)
+    state.reply(control::Exported { after: query.after }).await
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::USAGE, get(totals))
-        .route(route::USAGE_EXPORT, get(export))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(route::USAGE, collection(ObjectKind::Usage), get(totals))
+        .route(
+            route::USAGE_EXPORT,
+            on_cluster(ObjectKind::Usage),
+            get(export),
+        )
 }

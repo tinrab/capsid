@@ -1,11 +1,12 @@
 use std::{
     collections::BTreeMap,
+    future, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
 use capsid_database::{AuthorityEpoch, Result, StoreError, schema, sql::Transactions};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_raft::{BasicNode, LogStore, MemberId, Request, Response, Transport, applied_index};
 use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
@@ -38,13 +39,16 @@ pub(crate) struct Replica {
 struct Isolated;
 
 impl Transport for Isolated {
-    async fn call(
+    fn call(
         &self,
         _target: MemberId,
         _node: &BasicNode,
         _request: Request,
-    ) -> std::io::Result<Response> {
-        Err(StoreError::authority("controller has no peer transport").into_io())
+    ) -> impl Future<Output = io::Result<Response>> + Send {
+        future::ready(Err(StoreError::authority(
+            "controller has no peer transport",
+        )
+        .into_io()))
     }
 }
 
@@ -64,7 +68,7 @@ impl Authority {
 
     pub fn ephemeral() -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().controller_db();
+        let path = StateRoot::new(directory.path()).controller_db();
         Ok(Self(Arc::new(start(&path, Some(directory), Isolated)?)))
     }
 
@@ -195,8 +199,9 @@ fn start(
         (false, true) => Mode::Joining,
         (false, false) => Mode::Existing,
     };
-    let paths: BTreeMap<_, _> = [Database::Controller, Database::Registry]
-        .into_iter()
+    let paths: BTreeMap<_, _> = Database::ALL
+        .iter()
+        .copied()
         .map(|database| (database, database.path(path)))
         .collect();
     let projection = prepare(&paths[&Database::Controller], fresh, Database::Controller)?;
@@ -221,7 +226,7 @@ fn start(
     drop(projection);
     let databases: Vec<_> = paths
         .iter()
-        .map(|(database, path)| (database.name(), path.clone()))
+        .map(|(database, path)| (database.as_str(), path.clone()))
         .collect();
     let group = Group::start(&databases, &log, mode, member, transport)?;
     if mode == Mode::Joining {

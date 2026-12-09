@@ -3,20 +3,12 @@
 
 import json
 import os
-import shutil
-import sys
-import traceback
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_process import process, wait_until
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
@@ -24,77 +16,80 @@ def main():
         __doc__, "capsid", "prepared", "assets", "diagnostic-unjailed"
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-vol-", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
-    )
-    identities = []
-    clean = False
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
-        prepared=json.loads(args.prepared.read_bytes()),
-        guest_assets=json.loads(args.assets.read_bytes()),
-        host_kernel=os.uname().release,
-    )
-    checks = report.checks
-    checked = report.checked
-
-    def create(name, *options, request=None):
-        request = request or str(uuid.uuid4())
-        return session.json(
-            "volume",
-            "create",
-            name,
-            "--size",
-            "32MiB",
-            "--request-id",
-            request,
-            *options,
+    with suite(args, "capsid-vol-", host_kernel=os.uname().release) as report:
+        root = report.root
+        report["prepared"] = json.loads(args.prepared.read_bytes())
+        report["guest_assets"] = json.loads(args.assets.read_bytes())
+        session = CliSession(
+            args.capsid, root, report.directory, args.diagnostic_unjailed, args.assets
         )
+        report.defer(session.stop_daemon)
 
-    def info(target):
-        return session.json("volume", "inspect", target)
+        @report.defer
+        def remove_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("ps"):
+                    session.command("stop", instance["id"])
+                    session.command("rm", instance["id"])
+                for volume in session.json("volume", "ls"):
+                    session.command("volume", "rm", volume["id"])
 
-    def run(name, mounts, expected=0, memory=128):
-        options = [option for mount in mounts for option in ("--mount", mount)]
-        result = session.execute(
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--prepared",
-            args.prepared,
-            "--memory-mib",
-            memory,
-            "--writable-mib",
-            64,
-            *options,
-            expected=expected,
-        )
-        instance = session.inspect(name)
-        snapshot = json.loads(
-            (root / "attempts" / instance["attempt"] / "status.json").read_bytes()
-        )
-        if expected == 0:
-            identities.extend([snapshot["supervisor"], snapshot["runtime"]["process"]])
-            private = root / "instances" / instance["id"] / "private.ext4"
-            assert private.stat().st_blocks * 512 >= 64 * 1024 * 1024
-        else:
-            assert snapshot["runtime"] == {"kind": "exited", "code": None}, (
-                result.stderr,
-                snapshot,
+        identities = []
+        report["observed_processes"] = identities
+
+        def create(name, *options, request=None):
+            request = request or str(uuid.uuid4())
+            return session.json(
+                "volume",
+                "create",
+                name,
+                "--size",
+                "32MiB",
+                "--request-id",
+                request,
+                *options,
             )
-        return instance
 
-    def stop_remove(name):
-        session.command("stop", name)
-        session.command("rm", name)
+        def info(target):
+            return session.json("volume", "inspect", target)
 
-    try:
+        def run(name, mounts, expected=0, memory=128):
+            options = [option for mount in mounts for option in ("--mount", mount)]
+            result = session.execute(
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--prepared",
+                args.prepared,
+                "--memory-mib",
+                memory,
+                "--writable-mib",
+                64,
+                *options,
+                expected=expected,
+            )
+            instance = session.inspect(name)
+            snapshot = json.loads(
+                (root / "attempts" / instance["attempt"] / "status.json").read_bytes()
+            )
+            if expected == 0:
+                identities.extend(
+                    [snapshot["supervisor"], snapshot["runtime"]["process"]]
+                )
+                private = root / "instances" / instance["id"] / "private.ext4"
+                assert private.stat().st_blocks * 512 >= 64 * 1024 * 1024
+            else:
+                assert snapshot["runtime"] == {"kind": "exited", "code": None}, (
+                    result.stderr,
+                    snapshot,
+                )
+            return instance
+
+        def stop_remove(name):
+            session.command("stop", name)
+            session.command("rm", name)
+
         session.start()
         request = str(uuid.uuid4())
         volume = create("data", request=request)
@@ -110,7 +105,7 @@ def main():
         assert info("data")["instances"] == []
         assert len(session.json("volume", "ls")) == 1
         report["allocated_bytes"] = metadata.st_blocks * 512
-        checked(
+        report.check(
             "creation_is_idempotent_and_ready_disks_retain_their_full_physical_allocation"
         )
 
@@ -147,7 +142,7 @@ def main():
         session.execute("volume", "create", "oversize", "--size", "1TiB", expected=1)
         assert session.json("ps") == []
         assert len(session.json("volume", "ls")) == 1
-        checked(
+        report.check(
             "unsupported_sharing_host_paths_escaping_targets_and_capacity_fail_before_workload_side_effects"
         )
 
@@ -184,7 +179,7 @@ def main():
             "kind": "running",
             "attempt": writer["attempt"],
         }
-        checked(
+        report.check(
             "empty_volume_is_mounted_before_launch_and_shares_one_owner_receipt_with_the_private_disk"
         )
 
@@ -197,7 +192,7 @@ def main():
             session.command("exec", "writer", "--", "cat", "/data/marker")
             == "persisted\n"
         )
-        checked(
+        report.check(
             "competing_writable_and_read_only_attachments_are_rejected_before_vmm_creation"
         )
 
@@ -212,7 +207,7 @@ def main():
             session.command("exec", "writer", "--", "cat", "/data/marker")
             == "persisted\n"
         )
-        checked("controller_restart_preserves_the_same_vm_volume_owner_and_data")
+        report.check("controller_restart_preserves_the_same_vm_volume_owner_and_data")
 
         session.command("stop", "writer")
         assert (
@@ -232,7 +227,7 @@ def main():
         stop_remove("writer")
         assert info("data")["instances"] == []
         assert backing.stat().st_ino == metadata.st_ino
-        checked(
+        report.check(
             "stopped_references_block_deletion_and_management_copy_and_start_preserve_volume_data"
         )
 
@@ -243,7 +238,7 @@ def main():
             == "managed\n"
         )
         stop_remove("replacement")
-        checked("instance_removal_preserves_the_volume_for_a_replacement_instance")
+        report.check("instance_removal_preserves_the_volume_for_a_replacement_instance")
 
         run("reader", ["volume=data,target=/data,mode=ro"])
         assert (
@@ -259,7 +254,7 @@ def main():
             == "managed\n"
         )
         stop_remove("reader")
-        checked(
+        report.check(
             "sole_read_only_attachment_reads_committed_data_and_rejects_writes_even_as_guest_root"
         )
 
@@ -285,7 +280,7 @@ def main():
         )
         assert "was removed" in old.stderr
         session.command("volume", "rm", "data")
-        checked(
+        report.check(
             "creation_and_removal_tombstones_prevent_name_reuse_from_retargeting_old_requests"
         )
 
@@ -325,7 +320,7 @@ def main():
         )
         stop_remove("nonroot")
         session.command("volume", "rm", "owned")
-        checked(
+        report.check(
             "explicit_numeric_volume_ownership_supports_converted_nonroot_images_across_restart"
         )
 
@@ -355,7 +350,7 @@ def main():
         report["maximum_attempt"] = maximum["attempt"]
         for index in range(8):
             session.command("volume", "rm", f"disk-{index}")
-        checked(
+        report.check(
             "eight_distinct_volumes_map_to_their_drives_and_cleanly_remount_read_only_after_shutdown"
         )
 
@@ -369,7 +364,7 @@ def main():
         session.command(
             "exec", "writer", "--", "sh", "-c", "echo second > /data/marker"
         )
-        checked("a_backup_of_a_volume_a_running_guest_writes_freezes_it_briefly")
+        report.check("a_backup_of_a_volume_a_running_guest_writes_freezes_it_briefly")
 
         copy = session.json(
             "volume", "create", "copy", "--from-backup", "kept-1", timeout=200
@@ -382,7 +377,7 @@ def main():
         )
         stop_remove("reader")
         session.command("volume", "rm", "copy")
-        checked("a_new_volume_from_a_backup_holds_the_data_at_the_backup")
+        report.check("a_new_volume_from_a_backup_holds_the_data_at_the_backup")
 
         old = info("kept")["volume"]["id"]
         session.execute("volume", "restore", "kept", "--backup", "kept-1", expected=1)
@@ -397,7 +392,7 @@ def main():
             session.command("exec", "writer", "--", "cat", "/data/marker") == "first\n"
         )
         stop_remove("writer")
-        checked("a_restore_replaces_a_stopped_sandbox_volume_and_remaps_its_mount")
+        report.check("a_restore_replaces_a_stopped_sandbox_volume_and_remaps_its_mount")
 
         session.command(
             "volume",
@@ -435,7 +430,7 @@ def main():
             item["id"] == backup["id"]
             for item in session.json("volume", "backup", "ls", "kept")
         )
-        checked("scheduled_backups_rotate_and_keep_manual_ones")
+        report.check("scheduled_backups_rotate_and_keep_manual_ones")
 
         session.command("volume", "rm", "kept")
         for item in session.json("volume", "backup", "ls"):
@@ -447,35 +442,9 @@ def main():
         assert not list((root / "attempts").iterdir())
         assert not list((root / "volumes").iterdir())
         assert not any(process(identity) for identity in identities)
-        clean = True
         report.succeed(diagnostic=args.diagnostic_unjailed)
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"])
-                    session.command("rm", instance["id"])
-                for volume in session.json("volume", "ls"):
-                    session.command("volume", "rm", volume["id"])
-        finally:
-            session.stop_daemon()
-            report["observed_processes"] = identities
-            report["state_root"] = None if clean else str(root)
-            report.save()
-            if clean:
-                shutil.rmtree(root)
-            else:
-                print(
-                    f"state retained at {root}; confirm all VMMs stopped before removal",
-                    file=sys.stderr,
-                )
-    print(f"PASS: {len(checks)} named-volume checks through real KVM")
-    return 0
+        print(f"PASS: {len(report.checks)} named-volume checks through real KVM")
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except (Exception, KeyboardInterrupt):
-        traceback.print_exc()
-        sys.exit(1)
+    main()

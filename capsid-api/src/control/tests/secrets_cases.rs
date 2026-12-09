@@ -1,0 +1,207 @@
+use super::*;
+
+pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
+    cases.empty(&[route::SECRETS], dispatch(secrets::List, &mut world.core))?;
+    cases.hidden(
+        &[route::SECRET],
+        dispatch(
+            secrets::Inspect {
+                name: "token".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::SECRET_REMOVE],
+        dispatch(
+            secrets::Remove {
+                name: "token".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.empty(&[route::ISSUERS], dispatch(issuers::List, &mut world.core))?;
+    cases.empty(&[route::HOOKS], dispatch(hooks::List, &mut world.core))?;
+    cases.hidden(
+        &[route::HOOK_REMOVE],
+        dispatch(
+            hooks::Remove {
+                name: "policy".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    // Setting world.a hook of that name makes one in the world.caller's own project.
+    let own = dispatch(
+        hooks::Put {
+            name: "policy".into(),
+            spec: HookSpec {
+                target: HookTarget::Script {
+                    script: "policy".into(),
+                },
+                operations: [HookOperation::Run].into(),
+                mode: HookMode::Validate,
+                timeout_ms: 1_000,
+                failure: HookFailure::Deny,
+            },
+        },
+        &mut world.core,
+    )?;
+    assert_ne!(own.project, world.a.id);
+    cases.covered.insert(route::HOOK);
+    dispatch(
+        hooks::Remove {
+            name: "policy".into(),
+        },
+        &mut world.core,
+    )?;
+    cases.hidden(
+        &[route::ISSUER],
+        dispatch(
+            issuers::Inspect {
+                name: "orders".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::ISSUER_REMOVE],
+        dispatch(
+            issuers::Remove {
+                name: "orders".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.empty(
+        &[route::REGISTRY_LOGINS],
+        dispatch(registry_logins::List, &mut world.core),
+    )?;
+    let logout = dispatch(
+        registry_logins::Remove {
+            registry: "registry.example".into(),
+        },
+        &mut world.core,
+    )?;
+    assert!(!logout.removed);
+    cases.covered.insert(route::REGISTRY_LOGOUT);
+    cases.empty(&[route::LEDGERS], dispatch(ledgers::List, &mut world.core))?;
+    cases.empty(&[route::SCRIPTS], dispatch(scripts::List, &mut world.core))?;
+    let hello = || "hello".to_owned();
+    cases.hidden(
+        &[route::SCRIPT],
+        dispatch(scripts::Get { target: hello() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::SCRIPT_ROLLBACK],
+        dispatch(
+            scripts::Rollback {
+                target: hello(),
+                request: script::RollbackRequest {
+                    request_id: RequestId::new(),
+                    version: None,
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::SCRIPT_REMOVE],
+        dispatch(scripts::Remove { target: hello() }, &mut world.core),
+    );
+    let tasks = || world.ledger.id.to_string();
+    cases.hidden(
+        &[route::LEDGER],
+        dispatch(ledgers::Get { target: tasks() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::LEDGER_REMOVE],
+        dispatch(
+            ledgers::Remove {
+                target: tasks(),
+                request_id: RequestId::new(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::LEDGER_ENTRIES],
+        dispatch(
+            ledgers::Append {
+                target: tasks(),
+                request: AppendRequest {
+                    request_id: RequestId::new(),
+                    data: json!({}),
+                    expected_next: None,
+                    lease: None,
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::LEDGER_ENTRIES],
+        dispatch(
+            ledgers::Read {
+                target: tasks(),
+                query: Default::default(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::LEDGER_SNAPSHOT],
+        dispatch(
+            ledgers::Snapshot {
+                target: tasks(),
+                request: SnapshotRequest {
+                    request_id: RequestId::new(),
+                    index: 0,
+                    data: json!({}),
+                    lease: None,
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.empty(
+        &[route::EGRESS],
+        dispatch(egress::List { after: None }, &mut world.core),
+    )?;
+    cases.hidden(
+        &[route::EGRESS_NAME],
+        dispatch(
+            egress::Named {
+                name: "agent".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::EGRESS_REVISION],
+        dispatch(
+            egress::Revision {
+                reference: world.entry.reference,
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::EGRESS_REMOVE],
+        dispatch(
+            egress::Remove {
+                request: RemoveRequest {
+                    request_id: RequestId::new(),
+                    reference: world.entry.reference,
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    Ok(())
+}
+
+#[test]
+fn test_another_projects_secrets_logins_ledgers_and_egress_read_as_missing() -> Result {
+    check(cases)
+}

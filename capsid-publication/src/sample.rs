@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, ProcessIdentity, WorkloadId,
     publication::{HttpInspection, PublicationTarget, SAMPLE_MAX_AGE_MS},
@@ -21,7 +21,7 @@ pub struct ConnectionSample {
 }
 
 pub fn connection_sample(
-    root: &Path,
+    root: &StateRoot,
     id: WorkloadId,
     minimum: &BootTime,
     boot: &BootTime,
@@ -37,7 +37,7 @@ pub fn connection_sample(
     let metrics = snapshot
         .metrics
         .ok_or_else(|| Error::internal("publisher does not supply complete connection samples"))?;
-    if metrics.version != versions::STATE_RECORD
+    if metrics.schema_version != versions::STATE_RECORD
         || !metrics.collected_at.reached_by(boot)
         || !minimum.reached_by(&metrics.collected_at)
         || boot.ms.saturating_sub(metrics.collected_at.ms) > SAMPLE_MAX_AGE_MS

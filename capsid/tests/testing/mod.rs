@@ -4,13 +4,10 @@
 )]
 
 use std::{
-    error::Error,
     fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
-
-pub(crate) type Result<T = (), E = Box<dyn Error>> = std::result::Result<T, E>;
 
 // Writes placeholder `firecracker` and `jailer` executables into `root/bin` and
 // returns that directory. They satisfy host tool selection; no test launches a VM.

@@ -1,17 +1,18 @@
 use std::{collections::BTreeSet, fmt};
 
+use capsid_core::{named_enum, range};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
 use crate::{
-    HookId, NAME, ProjectId, RequestId,
+    HookId, NAME, ProjectId, RequestId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
 
-pub const MAX_HOOKS: usize = 16;
+pub const MAX_HOOKS: u64 = 16;
 
 pub const DEFAULT_TIMEOUT_MS: u32 = 2_000;
 
@@ -27,58 +28,32 @@ pub const MAX_REASON_BYTES: usize = 512;
 // The most a hook may answer.
 pub const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Operation {
-    Deploy,
-
-    Create,
-
-    Run,
-}
-
-impl Operation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Deploy => "deploy",
-            Self::Create => "create",
-            Self::Run => "run",
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub enum Operation {
+        Deploy = "deploy",
+        Create = "create",
+        Run = "run",
     }
 }
 
-impl std::str::FromStr for Operation {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        [Self::Deploy, Self::Create, Self::Run]
-            .into_iter()
-            .find(|operation| operation.as_str() == value)
-            .ok_or_else(|| {
-                Error::invalid(format!(
-                    "unknown hook operation {value}; expected deploy, create, or run"
-                ))
-            })
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Mode {
+        #[default]
+        Validate = "validate",
+        Mutate = "mutate",
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    #[default]
-    Validate,
-
-    Mutate,
-}
-
-// What a request meets when the hook cannot answer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Failure {
-    #[default]
-    Deny,
-
-    Allow,
+named_enum! {
+    // What a request meets when the hook cannot answer.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Failure {
+        #[default]
+        Deny = "deny",
+        Allow = "allow",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,30 +76,30 @@ pub struct HookSpec {
     #[serde(default)]
     pub mode: Mode,
 
-    #[serde(default = "default_timeout")]
+    #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u32,
 
     #[serde(default)]
     pub failure: Failure,
 }
 
-fn default_timeout() -> u32 {
+fn default_timeout_ms() -> u32 {
     DEFAULT_TIMEOUT_MS
 }
 
-impl HookSpec {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for HookSpec {
+    fn validate(&self) -> Result<()> {
         if self.operations.is_empty() {
             return Err(Error::invalid(
                 "a hook applies to at least one of deploy, create, and run",
             ));
         }
 
-        if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
-            return Err(Error::invalid(format!(
-                "a hook's timeout is between {MIN_TIMEOUT_MS} and {MAX_TIMEOUT_MS} ms"
-            )));
-        }
+        range::check(
+            "timeout_ms",
+            self.timeout_ms,
+            MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS,
+        )?;
 
         match &self.target {
             Target::Script { script } => NAME.validate(script),
@@ -188,7 +163,7 @@ pub struct PutHook {
 
 // What a hook receives: the request it decides on, and the spec as the
 // hooks before it left it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookRequest {
     pub operation: Operation,
@@ -205,7 +180,7 @@ pub struct HookRequest {
 }
 
 // What a hook answers. A mutating hook may return the whole new spec.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookAnswer {
     pub allow: bool,
@@ -265,7 +240,7 @@ impl fmt::Display for Outcome {
 
 // The submitted spec and the spec the hooks admitted under one request ID,
 // so a retry replays without calling the hooks again.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Admitted {
     pub operation: Operation,

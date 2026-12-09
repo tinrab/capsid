@@ -1,3 +1,4 @@
+use capsid_core::len_u64;
 use capsid_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +11,7 @@ use crate::{
 
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;
 // never silently forget an identity merely to reclaim a slot.
-pub const CAPACITY: usize = 256;
+pub const CAPACITY: u64 = 256;
 pub const MAX_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,7 +34,7 @@ pub struct Report {
 pub fn digest(snapshot: &Snapshot) -> Result<String> {
     let bytes = serde_json::to_vec(snapshot)?;
     if snapshot.protocol != versions::CLUSTER_PROTOCOL
-        || snapshot.volumes.len() > CAPACITY
+        || len_u64(snapshot.volumes.len()) > CAPACITY
         || bytes.len() > MAX_BYTES
     {
         return Err(Error::invalid("unsupported or oversized volume catalogue"));

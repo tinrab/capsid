@@ -15,16 +15,13 @@ or instance behind; a second run of the Python layout uses its interpreter.
 """
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import fetch, unused_port
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import block
 
 SYSCTLS = {
     "/proc/sys/kernel/unprivileged_userns_clone": "1",
@@ -62,30 +59,27 @@ def main():
         __doc__, "capsid", "assets", "layout", python_layout=PYTHON_LAYOUT
     )
     args = parser.parse_args()
-    if reason := user_namespaces():
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
     # Short enough for the guest channel sockets below the state directory.
-    root = Path(scratch.mkdtemp(prefix="capsid-h-", default_dir="/var/tmp"))
-    state = root / "s"
-    state.mkdir(mode=0o700)
-    # The host runtime needs no jailer, so the daemon runs as this user.
-    session = CliSession(
-        args.capsid.resolve(),
-        state,
-        output,
-        True,
-        args.assets.resolve(),
-        default_egress="public",
-    )
-    report = Report(output, capsid=session.capsid)
-    checked = report.checked
-    port = unused_port()
-    dev = ("--project", "dev")
-    host = ("--runtime", "host", "--entrypoint", "/bin/sh")
+    with suite(
+        args, "capsid-h-", requires=lambda unjailed: user_namespaces()
+    ) as report:
+        root, output = report.root, report.directory
+        state = root / "s"
+        state.mkdir(mode=0o700)
+        # The host runtime needs no jailer, so the daemon runs as this user.
+        session = CliSession(
+            args.capsid.resolve(),
+            state,
+            output,
+            True,
+            args.assets.resolve(),
+            default_egress="public",
+        )
+        report.defer(session.stop_daemon)
+        port = unused_port()
+        dev = ("--project", "dev")
+        host = ("--runtime", "host", "--entrypoint", "/bin/sh")
 
-    try:
         session.start()
         session.command(
             "profile",
@@ -118,7 +112,7 @@ def main():
             "true",
             contains="--allow-host-runtime",
         )
-        checked("a_daemon_offers_the_host_runtime_only_when_allowed")
+        report.check("a_daemon_offers_the_host_runtime_only_when_allowed")
 
         session.stop_daemon()
         session.daemon_args = ("--allow-host-runtime",)
@@ -142,7 +136,7 @@ def main():
             "true",
             contains="capsid project set default --profile",
         )
-        checked("a_project_uses_it_only_when_its_profile_lists_host")
+        report.check("a_project_uses_it_only_when_its_profile_lists_host")
 
         result = session.execute(
             *dev,
@@ -156,7 +150,9 @@ def main():
             timeout=120,
         )
         assert "uid=0 init=agent" in result.stdout, result.stdout
-        checked("the_agent_is_pid_one_and_the_process_sees_root_and_its_status_returns")
+        report.check(
+            "the_agent_is_pid_one_and_the_process_sees_root_and_its_status_returns"
+        )
 
         session.refused(
             *dev,
@@ -194,7 +190,7 @@ def main():
             "true",
             contains="run the process as user 0",
         )
-        checked("it_refuses_egress_policies_differing_ports_and_other_users")
+        report.check("it_refuses_egress_policies_differing_ports_and_other_users")
 
         session.command(
             *dev,
@@ -216,7 +212,12 @@ def main():
             timeout=120,
         )
         assert fetch(port) == b"first\n"
-        assert "serving" in session.command(*dev, "logs", "web")
+        # The supervisor persists the log on its next poll after the output.
+        session.wait(
+            lambda: "serving" in session.command(*dev, "logs", "web"),
+            10,
+            description="the host runtime's output in its log",
+        )
         servers = [
             pid
             for pid, argv in processes()
@@ -227,7 +228,7 @@ def main():
         assert server.stat().st_uid == os.getuid()
         assert os.readlink(server / "ns/net") == os.readlink("/proc/self/ns/net")
         assert os.readlink(server / "ns/pid") != os.readlink("/proc/self/ns/pid")
-        checked("the_application_is_a_process_of_this_user_on_the_host_network")
+        report.check("the_application_is_a_process_of_this_user_on_the_host_network")
 
         exec_result = session.command(
             *dev,
@@ -255,13 +256,13 @@ def main():
         session.command(*dev, "stop", "web", timeout=60)
         session.command(*dev, "start", "web", timeout=120)
         assert session.wait(lambda: fetch(port) == b"second\n", 30)
-        checked("logs_exec_cp_stop_and_start_work_and_keep_the_files")
+        report.check("logs_exec_cp_stop_and_start_work_and_keep_the_files")
 
         instance = session.json(*dev, "inspect", "web")["id"]
         session.command(*dev, "stop", "web", timeout=60)
         session.command(*dev, "rm", "web", timeout=60)
         session.wait(lambda: not (state / "instances" / instance).exists(), 30)
-        checked("removal_deletes_the_unpacked_root")
+        report.check("removal_deletes_the_unpacked_root")
 
         job = root / "job.toml"
         job.write_text(
@@ -273,7 +274,7 @@ def main():
         result = deployed["job_submission"]["state"]["result"]
         assert result["outcome"] == {"kind": "code", "value": 0}, deployed
         assert "job-ran" in session.command(*dev, "logs", deployed["instance"]["id"])
-        checked("a_job_runs_to_completion")
+        report.check("a_job_runs_to_completion")
 
         session.stop_daemon()
         local = root / "l"
@@ -317,7 +318,7 @@ def main():
         assert not [pid for pid, argv in processes() if str(local) in argv], (
             "the local daemon is still running"
         )
-        checked("run_local_runs_a_layout_and_leaves_nothing_running")
+        report.check("run_local_runs_a_layout_and_leaves_nothing_running")
 
         python = run_local(
             "python",
@@ -331,15 +332,9 @@ def main():
         )
         assert python.returncode == 0, (python.returncode, python.stderr)
         assert "python 3" in python.stdout, python.stdout
-        checked("run_local_runs_the_python_layout")
+        report.check("run_local_runs_the_python_layout")
         report.succeed()
-    finally:
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

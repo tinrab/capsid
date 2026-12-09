@@ -1,8 +1,11 @@
+use std::time::Duration;
+
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
     checkpoint::{Action, Phase, Status},
 };
+use rustix::time::{self, ClockId, Timespec};
 
 use crate::{
     agent::{Agent, MainProcess},
@@ -17,7 +20,7 @@ impl Agent {
         action: Action,
     ) -> Result<Status> {
         if version != VERSION {
-            return Err(Error::Invalid("unsupported checkpoint capability"));
+            return Err(Error::invalid("unsupported checkpoint capability"));
         }
 
         match action {
@@ -28,7 +31,7 @@ impl Agent {
                 fork,
             } => {
                 if envelope != attempt {
-                    return Err(Error::Conflict(
+                    return Err(Error::conflict(
                         "restore envelope does not match new attempt",
                     ));
                 }
@@ -52,7 +55,7 @@ impl Agent {
 
     fn check_envelope(&self, envelope: AttemptId) -> Result<()> {
         if envelope != self.attempt {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "checkpoint request belongs to another attempt",
             ));
         }
@@ -69,7 +72,7 @@ impl Agent {
         let barrier = self
             .checkpoint
             .as_mut()
-            .ok_or(Error::NotFound("guest has no checkpoint barrier"))?;
+            .ok_or_else(|| Error::not_found("guest has no checkpoint barrier"))?;
         barrier.bind(checkpoint, attempt)?;
         set_realtime(realtime_ns)?;
         // A fork, or a sandbox restored from a boot snapshot that others
@@ -97,9 +100,9 @@ impl Agent {
         let barrier = self
             .checkpoint
             .as_mut()
-            .ok_or(Error::NotFound("missing checkpoint barrier"))?;
+            .ok_or_else(|| Error::not_found("missing checkpoint barrier"))?;
         if barrier.status().checkpoint != checkpoint || barrier.status().phase == Phase::Bound {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "another checkpoint owns this guest barrier",
             ));
         }
@@ -108,7 +111,7 @@ impl Agent {
             let main = match &self.main {
                 MainProcess::Started { process, .. } => Some(process.pid.as_raw().unsigned_abs()),
                 MainProcess::Ready if barrier.before_launch() => None,
-                _ => return Err(Error::NotFound("checkpoint has no application process")),
+                _ => return Err(Error::not_found("checkpoint has no application process")),
             };
             barrier.quiesce(main)?;
         }
@@ -121,7 +124,7 @@ impl Agent {
             .as_ref()
             .is_some_and(|status| status.checkpoint == checkpoint)
         {
-            return Err(Error::Conflict("checkpoint identity was already released"));
+            return Err(Error::conflict("checkpoint identity was already released"));
         }
 
         let before_launch = matches!(self.main, MainProcess::Ready) && self.boot.launch().is_none();
@@ -129,7 +132,7 @@ impl Agent {
             || self.stop_deadline.is_some()
             || (self.main.running().is_none() && !before_launch)
         {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "checkpoint requires a running application or a guest before launch",
             ));
         }
@@ -147,14 +150,14 @@ impl Agent {
                 .as_ref()
                 .filter(|status| status.checkpoint == checkpoint && status.attempt == self.attempt)
                 .cloned()
-                .ok_or(Error::NotFound("guest has no matching checkpoint barrier"));
+                .ok_or_else(|| Error::not_found("guest has no matching checkpoint barrier"));
         };
         if barrier.status().checkpoint != checkpoint {
-            return Err(Error::Conflict("another checkpoint owns this barrier"));
+            return Err(Error::conflict("another checkpoint owns this barrier"));
         }
 
         if cancel == (barrier.status().phase == Phase::Bound) {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "checkpoint must be rebound before restore resume; cancel belongs to the source attempt",
             ));
         }
@@ -169,13 +172,8 @@ impl Agent {
 }
 
 fn set_realtime(realtime_ns: u64) -> Result<()> {
-    const NANOS: u64 = 1_000_000_000;
-    let time = rustix::time::Timespec {
-        tv_sec: i64::try_from(realtime_ns / NANOS)
-            .map_err(|_| Error::Invalid("restore clock is out of range"))?,
-        tv_nsec: i64::try_from(realtime_ns % NANOS)
-            .map_err(|_| Error::Invalid("restore clock is out of range"))?,
-    };
-    rustix::time::clock_settime(rustix::time::ClockId::Realtime, time)?;
+    let time = Timespec::try_from(Duration::from_nanos(realtime_ns))
+        .map_err(|_| Error::invalid("restore clock is out of range"))?;
+    time::clock_settime(ClockId::Realtime, time)?;
     Ok(())
 }

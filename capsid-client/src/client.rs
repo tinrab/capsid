@@ -1,5 +1,4 @@
 use std::{
-    fs::File,
     io::{self, Seek},
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
@@ -7,10 +6,11 @@ use std::{
     time::Duration,
 };
 
-use capsid_host::{lock, with_deadline};
+use capsid_core::{Category, io_category, len_u64, sync::lock};
+use capsid_host::{net, with_deadline};
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
-    Category, InstanceId, NodeId, RequestId, SecretReference, TransferId,
+    InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId,
     api::{self, SecretMetadata, route},
 };
 use capsid_protocol::{ContentDigest, Hasher, copy};
@@ -19,14 +19,22 @@ use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, StatusCode,
     body::{Bytes, Frame},
-    header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue},
+    header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, InvalidHeaderValue},
 };
+use rustix::fs::{self, Mode, OFlags};
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::{io::AsyncWriteExt, net::UnixStream};
+use tokio::{
+    fs::{File, OpenOptions, hard_link, remove_file},
+    io::AsyncWriteExt,
+    net::UnixStream,
+    task, time,
+};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    Attachment, Delegate, Error, Result, exchange,
+    Attachment, Delegate, Error, Result,
+    conversion::to_u32,
+    exchange,
     https::{self, Credentials},
     ssh,
 };
@@ -188,13 +196,18 @@ impl Client {
                 expected_pid,
             } => {
                 let stream = UnixStream::connect(socket).await.map_err(|error| {
-                    Error::from(error).context(format!("connect to {}", socket.display()))
+                    Error::failure(
+                        io_category(&error),
+                        format!("connect to {}", socket.display()),
+                    )
+                    .with_source(error)
                 })?;
                 if let Some(expected) = expected_pid {
                     let actual = stream
                         .peer_cred()?
                         .pid()
-                        .and_then(|pid| u32::try_from(pid).ok());
+                        .map(|pid| to_u32(pid, "socket peer PID"))
+                        .transpose()?;
                     if actual != Some(expected.get()) {
                         let actual = actual
                             .map_or_else(|| "an unavailable PID".to_owned(), |pid| pid.to_string());
@@ -238,7 +251,7 @@ impl Client {
                             if matches!(kind, Upgrade::Exec)
                                 && error.category() == Category::Conflict =>
                         {
-                            tokio::time::sleep(ATTACH_RETRY_DELAY).await;
+                            time::sleep(ATTACH_RETRY_DELAY).await;
                         }
                         result => return result,
                     }
@@ -251,7 +264,7 @@ impl Client {
     async fn attach_once(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
         let protocol = kind.protocol();
         let request = exchange::build(
-            exchange::upgrade_request(self.request(Method::GET, path), protocol),
+            net::upgrade_request(self.request(Method::GET, path), protocol),
             Full::new(Bytes::new()),
         )?;
         let reply = self.exchange(request).await?;
@@ -273,21 +286,19 @@ impl Client {
 
     pub async fn upload_image(&self, path: &Path) -> Result<ContentDigest> {
         let path = path.to_owned();
-        let (file, digest, length) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (file, digest, length) = task::spawn_blocking(move || -> Result<_> {
             let mut file = if path.is_dir() {
                 let mut file = tempfile::tempfile()?;
                 pack_layout(&path, &mut file, MAX_SOURCE_BYTES)?;
                 file.rewind()?;
                 file
             } else {
-                File::from(rustix::fs::open(
+                fs::open(
                     &path,
-                    rustix::fs::OFlags::RDONLY
-                        | rustix::fs::OFlags::CLOEXEC
-                        | rustix::fs::OFlags::NONBLOCK
-                        | rustix::fs::OFlags::NOCTTY,
-                    rustix::fs::Mode::empty(),
-                )?)
+                    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+                    Mode::empty(),
+                )?
+                .into()
             };
             let metadata = file.metadata()?;
             let length = metadata.len();
@@ -303,9 +314,8 @@ impl Client {
             Ok((file, digest, length))
         })
         .await??;
-        let body =
-            StreamBody::new(ReaderStream::new(tokio::fs::File::from_std(file)).map_ok(Frame::data))
-                .boxed_unsync();
+        let body = StreamBody::new(ReaderStream::new(File::from_std(file)).map_ok(Frame::data))
+            .boxed_unsync();
         self.send(Method::PUT, &route::artifact(&digest), body, length)
             .await?;
         Ok(digest)
@@ -319,13 +329,13 @@ impl Client {
         let digest = match result {
             Ok(digest) => digest,
             Err(error) => {
-                let _ = tokio::fs::remove_file(&partial).await;
+                let _ = remove_file(&partial).await;
                 return Err(error);
             }
         };
         // A link fails rather than replace a file that is already there.
-        let linked = tokio::fs::hard_link(&partial, destination).await;
-        tokio::fs::remove_file(&partial).await?;
+        let linked = hard_link(&partial, destination).await;
+        remove_file(&partial).await?;
         linked?;
         Ok(digest)
     }
@@ -350,7 +360,7 @@ impl Client {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse().ok())
             .ok_or_else(|| Error::internal("an image export has no archive digest"))?;
-        let mut file = tokio::fs::OpenOptions::new()
+        let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(partial)
@@ -408,7 +418,7 @@ impl Client {
         };
         let mut attempt = 1;
         loop {
-            let length = bytes.len() as u64;
+            let length = len_u64(bytes.len());
             let body = Full::new(bytes.clone())
                 .map_err(|never| match never {})
                 .boxed_unsync();
@@ -545,12 +555,12 @@ impl Client {
 
     pub async fn put_secret(
         &self,
-        name: &str,
+        name: &SecretName,
         request: RequestId,
         expected: Option<SecretReference>,
         value: &[u8],
     ) -> Result<SecretMetadata> {
-        let path = route::secret(route::secret_name(name)?);
+        let path = route::secret(name);
         let mut headers = HeaderMap::new();
         headers.insert(
             CONTENT_TYPE,
@@ -573,15 +583,16 @@ impl Client {
         Ok(serde_json::from_slice(&reply)?)
     }
 
-    // A POST whose reply is bytes rather than JSON, such as a snapshot file.
-    pub async fn post_for_bytes<T: Serialize>(&self, path: &str, value: &T) -> Result<Vec<u8>> {
-        self.send_buffered(
-            Method::POST,
-            path,
-            Bytes::from(serde_json::to_vec(value)?),
-            HeaderMap::new(),
-        )
-        .await
+    // A POST to a route whose path names everything it acts on.
+    pub async fn post_empty<R: DeserializeOwned>(&self, path: &str) -> Result<R> {
+        self.post_bytes(path, Vec::new()).await
+    }
+
+    // A bodyless POST whose reply is bytes rather than JSON, such as a
+    // snapshot file.
+    pub async fn post_empty_for_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        self.send_buffered(Method::POST, path, Bytes::new(), HeaderMap::new())
+            .await
     }
 
     async fn post_bytes<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<T> {
@@ -598,7 +609,7 @@ impl Client {
         path: &Path,
         length: u64,
     ) -> Result<()> {
-        let file = tokio::fs::File::open(path).await?;
+        let file = File::open(path).await?;
         let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
         self.send(Method::PUT, &route::artifact(digest), body, length)
             .await?;
@@ -614,6 +625,6 @@ impl Client {
     }
 }
 
-fn header_error(error: hyper::header::InvalidHeaderValue) -> Error {
+fn header_error(error: InvalidHeaderValue) -> Error {
     Error::internal("invalid request header").with_source(error)
 }

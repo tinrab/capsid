@@ -1,14 +1,11 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     Name, NamedCreation, ObservedState, RequestId, Valid,
     time::UnixMillis,
     workload::{Budget, Spec},
 };
 
-use crate::{
-    ControllerStore, NewInstance,
-    controller::workloads::budget::*,
-    testing::{self, Result},
-};
+use crate::{ControllerStore, NewInstance, controller::workloads::budget::*, testing};
 
 fn spec(count: u16, disruption: serde_json::Value) -> Result<Spec> {
     Ok(serde_json::from_value(serde_json::json!({
@@ -111,7 +108,7 @@ fn test_allowance_counts_only_ready_replicas_against_the_budget() -> Result {
     assert_eq!(allowance.spare(), 0);
     assert!(matches!(
         admit(&store.connection, &workload, &instances[0]),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     // Taking down a replica that is already down costs nothing.
     let stopped = store.find_instance(stopped.id)?;

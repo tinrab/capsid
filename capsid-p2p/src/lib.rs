@@ -1,8 +1,10 @@
 mod admission;
 mod behaviour;
 mod config;
+mod conversion;
 mod diagnostics;
 mod error;
+mod frame;
 mod identity;
 mod local;
 mod memory;
@@ -10,8 +12,6 @@ mod muxer;
 mod relay;
 mod runtime;
 mod stream;
-#[cfg(test)]
-mod testing;
 mod traffic;
 
 pub use config::{Config, Limits, Management, Peer, RelayLimits};

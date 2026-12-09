@@ -215,8 +215,7 @@ fn write_text(report: &Report) -> Result<()> {
     for failure in &report.failures {
         let location = failure
             .position
-            .map(|p| format!(":{}:{}", p.line, p.column))
-            .unwrap_or_default();
+            .map_or_default(|p| format!(":{}:{}", p.line, p.column));
         writeln!(
             output,
             "{}{location}: scan error: {}",

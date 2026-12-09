@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::{Category, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, ObservedState, RequestId, Runtime,
     restart::{Policy, delay_ms},
@@ -10,7 +11,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::restarts::*,
-    testing::{self, Result, image_id, spec},
+    testing::{self, image_id, spec},
 };
 
 fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {
@@ -51,7 +52,7 @@ fn schedule(store: &mut ControllerStore, instance: &Instance) -> capsid_database
 #[test]
 fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attempt() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first = instance(&mut store, Policy::OnFailure)?;
     store.observe_instance(
@@ -88,7 +89,7 @@ fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attemp
 fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_later_manual_start()
 -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first = instance(&mut store, Policy::UnlessStopped)?;
     store.observe_instance(
@@ -137,11 +138,11 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
     );
     assert!(matches!(
         store.request_operation(first.id, plan.stop_request, OperationKind::Stop),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         store.get_operation_for_request(plan.stop_request, first.id, OperationKind::Stop),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         store.find_instance("retry")?.restart.phase,

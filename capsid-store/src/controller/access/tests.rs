@@ -1,3 +1,4 @@
+use capsid_core::{Category, testing::Result};
 use capsid_model::{
     Valid,
     access::{ADMIN, CLUSTER_ADMIN, MEMBER, OPERATOR, Principal, Token, VIEWER},
@@ -6,10 +7,7 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::{
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{scope::Scope, testing};
 
 const NOW: UnixMillis = UnixMillis::from_ms(10);
 
@@ -177,7 +175,7 @@ fn test_a_role_on_one_record_reaches_only_that_record_until_it_is_gone() -> Resu
     // The next write prunes the relationship on the removed record.
     let outsider = token(&mut store, "outsider", None)?;
     grant(&mut store, Object::cluster(), None, VIEWER, &outsider)?;
-    assert!(store.relationships_of(&viewer, NOW)?.is_empty());
+    assert_eq!(store.relationships_of(&viewer, NOW)?, []);
     Ok(())
 }
 
@@ -224,20 +222,16 @@ fn test_relationships_expire_and_leave_with_their_token_and_project() -> Result 
     store.grant(RequestId::new(), &expiring)?;
     grant(&mut store, Object::project(a), Some(a), VIEWER, &lasting)?;
     assert_eq!(store.relationships_of(&brief, NOW)?.len(), 1);
-    assert!(
-        store
-            .relationships_of(&brief, UnixMillis::from_ms(20))?
-            .is_empty()
-    );
+    assert_eq!(store.relationships_of(&brief, UnixMillis::from_ms(20))?, []);
 
     let Subject::Token { id } = lasting;
     store.revoke_token(id, Scope::Project(a), NOW)?;
-    assert!(store.relationships_of(&lasting, NOW)?.is_empty());
+    assert_eq!(store.relationships_of(&lasting, NOW)?, []);
 
     let other = token(&mut store, "other", Some(a))?;
     grant(&mut store, Object::project(a), Some(a), VIEWER, &other)?;
     store.remove_project("team-a")?;
-    assert!(store.relationships(Scope::All, NOW)?.is_empty());
+    assert_eq!(store.relationships(Scope::All, NOW)?, []);
     Ok(())
 }
 
@@ -261,13 +255,13 @@ fn test_custom_roles_replace_and_leave_only_when_ungranted() -> Result {
                 ..reader.clone()
             }
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let subject = token(&mut store, "ci", None)?;
     grant(&mut store, Object::cluster(), None, "reader", &subject)?;
     assert!(matches!(
         store.remove_role(None, "reader"),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     store.revoke(&Object::cluster(), "reader", &subject, NOW)?;
     store.remove_role(None, "reader")?;
@@ -331,7 +325,7 @@ fn test_a_role_on_a_project_reaches_the_projects_below_it() -> Result {
     assert!(grant(&mut store, Object::project(y), Some(y), "reader", &viewer).is_err());
     assert!(matches!(
         store.remove_role(Some(x), "reader"),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }

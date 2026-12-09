@@ -6,14 +6,14 @@ use capsid_host::secret::{
 };
 use capsid_model::{
     Instance, ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, WorkloadId,
-    api::{SecretInspection, SecretMetadata, SecretUse},
+    api::{Dependents, SecretInspection, SecretMetadata},
     time::UnixMillis,
     validate_secret_bindings,
 };
 use capsid_protocol::secrets::{
     SecretBinding, SecretValue, SecretValues, SecretsRequest, validate_environment_value,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -24,14 +24,18 @@ use crate::{
         workloads::restart_for_secret,
     },
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
-const REVISION_ENVELOPE: &str = "
+const REVISION_ENVELOPE: &str = concat!(
+    "
     SELECT s.project, r.generation, r.envelope FROM managed_secret_revisions r
     JOIN managed_secrets s ON s.id = r.secret
     WHERE r.secret = ?1 AND r.revision = ?2
-        AND (?3 IS NULL OR s.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
+        AND (",
+    in_scope!("s.project", "?3"),
+    ")"
+);
 
 const PUT_SECRET: &str = "
     INSERT INTO managed_secrets (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
@@ -39,9 +43,13 @@ const PUT_SECRET: &str = "
 
 const METADATA: &str = "SELECT id, revision FROM managed_secrets WHERE name = ?1 AND project = ?2";
 
-const LIST: &str = "
+const LIST_SECRETS: &str = concat!(
+    "
     SELECT project, name, id, revision FROM managed_secrets
-    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY name";
+    WHERE ",
+    in_scope!("?1"),
+    " ORDER BY name"
+);
 
 // Whether a record binds the secret named ?2: a binding is the name, or the
 // name followed by `@` or `:`, under a `secrets` map or its `environment` and
@@ -166,12 +174,9 @@ pub(crate) fn metadata(
     project: ProjectId,
     name: &str,
 ) -> Result<Option<SecretMetadata>> {
-    let row = connection
-        .prepare_cached(METADATA)?
-        .query_row(params![name, project], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-        .optional()?;
+    let row = records::row(connection, METADATA, params![name, project], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+    })?;
     row.map(|(id, revision)| stored_metadata(project, name.to_owned(), id, revision))
         .transpose()
 }
@@ -180,15 +185,16 @@ fn stored_metadata(
     project: ProjectId,
     name: String,
     id: String,
-    revision: i64,
+    revision: u64,
 ) -> Result<SecretMetadata> {
     Ok(SecretMetadata {
         project,
         name,
         reference: SecretReference {
-            id: Uuid::parse_str(&id).map_err(|_| StoreError::corrupt("secret identity"))?,
-            revision: NonZeroU64::new(records::unsigned(revision)?)
-                .ok_or_else(|| StoreError::corrupt("secret revision"))?,
+            id: Uuid::parse_str(&id)
+                .map_err(|_| StoreError::corrupt("stored secret identity is corrupt"))?,
+            revision: NonZeroU64::new(revision)
+                .ok_or_else(|| StoreError::corrupt("stored secret revision is corrupt"))?,
         },
     })
 }
@@ -201,25 +207,19 @@ fn resolve(
     scope: Scope,
     reference: SecretReference,
 ) -> Result<Value> {
-    let (project, generation, envelope) = connection
-        .prepare_cached(REVISION_ENVELOPE)?
-        .query_row(
-            params![
-                reference.id.to_string(),
-                records::signed(reference.revision.get())?,
-                scope.glob()
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, ProjectId>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
-    let generation = records::unsigned(generation)?;
+    let (project, generation, envelope) = records::row(
+        connection,
+        REVISION_ENVELOPE,
+        params![reference.id.to_string(), reference.revision, scope.glob()],
+        |row| {
+            Ok((
+                row.get::<_, ProjectId>(0)?,
+                row.get::<_, u64>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        },
+    )?
+    .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
     let context = Context::value(
         authority,
         project.as_uuid(),
@@ -276,7 +276,7 @@ fn bound(
     }
 }
 
-fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<SecretUse>> {
+fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<Dependents>> {
     let id = secret.reference.id.to_string();
     let queries = USERS
         .iter()
@@ -286,7 +286,7 @@ fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<SecretU
     for (kind, query, key) in queries {
         let names: Vec<String> = records::values(connection, query, params![secret.project, key])?;
         if !names.is_empty() {
-            users.push(SecretUse {
+            users.push(Dependents {
                 kind: kind.to_owned(),
                 names,
             });
@@ -392,18 +392,14 @@ impl ControllerStore {
     }
 
     pub fn list_secrets(&self) -> Result<Vec<SecretMetadata>> {
-        let rows = self
-            .connection
-            .prepare_cached(LIST)?
-            .query_map([self.scope.glob()], |row| {
-                Ok((
-                    row.get::<_, ProjectId>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = records::rows(&self.connection, LIST_SECRETS, [self.scope.glob()], |row| {
+            Ok((
+                row.get::<_, ProjectId>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, u64>(3)?,
+            ))
+        })?;
         rows.into_iter()
             .map(|(project, name, id, revision)| stored_metadata(project, name, id, revision))
             .collect()
@@ -462,32 +458,29 @@ impl ControllerStore {
         let reference = SecretReference {
             id,
             revision: NonZeroU64::new(revision)
-                .ok_or_else(|| StoreError::corrupt("secret revision"))?,
+                .ok_or_else(|| StoreError::corrupt("stored secret revision is corrupt"))?,
         };
         let result = SecretMetadata {
             project,
             name: name.to_owned(),
             reference,
         };
-        let stored_revision = records::signed(revision)?;
         let (generation, key) = current_project_key(&tx, &root, authority, project)?;
         let envelope = key.seal(
             Context::value(authority, project.as_uuid(), id, revision, generation)?,
             plaintext,
         )?;
 
-        tx.prepare_cached(PUT_SECRET)?.execute(params![
-            id.to_string(),
-            name,
-            stored_revision,
-            project
-        ])?;
-        tx.prepare_cached(INSERT_REVISION)?.execute(params![
-            id.to_string(),
-            stored_revision,
-            records::signed(generation)?,
-            envelope
-        ])?;
+        records::execute(
+            &tx,
+            PUT_SECRET,
+            params![id.to_string(), name, revision, project],
+        )?;
+        records::execute(
+            &tx,
+            INSERT_REVISION,
+            params![id.to_string(), revision, generation, envelope],
+        )?;
         let receipt = Receipt {
             expected,
             result: result.clone(),
@@ -512,7 +505,7 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let current = metadata(&tx, project, name)?
-            .ok_or_else(|| StoreError::not_found(Resource::Secret, name))?;
+            .ok_or_else(|| StoreError::missing(Resource::Secret, name))?;
         let users = users(&tx, &current)?;
         if !users.is_empty() {
             let users: Vec<String> = users
@@ -526,8 +519,8 @@ impl ControllerStore {
         }
 
         let id = current.reference.id.to_string();
-        tx.prepare_cached(DELETE_REVISIONS)?.execute([&id])?;
-        tx.prepare_cached(DELETE_SECRET)?.execute([&id])?;
+        records::execute(&tx, DELETE_REVISIONS, [&id])?;
+        records::execute(&tx, DELETE_SECRET, [&id])?;
         tx.commit()?;
         Ok(current)
     }
@@ -540,7 +533,7 @@ impl ControllerStore {
     pub fn inspect_secret(&self, name: &str) -> Result<SecretInspection> {
         let metadata = self
             .get_secret(name)?
-            .ok_or_else(|| StoreError::not_found(Resource::Secret, name))?;
+            .ok_or_else(|| StoreError::missing(Resource::Secret, name))?;
         Ok(SecretInspection {
             users: users(&self.connection, &metadata)?,
             metadata,

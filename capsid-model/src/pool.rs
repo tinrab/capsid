@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use capsid_protocol::{ContentDigest, Probe, named_enum};
+use capsid_core::{named_enum, one, units::DAY_MS};
+use capsid_protocol::{ContentDigest, Probe};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -8,17 +9,16 @@ use crate::{
     ProjectId, PullPolicy, RequestId, Resources, RunSpec, Validate,
     access::Principal,
     error::{Error, Result},
-    one,
     run::RunIntent,
     time::{BootTime, UnixMillis},
 };
 
-pub const MAX_POOLS: u32 = 32;
+pub const MAX_POOLS: u64 = 32;
 
 pub const MAX_MEMBERS: u16 = 16;
 
 // The most members that are not removed across every pool in the cluster.
-pub const MAX_LIVE_MEMBERS: u32 = 4096;
+pub const MAX_LIVE_MEMBERS: u64 = 4096;
 
 pub const MAX_REQUESTS: u32 = 8192;
 
@@ -26,24 +26,24 @@ pub const MAX_WAITERS: u32 = 64;
 
 pub const MAX_WAIT_MS: u64 = 20_000;
 
-pub const MAX_LEASE_MS: u64 = 86_400_000;
+pub const MAX_LEASE_MS: u64 = DAY_MS;
 
 // Consecutive member failures after which replenishment waits for a resume.
 pub const MAX_REPLENISH_FAILURES: u32 = 5;
 
-fn total_default() -> u16 {
+fn default_max_total() -> u16 {
     2
 }
 
-fn lease_default() -> u64 {
+fn default_lease_ms() -> u64 {
     900_000
 }
 
-fn maximum_default() -> u64 {
+fn default_max_lease_ms() -> u64 {
     3_600_000
 }
 
-fn readiness_default() -> u64 {
+fn default_ready_timeout_ms() -> u64 {
     60_000
 }
 
@@ -58,16 +58,16 @@ pub struct Spec {
     #[serde(default = "one")]
     pub ready: u16,
 
-    #[serde(default = "total_default")]
+    #[serde(default = "default_max_total")]
     pub max_total: u16,
 
-    #[serde(default = "lease_default")]
+    #[serde(default = "default_lease_ms")]
     pub lease_ms: u64,
 
-    #[serde(default = "maximum_default")]
+    #[serde(default = "default_max_lease_ms")]
     pub max_lease_ms: u64,
 
-    #[serde(default = "readiness_default")]
+    #[serde(default = "default_ready_timeout_ms")]
     pub ready_timeout_ms: u64,
 
     #[serde(default)]
@@ -87,8 +87,6 @@ pub struct Spec {
 }
 
 impl Validate for Spec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.max_total == 0
             || self.max_total > MAX_MEMBERS
@@ -356,18 +354,19 @@ pub struct Inspection {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     fn spec() -> Result<Spec> {
         Ok(Spec {
             name: Name::create("builders")?,
             image: "base".into(),
             ready: 1,
-            max_total: total_default(),
-            lease_ms: lease_default(),
-            max_lease_ms: maximum_default(),
-            ready_timeout_ms: readiness_default(),
+            max_total: default_max_total(),
+            lease_ms: default_lease_ms(),
+            max_lease_ms: default_max_lease_ms(),
+            ready_timeout_ms: default_ready_timeout_ms(),
             resources: Resources::default(),
             egress: EgressPolicy::default(),
             argv: Vec::new(),

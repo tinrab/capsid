@@ -7,40 +7,38 @@ use std::{
 
 use capsid_authority::{read_header, restore_snapshot};
 use capsid_client::Client;
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateLayout,
+    StateRoot,
     secret::{self, Context, SealingKey, Share},
 };
 use capsid_model::{api::route, snapshot::SnapshotHeader, time::UnixMillis};
 use clap::Subcommand;
 use serde::Serialize;
 
-use crate::output;
+use crate::output::Output;
 
 const STAGING: &str = ".snapshot-restore";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    // Writes the controllers' replicated state and the cluster CA to FILE,
-    // encrypted under a key the keyring's root key seals.
-    Save {
-        file: PathBuf,
-    },
+    #[command(
+        about = "Write the controllers' replicated state and the cluster CA to FILE, encrypted under a key the keyring's root key seals"
+    )]
+    Save { file: PathBuf },
 
-    // Prints what a snapshot file holds, without opening it.
-    Inspect {
-        file: PathBuf,
-    },
+    #[command(about = "Print what a snapshot file holds, without opening it")]
+    Inspect { file: PathBuf },
 
-    // Builds a controller from a snapshot file in a new state directory,
-    // before any daemon starts there. The root key comes from --seal-file,
-    // or from Shamir shares piped to standard input, one per line.
+    #[command(
+        about = "Build a controller from a snapshot file in a new state directory, before any daemon starts there; the root key comes from --seal-file, or from Shamir shares piped to standard input, one per line"
+    )]
     Restore {
         file: PathBuf,
 
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         seal_file: Option<PathBuf>,
@@ -60,14 +58,14 @@ struct Saved<'a> {
     header: SnapshotHeader,
 }
 
-pub(crate) async fn save(client: &Client, file: &Path, json: bool) -> Result<ExitCode> {
+pub(crate) async fn save(client: &Client, file: &Path, output: Output) -> Result<ExitCode> {
     let bytes = client
-        .post_for_bytes(route::CLUSTER_SNAPSHOTS, &serde_json::json!({}))
+        .post_empty_for_bytes(route::CLUSTER_SNAPSHOTS)
         .await?;
     let header = read_header(&mut bytes.as_slice())?;
-    capsid_host::atomic_write(file, |out| out.write_all(&bytes))?;
+    files::atomic_write(file, |out| out.write_all(&bytes))?;
     let saved = Saved { path: file, header };
-    output::show(json, &saved, |out| {
+    output.show(&saved, |out| {
         writeln!(
             out,
             "snapshot of entry {} written to {}",
@@ -78,12 +76,12 @@ pub(crate) async fn save(client: &Client, file: &Path, json: bool) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn run_offline(command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) fn run_offline(command: Command, output: Output) -> Result<ExitCode> {
     match command {
         Command::Save { .. } => Err(Error::internal("saving a snapshot needs the daemon")),
         Command::Inspect { file } => {
             let header = read_header(&mut File::open(&file)?)?;
-            output::show(json, &header, |out| describe(out, &header))?;
+            output.show(&header, |out| describe(out, &header))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Restore {
@@ -91,7 +89,7 @@ pub(crate) fn run_offline(command: Command, json: bool) -> Result<ExitCode> {
             state_dir,
             seal_file,
         } => {
-            restore(&file, &state_dir, seal_file.as_deref(), json)?;
+            restore(&file, &state_dir, seal_file.as_deref(), output)?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -99,9 +97,8 @@ pub(crate) fn run_offline(command: Command, json: bool) -> Result<ExitCode> {
 
 fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
     let age = UnixMillis::now()
-        .as_ms()
-        .saturating_sub(header.created_at.as_ms())
-        / 1000;
+        .duration_since(header.created_at)
+        .as_secs();
     writeln!(out, "id\t{}", header.id)?;
     writeln!(out, "cluster\t{}", header.cluster)?;
     writeln!(out, "authority\t{}", header.authority)?;
@@ -121,9 +118,14 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
     writeln!(out, "opens with\t{seal}")
 }
 
-fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, json: bool) -> Result<()> {
-    capsid_host::private_directory(state_dir)?;
-    if state_dir.controller_db().exists() || state_dir.cluster_identity().exists() {
+fn restore(
+    file: &Path,
+    state_dir: &StateRoot,
+    seal_file: Option<&Path>,
+    output: Output,
+) -> Result<()> {
+    files::private_directory(state_dir)?;
+    if state_dir.controller_db().exists() || state_dir.cluster().identity().exists() {
         return Err(Error::conflict(
             "the state directory already holds a controller; restore into an empty one",
         ));
@@ -144,19 +146,19 @@ fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, json: bool) 
 
     // The files appear in the state directory only once all of them are
     // written, so a failed restore can run again.
-    let staging = state_dir.join(STAGING);
+    let staging = StateRoot::new(state_dir.join(STAGING));
     if staging.exists() {
         fs::remove_dir_all(&staging)?;
     }
 
-    capsid_host::private_directory(&staging)?;
+    files::private_directory(&staging)?;
     let restored = restore_snapshot(
         &mut BufReader::new(File::open(file)?),
         &staging.controller_db(),
         &root,
         |bytes| {
-            capsid_host::private_directory(&staging.cluster()).map_err(io::Error::other)?;
-            capsid_host::atomic_write(&staging.cluster_identity(), |out| out.write_all(bytes))
+            files::private_directory(&staging.cluster()).map_err(io::Error::other)?;
+            files::atomic_write(&staging.cluster().identity(), |out| out.write_all(bytes))
         },
     )
     .map_err(Error::from)
@@ -166,7 +168,7 @@ fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, json: bool) 
     });
     let _ = fs::remove_dir_all(&staging);
     let header = restored?;
-    output::show(json, &header, |out| {
+    output.show(&header, |out| {
         writeln!(
             out,
             "restored entry {} into {}; start capsid daemon there, then join other controllers",
@@ -179,7 +181,7 @@ fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, json: bool) 
 
 // Moves the restored files from the staging directory into the state
 // directory, whose `cluster/` may already hold other files.
-fn place(staging: &Path, state_dir: &Path) -> Result<()> {
+fn place(staging: &StateRoot, state_dir: &StateRoot) -> Result<()> {
     for entry in fs::read_dir(staging)? {
         let entry = entry?;
         if entry.file_name() == "cluster" {
@@ -197,8 +199,8 @@ fn place(staging: &Path, state_dir: &Path) -> Result<()> {
         fs::rename(entry.path(), target)?;
     }
 
-    capsid_host::private_directory(&state_dir.cluster())?;
-    fs::rename(staging.cluster_identity(), state_dir.cluster_identity())?;
+    files::private_directory(&state_dir.cluster())?;
+    fs::rename(staging.cluster().identity(), state_dir.cluster().identity())?;
     Ok(())
 }
 
@@ -213,7 +215,7 @@ fn read_shares() -> Result<SealingKey> {
     for line in io::stdin().lock().lines() {
         let line = line?;
         if !line.trim().is_empty() {
-            shares.push(Share::parse(line.trim())?);
+            shares.push(line.trim().parse::<Share>()?);
         }
     }
     Ok(SealingKey::from_bytes(&secret::combine(&shares)?)?)

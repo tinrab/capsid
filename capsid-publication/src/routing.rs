@@ -1,14 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU16,
-    path::Path,
     pin::Pin,
     sync::{Arc, Mutex, RwLock, RwLockReadGuard},
 };
 
 use capsid_client::Attachment;
+use capsid_core::sync::{lock, read, write};
 use capsid_error::{Error, Result};
-use capsid_host::{lock, read, write};
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::{self, MAX_ROUTED_ATTEMPTS, PublicationTarget, Split},
@@ -36,7 +36,7 @@ pub trait RemoteUpstream: Send + Sync {
 pub trait RemoteConnector {
     fn open(
         &self,
-        root: &Path,
+        root: &StateRoot,
         workload: WorkloadId,
         target: &PublicationTarget,
         node: NodeId,

@@ -1,4 +1,5 @@
 use std::{
+    error,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -6,26 +7,29 @@ use std::{
 use capsid_authority::Authority;
 use capsid_cluster_protocol::BindRequest;
 use capsid_cluster_registry::Registry;
+use capsid_core::{Category, files, testing::Result};
 use capsid_error::Error;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
-use capsid_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
+use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
+use rustls::pki_types;
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::{self, AsyncReadExt as _, AsyncWriteExt as _},
     sync::oneshot,
+    task, time,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{Peer, bridge, serve};
 use crate::{
-    testing::{Result, authority, enrollment},
+    testing::{authority, enrollment},
     transport::{Connection, Operations},
 };
 
 fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     let root = tempfile::tempdir()?;
-    let directory = root.path().join("controller");
-    capsid_host::private_directory(&directory)?;
+    let directory = StateRoot::new(root.path().join("controller"));
+    files::private_directory(&directory)?;
     let identity = authority()?;
     let controller = Authority::isolated(&directory.controller_db())?;
     Registry::initialize(&controller, &identity)?;
@@ -78,10 +82,8 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
             key: &key,
         }),
     )?;
-    let name = rustls::pki_types::ServerName::IpAddress(
-        connection.identity.endpoint.address().ip().into(),
-    );
-    let (client, server) = tokio::io::duplex(4096);
+    let name = pki_types::ServerName::IpAddress(connection.identity.endpoint.address().ip().into());
+    let (client, server) = io::duplex(4096);
     let serving = serve(server, acceptor, connection.clone());
     let requesting = async {
         let mut stream = TlsConnector::from(Arc::new(config))
@@ -93,18 +95,18 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
             .transport_peer
             .as_ref()
             .ok_or_else(|| Error::internal("missing test transport"))?;
-        tokio::time::timeout(Duration::from_secs(2), async {
+        time::timeout(Duration::from_secs(2), async {
             while peer.binding.get().is_none() {
-                tokio::task::yield_now().await;
+                task::yield_now().await;
             }
         })
         .await?;
         Registry::open(&connection.authority, Arc::clone(&connection.identity))?
             .revoke(certificate.member.node)?;
         let mut byte = [0];
-        let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
+        let closed = time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
         assert!(closed.is_err() || matches!(closed, Ok(0)));
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     };
     let (served, requested) = tokio::join!(serving, requesting);
     requested?;
@@ -128,7 +130,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
     );
     let replacement = capsid_p2p::Identity::create(&root.path().join("replacement"))?;
     let proof = BindRequest::sign(&replacement, &certificate.member, RequestId::new())?;
-    let (mut client, server) = tokio::io::duplex(4096);
+    let (mut client, server) = io::duplex(4096);
     let (upgraded, receiver) = oneshot::channel();
     let serving = async {
         tokio::select! {
@@ -148,10 +150,10 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
             &proof,
             UnixMillis::now(),
         )?;
-        let closed = tokio::time::timeout(Duration::from_secs(5), client.read_u8()).await?;
+        let closed = time::timeout(Duration::from_secs(5), client.read_u8()).await?;
         assert!(closed.is_err());
         assert_eq!(held.read(&mut [0]).await?, 0);
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     };
     let (served, requested) = tokio::join!(serving, requesting);
     requested?;
@@ -164,7 +166,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
 
 #[tokio::test]
 async fn test_completed_response_drains_without_waiting_for_peer_eof() -> Result {
-    let (mut client, server) = tokio::io::duplex(32);
+    let (mut client, server) = io::duplex(32);
     let serving = bridge(server, |mut socket| async move {
         socket.write_all(b"completed response").await?;
         Ok(false)
@@ -175,7 +177,7 @@ async fn test_completed_response_drains_without_waiting_for_peer_eof() -> Result
         assert_eq!(bytes, b"completed response");
         Ok::<_, Error>(())
     };
-    tokio::time::timeout(Duration::from_secs(1), async {
+    time::timeout(Duration::from_secs(1), async {
         tokio::try_join!(serving, receiving)
     })
     .await??;
@@ -184,7 +186,7 @@ async fn test_completed_response_drains_without_waiting_for_peer_eof() -> Result
 
 #[tokio::test]
 async fn test_upgraded_stream_retains_binary_io_and_half_close_after_http_completion() -> Result {
-    let (mut client, server) = tokio::io::duplex(32);
+    let (mut client, server) = io::duplex(32);
     let (upgraded, receiver) = oneshot::channel();
     let serving = bridge(server, |socket| async move {
         upgraded
@@ -204,9 +206,9 @@ async fn test_upgraded_stream_retains_binary_io_and_half_close_after_http_comple
         bytes.clear();
         client.read_to_end(&mut bytes).await?;
         assert_eq!(bytes, [128, 255, 0]);
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     };
-    let (served, transferred) = tokio::time::timeout(Duration::from_secs(2), async {
+    let (served, transferred) = time::timeout(Duration::from_secs(2), async {
         tokio::join!(serving, transferring)
     })
     .await?;

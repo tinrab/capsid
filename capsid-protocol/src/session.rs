@@ -1,6 +1,7 @@
+use capsid_core::encoding;
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, Error, ExitOutcome, Result, encoding};
+use crate::{AttemptId, Error, ExitOutcome, Result};
 
 pub const CHUNK: usize = 4096;
 
@@ -27,7 +28,7 @@ pub struct Size {
 impl Size {
     pub fn validate(&self) -> Result<()> {
         if self.rows == 0 || self.columns == 0 {
-            return Err(Error::Invalid("terminal dimensions must be positive"));
+            return Err(Error::invalid("terminal dimensions must be positive"));
         }
         Ok(())
     }

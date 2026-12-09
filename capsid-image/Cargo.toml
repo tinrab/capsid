@@ -13,6 +13,7 @@ categories = ["encoding"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-oci-spec = { workspace = true, features = ["image"] }
 capsid-protocol.workspace = true
 flate2.workspace = true

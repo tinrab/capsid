@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Duration};
 
-use capsid_cluster_protocol::Route;
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateRoot;
 use capsid_identity::{Membership, private_read};
 use capsid_membership::{
     self as membership, Renewer,
@@ -19,6 +19,7 @@ use capsid_publication::{
 };
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
+use tokio::time;
 
 use crate::{
     agent::{self, Agent},
@@ -62,7 +63,7 @@ pub struct ProxyStatus {
     pub error: Option<String>,
 }
 
-pub fn status(root: &Path) -> Result<ProxyStatus> {
+pub fn status(root: &StateRoot) -> Result<ProxyStatus> {
     let member = membership::load_membership(root, Role::Proxy)?;
     let mut status: ProxyStatus = private_read(&root.proxy_status())?;
     if status.node != member.certificate.member.node {
@@ -77,7 +78,7 @@ pub fn status(root: &Path) -> Result<ProxyStatus> {
     Ok(status)
 }
 
-pub async fn release(root: &Path) -> Result<()> {
+pub async fn release(root: &StateRoot) -> Result<()> {
     let _lock = membership::lock(root)?;
     let member = membership::load_membership(root, Role::Proxy)?;
     let mut status: ProxyStatus = private_read(&root.proxy_status())?;
@@ -95,14 +96,9 @@ pub async fn release(root: &Path) -> Result<()> {
         workload: status.workload,
     };
     let network = Network::client(root, &member.cluster).await?;
-    let closed: Result<Released> = capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::ProxyClose,
-        &close,
-    )
-    .await;
+    let closed: Result<Released> =
+        capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), &close)
+            .await;
     Network::finish(network, closed).await?;
     status.bound = false;
     status.connected = false;
@@ -154,7 +150,7 @@ fn validate(
     Ok(PublishedPort::validate_all(ports)?)
 }
 
-pub async fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> Result<()> {
+pub async fn serve(root: &StateRoot, service: String, ports: Vec<PublishedPort>) -> Result<()> {
     PublishedPort::validate_all(&ports)?;
     if ports.is_empty() || service.is_empty() || service.len() > MAX_SERVICE_BYTES {
         return Err(Error::invalid(
@@ -184,9 +180,9 @@ pub async fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> R
 }
 
 impl Definition {
-    fn retain(&self, root: &Path) -> Result<()> {
+    fn retain(&self, root: &StateRoot) -> Result<()> {
         let file = root.proxy_definition();
-        match private_read::<Definition>(&file).ignore_not_found()? {
+        match private_read::<Self>(&file).ignore_not_found()? {
             Some(old) if old.service != self.service || old.ports != self.ports => {
                 Err(Error::conflict(
                     "proxy definition is immutable; enroll another proxy identity for different bindings",
@@ -199,7 +195,7 @@ impl Definition {
 }
 
 struct ServiceProxy<'a> {
-    root: &'a Path,
+    root: &'a StateRoot,
     definition: Definition,
     renewer: Renewer,
     journal: WorkerJournal,
@@ -221,7 +217,7 @@ enum Next {
 }
 
 impl<'a> ServiceProxy<'a> {
-    fn start(root: &'a Path, definition: Definition) -> Result<Self> {
+    fn start(root: &'a StateRoot, definition: Definition) -> Result<Self> {
         let Agent {
             renewer,
             journal,
@@ -280,11 +276,11 @@ impl<'a> ServiceProxy<'a> {
         let mut shutdown = capsid_host::Shutdown::listen()?;
         let served = async {
             loop {
-                if let Next::Stop = self.tick().await? {
+                if matches!(self.tick().await?, Next::Stop) {
                     return Ok(());
                 }
 
-                tokio::time::sleep(POLL_INTERVAL).await;
+                time::sleep(POLL_INTERVAL).await;
             }
         };
         let result = tokio::select! {
@@ -298,7 +294,7 @@ impl<'a> ServiceProxy<'a> {
         self.renew().await?;
         match self.poll().await {
             Ok(snapshot) => {
-                if let Next::Stop = self.accept(snapshot)? {
+                if matches!(self.accept(snapshot)?, Next::Stop) {
                     return Ok(Next::Stop);
                 }
             }
@@ -353,11 +349,10 @@ impl<'a> ServiceProxy<'a> {
             ports: self.definition.ports.clone(),
             observation: self.observation.clone(),
         });
-        capsid_cluster_protocol::request(
+        capsid_cluster_protocol::call(
             self.root,
             &self.renewer.membership().cluster,
             Some(self.renewer.membership().credentials()),
-            Route::ProxyRoutes,
             request,
         )
         .await
@@ -467,16 +462,19 @@ impl<'a> ServiceProxy<'a> {
                 agent: self.agent,
                 workload: Some(snapshot.workload),
             };
-            capsid_cluster_protocol::request::<Released>(
+            capsid_cluster_protocol::call(
                 self.root,
                 &self.renewer.membership().cluster,
                 Some(self.renewer.membership().credentials()),
-                Route::ProxyClose,
                 &close,
             )
             .await
             .map_err(|error| {
-                error.context("proxy listeners stopped; controller release remains pending")
+                Error::failure(
+                    error.category(),
+                    "proxy listeners stopped; controller release remains pending",
+                )
+                .with_source(error)
             })?;
         }
         result

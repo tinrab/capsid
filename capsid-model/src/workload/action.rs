@@ -4,7 +4,7 @@ use capsid_protocol::{ExecOverrides, GuestResult, validate_process_input};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, RequestId,
+    AttemptId, InstanceId, RequestId, Validate,
     error::{Error, Result},
 };
 
@@ -28,7 +28,17 @@ pub struct ActionSpec {
 }
 
 impl ActionSpec {
-    pub fn validate(&self) -> Result<()> {
+    pub fn overrides(&self) -> ExecOverrides {
+        ExecOverrides {
+            user: self.user.clone(),
+            working_directory: self.working_directory.clone(),
+            environment: self.environment.clone(),
+        }
+    }
+}
+
+impl Validate for ActionSpec {
+    fn validate(&self) -> Result<()> {
         if self.argv.is_empty() {
             return Err(Error::invalid("an action needs a command"));
         }
@@ -36,14 +46,6 @@ impl ActionSpec {
         validate_process_input(&self.argv, &self.environment)?;
         self.overrides().validate()?;
         Ok(())
-    }
-
-    pub fn overrides(&self) -> ExecOverrides {
-        ExecOverrides {
-            user: self.user.clone(),
-            working_directory: self.working_directory.clone(),
-            environment: self.environment.clone(),
-        }
     }
 }
 

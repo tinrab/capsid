@@ -12,13 +12,29 @@ use crate::{
     ControllerStore,
     controller::{
         events,
-        job_groups::{INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order},
+        job_groups::{INSERT_MEMBER, Request, find, insert_receipt, next_order},
         projects::quota,
         workloads,
     },
+    named,
     receipts::{self, RequestKind},
     scope::Scope,
 };
+
+const JOB_GROUP_NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1 AND project = ?2)";
+
+const INSERT_JOB_GROUP: &str = "
+    INSERT INTO job_groups (id, name, record, project)
+    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
+
+const COUNT_JOB_GROUP_MEMBERS: &str = "
+    SELECT COUNT(*) FROM job_group_members m
+    JOIN workloads w ON w.id = m.workload
+    WHERE m.group_id = ?1 AND w.state <> 'removed'";
+
+const WORKLOAD_NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM workloads WHERE name = ?1 AND project = ?2)";
 
 const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 
@@ -44,7 +60,7 @@ fn submitted(
             _ => None,
         },
     )?
-    .map(|workload| workloads::find_by_id(connection, workload))
+    .map(|workload| workloads::find(connection, workload))
     .transpose()
 }
 
@@ -76,15 +92,11 @@ impl ControllerStore {
                 _ => None,
             },
         )? {
-            return find_by_id(&tx, group);
+            return find(&tx, group);
         }
 
         quota::admit_record(&tx, self.home, project, Limit::JobGroups)?;
-        if records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1 AND project = ?2)",
-            params![&spec.name, project],
-        )? {
+        if records::exists(&tx, JOB_GROUP_NAME_TAKEN, params![&spec.name, project])? {
             return Err(StoreError::conflict("job-group name is already in use"));
         }
 
@@ -95,12 +107,12 @@ impl ControllerStore {
             state: State::Active,
             last_dispatch: 0,
         };
-        tx.execute(
-            "INSERT INTO job_groups (id, name, record, project)
-             VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))",
+        records::execute(
+            &tx,
+            INSERT_JOB_GROUP,
             params![group.id, group.spec.name, records::encode(&group)?],
         )?;
-        events::job_group(&tx, None, &group, UnixMillis::now())?;
+        events::record(&tx, None, &group, UnixMillis::now())?;
         insert_receipt(
             &tx,
             self.scope,
@@ -136,7 +148,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let group = find(&tx, self.scope, &target)?;
+        let group = named::find_named::<Group>(&tx, self.scope, &target)?;
         if group.state != State::Active {
             return Err(StoreError::conflict(
                 "job group no longer accepts submissions",
@@ -147,16 +159,14 @@ impl ControllerStore {
         // its row for the retention.
         records::ensure_capacity(
             &tx,
-            "SELECT COUNT(*) FROM job_group_members m
-            JOIN workloads w ON w.id = m.workload
-            WHERE m.group_id = ?1 AND w.state <> 'removed'",
+            COUNT_JOB_GROUP_MEMBERS,
             [group.id],
-            group::MAX_MEMBERS as u64,
-            StoreError::quota_exceeded("retained job-group membership is full"),
+            group::MAX_MEMBERS,
+            || StoreError::quota_exceeded("retained job-group membership is full"),
         )?;
         if records::exists(
             &tx,
-            "SELECT EXISTS(SELECT 1 FROM workloads WHERE name = ?1 AND project = ?2)",
+            WORKLOAD_NAME_TAKEN,
             params![&spec.template.name, group.project],
         )? {
             return Err(StoreError::conflict(
@@ -174,7 +184,8 @@ impl ControllerStore {
 
         let workload = workloads::deploy(&tx, &by, group.project, id, spec.clone(), wall)?;
         let order = next_order(&tx)?;
-        tx.execute(
+        records::execute(
+            &tx,
             INSERT_MEMBER,
             params![
                 workload.id,

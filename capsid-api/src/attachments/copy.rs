@@ -6,16 +6,21 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_attachment::{self as attachment, Operation, Target};
+use capsid_core::{ErrorReport, diagnostic, sync};
 use capsid_error::{Error, Result};
-use capsid_host::diagnostic;
+use capsid_host::net;
 use capsid_model::{
     AttemptId,
     api::{CopyRequest, FILES_PROTOCOL},
 };
-use capsid_protocol::{ErrorReport, copy, reason};
+use capsid_protocol::{copy, reason};
 use capsid_runtime::CopyOpening;
 use hyper::upgrade::Upgraded;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use hyper_util::rt;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time,
+};
 
 use crate::{
     ApiState, GuestEndpoint,
@@ -24,7 +29,6 @@ use crate::{
     control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted},
     files, proxy_session,
     sessions::Permit,
-    switching_protocols,
 };
 
 const STOPPED_WAIT: Duration = Duration::from_secs(5);
@@ -42,7 +46,7 @@ pub(crate) async fn open_copy(
     permit: Permit,
 ) -> Result<Response> {
     let mut selected = target;
-    let deadline = tokio::time::Instant::now() + STOPPED_WAIT;
+    let deadline = time::Instant::now() + STOPPED_WAIT;
     loop {
         let target = state
             .call(CopyEndpoint {
@@ -69,7 +73,7 @@ pub(crate) async fn open_copy(
                 ));
             }
             CopyTarget::Waiting { instance } => {
-                if tokio::time::Instant::now() >= deadline {
+                if time::Instant::now() >= deadline {
                     return Err(Error::conflict(
                         "application VM termination is still pending; copy has not started",
                     ));
@@ -78,7 +82,7 @@ pub(crate) async fn open_copy(
                 // Pin the first resolved instance while waiting. Name reuse
                 // cannot redirect a delayed copy into another instance.
                 selected = instance.to_string();
-                tokio::time::sleep(STOPPED_POLL_INTERVAL).await;
+                time::sleep(STOPPED_POLL_INTERVAL).await;
             }
         }
     }
@@ -186,7 +190,7 @@ fn managed_local(
 ) -> Response {
     tokio::spawn(async move {
         let _permit = permit;
-        match tokio::time::timeout(UPGRADE_TIMEOUT, client.upgrade).await {
+        match time::timeout(UPGRADE_TIMEOUT, client.upgrade).await {
             Ok(Ok(upgraded)) => {
                 if let Err(error) = files::relay(state, attempt, staging, request, upgraded).await {
                     diagnostic::error!("managed copy: {}", error.report());
@@ -195,7 +199,7 @@ fn managed_local(
             _ => files::abandon(&state, attempt).await,
         }
     });
-    switching_protocols(FILES_PROTOCOL)
+    net::switching_protocols(FILES_PROTOCOL)
 }
 
 struct ManagementScope {
@@ -214,12 +218,12 @@ impl Drop for ManagementScope {
             diagnostic::warning!("remote management close remains pending until grant expiry");
         }
 
-        capsid_host::lock(&self.state.management_attachments).remove(&self.id);
+        sync::lock(&self.state.management_attachments).remove(&self.id);
     }
 }
 
 fn management_scope(state: ApiState, id: AttemptId) -> Result<ManagementScope> {
-    if !capsid_host::lock(&state.management_attachments).insert(id) {
+    if !sync::lock(&state.management_attachments).insert(id) {
         return Err(Error::busy(
             "copy request already has an active attachment; retry its original identity after it ends",
         ));
@@ -261,8 +265,7 @@ async fn managed_remote(
         let _scope = scope;
         let broker = Arc::clone(&state.cluster.attachments);
         let work = async {
-            let Ok(Ok(upgraded)) = tokio::time::timeout(UPGRADE_TIMEOUT, client.upgrade).await
-            else {
+            let Ok(Ok(upgraded)) = time::timeout(UPGRADE_TIMEOUT, client.upgrade).await else {
                 return;
             };
             let handshake = open_managed(&state, target, &request);
@@ -272,7 +275,7 @@ async fn managed_remote(
             };
             match backend {
                 Ok(channel) => {
-                    let _ = tokio::time::timeout(
+                    let _ = time::timeout(
                         copy::DEADLINE,
                         proxy_session(upgraded, channel, client.peer),
                     )
@@ -282,11 +285,11 @@ async fn managed_remote(
             }
         };
         tokio::select! {
-            _ = broker.stopped() => {}
-            _ = work => {}
+            () = broker.stopped() => {}
+            () = work => {}
         }
     });
-    Ok(switching_protocols(FILES_PROTOCOL))
+    Ok(net::switching_protocols(FILES_PROTOCOL))
 }
 
 async fn open_managed(
@@ -351,8 +354,8 @@ async fn report_failure(upgraded: Upgraded, action: &copy::Action, error: &Error
         return;
     }
 
-    let mut wire = hyper_util::rt::TokioIo::new(upgraded);
-    let _ = tokio::time::timeout(FAILURE_REPORT_TIMEOUT, async {
+    let mut wire = rt::TokioIo::new(upgraded);
+    let _ = time::timeout(FAILURE_REPORT_TIMEOUT, async {
         wire.write_all(&bytes).await?;
         wire.shutdown().await?;
         let mut discard = [0; 4096];

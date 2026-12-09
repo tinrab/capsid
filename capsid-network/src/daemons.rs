@@ -2,18 +2,18 @@ use std::{
     fs::File,
     net::{SocketAddr, TcpStream},
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, ExitStatus, Stdio},
     thread::JoinHandle,
     time::Duration,
 };
 
+use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, StateLayout};
+use capsid_host::{AttemptDir, StateRoot, output};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use capsid_protocol::network;
 use capsid_task::{Invocation, Task};
-use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 
 use crate::{command::THREAD_NAMESPACE, lease::LeaseRecord};
 
@@ -83,7 +83,7 @@ pub(crate) struct Daemon {
 
 impl Daemon {
     pub(crate) fn spawn(
-        root: &Path,
+        root: &StateRoot,
         directory: &AttemptDir,
         attempt: AttemptId,
         kind: Kind,
@@ -107,11 +107,7 @@ impl Daemon {
         let log_path = kind.log(directory);
         Ok(Self {
             kind,
-            log: Some(capsid_host::output::capture(
-                stdout,
-                stderr,
-                log_path.clone(),
-            )),
+            log: Some(output::capture(stdout, stderr, log_path.clone())),
             child,
             log_path,
             identity,
@@ -129,14 +125,12 @@ impl Daemon {
         }
 
         self.finish_log()?;
-        let detail = capsid_host::read_json::<RetainedLog>(&self.log_path)
-            .map(|log| {
-                let start = log.bytes.len().saturating_sub(MAX_LOG_DETAIL);
-                String::from_utf8_lossy(&log.bytes[start..])
-                    .escape_debug()
-                    .to_string()
-            })
-            .unwrap_or_default();
+        let detail = capsid_host::read_json::<RetainedLog>(&self.log_path).map_or_default(|log| {
+            let start = log.bytes.len().saturating_sub(MAX_LOG_DETAIL);
+            String::from_utf8_lossy(&log.bytes[start..])
+                .escape_debug()
+                .to_string()
+        });
         Err(Error::internal(format!(
             "{} exited: {detail}",
             self.kind.as_str()
@@ -144,7 +138,7 @@ impl Daemon {
     }
 
     pub(crate) fn wait_for_exit(&mut self, timeout: Duration) -> Result<Option<ExitStatus>> {
-        Ok(capsid_host::poll_until(timeout, POLL_INTERVAL, || {
+        Ok(capsid_core::poll_until(timeout, POLL_INTERVAL, || {
             self.child.try_wait()
         })?)
     }
@@ -160,9 +154,7 @@ impl Daemon {
 
     fn finish_log(&mut self) -> Result<()> {
         if let Some(log) = self.log.take() {
-            log.join().map_err(|_| {
-                Error::internal(format!("{} log capture failed", self.kind.as_str()))
-            })??;
+            log.join_named(format!("{} log capture", self.kind.as_str()))??;
         }
         Ok(())
     }
@@ -198,15 +190,12 @@ pub(crate) fn listening(address: &str) -> Result<bool> {
 
 // Loads the lease for a helper process and checks that the supervisor that
 // spawned it still owns it, from inside the supervisor's namespace.
-pub fn owned_lease(root: &Path, attempt: AttemptId) -> Result<LeaseRecord> {
-    set_parent_process_death_signal(Some(Signal::KILL))?;
+pub fn owned_lease(root: &StateRoot, attempt: AttemptId) -> Result<LeaseRecord> {
     let lease = LeaseRecord::read(&root.attempt(attempt))?
         .ok_or_else(|| Error::not_found("network lease is missing"))?;
-    let parent = getppid().map(|pid| pid.as_raw_pid().unsigned_abs());
     if lease.attempt != attempt
         || lease.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::process_is_live(&lease.supervisor)?
-        || parent != Some(lease.supervisor.pid)
+        || !capsid_host::bind_to_owner(&lease.supervisor)?
         || namespace(THREAD_NAMESPACE)?
             != namespace(&format!("/proc/{}/ns/net", lease.supervisor.pid))?
     {

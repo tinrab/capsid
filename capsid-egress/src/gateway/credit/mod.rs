@@ -6,6 +6,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
+use capsid_core::len_u64;
 use capsid_host::net::Activity;
 use capsid_model::{EgressGrantId, RequestId};
 use tokio::{
@@ -14,6 +15,7 @@ use tokio::{
 };
 
 use crate::{
+    conversion::to_usize,
     error::{Error, Result},
     gateway::{Authority, Authorized},
     grants::{Action, OperationState, Reply, Reservation},
@@ -71,7 +73,7 @@ impl<S, A: Authority> Metered<S, A> {
         }
 
         if self.used < self.reserved {
-            return Poll::Ready(Ok(usize::try_from(self.reserved - self.used)?));
+            return Poll::Ready(to_usize(self.reserved - self.used, "gateway byte credit"));
         }
 
         if self.pending.is_none() {
@@ -110,11 +112,13 @@ impl<S, A: Authority> Metered<S, A> {
         }
 
         if reservation.bytes == self.reserved {
-            return Poll::Ready(Err(Error::quota("gateway byte allowance exhausted")));
+            return Poll::Ready(Err(Error::quota_exceeded(
+                "gateway byte allowance exhausted",
+            )));
         }
 
         self.reserved = reservation.bytes;
-        Poll::Ready(Ok(usize::try_from(self.reserved - self.used)?))
+        Poll::Ready(to_usize(self.reserved - self.used, "gateway byte credit"))
     }
 }
 
@@ -135,7 +139,7 @@ impl<S: AsyncRead + Unpin, A: Authority> AsyncRead for Metered<S, A> {
         ready!(Pin::new(&mut this.inner).poll_read(cx, &mut limited))?;
         let length = limited.filled().len();
         buffer.advance(length);
-        this.used += length as u64;
+        this.used += len_u64(length);
         if length != 0 {
             this.activity.touch();
         }
@@ -157,7 +161,7 @@ impl<S: AsyncWrite + Unpin, A: Authority> AsyncWrite for Metered<S, A> {
         let credit = ready!(this.credit(cx)).map_err(Error::into_io)?;
         let length =
             ready!(Pin::new(&mut this.inner).poll_write(cx, &bytes[..credit.min(bytes.len())]))?;
-        this.used += length as u64;
+        this.used += len_u64(length);
         if length != 0 {
             this.activity.touch();
         }

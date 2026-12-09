@@ -1,12 +1,16 @@
 mod backup;
 
 use std::{
-    fs::{self, File},
+    fs::File,
+    future,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    result,
     sync::{Arc, Mutex},
 };
 
+pub use backup::{Restored, backup, backup_index, restore, seed};
+use capsid_core::{Scratch, frame, sync::lock};
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftSnapshotBuilder, Snapshot, SnapshotMeta,
     StorageError, StoredMembership, storage::RaftStateMachine,
@@ -15,13 +19,11 @@ use rusqlite::{
     Connection, Error as SqliteError, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension,
     backup::Progress, params, session::ConflictAction,
 };
-
-pub use backup::{Restored, backup, backup_index, restore, seed};
+use tokio::fs;
 
 use crate::{
     BasicNode, Error, MemberId, Outcome, Result, TypeConfig,
     error::storage,
-    lock,
     log::{self, connect, first_index, last_index, read_meta, write_meta},
     snapshot::{self, Files},
 };
@@ -30,7 +32,7 @@ const APPLIED_TABLE: &str = "raft_applied";
 
 const PROGRESS: &str = "progress";
 
-const MAX_NAME_BYTES: u32 = 1024;
+const MAX_NAME_BYTES: usize = 1024;
 
 type Applied = (
     Option<LogId<MemberId>>,
@@ -187,46 +189,39 @@ impl Database {
             .map_or(0, |log_id| log_id.index))
     }
 
-    fn scratch(&self) -> PathBuf {
+    fn scratch(&self) -> Scratch {
         let mut name = self.path.as_os_str().to_owned();
         name.push(format!(".snapshot-{}", snapshot::unique()));
-        PathBuf::from(name)
+        Scratch::new(name)
     }
 
     fn copy_into(&self, out: &mut File) -> Result<()> {
         let scratch = self.scratch();
-        let result = (|| {
-            lock(&self.connection).backup(MAIN_DB, &scratch, None)?;
-            let mut copy = File::open(&scratch)?;
-            let size = copy.metadata()?.len();
-            out.write_all(&(self.name.len() as u32).to_be_bytes())?;
-            out.write_all(self.name.as_bytes())?;
-            out.write_all(&size.to_be_bytes())?;
-            if io::copy(&mut copy, out)? != size {
-                return Err(Error::InvalidSnapshot(
-                    "database copy changed while copying",
-                ));
-            }
-            Ok(())
-        })();
-        let _ = fs::remove_file(&scratch);
-        result
+        lock(&self.connection).backup(MAIN_DB, scratch.path(), None)?;
+        let mut copy = File::open(scratch.path())?;
+        let size = copy.metadata()?.len();
+        frame::write_prefixed(out, self.name.as_bytes(), MAX_NAME_BYTES)?;
+        out.write_all(&size.to_be_bytes())?;
+        if io::copy(&mut copy, out)? != size {
+            return Err(Error::corrupt(
+                "invalid snapshot: database copy changed while copying",
+            ));
+        }
+        Ok(())
     }
 
     fn restore(&self, input: &mut dyn Read, size: u64) -> Result<()> {
         let scratch = self.scratch();
-        let result = (|| {
-            let mut file = File::create_new(&scratch)?;
-            if io::copy(&mut input.take(size), &mut file)? != size {
-                return Err(Error::InvalidSnapshot("database copy is truncated"));
-            }
+        let mut file = File::create_new(scratch.path())?;
+        if io::copy(&mut input.take(size), &mut file)? != size {
+            return Err(Error::corrupt(
+                "invalid snapshot: database copy is truncated",
+            ));
+        }
 
-            drop(file);
-            lock(&self.connection).restore(MAIN_DB, &scratch, None::<fn(Progress)>)?;
-            Ok(())
-        })();
-        let _ = fs::remove_file(&scratch);
-        result
+        drop(file);
+        lock(&self.connection).restore(MAIN_DB, scratch.path(), None::<fn(Progress)>)?;
+        Ok(())
     }
 }
 
@@ -234,23 +229,9 @@ fn read_copies(
     input: &mut impl Read,
     mut visit: impl FnMut(&str, u64, &mut dyn Read) -> Result<()>,
 ) -> Result<()> {
-    loop {
-        let mut length = [0; 4];
-        match input.read_exact(&mut length) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(error) => return Err(error.into()),
-        }
-
-        let length = u32::from_be_bytes(length);
-        if length > MAX_NAME_BYTES {
-            return Err(Error::InvalidSnapshot("database name is too long"));
-        }
-
-        let mut name = vec![0; length as usize];
-        input.read_exact(&mut name)?;
+    while let Some(name) = frame::read_prefixed_or_end(input, MAX_NAME_BYTES)? {
         let name = String::from_utf8(name)
-            .map_err(|_| Error::InvalidSnapshot("database name is not UTF-8"))?;
+            .map_err(|_| Error::corrupt("invalid snapshot: database name is not UTF-8"))?;
         let mut size = [0; 8];
         input.read_exact(&mut size)?;
         let size = u64::from_be_bytes(size);
@@ -258,9 +239,12 @@ fn read_copies(
         visit(&name, size, &mut copy)?;
         io::copy(&mut copy, &mut io::sink())?;
         if copy.limit() != 0 {
-            return Err(Error::InvalidSnapshot("database copy is truncated"));
+            return Err(Error::corrupt(
+                "invalid snapshot: database copy is truncated",
+            ));
         }
     }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -277,7 +261,9 @@ impl DatabaseStore {
             .map(|(name, path)| Database::open(name, path))
             .collect::<Result<Vec<_>>>()?;
         if databases.is_empty() {
-            return Err(Error::NoDatabases);
+            return Err(Error::invalid(
+                "a database store needs at least one database",
+            ));
         }
 
         let snapshots = Files::new(log);
@@ -317,7 +303,7 @@ impl DatabaseStore {
         let (meta, mut file) = self
             .snapshots
             .current()?
-            .ok_or(Error::InvalidSnapshot("purged entries have no snapshot"))?;
+            .ok_or_else(|| Error::corrupt("invalid snapshot: purged entries have no snapshot"))?;
         snapshot::read_meta(&mut file)?;
         let mut found = false;
         read_copies(&mut file, |name, size, copy| {
@@ -328,7 +314,10 @@ impl DatabaseStore {
             Ok(())
         })?;
         if !found {
-            return Err(Error::MissingDatabase(database.name.clone()));
+            return Err(Error::corrupt(format!(
+                "snapshot lacks database {}",
+                database.name
+            )));
         }
         Ok(meta.last_log_id.map_or(0, |log_id| log_id.index))
     }
@@ -392,7 +381,7 @@ impl DatabaseStore {
     async fn install(
         &self,
         meta: &SnapshotMeta<MemberId, BasicNode>,
-        snapshot: tokio::fs::File,
+        snapshot: fs::File,
     ) -> Result<()> {
         let mut file = self.snapshots.install(meta, snapshot).await?;
         let mut restored = Vec::new();
@@ -408,7 +397,10 @@ impl DatabaseStore {
             .iter()
             .find(|database| !restored.contains(&database.name))
         {
-            return Err(Error::MissingDatabase(missing.name.clone()));
+            return Err(Error::corrupt(format!(
+                "snapshot lacks database {}",
+                missing.name
+            )));
         }
         write_meta(
             &lock(&self.log),
@@ -420,60 +412,66 @@ impl DatabaseStore {
     fn current(&self) -> Result<Option<Snapshot<TypeConfig>>> {
         Ok(self.snapshots.current()?.map(|(meta, file)| Snapshot {
             meta,
-            snapshot: Box::new(tokio::fs::File::from_std(file)),
+            snapshot: Box::new(fs::File::from_std(file)),
         }))
     }
 }
 
 impl RaftSnapshotBuilder<TypeConfig> for DatabaseStore {
-    async fn build_snapshot(
+    fn build_snapshot(
         &mut self,
-    ) -> std::result::Result<Snapshot<TypeConfig>, StorageError<MemberId>> {
-        self.build().map_err(storage)
+    ) -> impl Future<Output = result::Result<Snapshot<TypeConfig>, StorageError<MemberId>>> + Send
+    {
+        future::ready(self.build().map_err(storage))
     }
 }
 
 impl RaftStateMachine<TypeConfig> for DatabaseStore {
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> std::result::Result<Applied, StorageError<MemberId>> {
-        self.state().map_err(storage)
+    fn applied_state(
+        &mut self,
+    ) -> impl Future<Output = result::Result<Applied, StorageError<MemberId>>> + Send {
+        future::ready(self.state().map_err(storage))
     }
 
-    async fn apply<I>(
+    fn apply<I>(
         &mut self,
         entries: I,
-    ) -> std::result::Result<Vec<Outcome>, StorageError<MemberId>>
+    ) -> impl Future<Output = result::Result<Vec<Outcome>, StorageError<MemberId>>> + Send
     where
         I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        self.apply_entries(entries.into_iter().collect())
-            .map_err(storage)
+        future::ready(
+            self.apply_entries(entries.into_iter().collect())
+                .map_err(storage),
+        )
     }
 
-    async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
-        self.clone()
+    fn get_snapshot_builder(&mut self) -> impl Future<Output = Self::SnapshotBuilder> + Send {
+        future::ready(self.clone())
     }
 
-    async fn begin_receiving_snapshot(
+    fn begin_receiving_snapshot(
         &mut self,
-    ) -> std::result::Result<Box<tokio::fs::File>, StorageError<MemberId>> {
-        Ok(Box::new(self.snapshots.receive().map_err(storage)?))
+    ) -> impl Future<Output = result::Result<Box<fs::File>, StorageError<MemberId>>> + Send {
+        future::ready(self.snapshots.receive().map(Box::new).map_err(storage))
     }
 
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta<MemberId, BasicNode>,
-        snapshot: Box<tokio::fs::File>,
-    ) -> std::result::Result<(), StorageError<MemberId>> {
+        snapshot: Box<fs::File>,
+    ) -> result::Result<(), StorageError<MemberId>> {
         self.install(meta, *snapshot).await.map_err(storage)
     }
 
-    async fn get_current_snapshot(
+    fn get_current_snapshot(
         &mut self,
-    ) -> std::result::Result<Option<Snapshot<TypeConfig>>, StorageError<MemberId>> {
-        self.current().map_err(storage)
+    ) -> impl Future<Output = result::Result<Option<Snapshot<TypeConfig>>, StorageError<MemberId>>> + Send
+    {
+        future::ready(self.current().map_err(storage))
     }
 }
 

@@ -23,7 +23,8 @@ import unittest
 import uuid
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+from acceptance_suite import REPO
+
 SDK = REPO / "sdk/python"
 sys.path.insert(0, str(SDK))
 

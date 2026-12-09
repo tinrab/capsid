@@ -1,18 +1,19 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use capsid_cluster_protocol::{BindRequest, sessions::*};
+use capsid_core::{Category, testing::Result};
 use capsid_error::Error;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AgentId, AgentTag, Category, NodeId, RequestId, Runtime,
+    AgentId, AgentTag, NodeId, RequestId, Runtime,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_placement::node::{Capability, Ingress, Report};
+use capsid_placement::node::{self, Capability, Ingress, Report};
 
-use crate::testing::{Cluster, Result};
+use crate::testing::Cluster;
 
 #[test]
 fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {
@@ -104,7 +105,7 @@ impl Fixture {
                 runtimes: BTreeSet::from([Runtime::Firecracker]),
                 diagnostic_unjailed: true,
                 minimum_isolation: Default::default(),
-                capacity: capsid_placement::node::Capacity {
+                capacity: node::Capacity {
                     logical_cpus: 2,
                     memory_total_mib: 1024,
                     memory_available_mib: 512,
@@ -124,7 +125,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
     let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
-    let identity = capsid_p2p::Identity::create(&fixture.cluster.path().peer())?;
+    let identity = capsid_p2p::Identity::create(&StateRoot::new(fixture.cluster.path()).peer())?;
     let mut report = fixture.report(connected.session, &hello.boot_id, 1)?;
     report.report.peer_network = Some(capsid_p2p::MemoryReservation {
         version: capsid_p2p::MEMORY_RESERVATION_VERSION,

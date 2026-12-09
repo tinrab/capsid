@@ -1,0 +1,400 @@
+use std::{borrow::Cow, error::Error as StdError, fmt, io, iter};
+
+use serde::{Deserialize, Serialize};
+
+use crate::named_enum;
+
+// What kind of failure an error is, which decides its HTTP status, its
+// `io::ErrorKind`, and whether a retry can help.
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Category {
+        NotFound = "not_found",
+        Conflict = "conflict",
+        Busy = "busy",
+        QuotaExceeded = "quota_exceeded",
+        StorageFull = "storage_full",
+        InvalidInput = "invalid_input",
+        PermissionDenied = "permission_denied",
+        Unauthenticated = "unauthenticated",
+        TimedOut = "timed_out",
+        Unsupported = "unsupported",
+        Internal = "internal",
+    }
+}
+
+impl Category {
+    pub fn is_terminal_startup_rejection(self) -> bool {
+        matches!(
+            self,
+            Self::PermissionDenied
+                | Self::InvalidInput
+                | Self::Conflict
+                | Self::NotFound
+                | Self::QuotaExceeded
+        )
+    }
+
+    pub fn status(self) -> u16 {
+        match self {
+            Self::InvalidInput => 400,
+            Self::Unauthenticated => 401,
+            Self::PermissionDenied => 403,
+            Self::NotFound => 404,
+            Self::Conflict => 409,
+            Self::QuotaExceeded => 429,
+            Self::Internal => 500,
+            Self::Unsupported => 501,
+            Self::Busy => 503,
+            Self::TimedOut => 504,
+            Self::StorageFull => 507,
+        }
+    }
+
+    pub fn from_status(status: u16) -> Self {
+        match status {
+            400 | 411 | 413 | 415 | 422 => Self::InvalidInput,
+            401 => Self::Unauthenticated,
+            403 => Self::PermissionDenied,
+            404 => Self::NotFound,
+            409 => Self::Conflict,
+            429 => Self::QuotaExceeded,
+            501 => Self::Unsupported,
+            421 | 503 => Self::Busy,
+            408 | 504 => Self::TimedOut,
+            507 => Self::StorageFull,
+            _ => Self::Internal,
+        }
+    }
+
+    pub fn io_kind(self) -> io::ErrorKind {
+        match self {
+            Self::NotFound => io::ErrorKind::NotFound,
+            Self::Conflict => io::ErrorKind::AlreadyExists,
+            Self::Busy => io::ErrorKind::WouldBlock,
+            Self::QuotaExceeded => io::ErrorKind::QuotaExceeded,
+            Self::StorageFull => io::ErrorKind::StorageFull,
+            Self::InvalidInput => io::ErrorKind::InvalidInput,
+            Self::PermissionDenied | Self::Unauthenticated => io::ErrorKind::PermissionDenied,
+            Self::TimedOut => io::ErrorKind::TimedOut,
+            Self::Unsupported => io::ErrorKind::Unsupported,
+            Self::Internal => io::ErrorKind::Other,
+        }
+    }
+
+    pub fn from_io_kind(kind: io::ErrorKind) -> Self {
+        match kind {
+            io::ErrorKind::NotFound => Self::NotFound,
+            io::ErrorKind::AlreadyExists => Self::Conflict,
+            io::ErrorKind::WouldBlock => Self::Busy,
+            io::ErrorKind::QuotaExceeded => Self::QuotaExceeded,
+            io::ErrorKind::StorageFull => Self::StorageFull,
+            io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => Self::InvalidInput,
+            io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+            io::ErrorKind::TimedOut => Self::TimedOut,
+            io::ErrorKind::Unsupported => Self::Unsupported,
+            _ => Self::Internal,
+        }
+    }
+}
+
+// An error that knows its category, so generic code such as
+// `IgnoreNotFound` can classify it.
+pub trait Categorized {
+    fn category(&self) -> Category;
+}
+
+const MAX_CHAIN_DEPTH: usize = 16;
+
+// A failure with a category and a message, optionally caused by another
+// error; every crate error holds one for the failures that have no typed
+// variant of their own.
+#[derive(Debug)]
+pub struct Failure {
+    category: Category,
+    message: Cow<'static, str>,
+    source: Option<Box<dyn StdError + Send + Sync>>,
+}
+
+impl Failure {
+    pub fn new(category: Category, message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            category,
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    // A failure that stands for a typed error, with its category and message,
+    // where only a type-erased error can pass.
+    pub fn wrap<E: Categorized + StdError + Send + Sync + 'static>(error: E) -> Self {
+        Self::new(error.category(), error.to_string()).with_source(error)
+    }
+
+    pub fn with_source(mut self, source: impl Into<Box<dyn StdError + Send + Sync>>) -> Self {
+        self.source = Some(source.into());
+        self
+    }
+
+    pub fn category(&self) -> Category {
+        self.category
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    // An I/O error whose kind matches the category and that keeps the
+    // category for `category_of` on the other side of an `io::Result` API.
+    pub fn into_io(self) -> io::Error {
+        io::Error::new(self.category.io_kind(), self)
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl StdError for Failure {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.source
+            .as_deref()
+            .map(|source| source as &(dyn StdError + 'static))
+    }
+}
+
+impl Categorized for Failure {
+    fn category(&self) -> Category {
+        self.category
+    }
+}
+
+// The errors of a chain, stepping into the error an `io::Error` wraps, which
+// `io::Error::source` skips.
+fn chain<'a>(
+    error: &'a (dyn StdError + 'static),
+) -> impl Iterator<Item = &'a (dyn StdError + 'static)> {
+    iter::successors(Some(error), |&error| {
+        match error.downcast_ref::<io::Error>() {
+            Some(io) => io.get_ref().map(|inner| inner as &(dyn StdError + 'static)),
+            None => error.source(),
+        }
+    })
+    .take(MAX_CHAIN_DEPTH)
+}
+
+// The first error of type `T` in a chain; a typed error's transparent
+// variants hide what they wrap, so match those before calling this.
+pub fn find<'a, T: StdError + 'static>(error: &'a (dyn StdError + 'static)) -> Option<&'a T> {
+    chain(error).find_map(|error| error.downcast_ref::<T>())
+}
+
+// The category of a type-erased error: the first `Failure` in its chain, or
+// else the kind of the innermost I/O error that wraps nothing.
+pub fn category_of(error: &(dyn StdError + 'static)) -> Option<Category> {
+    let mut fallback = None;
+    for error in chain(error) {
+        if let Some(failure) = error.downcast_ref::<Failure>() {
+            return Some(failure.category);
+        }
+
+        if let Some(io) = error.downcast_ref::<io::Error>() {
+            let category = Category::from_io_kind(io.kind());
+            if io.get_ref().is_none() {
+                return Some(category);
+            }
+
+            fallback = Some(category);
+        }
+    }
+    fallback
+}
+
+pub fn io_category(error: &io::Error) -> Category {
+    category_of(error).unwrap_or(Category::Internal)
+}
+
+// Declares the constructors every crate error shares, for an enum with a
+// `Failure(capsid_core::Failure)` variant and a `category(&self)` method.
+#[macro_export]
+macro_rules! failure_constructors {
+    () => {
+        $crate::failure_constructors!(pub);
+    };
+    ($vis:vis) => {
+        $vis fn failure(
+            category: $crate::Category,
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::Failure($crate::Failure::new(category, message))
+        }
+
+        $vis fn invalid(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::InvalidInput, message)
+        }
+
+        $vis fn not_found(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::NotFound, message)
+        }
+
+        $vis fn conflict(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::Conflict, message)
+        }
+
+        $vis fn denied(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::PermissionDenied, message)
+        }
+
+        $vis fn unauthenticated(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::Unauthenticated, message)
+        }
+
+        $vis fn busy(message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>) -> Self {
+            Self::failure($crate::Category::Busy, message)
+        }
+
+        $vis fn quota_exceeded(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::QuotaExceeded, message)
+        }
+
+        $vis fn storage_full(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::StorageFull, message)
+        }
+
+        $vis fn timed_out(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::TimedOut, message)
+        }
+
+        $vis fn unsupported(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::Unsupported, message)
+        }
+
+        // Stored state that is missing or does not parse.
+        $vis fn corrupt(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::Internal, message)
+        }
+
+        $vis fn internal(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::Internal, message)
+        }
+
+        $vis fn out_of_range(name: &str) -> Self {
+            Self::internal(::std::format!("{name} is out of range"))
+        }
+
+        // Keeps the category and adds the cause; an error that is not a
+        // failure yet becomes one whose message is its own report.
+        $vis fn with_source(
+            self,
+            source: impl ::core::convert::Into<
+                ::std::boxed::Box<
+                    dyn ::std::error::Error + ::core::marker::Send + ::core::marker::Sync,
+                >,
+            >,
+        ) -> Self {
+            match self {
+                Self::Failure(failure) => Self::Failure(failure.with_source(source)),
+                error => {
+                    let category = error.category();
+                    let message = $crate::ErrorReport::report(&error).to_string();
+                    Self::Failure($crate::Failure::new(category, message).with_source(source))
+                }
+            }
+        }
+
+        $vis fn is_not_found(&self) -> bool {
+            self.category() == $crate::Category::NotFound
+        }
+
+        $vis fn is_busy(&self) -> bool {
+            self.category() == $crate::Category::Busy
+        }
+    };
+}
+
+// Lets `?` turn a system call's errno into a crate error with an
+// `Io(io::Error)` variant.
+#[macro_export]
+macro_rules! errno_conversion {
+    ($error:ty) => {
+        impl ::core::convert::From<$crate::rustix::io::Errno> for $error {
+            fn from(error: $crate::rustix::io::Errno) -> Self {
+                Self::Io(::std::io::Error::from(error))
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ErrorReport;
+
+    #[derive(Debug, thiserror::Error)]
+    enum Error {
+        #[error(transparent)]
+        Failure(Failure),
+
+        #[error("parse")]
+        Parse,
+    }
+
+    #[expect(
+        dead_code,
+        reason = "the tests call a few of the generated constructors"
+    )]
+    impl Error {
+        crate::failure_constructors!(pub(crate));
+
+        fn category(&self) -> Category {
+            match self {
+                Self::Failure(failure) => failure.category(),
+                Self::Parse => Category::InvalidInput,
+            }
+        }
+    }
+
+    #[test]
+    fn test_the_chain_walk_finds_a_failure_inside_io_errors() {
+        let failure = Failure::new(Category::Conflict, "taken").into_io();
+        let outer = io::Error::other(failure);
+        assert_eq!(category_of(&outer), Some(Category::Conflict));
+        assert_eq!(
+            io_category(&io::Error::from(io::ErrorKind::NotFound)),
+            Category::NotFound
+        );
+    }
+
+    #[test]
+    fn test_with_source_keeps_the_category_of_a_typed_variant() {
+        let error = Error::Parse.with_source(io::Error::other("leaf"));
+        assert_eq!(error.category(), Category::InvalidInput);
+        assert_eq!(error.report().to_string(), "parse: leaf");
+        assert!(Error::not_found("gone").is_not_found());
+        assert!(Error::busy("later").is_busy());
+    }
+}

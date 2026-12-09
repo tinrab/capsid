@@ -1,6 +1,8 @@
-use std::sync::atomic::AtomicUsize;
+use std::{future, num::NonZeroU64, sync::atomic::AtomicUsize};
 
+use capsid_core::testing;
 use capsid_model::{AttemptId, EgressGrantId, InstanceId, NodeId, PolicyReference};
+use tokio::{sync::Notify, time};
 use uuid::Uuid;
 
 use super::{
@@ -12,7 +14,6 @@ use crate::{
     access::{Destination, Operation},
     gateway::Authorized,
     grants::{Reservation, Response, Scope, Usage},
-    testing,
 };
 
 // An authority whose grant was revoked: checks and renewals fail, while the
@@ -25,7 +26,13 @@ struct Revoked {
 }
 
 impl Authority for Revoked {
-    async fn request(&self, action: Action) -> Result<Authorized> {
+    fn request(&self, action: Action) -> impl Future<Output = Result<Authorized>> + Send {
+        future::ready(self.respond(action))
+    }
+}
+
+impl Revoked {
+    fn respond(&self, action: Action) -> Result<Authorized> {
         match action {
             Action::Check | Action::Renew { .. } => {
                 self.checks.fetch_add(1, Ordering::Relaxed);
@@ -78,7 +85,7 @@ fn fixture() -> Result<Fixture> {
         },
         policy: PolicyReference {
             id: Uuid::new_v4(),
-            revision: std::num::NonZeroU64::MIN,
+            revision: NonZeroU64::MIN,
         },
         issued_ms: 1000,
         observed_ms: 1000,
@@ -126,7 +133,7 @@ async fn test_revoked_authority_still_collects_pending_cleanup() -> testing::Res
             || !lock(&pending).is_empty()
             || authority.checks.load(Ordering::Relaxed) == 0
         {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            time::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, io::Error>(())
     };
@@ -134,7 +141,7 @@ async fn test_revoked_authority_still_collects_pending_cleanup() -> testing::Res
     tokio::select! {
         _ = &mut monitoring => return Err("authorization monitor ended".into()),
         _ = &mut collecting => return Err("cleanup collector ended".into()),
-        result = tokio::time::timeout(Duration::from_secs(2), observed) => result??,
+        result = time::timeout(Duration::from_secs(2), observed) => result??,
     }
     assert_eq!(*lock(&authority.cleaned), [expected]);
     assert!(authority.request(Action::Check).await.is_err());
@@ -146,7 +153,7 @@ async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> test
     struct SlowCleanup {
         authority: Arc<Revoked>,
         started: AtomicBool,
-        release: tokio::sync::Notify,
+        release: Notify,
     }
 
     impl Authority for SlowCleanup {
@@ -166,7 +173,7 @@ async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> test
     let authority = Arc::new(SlowCleanup {
         authority,
         started: AtomicBool::new(false),
-        release: tokio::sync::Notify::new(),
+        release: Notify::new(),
     });
     let (available, alive) = watch::channel(true);
     let monitoring = monitor(
@@ -178,12 +185,12 @@ async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> test
     let collecting = collect_cleanup(Arc::clone(&authority), Arc::clone(&pending));
     let observed = async {
         while *alive.borrow() || !authority.started.load(Ordering::Acquire) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(lock(&pending).len(), 1);
         authority.release.notify_one();
         while !lock(&pending).is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            time::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, io::Error>(())
     };
@@ -191,7 +198,7 @@ async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> test
     tokio::select! {
         _ = &mut monitoring => return Err("authorization monitor ended".into()),
         _ = &mut collecting => return Err("cleanup collector ended".into()),
-        result = tokio::time::timeout(Duration::from_secs(2), observed) => result??,
+        result = time::timeout(Duration::from_secs(2), observed) => result??,
     }
     Ok(())
 }

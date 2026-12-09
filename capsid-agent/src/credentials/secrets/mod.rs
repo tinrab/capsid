@@ -6,19 +6,21 @@ use std::{
     thread,
 };
 
+use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
-    Signal,
+    Signal, reason,
     secrets::{
         DIRECTORY, Delivery, OnChange, PATH, SecretBinding, SecretValues, SecretsRequest,
         validate_environment_value,
     },
 };
-use nix::{sys::signal, unistd::Pid};
+use nix::{sys::signal::killpg, unistd::Pid};
 
 use crate::{
     credentials::{RETRY, call, guest_directory, open_directory, prepare, replace},
     identity::Identity,
+    process::to_signal,
 };
 
 // How long the host may hold a call until a followed secret changes; it
@@ -62,7 +64,7 @@ impl Secrets {
     // Why the application cannot start yet, or `None` once every secret is in
     // place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = capsid_guest::lock(&self.progress);
+        let progress = lock(&self.progress);
         progress.environment.is_none().then(|| {
             progress
                 .error
@@ -72,14 +74,11 @@ impl Secrets {
     }
 
     pub(crate) fn environment(&self) -> BTreeMap<String, String> {
-        capsid_guest::lock(&self.progress)
-            .environment
-            .clone()
-            .unwrap_or_default()
+        lock(&self.progress).environment.clone().unwrap_or_default()
     }
 
     pub(crate) fn started(&self, main: Pid) {
-        capsid_guest::lock(&self.progress).main = Some(main);
+        lock(&self.progress).main = Some(main);
     }
 }
 
@@ -113,7 +112,7 @@ fn deliver(
         });
         match applied {
             Ok((environment, signals)) => {
-                let mut progress = capsid_guest::lock(progress);
+                let mut progress = lock(progress);
                 progress.error = None;
                 signal(progress.main, &signals);
                 if !delivered {
@@ -122,9 +121,9 @@ fn deliver(
                 }
             }
             Err(failure) => {
-                let message = format!("secrets: {}", capsid_guest::diagnostic(&failure));
-                eprintln!("{message}");
-                capsid_guest::lock(progress).error = Some(message);
+                let message = format!("secrets: {}", reason::of(&failure));
+                diagnostic::warning!("{message}");
+                lock(progress).error = Some(message);
                 thread::sleep(RETRY);
             }
         }
@@ -157,16 +156,17 @@ fn changes<'a>(
         let selector = binding.selector();
         match reply.values.get(&selector) {
             Some(value) if first => {
-                validate_environment_value(&value.value)
-                    .map_err(|error| Error::context(format!("secret {selector}"), error))?;
-                let text = str::from_utf8(&value.value)
-                    .map_err(|error| Error::context(format!("secret {selector}"), error))?;
+                validate_environment_value(&value.value).map_err(|error| {
+                    Error::invalid(format!("invalid secret {selector}")).with_source(error)
+                })?;
+                let text = str::from_utf8(&value.value).map_err(|error| {
+                    Error::invalid(format!("invalid secret {selector}")).with_source(error)
+                })?;
                 changes.environment.insert(name.clone(), text.to_owned());
             }
-            // A running process keeps its environment.
-            Some(_) => {}
             None if first => return Err(missing(&selector)),
-            None => {}
+            // A running process keeps its environment.
+            Some(_) | None => {}
         }
     }
 
@@ -190,7 +190,7 @@ fn changes<'a>(
 }
 
 fn missing(selector: &str) -> Error {
-    Error::Rejected(format!("the host did not deliver secret {selector}"))
+    Error::internal(format!("the host did not deliver secret {selector}"))
 }
 
 fn write(files: &[(&str, &[u8])], directory: &Path, owner: &Identity) -> Result<()> {
@@ -211,8 +211,8 @@ fn signal(main: Option<Pid>, signals: &[Signal]) {
         return;
     };
     for signal in signals {
-        if let Ok(signal) = signal::Signal::try_from(signal.number()) {
-            let _ = signal::killpg(main, signal);
+        if let Ok(signal) = to_signal(signal.number()) {
+            let _ = killpg(main, signal);
         }
     }
 }

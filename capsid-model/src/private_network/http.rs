@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Name,
+    Name, Validate,
     error::{Error, Result},
     private_network::{Caller, ServicePort},
 };
@@ -45,7 +45,7 @@ pub struct HttpRule {
     pub headers: BTreeMap<String, String>,
 
     // Admits an `Upgrade` request, after which the connection is spliced.
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub upgrade: bool,
 }
 
@@ -70,10 +70,10 @@ impl Identity {
 }
 
 impl fmt::Display for Identity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.workload {
-            Some(workload) => write!(f, "workload/{workload}"),
-            None => write!(f, "instance/{}", self.instance),
+            Some(workload) => write!(formatter, "workload/{workload}"),
+            None => write!(formatter, "instance/{}", self.instance),
         }
     }
 }
@@ -130,7 +130,27 @@ impl HttpRule {
         Ok(rule)
     }
 
-    pub fn validate(&self) -> Result<()> {
+    fn admits_path(&self, path: &str) -> bool {
+        match self.path.strip_suffix('*') {
+            Some(prefix) => path.starts_with(prefix) || path == &prefix[..prefix.len() - 1],
+            None => path == self.path,
+        }
+    }
+
+    // Whether this rule admits `request` from `caller`.
+    pub fn admits(&self, request: &HttpRequest<'_>, caller: &Identity) -> bool {
+        self.admits_path(request.path)
+            && (self.methods.is_empty() || self.methods.iter().any(|m| m == request.method))
+            && (self.callers.is_empty() || self.callers.iter().any(|c| caller.is(c)))
+            && (!request.upgrade || self.upgrade)
+            && self.headers.iter().all(|(name, wanted)| {
+                (request.header)(name).is_some_and(|value| wanted == "*" || value == wanted)
+            })
+    }
+}
+
+impl Validate for HttpRule {
+    fn validate(&self) -> Result<()> {
         // A prefix keeps its slash: `/v1/*` matches below `/v1/`.
         let pattern = self.path.strip_suffix('*').unwrap_or(&self.path);
         if self.path.len() > MAX_PATH_BYTES
@@ -174,24 +194,6 @@ impl HttpRule {
         }
         Ok(())
     }
-
-    fn admits_path(&self, path: &str) -> bool {
-        match self.path.strip_suffix('*') {
-            Some(prefix) => path.starts_with(prefix) || path == &prefix[..prefix.len() - 1],
-            None => path == self.path,
-        }
-    }
-
-    // Whether this rule admits `request` from `caller`.
-    pub fn admits(&self, request: &HttpRequest<'_>, caller: &Identity) -> bool {
-        self.admits_path(request.path)
-            && (self.methods.is_empty() || self.methods.iter().any(|m| m == request.method))
-            && (self.callers.is_empty() || self.callers.iter().any(|c| caller.is(c)))
-            && (!request.upgrade || self.upgrade)
-            && self.headers.iter().all(|(name, wanted)| {
-                (request.header)(name).is_some_and(|value| wanted == "*" || value == wanted)
-            })
-    }
 }
 
 fn unreserved(byte: u8) -> bool {
@@ -199,9 +201,12 @@ fn unreserved(byte: u8) -> bool {
 }
 
 fn hex(byte: u8) -> Option<u8> {
-    char::from(byte)
-        .to_digit(16)
-        .and_then(|value| u8::try_from(value).ok())
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 // A request path as rules match it and the backend receives it: encoded
@@ -264,6 +269,8 @@ pub fn normalize_path(path: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing;
+
     use super::*;
 
     #[test]
@@ -315,7 +322,7 @@ mod tests {
         }
     }
 
-    fn rule(path: &str) -> crate::testing::Result<HttpRule> {
+    fn rule(path: &str) -> testing::Result<HttpRule> {
         Ok(HttpRule {
             service: "api:8080".parse()?,
             path: path.into(),
@@ -340,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rules_match_paths_methods_callers_and_headers() -> crate::testing::Result {
+    fn test_rules_match_paths_methods_callers_and_headers() -> testing::Result {
         let web = Identity {
             instance: "web-0".parse()?,
             workload: Some("web".into()),
@@ -384,8 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rules_validate_paths_methods_and_headers_and_parse_the_flag() -> crate::testing::Result
-    {
+    fn test_rules_validate_paths_methods_and_headers_and_parse_the_flag() -> testing::Result {
         for path in ["v1", "/v1//x", "/v1/../x", "/v1/*/x", "/v1*"] {
             assert!(rule(path)?.validate().is_err(), "{path}");
         }
@@ -420,7 +426,7 @@ mod tests {
         assert_eq!(parsed.path, "/v1/orders/*");
         assert_eq!(HttpRule::parse_flag("api:8080 /")?.methods.len(), 0);
         let narrowed = HttpRule::parse_flag("api:8080 /admin/* instance/ops,workload/web")?;
-        assert!(narrowed.methods.is_empty());
+        assert_eq!(narrowed.methods, [] as [String; 0]);
         assert_eq!(narrowed.callers.len(), 2);
         assert!(HttpRule::parse_flag("api:8080").is_err());
         assert!(HttpRule::parse_flag("api:8080 GET POST /").is_err());

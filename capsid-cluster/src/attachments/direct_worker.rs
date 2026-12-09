@@ -1,6 +1,5 @@
 use std::{
     os::fd::{AsFd, OwnedFd},
-    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -9,16 +8,19 @@ use capsid_attachment::{
     direct::{Action, DirectGrant, DirectRequest, GRANT_TTL, Reply},
 };
 use capsid_client::Stream;
-use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
-use capsid_host::net::{self, read_frame};
+use capsid_host::{
+    StateRoot,
+    net::{self, read_frame},
+};
 use capsid_identity::{PeerDigest, grant_live};
-use capsid_membership::load_membership;
+use capsid_membership::{load_membership, p2p};
 use capsid_model::{
     cluster::{Role, WorkerSession},
     time::UnixMillis,
 };
-use tokio::sync::watch;
+use tokio::{sync::watch, time};
+use tokio_rustls::server;
 
 use crate::{attachments::worker::answer, enrolled::ManagementHandle};
 
@@ -40,17 +42,11 @@ pub struct Context {
     pub management: ManagementHandle,
 }
 
-async fn control(root: &Path, request: &DirectRequest) -> Result<Reply> {
+async fn control(root: &StateRoot, request: &DirectRequest) -> Result<Reply> {
     let member = load_membership(root, Role::Worker)?;
-    capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::DirectAttachment,
-        request,
-    )
-    .await
-    .map_err(|error| error.context("attachment control"))
+    capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), request)
+        .await
+        .map_err(|error| Error::failure(error.category(), "attachment control").with_source(error))
 }
 
 struct Admitted {
@@ -62,10 +58,10 @@ struct Admitted {
 // Checks the caller's grant certificate against this worker and reads the
 // ticket it signs.
 async fn admit<T: Stream>(
-    root: &Path,
-    stream: &mut tokio_rustls::server::TlsStream<T>,
+    root: &StateRoot,
+    stream: &mut server::TlsStream<T>,
     context: &mut Context,
-    origin: Option<&capsid_membership::p2p::Origin>,
+    origin: Option<&p2p::Origin>,
 ) -> Result<Admitted> {
     let session = (*context.current.borrow_and_update())
         .ok_or_else(|| Error::busy("worker attachment session is not connected"))?;
@@ -91,7 +87,10 @@ async fn admit<T: Stream>(
     let ticket: Ticket =
         capsid_host::with_deadline(TICKET_TIMEOUT, "attachment ticket", read_frame(stream))
             .await?
-            .map_err(|error| Error::from(error).context("reading attachment ticket"))?;
+            .map_err(|error| {
+                let error = Error::from(error);
+                Error::failure(error.category(), "reading attachment ticket").with_source(error)
+            })?;
     if grant != DirectGrant::create(member.cluster.id, &ticket, grant.proxy)? {
         return Err(Error::denied(
             "attachment payload differs from its signed operation",
@@ -105,14 +104,14 @@ async fn admit<T: Stream>(
 }
 
 // Claims the ticket from the controller, retrying until it is ready.
-async fn claim(root: &Path, request: &DirectRequest) -> Result<()> {
+async fn claim(root: &StateRoot, request: &DirectRequest) -> Result<()> {
     let claiming = async {
         loop {
             if control(root, request).await?.ready {
                 return Ok::<(), Error>(());
             }
 
-            tokio::time::sleep(CLAIM_INTERVAL).await;
+            time::sleep(CLAIM_INTERVAL).await;
         }
     };
     capsid_host::with_deadline(CLAIM_TIMEOUT, "attachment claim", claiming).await?
@@ -124,10 +123,10 @@ async fn caller_left(socket: &impl AsFd) -> Result<()> {
 }
 
 pub async fn serve<T>(
-    root: PathBuf,
-    mut stream: tokio_rustls::server::TlsStream<T>,
+    root: StateRoot,
+    mut stream: server::TlsStream<T>,
     mut context: Context,
-    origin: Option<capsid_membership::p2p::Origin>,
+    origin: Option<p2p::Origin>,
 ) -> Result<()>
 where
     T: Stream + AsFd + 'static,
@@ -160,11 +159,13 @@ where
     let work = async {
         answer(&root, session, ticket, stream, context.management)
             .await
-            .map_err(|error| error.context("serving attachment"))
+            .map_err(|error| {
+                Error::failure(error.category(), "serving attachment").with_source(error)
+            })
     };
     let monitor = async {
         loop {
-            tokio::time::sleep(CHECK_INTERVAL).await;
+            time::sleep(CHECK_INTERVAL).await;
             control(&root, &request).await?;
         }
     };

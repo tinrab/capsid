@@ -1,13 +1,14 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_cluster_protocol::relay::{MAX_RELAY_WORKERS, Plan, RelayAssignment, RelayPoll};
+use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_identity::PeerDigest;
 use capsid_model::{AgentTag, NodeId, cluster::Role, versions};
 use capsid_p2p::PeerId;
 use capsid_placement::node::{Capability, Ingress, NodeAddress};
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -15,9 +16,22 @@ use crate::{
     poll::{self, generation_fits},
 };
 
+const LIST_PROXY_RELAYS: &str = "SELECT record FROM proxy_relays ORDER BY node";
+
+const PROXY_RELAY_BY_NODE: &str = "SELECT record FROM proxy_relays WHERE node = ?1";
+
+const PROXY_ROUTE_EXISTS_BY_NODE: &str =
+    "SELECT EXISTS(SELECT 1 FROM proxy_routes WHERE node = ?1)";
+
+const PUT_PROXY_RELAY: &str =
+    "INSERT INTO proxy_relays VALUES (?1, ?2) ON CONFLICT(node) DO UPDATE SET
+            record = excluded.record";
+
+const COUNT_PROXY_RELAYS: &str = "SELECT COUNT(*) FROM proxy_relays";
+
 const LEASE_MS: u64 = 4000;
 
-const MAX_RELAYS: u32 = 1024;
+const MAX_RELAYS: u64 = 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,24 +65,11 @@ pub struct Inspection {
 }
 
 fn records(connection: &Connection) -> Result<Vec<Record>> {
-    let mut query = connection.prepare("SELECT record FROM proxy_relays ORDER BY node")?;
-    query
-        .query_map([], |r| r.get::<_, String>(0))?
-        .map(|row| Ok(serde_json::from_str(&row?)?))
-        .collect()
+    Ok(records::list(connection, LIST_PROXY_RELAYS, [])?)
 }
 
 fn load_relay(connection: &Connection, node: NodeId) -> Result<Option<Record>> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT record FROM proxy_relays WHERE node=?1",
-            [node],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(record
-        .map(|record| serde_json::from_str(&record))
-        .transpose()?)
+    Ok(records::get(connection, PROXY_RELAY_BY_NODE, [node])?)
 }
 
 fn fresh(record: &Record, epoch: NonZeroU64, millis: u64) -> bool {
@@ -108,11 +109,7 @@ impl Registry {
             ));
         }
 
-        let service: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM proxy_routes WHERE node=?1)",
-            [member.node],
-            |r| r.get(0),
-        )?;
+        let service: bool = records::exists(&tx, PROXY_ROUTE_EXISTS_BY_NODE, [member.node])?;
         if service {
             return Err(Error::conflict(
                 "service proxy identity cannot become an attachment relay; enroll a separate identity",
@@ -133,9 +130,9 @@ impl Registry {
             epoch,
             seen_ms: now.boot_ms,
         };
-        tx.execute(
-            "INSERT INTO proxy_relays VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
-            record=excluded.record",
+        records::execute(
+            &tx,
+            PUT_PROXY_RELAY,
             params![member.node, serde_json::to_string(&record)?],
         )?;
         tx.commit()?;
@@ -282,7 +279,7 @@ fn check_successor(previous: &Record, request: &RelayPoll, sha: &ContentDigest) 
 fn check_first(connection: &Connection, request: &RelayPoll) -> Result<()> {
     ensure_capacity(
         connection,
-        "SELECT count(*) FROM proxy_relays",
+        COUNT_PROXY_RELAYS,
         [],
         MAX_RELAYS,
         "relay capacity is full",

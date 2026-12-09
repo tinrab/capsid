@@ -1,6 +1,7 @@
-use std::{collections::BTreeMap, fs::OpenOptions, path::Path, process};
+use std::{collections::BTreeMap, fs::OpenOptions, process};
 
-use capsid_host::StateLayout;
+use capsid_core::{files, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, RevisionId, WorkloadId,
     publication::{PublicationTarget, Route, SAMPLE_MAX_AGE_MS},
@@ -8,9 +9,7 @@ use capsid_model::{
     versions,
 };
 
-use crate::{
-    ConnectionMetrics, PublisherState, Snapshot, connection_sample, load_route, testing::Result,
-};
+use crate::{ConnectionMetrics, PublisherState, Snapshot, connection_sample, load_route};
 
 fn target() -> PublicationTarget {
     PublicationTarget {
@@ -20,7 +19,7 @@ fn target() -> PublicationTarget {
     }
 }
 
-fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
+fn desired_route(root: &StateRoot, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
     let old = load_route(&root.publisher(id).route()).ok();
     if old.as_ref().is_some_and(|old| old.targets == targets) {
         return Ok(());
@@ -37,10 +36,11 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
 #[test]
 fn test_connection_samples_require_fresh_complete_current_route_accounting() -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let id = WorkloadId::new();
-    capsid_host::private_directory(&root.path().publisher(id))?;
-    desired_route(root.path(), id, vec![target()])?;
-    let route = load_route(&root.path().publisher(id).route())?;
+    files::private_directory(&state.publisher(id))?;
+    desired_route(&state, id, vec![target()])?;
+    let route = load_route(&state.publisher(id).route())?;
     let boot = BootTime {
         boot_id: capsid_host::boot_id()?,
         ms: 1_000,
@@ -48,10 +48,10 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     let mut snapshot = Snapshot {
         http: None,
         metrics: Some(ConnectionMetrics {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             collected_at: boot.clone(),
         }),
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: boot.boot_id.clone(),
         process: capsid_host::process_identity(process::id())?,
@@ -61,40 +61,42 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
         connections: BTreeMap::new(),
         error: None,
     };
-    let path = root.path().publisher(id).status();
+    let path = state.publisher(id).status();
     capsid_host::atomic_json(&path, &snapshot)?;
     assert!(
-        connection_sample(root.path(), id, &boot, &boot)?
+        connection_sample(&state, id, &boot, &boot)?
             .connections
             .is_empty()
     );
-    assert!(connection_sample(root.path(), id, &boot, &boot.after(SAMPLE_MAX_AGE_MS + 1)).is_err());
+    assert!(connection_sample(&state, id, &boot, &boot.after(SAMPLE_MAX_AGE_MS + 1)).is_err());
     snapshot.metrics = None;
     capsid_host::atomic_json(&path, &snapshot)?;
-    assert!(connection_sample(root.path(), id, &boot, &boot).is_err());
+    assert!(connection_sample(&state, id, &boot, &boot).is_err());
     snapshot.metrics = Some(ConnectionMetrics {
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         collected_at: boot.clone(),
     });
     capsid_host::atomic_json(&path, &snapshot)?;
-    desired_route(root.path(), id, Vec::new())?;
-    assert!(connection_sample(root.path(), id, &boot, &boot).is_err());
+    desired_route(&state, id, Vec::new())?;
+    assert!(connection_sample(&state, id, &boot, &boot).is_err());
     Ok(())
 }
 
 #[test]
 fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> Result {
     let root = tempfile::tempdir()?;
+    let state_root = StateRoot::new(root.path());
     let id = WorkloadId::new();
-    capsid_host::private_directory(&root.path().publisher(id))?;
-    let path = root.path().publisher(id).lock();
+    files::private_directory(&state_root.publisher(id))?;
+    let path = state_root.publisher(id).lock();
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
         .open(path)?;
     lock.lock()?;
-    let state = PublisherState::new(root.path(), id);
+    let root = state_root.clone();
+    let state = PublisherState::new(&root, id);
     assert!(!state.stopped()?);
     drop(lock);
     assert!(state.stopped()?);

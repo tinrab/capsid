@@ -13,6 +13,7 @@ categories = ["network-programming", "web-programming::http-server"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
 capsid-client.workspace = true
@@ -30,7 +31,7 @@ capsid-publication.workspace = true
 capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-worker-journal.workspace = true
-rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+rusqlite.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true

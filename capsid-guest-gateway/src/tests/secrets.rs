@@ -8,20 +8,23 @@ use std::{
 };
 
 use capsid_authority::{Authority, Commits};
-use capsid_host::{StateLayout, secret::Keyring};
-use capsid_model::{Category, OperationKind, RequestId, time::UnixMillis};
+use capsid_core::testing::Result;
+use capsid_host::{StateRoot, secret::Keyring};
+use capsid_model::{OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::secrets::{SecretValue, SecretValues, SecretsRequest};
 use capsid_store::{
     NewInstance,
-    testing::{Result, keyring, spec},
+    testing::{keyring, spec},
 };
+use tokio::time;
 
 use super::*;
 
 #[test]
 fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let state = StateRoot::new(root.path());
+    let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let unsealed = keyring(&mut store)?;
     store.put_secret(
         RequestId::new(),
@@ -54,18 +57,10 @@ fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
     };
     let now = UnixMillis::now();
 
-    let refused = execute(
-        root.path(),
-        &mut store,
-        &Keyring::default(),
-        None,
-        &call,
-        now,
-    );
-    assert!(matches!(refused, Err(error) if error.category() == Category::Busy));
+    let refused = execute(&state, &mut store, &Keyring::default(), None, &call, now);
+    assert!(matches!(refused, Err(error) if error.is_busy()));
 
-    let GuestReply::Secrets(delivered) =
-        execute(root.path(), &mut store, &unsealed, None, &call, now)?
+    let GuestReply::Secrets(delivered) = execute(&state, &mut store, &unsealed, None, &call, now)?
     else {
         unreachable!()
     };
@@ -76,9 +71,9 @@ fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
         attempt: AttemptId::new(),
         ..call.clone()
     };
-    assert!(execute(root.path(), &mut store, &unsealed, None, &replaced, now).is_err());
+    assert!(execute(&state, &mut store, &unsealed, None, &replaced, now).is_err());
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(execute(root.path(), &mut store, &unsealed, None, &call, now).is_err());
+    assert!(execute(&state, &mut store, &unsealed, None, &call, now).is_err());
     Ok(())
 }
 
@@ -114,7 +109,7 @@ async fn test_an_unchanged_secrets_call_waits_for_a_new_revision() -> Result {
     let put = {
         let (commits, stored) = (Arc::clone(&commits), Arc::clone(&stored));
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
             stored.store(true, Ordering::SeqCst);
             commits.secret_changed();
         })

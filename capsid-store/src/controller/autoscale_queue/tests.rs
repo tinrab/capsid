@@ -1,17 +1,14 @@
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ObserverId, ReporterId,
     RequestId, Valid,
-    autoscale::{Action, Demand, queue::Activity},
+    autoscale::{self, Action, Demand, queue::Activity},
     time::UnixMillis,
     workload::{Spec, State as ReplicaState},
 };
 
-use crate::{
-    NewInstance,
-    controller::autoscale_queue::*,
-    testing::{self, Result},
-};
+use crate::{NewInstance, controller::autoscale_queue::*, testing};
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -23,7 +20,7 @@ fn time(millis: u64) -> BootTime {
 fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
+        &StateRoot::new(root.path()).controller_db(),
     )?)?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
@@ -144,7 +141,7 @@ fn test_report_retry_does_not_refresh_and_replacement_fences_old_epoch() -> Resu
     );
     drop(store);
     let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
+        &StateRoot::new(root.path()).controller_db(),
     )?)?;
     assert_eq!(
         store.put_autoscale_queue("workers", &replacement, &time(6004))?,
@@ -225,7 +222,7 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
     );
     drop(store);
     let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
+        &StateRoot::new(root.path()).controller_db(),
     )?)?;
     assert_eq!(
         store
@@ -285,7 +282,7 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
     );
     store.put_autoscale(
         "workers",
-        &capsid_model::autoscale::Mutation {
+        &autoscale::Mutation {
             request_id: RequestId::new(),
             action: Action::Pause,
         },

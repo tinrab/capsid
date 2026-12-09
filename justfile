@@ -14,7 +14,7 @@ format:
 format-check:
     {{ python }} scripts/dev.py format-check
 
-# Check style and Clippy; defaults to every workspace target and feature.
+# Check style, no-slop, and Clippy; defaults to every workspace target and feature.
 [arg("features", long="features")]
 [arg("fix", long="fix", value="true")]
 [arg("package", long="package")]
@@ -24,14 +24,15 @@ lint fix="false" package="" features="all":
     set -euo pipefail
 
     case "$1" in
-        true) fixes=(--fix --allow-dirty) ;;
-        false) fixes=() ;;
+        true) fixes=(--fix --allow-dirty) no_slop=(--fix) ;;
+        false) fixes=() no_slop=() ;;
         *) echo "fix must be true or false" >&2; exit 1 ;;
     esac
 
     scope=(--workspace)
     if [[ -n "$2" ]]; then
         scope=(--package "$2")
+        no_slop+=(--package "$2")
     fi
 
     # An empty feature selection uses the package's default features.
@@ -43,6 +44,7 @@ lint fix="false" package="" features="all":
     fi
 
     {{ python }} scripts/dev.py
+    cargo xtask no-slop "${no_slop[@]}"
     cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- -D warnings
 
 # Type-check every workspace target and feature without building executables.

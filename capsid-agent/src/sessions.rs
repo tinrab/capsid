@@ -9,25 +9,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::{ErrorReport, len_u64, sync::lock};
 use capsid_guest::{Error, Result, Server, files::nonblocking, transport::Transport};
 use capsid_protocol::{
-    AttemptId, ErrorReport, ExitOutcome, FrameDecoder, ports, read_frame,
+    AttemptId, ExitOutcome, FrameDecoder, ports, read_frame,
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
     write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
 use nix::{
     sys::signal::{Signal, killpg},
-    unistd::{Pid, setsid},
+    unistd::Pid,
 };
 use rustix::{
-    fs::{Mode, OFlags},
+    event::{self, PollFlags, Timespec},
+    fs::{self, Gid, Mode, OFlags, Uid},
     io::Errno,
+    pipe::{self, PipeFlags},
+    process,
     pty::{self, OpenptFlags},
     termios::{self, Winsize},
 };
 
-use crate::process::{Confinement, LaunchContext, child_pid, command};
+use crate::{
+    conversion::to_usize,
+    process::{Confinement, LaunchContext, child_pid, command, to_signal},
+};
 
 const INITIAL_ATTACHMENT: Duration = Duration::from_secs(30);
 
@@ -53,15 +60,15 @@ pub(crate) struct Registry(Arc<Mutex<BTreeMap<String, SharedState>>>);
 
 impl Registry {
     pub(crate) fn insert(&self, exec_id: String, session: &Session) {
-        capsid_guest::lock(&self.0).insert(exec_id, session.shared());
+        lock(&self.0).insert(exec_id, session.shared());
     }
 
     pub(crate) fn remove(&self, exec_id: &str) {
-        capsid_guest::lock(&self.0).remove(exec_id);
+        lock(&self.0).remove(exec_id);
     }
 
     fn get(&self, exec_id: &str) -> Option<SharedState> {
-        capsid_guest::lock(&self.0).get(exec_id).cloned()
+        lock(&self.0).get(exec_id).cloned()
     }
 }
 
@@ -129,10 +136,10 @@ impl State {
             Input::Eof if !self.options.tty => self.eof = true,
             Input::Signal { signal } if forwarded(signal) => {
                 if self.outcome.is_none() {
-                    self.signals.push_back(Signal::try_from(signal)?);
+                    self.signals.push_back(to_signal(signal)?);
                 }
             }
-            _ => return Err(Error::Invalid("invalid input for this command")),
+            _ => return Err(Error::invalid("invalid input for this command")),
         }
         Ok(())
     }
@@ -146,7 +153,7 @@ impl State {
                 .initial_attachment_deadline
                 .is_some_and(|deadline| Instant::now() < deadline);
             if (self.attached || preserving_initial)
-                && first.offset + first.bytes.len() as u64 > self.sent
+                && first.offset + len_u64(first.bytes.len()) > self.sent
             {
                 return false;
             }
@@ -161,8 +168,8 @@ impl State {
         let offset = self.next;
         self.next = self
             .next
-            .checked_add(bytes.len() as u64)
-            .ok_or(Error::Conflict("session output offset exhausted"))?;
+            .checked_add(len_u64(bytes.len()))
+            .ok_or_else(|| Error::conflict("session output offset exhausted"))?;
         self.output.push_back(Chunk {
             offset,
             stderr,
@@ -178,31 +185,32 @@ impl State {
         Ok(())
     }
 
-    fn event(&self, offset: u64) -> Option<Event> {
+    fn event(&self, offset: u64) -> Result<Option<Event>> {
         let first = self.output.front().map_or(self.next, |chunk| chunk.offset);
         if offset < first {
-            return Some(Event::Gap { offset: first });
+            return Ok(Some(Event::Gap { offset: first }));
         }
 
         for chunk in &self.output {
-            if offset < chunk.offset + chunk.bytes.len() as u64 {
-                let start = (offset - chunk.offset) as usize;
-                return Some(Event::Data {
+            if offset < chunk.offset + len_u64(chunk.bytes.len()) {
+                let start = to_usize(offset - chunk.offset, "session output offset")?;
+                return Ok(Some(Event::Data {
                     offset,
                     stderr: chunk.stderr,
                     bytes: chunk.bytes[start..].to_vec(),
-                });
+                }));
             }
         }
 
         if let Some(message) = &self.failure {
-            return Some(Event::Error {
+            return Ok(Some(Event::Error {
                 message: message.clone(),
-            });
+            }));
         }
-        self.outcome
+        Ok(self
+            .outcome
             .filter(|_| self.drained)
-            .map(|outcome| Event::Exit { outcome })
+            .map(|outcome| Event::Exit { outcome }))
     }
 }
 
@@ -219,12 +227,12 @@ impl Session {
     }
 
     pub(crate) fn active(&self) -> bool {
-        let state = capsid_guest::lock(&self.state);
+        let state = lock(&self.state);
         state.outcome.is_none() || !state.drained
     }
 
-    pub(crate) fn exited(&mut self, outcome: ExitOutcome) -> bool {
-        let mut state = capsid_guest::lock(&self.state);
+    pub(crate) fn exited(&self, outcome: ExitOutcome) -> bool {
+        let mut state = lock(&self.state);
         if state.outcome.is_some() {
             return false;
         }
@@ -234,7 +242,7 @@ impl Session {
     }
 
     pub(crate) fn tick(&mut self) {
-        let mut state = capsid_guest::lock(&self.state);
+        let mut state = lock(&self.state);
         if state.outcome.is_none() {
             deliver_controls(&mut state, self.input.as_ref(), self.pid);
             write_input(&mut state, &mut self.input);
@@ -332,7 +340,7 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Err
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error)
                     if state.options.tty && Errno::from_io_error(&error) == Some(Errno::IO) =>
                 {
@@ -350,7 +358,7 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Err
 }
 
 fn forwarded(signal: i32) -> bool {
-    Signal::try_from(signal).is_ok_and(|signal| FORWARDED_SIGNALS.contains(&signal))
+    to_signal(signal).is_ok_and(|signal| FORWARDED_SIGNALS.contains(&signal))
 }
 
 fn winsize(size: Size) -> Winsize {
@@ -398,9 +406,9 @@ pub(crate) fn spawn(
     // locking, or guest-controlled path resolution happens in the parent root.
     unsafe {
         command.pre_exec(move || {
-            setsid()?;
+            process::setsid()?;
             if options.tty {
-                rustix::process::ioctl_tiocsctty(&stdin)?;
+                process::ioctl_tiocsctty(&stdin)?;
             }
 
             confinement.enter()
@@ -440,7 +448,7 @@ fn terminal_streams(
             // Workaround: gVisor does not implement TIOCGPTPEER. Opening the
             // peer by name is the older interface; inside the sandbox nothing
             // can mount over its /dev/pts between the two calls.
-            Err(Errno::NOTTY) => rustix::fs::open(
+            Err(Errno::NOTTY) => fs::open(
                 pty::ptsname(&master, Vec::new())?.as_c_str(),
                 OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
                 Mode::empty(),
@@ -449,10 +457,10 @@ fn terminal_streams(
         },
     );
     // Grant the image user access to its terminal without exposing other PTYs.
-    rustix::fs::fchown(
+    fs::fchown(
         &slave,
-        Some(rustix::fs::Uid::from_raw(context.identity.uid.as_raw())),
-        Some(rustix::fs::Gid::from_raw(context.identity.gid.as_raw())),
+        Some(Uid::from_raw(context.identity.uid.as_raw())),
+        Some(Gid::from_raw(context.identity.gid.as_raw())),
     )?;
     termios::tcsetwinsize(
         &master,
@@ -470,15 +478,15 @@ fn terminal_streams(
 
 fn pipe_streams(command: &mut Command, options: Options) -> Result<Streams> {
     let input = if options.stdin {
-        let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+        let (read, write) = pipe::pipe_with(PipeFlags::CLOEXEC)?;
         command.stdin(Stdio::from(read));
         Some(File::from(write))
     } else {
         command.stdin(Stdio::null());
         None
     };
-    let (stdout_read, stdout_write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
-    let (stderr_read, stderr_write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+    let (stdout_read, stdout_write) = pipe::pipe_with(PipeFlags::CLOEXEC)?;
+    let (stderr_read, stderr_write) = pipe::pipe_with(PipeFlags::CLOEXEC)?;
     command
         .stdout(Stdio::from(stdout_write))
         .stderr(Stdio::from(stderr_write));
@@ -495,7 +503,7 @@ struct Attachment(Arc<Mutex<State>>);
 
 impl Drop for Attachment {
     fn drop(&mut self) {
-        capsid_guest::lock(&self.0).attached = false;
+        lock(&self.0).attached = false;
     }
 }
 
@@ -529,16 +537,16 @@ fn attach(
 
         // Leave bytes in the transport when the command cannot accept more input.
         let can_read = {
-            let state = capsid_guest::lock(&state);
+            let state = lock(&state);
             state.input.len() <= BUFFER_BYTES - CHUNK && state.signals.len() < 16
         };
         if can_read && let Some(input) = decoder.read::<Input>(&mut socket)? {
             progress = true;
-            capsid_guest::lock(&state).apply(input)?;
+            lock(&state).apply(input)?;
         }
 
         let event = if pending.is_none() && !terminal_sent {
-            capsid_guest::lock(&state).event(offset)
+            lock(&state).event(offset)?
         } else {
             None
         };
@@ -555,7 +563,7 @@ fn attach(
                     if frame.written == frame.bytes.len() {
                         offset = frame.next;
                         terminal_sent = frame.terminal;
-                        capsid_guest::lock(&state).sent = offset;
+                        lock(&state).sent = offset;
                         pending = None;
                     }
                 }
@@ -588,7 +596,7 @@ fn claim(
         return Err(Rejection::Unknown);
     };
     {
-        let mut claimed = capsid_guest::lock(&state);
+        let mut claimed = lock(&state);
         if claimed.attached {
             return Err(Rejection::Busy);
         }
@@ -605,26 +613,23 @@ fn claim(
 }
 
 fn hung_up(socket: &impl AsFd) -> Result<bool> {
-    let mut descriptor = [rustix::event::PollFd::new(
-        socket,
-        rustix::event::PollFlags::RDHUP,
-    )];
-    rustix::event::poll(
+    let mut descriptor = [event::PollFd::new(socket, PollFlags::RDHUP)];
+    event::poll(
         &mut descriptor,
-        Some(&rustix::event::Timespec {
+        Some(&Timespec {
             tv_sec: 0,
             tv_nsec: 0,
         }),
     )?;
     Ok(descriptor[0]
         .revents()
-        .intersects(rustix::event::PollFlags::RDHUP | rustix::event::PollFlags::HUP))
+        .intersects(PollFlags::RDHUP | PollFlags::HUP))
 }
 
 impl Pending {
     fn create(event: &Event, offset: u64) -> Result<Self> {
         let next = match event {
-            Event::Data { offset, bytes, .. } => *offset + bytes.len() as u64,
+            Event::Data { offset, bytes, .. } => *offset + len_u64(bytes.len()),
             Event::Gap { offset } => *offset,
             _ => offset,
         };
@@ -665,6 +670,8 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::sync::lock;
+
     use super::*;
 
     fn empty_state() -> State {
@@ -684,7 +691,7 @@ mod tests {
         }
         assert_eq!((state.output.len(), state.retained), (64, 64));
         assert!(matches!(
-            state.event(0),
+            state.event(0)?,
             Some(Event::Gap { offset: 99_936 })
         ));
         state.attached = true;
@@ -695,21 +702,21 @@ mod tests {
         assert!(state.capture_available());
         assert_eq!(state.retained, 63);
         assert!(
-            matches!(state.event(99_937), Some(Event::Data { offset: 99_937, bytes, .. }) if bytes == b"x")
+            matches!(state.event(99_937)?, Some(Event::Data { offset: 99_937, bytes, .. }) if bytes == b"x")
         );
         Ok(())
     }
 
     #[test]
-    fn test_a_reused_pid_cannot_overwrite_a_retained_exit_result() -> Result<()> {
-        let mut previous = Session {
+    fn test_a_reused_pid_cannot_overwrite_a_retained_exit_result() {
+        let previous = Session {
             pid: Pid::from_raw(42),
             state: Arc::new(Mutex::new(empty_state())),
             input: None,
             output: Vec::new(),
         };
         assert!(previous.exited(ExitOutcome::Code(7)));
-        let mut current = Session {
+        let current = Session {
             pid: previous.pid,
             state: Arc::new(Mutex::new(empty_state())),
             input: None,
@@ -717,10 +724,6 @@ mod tests {
         };
         assert!(!previous.exited(ExitOutcome::Signal(15)));
         assert!(current.exited(ExitOutcome::Signal(15)));
-        assert_eq!(
-            capsid_guest::lock(&previous.shared()).outcome,
-            Some(ExitOutcome::Code(7))
-        );
-        Ok(())
+        assert_eq!(lock(&previous.shared()).outcome, Some(ExitOutcome::Code(7)));
     }
 }

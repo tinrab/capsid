@@ -1,11 +1,13 @@
+use capsid_core::Category;
 use capsid_model::Valid;
+use capsid_protocol::copy;
 
 use crate::controller::tests::*;
 
 #[test]
 fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let request = RequestId::new();
@@ -35,7 +37,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
                 ..spec.clone()
             })?
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     store.create_volume_on(
         RequestId::new(),
@@ -54,7 +56,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
             })?,
             Some(node)
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
@@ -67,11 +69,11 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
     for changed in [None, Some(NodeId::new())] {
         assert!(matches!(
             store.create_volume_on(request, Valid::create(spec.clone())?, changed),
-            Err(StoreError::Conflict(_))
+            Err(ref error) if error.category() == Category::Conflict
         ));
         assert!(matches!(
             store.replay_create_volume(request, &spec, changed),
-            Err(StoreError::Conflict(_))
+            Err(ref error) if error.category() == Category::Conflict
         ));
     }
     assert_eq!(store.find_volume(first.id)?.worker, Some(node));
@@ -104,7 +106,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
     for wrong in [None, Some(NodeId::new())] {
         assert!(matches!(
             validate_placed_mounts(&store.connection, ProjectId::DEFAULT, &mounts, wrong),
-            Err(StoreError::Conflict(_))
+            Err(ref error) if error.category() == Category::Conflict
         ));
     }
     let local = store.create_volume(
@@ -128,19 +130,19 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
 fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at_capacity() -> Result
 {
     let temporary = tempfile::tempdir()?;
-    let path = temporary.path().controller_db();
+    let path = StateRoot::new(temporary.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let original = store
         .create_instance(NewInstance::new(RequestId::new(), spec("copy")))?
         .instance;
-    let action = capsid_protocol::copy::Action::Upload {
+    let action = copy::Action::Upload {
         path: b"/data".to_vec(),
         identity: capsid_protocol::ContentDigest::of(b"a"),
         durable: true,
     };
     let first = RequestId::new();
     store.bind_copy(first, original.id, &action)?;
-    for _ in 1..capsid_protocol::copy::MAX_HISTORY {
+    for _ in 1..copy::MAX_HISTORY {
         store.bind_copy(RequestId::new(), original.id, &action)?;
     }
     assert!(
@@ -149,7 +151,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
             .is_err()
     );
     store.bind_copy(first, original.id, &action)?;
-    let changed = capsid_protocol::copy::Action::Upload {
+    let changed = copy::Action::Upload {
         path: b"/another".to_vec(),
         identity: capsid_protocol::ContentDigest::of(b"a"),
         durable: true,
@@ -221,7 +223,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
                 ..spec.clone()
             })?
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     store.observe_volume(first.id, volume::State::Ready)?;
     store.observe_volume(second.id, volume::State::Ready)?;
@@ -234,10 +236,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     store.observe_volume(first.id, volume::State::Removed)?;
     assert!(matches!(
         store.find_volume("data"),
-        Err(StoreError::NotFound {
-            resource: Resource::Volume,
-            ..
-        })
+        Err(ref error) if error.is_not_found()
     ));
     assert_eq!(store.remove_volume("data", removed_request)?.id, first.id);
     assert_eq!(
@@ -248,7 +247,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     );
     assert!(matches!(
         store.remove_volume("different", removed_request),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let replacement = store.create_volume(RequestId::new(), Valid::create(spec.clone())?)?;
     assert_ne!(replacement.id, first.id);
@@ -265,7 +264,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
 #[test]
 fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let allocation = volume::Spec {
         runtime: Default::default(),

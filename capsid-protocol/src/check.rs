@@ -1,4 +1,4 @@
-use std::fmt::{Display, Formatter, Result};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,21 +28,25 @@ pub enum CheckResult {
     WorkerStopped,
 }
 
-impl Display for CheckResult {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+impl fmt::Display for CheckResult {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Success => f.write_str("check succeeded"),
-            Self::FileMissing => f.write_str("check file is missing or is not a regular file"),
-            Self::ConnectionFailed => f.write_str("check port could not be reached"),
-            Self::Timeout => f.write_str("check timed out"),
-            Self::InvalidResponse => {
-                f.write_str("check endpoint returned an invalid HTTP response")
+            Self::Success => formatter.write_str("check succeeded"),
+            Self::FileMissing => {
+                formatter.write_str("check file is missing or is not a regular file")
             }
-            Self::HttpStatus { code } => write!(f, "check returned HTTP {code}"),
-            Self::CommandFailed { outcome } => write!(f, "check command ended with {outcome}"),
-            Self::CommandUnavailable => f.write_str("check command could not be started"),
-            Self::Stale => f.write_str("no recent check result is available"),
-            Self::WorkerStopped => f.write_str("check monitor stopped"),
+            Self::ConnectionFailed => formatter.write_str("check port could not be reached"),
+            Self::Timeout => formatter.write_str("check timed out"),
+            Self::InvalidResponse => {
+                formatter.write_str("check endpoint returned an invalid HTTP response")
+            }
+            Self::HttpStatus { code } => write!(formatter, "check returned HTTP {code}"),
+            Self::CommandFailed { outcome } => {
+                write!(formatter, "check command ended with {outcome}")
+            }
+            Self::CommandUnavailable => formatter.write_str("check command could not be started"),
+            Self::Stale => formatter.write_str("no recent check result is available"),
+            Self::WorkerStopped => formatter.write_str("check monitor stopped"),
         }
     }
 }

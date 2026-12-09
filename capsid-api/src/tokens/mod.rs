@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use capsid_controller::{Context, Request};
-use capsid_database::StoreError;
 use capsid_error::{Error, Result};
+use capsid_host::secret::random_hex;
 use capsid_model::{
     ProjectId,
     access::{Action, Bearer, Object, ObjectTarget, Principal, Subject, TOKEN_SECRET_BYTES, Verb},
@@ -108,9 +108,7 @@ pub(crate) fn secret_digest(secret: &str) -> String {
 }
 
 pub(crate) fn new_secret() -> Result<String> {
-    let mut bytes = [0_u8; TOKEN_SECRET_BYTES];
-    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| Error::internal("random source failed"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(random_hex(TOKEN_SECRET_BYTES)?)
 }
 
 // The caller a bearer names, acting in the project it selects: by default a
@@ -128,7 +126,7 @@ pub(crate) fn authenticate(
         Some(bearer) => {
             let token = store
                 .authenticate_token(bearer.id, &secret_digest(&bearer.secret), now)?
-                .ok_or_else(Error::unauthenticated)?;
+                .ok_or_else(Error::invalid_token)?;
             (
                 Principal::Token {
                     id: token.id,
@@ -300,7 +298,7 @@ fn creates(store: &ControllerStore, check: Check, param: Param, target: &str) ->
     check.action.verb == Verb::Write
         && matches!(
             store.resolve_object(&target),
-            Err(StoreError::NotFound { .. })
+            Err(ref error) if error.is_not_found()
         )
 }
 

@@ -1,9 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU16,
-    str::FromStr,
 };
 
+use capsid_core::{is_default, named_enum, units::DAY_MS};
 use capsid_protocol::{
     ContentDigest, ExecOverrides, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
     identity::Delivery,
@@ -18,7 +18,7 @@ use crate::{
     VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     cluster::Labels,
     error::{Error, Result},
-    event, is_default,
+    event,
     ledger::Binding,
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},
@@ -46,8 +46,10 @@ pub struct ChildBudget {
 
 impl ChildBudget {
     pub const MAX_CHILDREN: u16 = 256;
+}
 
-    pub fn validate(&self) -> Result<()> {
+impl Validate for ChildBudget {
+    fn validate(&self) -> Result<()> {
         if self.max == 0
             || self.max > Self::MAX_CHILDREN
             || self.vcpus == 0
@@ -63,24 +65,12 @@ impl ChildBudget {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PullPolicy {
-    #[default]
-    Missing,
-
-    Never,
-}
-
-impl FromStr for PullPolicy {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "missing" => Ok(Self::Missing),
-            "never" => Ok(Self::Never),
-            _ => Err(Error::invalid("pull policy must be missing or never")),
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum PullPolicy {
+        #[default]
+        Missing = "missing",
+        Never = "never",
     }
 }
 
@@ -268,8 +258,8 @@ impl Launch {
     // The process settings of `defaults` with what the launch sets itself.
     pub fn process(&self, defaults: ProcessSettings) -> ProcessSettings {
         let mut process = defaults;
-        process.readiness = self.readiness.clone();
-        process.liveness = self.liveness.clone();
+        process.readiness.clone_from(&self.readiness);
+        process.liveness.clone_from(&self.liveness);
         if let Some(value) = &self.user {
             process.user.clone_from(value);
         }
@@ -291,8 +281,6 @@ impl Launch {
 }
 
 impl Validate for Launch {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.runtime.validate(&self.demand())?;
         validate_image(&self.image)?;
@@ -364,7 +352,7 @@ impl Validate for Launch {
 }
 
 // An attempt runs at most this long; the supervisor stops it then.
-const MAX_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
 
 fn validate_lifetime(lifetime_ms: Option<u64>) -> Result<()> {
     if lifetime_ms.is_some_and(|lifetime| lifetime == 0 || lifetime > MAX_LIFETIME_MS) {
@@ -440,8 +428,6 @@ impl RunSpec {
 }
 
 impl Validate for RunSpec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.launch.restart.validate(self.auto_remove)?;
         self.launch.validate()
@@ -584,8 +570,6 @@ impl InstanceSpec {
 }
 
 impl Validate for InstanceSpec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.runtime.validate(&self.demand())?;
         self.resources.validate()?;
@@ -630,8 +614,9 @@ pub struct NamedCreation {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_run_specs_reject_unknown_fields_and_need_an_image() -> Result {

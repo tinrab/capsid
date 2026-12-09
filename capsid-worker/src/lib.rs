@@ -21,8 +21,10 @@ use std::{
 
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_checkpoint as checkpoint;
+use capsid_core::{ErrorReport, diagnostic, files, procfs};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateRoot;
+use capsid_membership::p2p;
 use capsid_model::{
     AttemptId, InstanceId, NetworkId, Runtime, RuntimeMode, checkpoint::Compatibility,
     private_network::Network, time::BootId,
@@ -32,10 +34,10 @@ use capsid_placement::{
     node::{Capability, Capacity, Report, Scheduling},
     reservation::SUPERVISOR_MEMORY_MIB,
 };
-use capsid_protocol::ErrorReport;
 use capsid_runtime::{DockerDriver, Drivers};
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
+use rustix::{fs::statvfs, process};
 
 use crate::admission::Admission;
 pub use crate::{
@@ -85,7 +87,7 @@ pub struct PrivateGateway {
 
 // Where a node keeps its state and how it runs instances.
 pub struct Host {
-    pub root: PathBuf,
+    pub root: StateRoot,
 
     pub mode: RuntimeMode,
 
@@ -95,7 +97,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(root: PathBuf, mode: RuntimeMode, drivers: Drivers) -> Self {
+    pub fn new(root: StateRoot, mode: RuntimeMode, drivers: Drivers) -> Self {
         Self {
             root,
             mode,
@@ -137,7 +139,7 @@ pub struct Worker {
     private_catalog: BTreeMap<NetworkId, Network>,
     // An enrolled worker reaches its controller's network authority through its runtime.
     egress_authority: bool,
-    pub root: PathBuf,
+    pub root: StateRoot,
     pub mode: RuntimeMode,
     pub drivers: Drivers,
     journal: WorkerJournal,
@@ -198,8 +200,8 @@ impl Worker {
     }
 
     pub fn inspect_node(&self) -> Result<Report> {
-        let memory = capsid_host::host_memory()?;
-        let filesystem = rustix::fs::statvfs(&self.root)?;
+        let memory = procfs::meminfo()?;
+        let filesystem = statvfs(&*self.root)?;
         Ok(Report {
             restore: self.restore_compatibility(),
             peer_network: self.admission.peer_network,
@@ -250,14 +252,14 @@ impl Worker {
             private_networks,
         } = config;
         network.validate()?;
-        if mode == RuntimeMode::Jailed && !rustix::process::geteuid().is_root() {
+        if mode == RuntimeMode::Jailed && !process::geteuid().is_root() {
             return Err(Error::internal(
                 "jailed worker requires privileged host setup; no automatic fallback to unjailed execution",
             ));
         }
 
-        capsid_host::private_directory(&root)?;
-        let root = fs::canonicalize(root)?;
+        files::private_directory(&root)?;
+        let root = StateRoot::new(fs::canonicalize(root)?);
         for directory in [
             root.artifacts(),
             root.imports(),
@@ -266,7 +268,7 @@ impl Worker {
             root.instances(),
             root.jails(),
         ] {
-            capsid_host::private_directory(&directory)?;
+            files::private_directory(&directory)?;
         }
 
         if let Some(docker) = &mut drivers.docker {
@@ -274,7 +276,7 @@ impl Worker {
         }
 
         let journal = WorkerJournal::open(&root.worker_db())?;
-        let peer_network = capsid_membership::p2p::peer_memory_reservation(&root)?;
+        let peer_network = p2p::peer_memory_reservation(&root)?;
         protection::publish(
             &root,
             network.protected_addresses.iter().copied(),
@@ -283,7 +285,7 @@ impl Worker {
         let mut worker = Self {
             private_gateway_kind: private_gateway
                 .as_ref()
-                .map_or(GatewayKind::default(), |gateway| gateway.kind),
+                .map_or_else(GatewayKind::default, |gateway| gateway.kind),
             private_api: private_gateway.map(|gateway| gateway.socket),
             workspace_gateway,
             guest_gateway,

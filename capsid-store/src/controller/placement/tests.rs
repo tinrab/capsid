@@ -1,17 +1,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, slice,
+    fs, result, slice,
 };
 
 use capsid_authority::Authority;
-use capsid_database::Resource;
-use capsid_host::StateLayout;
+use capsid_core::{Category, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
     RunSpec, Runtime, Valid, VolumeId,
     cluster::Labels,
     drain::DrainRequest,
-    job::Outcome,
+    job::{self, Outcome, group},
     placement::{Preference, Refusal, Rejection, Resource as Shortage, WorkerRejection},
     private_network::Attachment,
     run::RunSource,
@@ -28,13 +28,13 @@ use capsid_placement::{
 use crate::{
     ControllerStore, NewInstance,
     controller::placement::*,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 #[test]
 fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacity() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let mut candidates = [candidate(0), candidate(16)];
     let target = candidates[0].node;
@@ -54,7 +54,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
             ),
             Err(StoreError::Unplaced(_))
         ));
-        assert!(store.list_instances()?.is_empty());
+        assert_eq!(store.list_instances()?, []);
         drop(store);
         store = ControllerStore::open(&Authority::isolated(&path)?)?;
         let intent = store.get_run_intent(request)?.ok_or("lost queued target")?;
@@ -91,7 +91,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
                 .run(named)
                 .targeted(alternative, &[])
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }
@@ -112,12 +112,9 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
                 .run(named)
                 .targeted(target.node, slice::from_ref(&target))
         ),
-        Err(StoreError::NotFound {
-            resource: Resource::Volume,
-            ..
-        })
+        Err(ref error) if error.is_not_found()
     ));
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -141,7 +138,7 @@ fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> R
         ),
         Err(StoreError::Unplaced(_))
     ));
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     worker.report.peer_network = None;
     let (named, spec) = input("peer-budget")?;
     let created = store.create_instance(
@@ -158,11 +155,11 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     use crate::controller::job_groups::Observation;
 
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let group = store.create_job_group(
         RequestId::new(),
-        Valid::create(capsid_model::job::group::Spec {
+        Valid::create(group::Spec {
             name: valid_name("batch"),
             concurrency: 1.try_into()?,
         })?,
@@ -231,7 +228,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     )?;
     let mut finished = run.clone();
     finished.attempts = 1;
-    finished.state = capsid_model::job::State::Finished {
+    finished.state = job::State::Finished {
         result: Outcome::Exited {
             attempt: creation.instance.attempt,
             outcome: capsid_protocol::ExitOutcome::Code(0),
@@ -306,8 +303,9 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
 #[test]
 fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers() -> Result {
     let root = tempfile::tempdir()?;
-    let _store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    let connection = Connection::open(root.path().controller_db())?;
+    let state = StateRoot::new(root.path());
+    let _store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    let connection = Connection::open(state.controller_db())?;
     let (_, mut spec) = input("private-capability")?;
     spec.private_network = Some(Attachment {
         network: NetworkId::new(),
@@ -450,7 +448,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
 fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Result {
     use capsid_model::{VolumeMount, volume};
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let workers = [candidate(2), candidate(8)];
     let volume_spec = volume::Spec {
@@ -499,7 +497,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     });
     assert!(matches!(
         select_worker(&connection, RequestId::new(), &spec, &workers),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let local = store.create_volume(
         RequestId::new(),
@@ -513,7 +511,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     spec.mounts[0].volume = local.id;
     assert!(matches!(
         select_worker(&connection, RequestId::new(), &spec, &workers),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }
@@ -521,8 +519,9 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
 #[test]
 fn test_published_services_require_an_active_data_route_with_the_supported_protocol() -> Result {
     let root = tempfile::tempdir()?;
-    let _store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    let connection = Connection::open(root.path().controller_db())?;
+    let state = StateRoot::new(root.path());
+    let _store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    let connection = Connection::open(state.controller_db())?;
     let (_, mut spec) = input("published")?;
     spec.published_ports = vec!["127.0.0.1:18080:8080".parse()?];
     let mut worker = candidate(2);
@@ -623,7 +622,7 @@ fn input(name: &str) -> Result<(NamedCreation, InstanceSpec)> {
 #[test]
 fn test_stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_node() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let candidates = [candidate(1)];
     let request = RequestId::new();
@@ -979,7 +978,7 @@ fn place_with(
     name: &str,
     rules: &Rules,
     workers: &[Candidate],
-) -> Result<std::result::Result<NodeId, Refusal>> {
+) -> Result<result::Result<NodeId, Refusal>> {
     let (run, mut spec) = input(name)?;
     spec.placement = rules.clone();
     match store.create_instance(NewInstance::new(request, spec).run(run).scheduled(workers)) {

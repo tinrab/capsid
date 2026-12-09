@@ -3,9 +3,9 @@ use std::{
     path::Path,
 };
 
+use capsid_core::{encoding, len_u64, truncate};
 use capsid_protocol::{
-    ContentDigest, HashingReader, HashingWriter, VERSION, encoding, read_frame, truncate,
-    write_frame,
+    ContentDigest, HashingReader, HashingWriter, VERSION, read_frame, write_frame,
 };
 use serde::{Deserialize, Serialize};
 
@@ -115,7 +115,7 @@ impl Snapshot {
             }
 
             if file.length() > length {
-                return Err(Error::Invalid("copy payload changed before sending"));
+                return Err(Error::invalid("copy payload changed before sending"));
             }
 
             write_frame(
@@ -128,7 +128,7 @@ impl Snapshot {
         }
 
         if file.length() != length || file.digest() != *digest {
-            return Err(Error::Invalid("copy payload changed before sending"));
+            return Err(Error::invalid("copy payload changed before sending"));
         }
 
         write_frame(output, &Packet::EndFile { index })?;
@@ -146,7 +146,7 @@ impl Snapshot {
         }
         match packet(input)? {
             Packet::Complete { identity: actual } if actual == identity => Ok(snapshot),
-            _ => Err(Error::Invalid("copy completion identity mismatch")),
+            _ => Err(Error::invalid("copy completion identity mismatch")),
         }
     }
 
@@ -164,19 +164,19 @@ impl Snapshot {
                     index: actual,
                     bytes,
                 } if actual == index && !bytes.is_empty() && bytes.len() <= CHUNK => {
-                    if output.length().saturating_add(bytes.len() as u64) > length {
-                        return Err(Error::Invalid("copy payload exceeds declared length"));
+                    if output.length().saturating_add(len_u64(bytes.len())) > length {
+                        return Err(Error::invalid("copy payload exceeds declared length"));
                     }
 
                     output.write_all(&bytes)?;
                 }
                 Packet::EndFile { index: actual } if actual == index => break,
-                _ => return Err(Error::Invalid("invalid copy payload sequence")),
+                _ => return Err(Error::invalid("invalid copy payload sequence")),
             }
         }
 
         if output.length() != length || output.digest() != *digest {
-            return Err(Error::Invalid("copy payload checksum mismatch"));
+            return Err(Error::invalid("copy payload checksum mismatch"));
         }
         Ok(())
     }
@@ -191,10 +191,10 @@ fn receive_tree(input: &mut impl Read) -> Result<(Tree, ContentDigest, usize)> {
         identity,
     } = packet(input)?
     else {
-        return Err(Error::Invalid("missing copy header"));
+        return Err(Error::invalid("missing copy header"));
     };
     if version != VERSION || count == 0 || count > MAX_ENTRIES {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "unsupported copy version or invalid header limits",
         ));
     }
@@ -204,17 +204,17 @@ fn receive_tree(input: &mut impl Read) -> Result<(Tree, ContentDigest, usize)> {
     let mut metadata = 0_usize;
     for _ in 0..count {
         let Packet::Entry { entry } = packet(input)? else {
-            return Err(Error::Invalid("missing copy metadata entry"));
+            return Err(Error::invalid("missing copy metadata entry"));
         };
         if entry.path.len() > MAX_PATH
             || matches!(&entry.node, Node::Symlink { target } if target.len() > MAX_PATH)
         {
-            return Err(Error::Invalid("copy path or link exceeds its limit"));
+            return Err(Error::invalid("copy path or link exceeds its limit"));
         }
 
         metadata += entry.metadata_bytes();
         if metadata > MAX_METADATA {
-            return Err(Error::Invalid("copy metadata exceeds its limit"));
+            return Err(Error::invalid("copy metadata exceeds its limit"));
         }
 
         entries.push(entry);
@@ -227,14 +227,17 @@ fn receive_tree(input: &mut impl Read) -> Result<(Tree, ContentDigest, usize)> {
     };
     tree.validate()?;
     if tree.identity()? != identity {
-        return Err(Error::Invalid("copy manifest checksum mismatch"));
+        return Err(Error::invalid("copy manifest checksum mismatch"));
     }
     Ok((tree, identity, metadata))
 }
 
 fn packet(input: &mut impl Read) -> Result<Packet> {
     match read_frame(input)? {
-        Packet::Failure { message } => Err(Error::Source(truncate(&message, MAX_FAILURE_CHARS))),
+        Packet::Failure { message } => Err(Error::internal(format!(
+            "copy source failed: {}",
+            truncate(&message, MAX_FAILURE_CHARS)
+        ))),
         packet => Ok(packet),
     }
 }

@@ -12,13 +12,10 @@ import base64
 import json
 import subprocess
 import time
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 
 ISSUER = "https://issuer.example"
 AUDIENCE = "sts.example"
@@ -36,54 +33,58 @@ def kid(token):
 def main():
     parser = suite_parser(__doc__, "capsid", "prepared", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
     # Short enough for the guest channel sockets of a jailed attempt.
-    base = Path(scratch.mkdtemp(prefix="capsid-i-", default_dir="/var/tmp"))
-    root = base / "s"
-    root.mkdir(mode=0o700)
-    key = base / "seal.key"
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        daemon_args=["--seal-file", key],
-    )
-    subprocess.run(
-        [session.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
+    with suite(args, "capsid-i-") as report:
+        base = report.root
+        root = base / "s"
+        root.mkdir(mode=0o700)
+        key = base / "seal.key"
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            daemon_args=["--seal-file", key],
+        )
+        report.defer(session.stop_daemon)
 
-    def keys():
-        time.sleep(1)
-        status = session.json("identity", "inspect")
-        return {(key["kind"], key["state"]) for key in status["keys"]}
+        @report.defer
+        def remove_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("ps"):
+                    session.command("stop", instance["id"], timeout=120)
+                    session.command("rm", instance["id"])
 
-    def read(name):
-        return session.command("exec", "app", "--", "cat", f"{DIRECTORY}/{name}")
-
-    def verify(token, expected=0):
-        return session.execute(
-            "--json",
-            "identity",
-            "verify",
-            "--audience",
-            AUDIENCE,
-            token,
-            expected=expected,
+        subprocess.run(
+            [session.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
         )
 
-    def renewed(previous):
-        time.sleep(1)
-        return read("aws.jwt") != previous
+        def keys():
+            time.sleep(1)
+            status = session.json("identity", "inspect")
+            return {(key["kind"], key["state"]) for key in status["keys"]}
 
-    try:
+        def read(name):
+            return session.command("exec", "app", "--", "cat", f"{DIRECTORY}/{name}")
+
+        def verify(token, expected=0):
+            return session.execute(
+                "--json",
+                "identity",
+                "verify",
+                "--audience",
+                AUDIENCE,
+                token,
+                expected=expected,
+            )
+
+        def renewed(previous):
+            time.sleep(1)
+            return read("aws.jwt") != previous
+
         session.start()
         session.wait(
             lambda: {("token", "active"), ("certificate", "active")} <= keys(), 60
@@ -93,11 +94,11 @@ def main():
             "set",
             "--issuer",
             ISSUER,
-            "--default-lifetime-seconds",
-            LIFETIME_SECONDS,
+            "--default-lifetime",
+            f"{LIFETIME_SECONDS}s",
         )
         assert settings["issuer"] == ISSUER, settings
-        checked("the_leader_creates_signing_keys_once_unsealed")
+        report.check("the_leader_creates_signing_keys_once_unsealed")
 
         session.command(
             "run",
@@ -137,10 +138,10 @@ def main():
             "identity", "verify", "--audience", "other", token, expected=None
         )
         assert wrong.returncode != 0 and "audience" in wrong.stderr, wrong.stderr
-        checked("the_sandbox_reads_a_token_that_verifies_for_its_attempt")
+        report.check("the_sandbox_reads_a_token_that_verifies_for_its_attempt")
 
         session.wait(lambda: renewed(token), LIFETIME_SECONDS)
-        checked("the_agent_renews_the_token_before_it_expires")
+        report.check("the_agent_renews_the_token_before_it_expires")
 
         discovery = session.request("GET", "/.well-known/openid-configuration")
         assert discovery["issuer"] == ISSUER, discovery
@@ -148,7 +149,7 @@ def main():
         published = session.request("GET", "/.well-known/jwks.json")
         assert [key["kid"] for key in published["keys"]] == [kid(token)], published
         assert json.loads(session.command("identity", "jwks")) == published
-        checked("discovery_documents_answer_without_a_credential")
+        report.check("discovery_documents_answer_without_a_credential")
 
         before = read("aws.jwt")
         session.json("identity", "rotate", "--kind", "token", "--now")
@@ -156,7 +157,7 @@ def main():
         verify(before)
         session.wait(lambda: kid(read("aws.jwt")) != kid(before), LIFETIME_SECONDS)
         verify(read("aws.jwt"))
-        checked("a_rotation_keeps_earlier_tokens_verifiable")
+        report.check("a_rotation_keeps_earlier_tokens_verifiable")
 
         last = read("aws.jwt")
         session.command("stop", "app", timeout=120)
@@ -167,22 +168,9 @@ def main():
             "identity", "verify", "--audience", AUDIENCE, last, expected=None
         )
         assert expired.returncode != 0 and "expired" in expired.stderr, expired.stderr
-        checked("credentials_end_with_the_attempt")
+        report.check("credentials_end_with_the_attempt")
         report.succeed()
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"], timeout=120)
-                    session.command("rm", instance["id"])
-        except Exception:
-            report.fail()
-            raise
-        finally:
-            session.stop_daemon()
-            report.save()
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

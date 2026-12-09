@@ -1,10 +1,8 @@
+use capsid_core::{Category, testing::Result};
 use capsid_model::{access::Principal, project::CreateRequest};
 
 use super::*;
-use crate::{
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{scope::Scope, testing};
 
 fn team(store: &mut ControllerStore) -> Result<ProjectId> {
     let request = CreateRequest {
@@ -63,7 +61,7 @@ fn test_a_replayed_token_request_never_returns_a_second_secret() -> Result {
     store.create_token(request, &token(None, "admin", 1000), "aa", None)?;
     assert!(matches!(
         store.create_token(request, &token(None, "admin", 1000), "bb", None),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.list_tokens(Scope::All)?.len(), 1);
     Ok(())

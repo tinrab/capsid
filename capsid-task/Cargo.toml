@@ -13,7 +13,10 @@ categories = ["command-line-interface"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
+capsid-host.workspace = true
 capsid-model.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [lints]

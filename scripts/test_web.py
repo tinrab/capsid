@@ -15,23 +15,18 @@ it needs public egress, so run it in the test VM.
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
 import urllib.request
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_network import stop
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import start_cluster
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
@@ -211,60 +206,57 @@ def main():
         help="call a function with pip packages from the endpoint; needs public egress",
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cwb", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid, image=args.image)
-    project = root / "project"
-    workers = []
-
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
-    def write_site(version):
-        (project / "site_app.py").write_text(SITE.format(version=version))
-
-    def script(name, source):
-        (project / f"{name}.py").write_text(source)
-        environment = {
-            **os.environ,
-            "CAPSID": str(session.capsid),
-            "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CAPSID_SOCKET": str(session.socket_path),
-            "TEST_IMAGE": args.image,
-            **({"TEST_CLUSTER": "1"} if args.cluster else {}),
-        }
-        result = subprocess.run(
-            [sys.executable, f"{name}.py"],
-            cwd=project,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=1200,
-            check=False,
+    with suite(args, "cwb", image=args.image) as report:
+        root, output = report.root, report.directory
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
-        (output / f"{name}.log").write_text(result.stdout + result.stderr)
-        assert result.returncode == 0, result.stderr[-4000:]
-        return json.loads(result.stdout.strip().splitlines()[-1])
+        report.defer(session.stop_daemon)
+        project = root / "project"
+        workers = []
 
-    def workloads():
-        return [
-            workload["name"]
-            for workload in session.json("workload", "ls")
-            if workload["state"]["kind"] == "active"
-        ]
+        @report.defer
+        def stop_workers():
+            for worker in workers:
+                stop(worker)
 
-    try:
+        def write_site(version):
+            (project / "site_app.py").write_text(SITE.format(version=version))
+
+        def script(name, source):
+            (project / f"{name}.py").write_text(source)
+            environment = {
+                **os.environ,
+                "CAPSID": str(session.capsid),
+                "PYTHONPATH": str(REPO / "sdk/python"),
+                "TEST_CAPSID_SOCKET": str(session.socket_path),
+                "TEST_IMAGE": args.image,
+                **({"TEST_CLUSTER": "1"} if args.cluster else {}),
+            }
+            result = subprocess.run(
+                [sys.executable, f"{name}.py"],
+                cwd=project,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=1200,
+                check=False,
+            )
+            (output / f"{name}.log").write_text(result.stdout + result.stderr)
+            assert result.returncode == 0, result.stderr[-4000:]
+            return json.loads(result.stdout.strip().splitlines()[-1])
+
+        def workloads():
+            return [
+                workload["name"]
+                for workload in session.json("workload", "ls")
+                if workload["state"]["kind"] == "active"
+            ]
+
         session.start()
         session.command("pull", args.image, timeout=900)
         if args.cluster:
@@ -278,50 +270,50 @@ def main():
             (project / "packages.flag").write_text("")
             ran = script("packaged", PACKAGED)
             report["packaged"] = ran
-            check(
+            report.check(
                 "an endpoint calls a function with packages as a child from its committed image",
                 ran["packaged"]["version"] == "1.17.0"
                 and ran["packaged"]["instance"] not in ran["replicas"],
             )
             session.wait(lambda: "site-serve" not in workloads(), 120)
-            check("the service is gone after app.run() exits")
+            report.check("the service is gone after app.run() exits")
             report.succeed()
-            return 0
+            return
 
         started = time.monotonic()
         ran = script("run", RUN)
         report["run"] = {**ran, "seconds": round(time.monotonic() - started, 3)}
-        check("app.run() serves the endpoint at its URL", len(ran["seen"]) >= 1)
+        report.check("app.run() serves the endpoint at its URL", len(ran["seen"]) >= 1)
         if args.cluster:
-            check(
+            report.check(
                 "the replicas run on the cluster's workers",
                 all(worker in report["nodes"] for worker in ran["workers"]),
             )
         squared = ran["squared"]
-        check(
+        report.check(
             "an endpoint calls an app function and maps over it as child jobs",
             squared["one"]["value"] == 49
             and [item["value"] for item in squared["many"]] == [1, 4, 9]
             and squared["one"]["instance"] not in ran["replicas"],
         )
-        check(
+        report.check(
             "requests reach both replicas",
             len(ran["seen"]) == 2 and set(ran["seen"]) == set(ran["replicas"]),
         )
-        check(
+        report.check(
             "the endpoint answers after one replica stops",
             all(version == "v1" for version in ran["after"][-10:]),
         )
         session.wait(lambda: "site-serve" not in workloads(), 120)
-        check("the service is gone after app.run() exits")
+        report.check("the service is gone after app.run() exits")
 
         deployed = script("deploy", DEPLOY)
         url = deployed["serve"]
-        check(
+        report.check(
             "app.deploy() leaves the endpoint serving after the script exits",
             get(url)["version"] == "v1",
         )
-        check(
+        report.check(
             "App.lookup finds the URL from another process",
             script("lookup", LOOKUP) == {"serve": url},
         )
@@ -330,7 +322,7 @@ def main():
         redeployed = script("deploy", DEPLOY)
         versions = {get(url)["version"] for _ in range(10)}
         report["redeploy"] = {"url": redeployed["serve"], "versions": sorted(versions)}
-        check(
+        report.check(
             "a redeploy with changed code serves the new code at the same URL",
             redeployed["serve"] == url and versions == {"v2"},
         )
@@ -338,17 +330,9 @@ def main():
         session.command("workload", "rm", "site-serve", timeout=120)
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
-        check("no endpoint outlives the suite")
+        report.check("no endpoint outlives the suite")
         report.succeed()
-    finally:
-        for worker in workers:
-            stop(worker)
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

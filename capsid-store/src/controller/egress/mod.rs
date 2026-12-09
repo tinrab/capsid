@@ -2,6 +2,7 @@ mod grants;
 
 use std::{mem, num::NonZeroU64};
 
+use capsid_core::Category;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_egress::access::{Definition, Entry, Policy};
 use capsid_model::{EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate};
@@ -12,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     controller::ControllerStore,
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const CURRENT: &str = "
@@ -20,13 +21,17 @@ const CURRENT: &str = "
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
     WHERE c.name = ?1 AND c.project = ?2";
 
-const ENTRIES: &str = "
+const ENTRIES: &str = concat!(
+    "
     SELECT r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
     WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1)
-        AND (?2 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
+        AND (",
+    in_scope!("c.project", "?2"),
+    ")
     ORDER BY c.name
-    LIMIT 64";
+    LIMIT 64"
+);
 
 const SECRET_REVISION_EXISTS: &str = "
     SELECT EXISTS(
@@ -38,10 +43,14 @@ const PUT_CATALOG: &str = "
     INSERT INTO egress_catalog (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
-const REVISION: &str = "
+const REVISION: &str = concat!(
+    "
     SELECT r.record FROM egress_revisions r JOIN egress_catalog c ON c.id = r.id
     WHERE r.id = ?1 AND r.revision = ?2
-        AND (?3 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
+        AND (",
+    in_scope!("c.project", "?3"),
+    ")"
+);
 
 const INSERT_REVISION: &str = "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)";
 
@@ -74,17 +83,13 @@ fn resolve(connection: &Connection, scope: Scope, reference: PolicyReference) ->
     let entry: Entry = records::get(
         connection,
         REVISION,
-        params![
-            reference.id.to_string(),
-            records::signed(reference.revision.get())?,
-            scope.glob()
-        ],
+        params![reference.id.to_string(), reference.revision, scope.glob()],
     )?
     .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
     entry
         .definition
         .validate()
-        .map_err(|_| StoreError::corrupt("network catalogue revision"))?;
+        .map_err(|_| StoreError::corrupt("stored network catalogue revision is corrupt"))?;
     if entry.reference != reference {
         return Err(StoreError::corrupt(
             "network catalogue revision identity mismatch",
@@ -102,7 +107,7 @@ pub(crate) fn resolve_any(connection: &Connection, reference: PolicyReference) -
 // as not found; specs that pin one see it as unavailable.
 fn named(connection: &Connection, scope: Scope, reference: PolicyReference) -> Result<Entry> {
     match resolve(connection, scope, reference) {
-        Err(StoreError::Conflict(_)) => Err(StoreError::not_found(
+        Err(error) if error.category() == Category::Conflict => Err(StoreError::missing(
             Resource::EgressRevision,
             reference.to_string(),
         )),
@@ -165,7 +170,7 @@ fn next_reference(
             Ok(PolicyReference {
                 id: expected.id,
                 revision: NonZeroU64::new(next)
-                    .ok_or_else(|| StoreError::corrupt("network revision"))?,
+                    .ok_or_else(|| StoreError::corrupt("stored network revision is corrupt"))?,
             })
         }
         _ => Err(StoreError::conflict(
@@ -226,11 +231,7 @@ impl ControllerStore {
             && !records::exists(
                 &tx,
                 SECRET_REVISION_EXISTS,
-                params![
-                    route.secret.id.to_string(),
-                    records::signed(route.secret.revision.get())?,
-                    project
-                ],
+                params![route.secret.id.to_string(), route.secret.revision, project],
             )?
         {
             return Err(StoreError::conflict("broker secret revision unavailable"));
@@ -242,18 +243,20 @@ impl ControllerStore {
             reference,
             definition,
         };
-        let stored = records::signed(reference.revision.get())?;
-        tx.prepare_cached(PUT_CATALOG)?.execute(params![
-            reference.id.to_string(),
-            name,
-            stored,
-            project
-        ])?;
-        tx.prepare_cached(INSERT_REVISION)?.execute(params![
-            reference.id.to_string(),
-            stored,
-            records::encode(&entry)?
-        ])?;
+        records::execute(
+            &tx,
+            PUT_CATALOG,
+            params![reference.id.to_string(), name, reference.revision, project],
+        )?;
+        records::execute(
+            &tx,
+            INSERT_REVISION,
+            params![
+                reference.id.to_string(),
+                reference.revision,
+                records::encode(&entry)?
+            ],
+        )?;
         let receipt = Receipt {
             mutation,
             result: entry.clone(),
@@ -283,10 +286,11 @@ impl ControllerStore {
         }
 
         let entry = named(&tx, self.scope, reference)?;
-        let changed = tx.prepare_cached(RELEASE_NAME)?.execute(params![
-            reference.id.to_string(),
-            records::signed(reference.revision.get())?
-        ])?;
+        let changed = records::execute(
+            &tx,
+            RELEASE_NAME,
+            params![reference.id.to_string(), reference.revision],
+        )?;
         if changed != 1 {
             return Err(StoreError::conflict(
                 "network revision is not current or name is already removed",

@@ -1,3 +1,6 @@
+use std::result;
+
+use capsid_core::testing::Result;
 use capsid_model::{
     ChildBudget, Instance, InstanceSpec, Isolation, Name, NamedCreation, RequestId, Runtime,
     ledger::{Access, Binding},
@@ -7,7 +10,7 @@ use serde_json::json;
 
 use crate::{
     ControllerStore, NewInstance,
-    testing::{Result, image_id, valid_name},
+    testing::{image_id, valid_name},
 };
 
 pub fn parent(
@@ -70,7 +73,7 @@ pub fn budget() -> ChildBudget {
     }
 }
 
-pub fn child(name: &str) -> std::result::Result<Spec, serde_json::Error> {
+pub fn child(name: &str) -> result::Result<Spec, serde_json::Error> {
     serde_json::from_value(json!({
         "name": name, "kind": "job", "image": "crawler:1", "egress": "none",
         "resources": {"vcpus": 1, "memory_mib": 256, "writable_mib": 64},

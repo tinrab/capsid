@@ -1,14 +1,12 @@
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Write as _},
     os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::Path,
 };
 
-use capsid_guest::{
-    Error, Result,
-    files::{IgnoreNotFound, write_atomic},
-};
+use capsid_core::{IgnoreNotFound, files};
+use capsid_guest::{Error, Result};
 use capsid_protocol::WorkspaceId;
 use nix::{
     sys::{
@@ -18,7 +16,7 @@ use nix::{
     unistd::{Gid, Uid, chown},
 };
 
-use crate::service::Service;
+use crate::{conversion::to_i32, service::Service};
 
 pub(crate) fn directory(path: &Path, mode: u32) -> Result<()> {
     match fs::create_dir(path) {
@@ -29,7 +27,7 @@ pub(crate) fn directory(path: &Path, mode: u32) -> Result<()> {
 
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o777 != mode {
-        return Err(Error::Corrupt(
+        return Err(Error::corrupt(
             "storage metadata directory has unsafe ownership or permissions",
         ));
     }
@@ -42,7 +40,7 @@ impl Service {
             .journal
             .workspaces
             .get(&id)
-            .ok_or(Error::NotFound("unknown workspace"))?;
+            .ok_or_else(|| Error::not_found("unknown workspace"))?;
         let root = self.workspace_root(id);
         directory(&root, 0o755)?;
         for name in ["bin", "etc", "dev"] {
@@ -55,14 +53,18 @@ impl Service {
         File::open(&server)?.sync_all()?;
         let etc = File::open(root.join("etc"))?;
         let passwd = format!("workspace:x:{0}:{0}:workspace:/data:/bin/false\n", item.uid);
-        write_atomic(&etc, "passwd", passwd.as_bytes(), 0o444)?;
+        files::atomic_write_at(&etc, "passwd", 0o444, |file| {
+            file.write_all(passwd.as_bytes())
+        })?;
         let group = format!("workspace:x:{}:\n", item.uid);
-        write_atomic(&etc, "group", group.as_bytes(), 0o444)?;
+        files::atomic_write_at(&etc, "group", 0o444, |file| {
+            file.write_all(group.as_bytes())
+        })?;
         let null = root.join("dev/null");
-        match fs::symlink_metadata(&null) {
-            Ok(metadata) if metadata.rdev() == makedev(1, 3) => {}
-            Ok(_) => return Err(Error::Invalid("invalid workspace null device")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        match fs::symlink_metadata(&null).ignore_not_found()? {
+            Some(metadata) if metadata.rdev() == makedev(1, 3) => {}
+            Some(_) => return Err(Error::invalid("invalid workspace null device")),
+            None => {
                 mknod(
                     &null,
                     SFlag::S_IFCHR,
@@ -71,7 +73,6 @@ impl Service {
                 )?;
                 fs::set_permissions(&null, fs::Permissions::from_mode(0o666))?;
             }
-            Err(error) => return Err(error.into()),
         }
 
         let mut limit = Dqblk::default();
@@ -80,7 +81,7 @@ impl Service {
         quota::quotactl_set(
             QuotaType::USRQUOTA,
             &self.device,
-            i32::try_from(item.uid).map_err(|_| Error::Invalid("invalid storage UID"))?,
+            to_i32(item.uid, "storage UID")?,
             &limit,
             QuotaValidFlags::QIF_LIMITS,
         )?;
@@ -92,7 +93,7 @@ impl Service {
         }
 
         if !fs::symlink_metadata(&data)?.is_dir() {
-            return Err(Error::Invalid("workspace data target is not a directory"));
+            return Err(Error::invalid("workspace data target is not a directory"));
         }
 
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;

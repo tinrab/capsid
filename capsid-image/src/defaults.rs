@@ -6,7 +6,7 @@ use capsid_protocol::{
     MAX_ENVIRONMENT_VALUE_BYTES, MAX_USER_BYTES, image::ImageDefaults, path,
 };
 
-use crate::{Result, error::invalid};
+use crate::{Error, Result};
 
 const MAX_SIGNAL_BYTES: usize = 32;
 
@@ -35,7 +35,9 @@ pub(crate) fn image_defaults(configuration: &ImageConfiguration) -> Result<Image
         || defaults.stop_signal.len() > MAX_SIGNAL_BYTES
         || serde_json::to_vec(&defaults)?.len() > MAX_ENCODED_BYTES
     {
-        return Err(invalid("image process defaults exceed supported limits"));
+        return Err(Error::invalid(
+            "image process defaults exceed supported limits",
+        ));
     }
     Ok(defaults)
 }
@@ -45,20 +47,22 @@ fn environment(assignments: &[String]) -> Result<BTreeMap<String, String>> {
     for assignment in assignments {
         let (key, value) = assignment
             .split_once('=')
-            .ok_or_else(|| invalid("environment entry has no '='"))?;
+            .ok_or_else(|| Error::invalid("environment entry has no '='"))?;
         if key.is_empty()
             || key.len() > MAX_ENVIRONMENT_NAME_BYTES
             || assignment.contains('\0')
             || value.len() > MAX_ENVIRONMENT_VALUE_BYTES
         {
-            return Err(invalid("invalid environment assignment"));
+            return Err(Error::invalid("invalid environment assignment"));
         }
 
         environment.insert(key.to_owned(), value.to_owned());
     }
 
     if environment.len() > MAX_ENVIRONMENT {
-        return Err(invalid("image process defaults exceed supported limits"));
+        return Err(Error::invalid(
+            "image process defaults exceed supported limits",
+        ));
     }
     Ok(environment)
 }

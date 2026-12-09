@@ -44,7 +44,7 @@ impl Delivery {
 
     pub fn validate(&self) -> Result<()> {
         if self.tokens.len() > MAX_TOKEN_FILES {
-            return Err(Error::Invalid("an attempt takes at most 8 token files"));
+            return Err(Error::invalid("an attempt takes at most 8 token files"));
         }
 
         for (index, file) in self.tokens.iter().enumerate() {
@@ -53,7 +53,7 @@ impl Delivery {
                 .iter()
                 .any(|other| other.name == file.name)
             {
-                return Err(Error::Invalid("token file names must be unique"));
+                return Err(Error::invalid("token file names must be unique"));
             }
         }
         Ok(())
@@ -82,7 +82,7 @@ impl TokenFile {
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
             || name[0] == b'-'
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "a token file name is 1 to 64 lowercase letters, digits, and dashes",
             ));
         }
@@ -96,7 +96,7 @@ impl FromStr for TokenFile {
     fn from_str(value: &str) -> Result<Self> {
         let (name, audience) = value
             .split_once('=')
-            .ok_or(Error::Invalid("a token file is NAME=AUDIENCE"))?;
+            .ok_or_else(|| Error::invalid("a token file is NAME=AUDIENCE"))?;
         let file = Self {
             name: name.to_owned(),
             audience: audience.to_owned(),
@@ -112,7 +112,7 @@ fn validate_audience(audience: &str) -> Result<()> {
         || audience.len() > MAX_AUDIENCE_BYTES
         || audience.chars().any(char::is_control)
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "an audience is 1 to 256 bytes without control characters",
         ));
     }
@@ -151,8 +151,9 @@ pub struct Token {
 }
 
 impl fmt::Debug for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Token")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Token")
             .field("expires_at_ms", &self.expires_at_ms)
             .finish_non_exhaustive()
     }
@@ -175,8 +176,9 @@ pub struct Certificate {
 }
 
 impl fmt::Debug for Certificate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Certificate")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Certificate")
             .field("spiffe_id", &self.spiffe_id)
             .field("expires_at_ms", &self.expires_at_ms)
             .finish_non_exhaustive()

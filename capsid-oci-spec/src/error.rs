@@ -1,3 +1,5 @@
+use std::result;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidationKind {
     Missing,
@@ -22,12 +24,30 @@ pub struct ValidationError {
 }
 
 impl ValidationError {
-    pub(crate) fn new(kind: ValidationKind, message: &'static str) -> Self {
+    fn new(kind: ValidationKind, message: &'static str) -> Self {
         Self {
             path: String::new(),
             kind,
             message,
         }
+    }
+
+    pub(crate) fn invalid(message: &'static str) -> Self {
+        Self::new(ValidationKind::Invalid, message)
+    }
+
+    #[cfg(feature = "distribution")]
+    pub(crate) fn missing(message: &'static str) -> Self {
+        Self::new(ValidationKind::Missing, message)
+    }
+
+    #[cfg(any(feature = "image", feature = "distribution"))]
+    pub(crate) fn conflict(message: &'static str) -> Self {
+        Self::new(ValidationKind::Conflict, message)
+    }
+
+    pub(crate) fn out_of_range(message: &'static str) -> Self {
+        Self::new(ValidationKind::OutOfRange, message)
     }
 
     pub fn at(mut self, segment: impl AsRef<str>) -> Self {
@@ -54,4 +74,4 @@ pub enum Error {
     Encode(#[source] serde_json::Error),
 }
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;

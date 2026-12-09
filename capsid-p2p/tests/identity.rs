@@ -1,6 +1,6 @@
 mod testing;
 
-use std::os::unix::fs::PermissionsExt as _;
+use std::{fs, os::unix::fs::PermissionsExt as _};
 
 use capsid_p2p::{Identity, IdentityStore, PeerId};
 
@@ -26,14 +26,14 @@ fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions()
         &installed.sign(message)?,
     )?;
     assert_eq!(
-        std::fs::metadata(directory.join("identity.json"))?
+        fs::metadata(directory.join("identity.json"))?
             .permissions()
             .mode()
             & 0o777,
         0o600
     );
     assert!(
-        !std::fs::read_dir(&directory)?
+        !fs::read_dir(&directory)?
             .filter_map(Result::ok)
             .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
     );

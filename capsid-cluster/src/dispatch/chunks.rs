@@ -1,17 +1,11 @@
-use std::{
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-};
+use std::fs;
 
-use capsid_artifact::image;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_cluster_registry::Worker;
-use capsid_database::StoreError;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, DesiredState, InstanceId, NodeId, VolumeId,
     checkpoint::{Export, State},
@@ -24,7 +18,10 @@ use capsid_store::{ControllerStore, ManagementLease};
 use capsid_transfer::Step;
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 
-use crate::dispatch::{Asset, BundleChunk, CheckpointChunk, Image, Subject, Upload, VolumeChunk};
+use crate::{
+    artifacts::read_object_chunk,
+    dispatch::{Asset, BundleChunk, CheckpointChunk, Image, Subject, Upload, VolumeChunk},
+};
 
 pub(crate) fn asset(worker: Worker<'_>, request: &Asset) -> Result<Vec<u8>> {
     let Worker {
@@ -62,7 +59,7 @@ pub(crate) fn asset(worker: Worker<'_>, request: &Asset) -> Result<Vec<u8>> {
                 "artifact does not belong to an assigned worker image",
             ));
         }
-        read_chunk(root, request)
+        read_object_chunk(root, &request.image, &request.digest, request.offset)
     })
 }
 
@@ -190,7 +187,7 @@ fn source_worker(store: &ControllerStore, instance: InstanceId, node: NodeId) ->
 }
 
 fn receive_checkpoint(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     node: NodeId,
     id: CheckpointId,
@@ -220,7 +217,7 @@ fn receive_checkpoint(
 }
 
 fn receive_volume(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     node: NodeId,
     id: VolumeId,
@@ -253,7 +250,7 @@ fn receive_volume(
 }
 
 fn receive_backup(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     node: NodeId,
     id: BackupId,
@@ -285,12 +282,12 @@ fn receive_backup(
     }
 }
 
-fn prepared_manifest(root: &Path, id: &ContentDigest) -> Result<Vec<u8>> {
+fn prepared_manifest(root: &StateRoot, id: &ContentDigest) -> Result<Vec<u8>> {
     Ok(fs::read(root.image(id).manifest())?)
 }
 
 pub(crate) fn management_image(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     node: NodeId,
     report: &Report,
@@ -315,7 +312,7 @@ pub(crate) fn management_image(
 }
 
 pub(crate) fn instance_image(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     node: NodeId,
     id: InstanceId,
@@ -336,31 +333,6 @@ pub(crate) fn instance_image(
     }))
 }
 
-fn read_chunk(root: &Path, request: &Asset) -> Result<Vec<u8>> {
-    let directory = root.image(&request.image);
-    let manifest = fs::read(directory.manifest())?;
-    let objects = image::transfer_objects(&request.image, &manifest)?;
-    let object = objects
-        .iter()
-        .find(|object| object.digest == request.digest)
-        .ok_or_else(|| Error::denied("artifact is outside the assigned image"))?;
-    if request.offset >= object.bytes {
-        return Err(Error::invalid("artifact offset exceeds content"));
-    }
-
-    let mut file = File::open(directory.join(request.digest.hex()))?;
-    if file.metadata()?.len() != object.bytes {
-        return Err(Error::internal(
-            "cached artifact length differs from its manifest",
-        ));
-    }
-
-    file.seek(SeekFrom::Start(request.offset))?;
-    let mut bytes = Vec::with_capacity(CHUNK_BYTES);
-    file.take(CHUNK_BYTES as u64).read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 fn management_grant(
     store: &ControllerStore,
     node: NodeId,
@@ -368,7 +340,7 @@ fn management_grant(
     now: UnixMillis,
 ) -> Result<ManagementLease> {
     let lease = store.find_management_lease(id).map_err(|error| {
-        if matches!(error, StoreError::NotFound { .. }) {
+        if error.is_not_found() {
             Error::denied("management artifact has no accepted grant")
         } else {
             error.into()

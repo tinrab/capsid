@@ -6,8 +6,9 @@ use hyper::{
     Method, Request, Response, StatusCode,
     body::{Body, Bytes, Incoming},
     client::conn::http1,
-    header::{AUTHORIZATION, CONNECTION, HOST, UPGRADE},
-    http::request::Builder,
+    header::{AUTHORIZATION, HOST, UPGRADE},
+    http::request,
+    upgrade,
 };
 use hyper_util::rt::TokioIo;
 use tokio::task::AbortHandle;
@@ -35,7 +36,7 @@ impl Drop for Driver {
 
 impl Client {
     // A request to the daemon that accepts a delegated reply.
-    pub(crate) fn request(&self, method: Method, path: &str) -> Builder {
+    pub(crate) fn request(&self, method: Method, path: &str) -> request::Builder {
         let builder = Request::builder()
             .method(method)
             .uri(path)
@@ -50,7 +51,7 @@ impl Client {
 
     // Adds the API version, credentials, and project selection that every
     // request carries.
-    pub(crate) fn identify(&self, builder: Builder) -> Builder {
+    pub(crate) fn identify(&self, builder: request::Builder) -> request::Builder {
         let builder = builder.header(api::VERSION_HEADER, api::VERSION);
         let builder = match &self.endpoint {
             Endpoint::Https(https) => {
@@ -142,21 +143,15 @@ impl Reply {
             ));
         }
 
-        let stream = hyper::upgrade::on(&mut self.response)
+        let stream = upgrade::on(&mut self.response)
             .await
             .map_err(|error| Error::internal("daemon stream upgrade failed").with_source(error))?;
         Ok(Box::new(TokioIo::new(stream)))
     }
 }
 
-pub(crate) fn upgrade_request(builder: Builder, protocol: &'static str) -> Builder {
-    builder
-        .header(CONNECTION, "upgrade")
-        .header(UPGRADE, protocol)
-}
-
 // Builds a request, reporting a malformed one as an internal error.
-pub(crate) fn build<B>(builder: Builder, body: B) -> Result<Request<B>> {
+pub(crate) fn build<B>(builder: request::Builder, body: B) -> Result<Request<B>> {
     builder
         .body(body)
         .map_err(|error| Error::internal("invalid daemon request").with_source(error))

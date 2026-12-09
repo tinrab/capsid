@@ -28,14 +28,14 @@ pub struct Inspection {
 
 pub fn inspect(der: &[u8]) -> Result<Inspection> {
     let (_, certificate) = x509_parser::parse_x509_certificate(der)
-        .map_err(|_| Error::Invalid("certificate is not valid X.509"))?;
+        .map_err(|_| Error::denied("certificate is not valid X.509"))?;
     let usage = certificate
         .extended_key_usage()
-        .map_err(|_| Error::Invalid("certificate has invalid key usages"))?;
+        .map_err(|_| Error::denied("certificate has invalid key usages"))?;
     let names = certificate
         .subject_alternative_name()
-        .map_err(|_| Error::Invalid("certificate has invalid names"))?
-        .map(|names| {
+        .map_err(|_| Error::denied("certificate has invalid names"))?
+        .map_or_default(|names| {
             names
                 .value
                 .general_names
@@ -46,14 +46,13 @@ pub fn inspect(der: &[u8]) -> Result<Inspection> {
                     _ => SubjectName::Other,
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Ok(Inspection {
         is_ca: certificate.is_ca(),
         client_auth: usage.as_ref().is_some_and(|usage| usage.value.client_auth),
         server_auth: usage.as_ref().is_some_and(|usage| usage.value.server_auth),
         names,
-        expires_at: unix_millis(certificate.validity().not_after.to_datetime()),
+        expires_at: unix_millis(certificate.validity().not_after.to_datetime())?,
     })
 }
 
@@ -73,5 +72,5 @@ pub fn member_node(cluster: ClusterId, role: Role, der: &[u8]) -> Result<NodeId>
             _ => None,
         })
         .and_then(|node| node.parse().ok())
-        .ok_or(Error::Invalid("certificate does not name a member"))
+        .ok_or_else(|| Error::denied("certificate does not name a member"))
 }

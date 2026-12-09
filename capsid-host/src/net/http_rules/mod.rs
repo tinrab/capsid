@@ -11,10 +11,11 @@ use hyper::{
     header::{self, HeaderValue},
     server::conn::http1 as server,
     service::service_fn,
+    upgrade,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{self, AsyncRead, AsyncWrite},
     sync::Mutex,
 };
 
@@ -74,7 +75,7 @@ where
     C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     G: AsyncRead + AsyncWrite + Unpin,
 {
-    let (backend, mut raw) = tokio::io::duplex(RELAY_BUFFER_BYTES);
+    let (backend, mut raw) = io::duplex(RELAY_BUFFER_BYTES);
     tokio::try_join!(
         serve_rules(client, backend, policy),
         relay_framed(&mut raw, &mut guest)
@@ -89,7 +90,7 @@ where
     C: AsyncRead + AsyncWrite + Unpin,
     G: AsyncRead + AsyncWrite + Unpin,
 {
-    let (client, mut raw) = tokio::io::duplex(RELAY_BUFFER_BYTES);
+    let (client, mut raw) = io::duplex(RELAY_BUFFER_BYTES);
     tokio::try_join!(
         serve_rules_to_guest(client, guest, policy),
         relay_framed(&mut raw, &mut caller)
@@ -172,17 +173,17 @@ async fn forward(
         return bad_request();
     };
     request.headers_mut().insert(CALLER_HEADER, caller);
-    let client = upgrade.then(|| hyper::upgrade::on(&mut request));
+    let client = upgrade.then(|| upgrade::on(&mut request));
     let sent = sender.lock().await.send_request(request).await;
     let Ok(mut response) = sent else {
         return refuse(StatusCode::BAD_GATEWAY, "private backend failed\n");
     };
     match client {
         Some(client) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
-            let backend = hyper::upgrade::on(&mut response);
+            let backend = upgrade::on(&mut response);
             tokio::spawn(async move {
                 if let (Ok(client), Ok(backend)) = tokio::join!(client, backend) {
-                    let _ = tokio::io::copy_bidirectional(
+                    let _ = io::copy_bidirectional(
                         &mut TokioIo::new(client),
                         &mut TokioIo::new(backend),
                     )

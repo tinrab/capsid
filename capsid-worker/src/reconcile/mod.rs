@@ -8,18 +8,19 @@ use std::{
 
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_checkpoint::transfer as checkpoints;
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_disk as disk;
 use capsid_egress::grants::Scope;
-use capsid_error::{Error, Result, find, retained_category};
+use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout, diagnostic, systemd};
+use capsid_host::{AttemptDir, systemd};
 use capsid_model::{
-    Category, DesiredState, Instance, ObservedState, PendingReason, RuntimeMode, StartupStage,
+    DesiredState, Instance, ObservedState, PendingReason, RuntimeMode, StartupStage, Validate,
     logs::{LogStream, RetainedLog},
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_protocol::{ErrorReport, reason};
+use capsid_protocol::reason;
 
 use crate::{IntentStore, Worker};
 
@@ -258,19 +259,20 @@ impl Worker {
             fault::point(&self.root, "worker_adopting", instance.attempt)?;
         }
 
-        let mut observed = snapshot.observed.clone();
-        if !matches!(snapshot.runtime, ProcessState::Exited { .. })
+        let observed = if !matches!(snapshot.runtime, ProcessState::Exited { .. })
             && !matches!(
                 snapshot.observed,
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
             )
             && (!capsid_host::process_is_live(&snapshot.supervisor)? || !owned_service)
         {
-            observed = ObservedState::Unknown {
+            ObservedState::Unknown {
                 reason: "supervisor or service ownership could not be established before confirming VMM termination"
                     .to_owned(),
-            };
-        }
+            }
+        } else {
+            snapshot.observed.clone()
+        };
 
         self.journal.put(&WorkerRecord {
             instance: instance.id,
@@ -436,17 +438,13 @@ impl Worker {
         error: &Error,
         store: &mut impl IntentStore,
     ) -> Result<()> {
-        if error.category() == Category::Busy {
+        if error.is_busy() {
             let pending = ObservedState::Pending {
                 stage: match instance.observed {
                     ObservedState::Pending { stage, .. } => stage,
                     _ => StartupStage::Admission,
                 },
-                reason: Some(
-                    find::<PendingReason>(error)
-                        .copied()
-                        .unwrap_or(PendingReason::ResourceCapacity),
-                ),
+                reason: Some(error.pending().unwrap_or(PendingReason::ResourceCapacity)),
             };
             if instance.observed != pending {
                 store.observe(instance.id, instance.attempt, pending)?;
@@ -458,7 +456,7 @@ impl Worker {
             instance.id,
             instance.attempt,
             ObservedState::Failed {
-                category: retained_category(error),
+                category: error.typed_category(),
                 stage: StartupStage::Admission,
                 reason: reason::of(&error),
             },
@@ -472,15 +470,12 @@ impl Worker {
         error: &Error,
         store: &mut impl IntentStore,
     ) -> Result<()> {
-        if error.category() == Category::Busy
-            && !retained_category(error).is_some_and(Category::is_terminal_startup_rejection)
-            && !directory.launch_intent().exists()
-        {
+        if error.is_busy() && !directory.launch_intent().exists() {
             let pending = ObservedState::Pending {
                 stage: StartupStage::Preparation,
                 reason: Some(
-                    find::<PendingReason>(error)
-                        .copied()
+                    error
+                        .pending()
                         .unwrap_or(PendingReason::PreparationUnavailable),
                 ),
             };
@@ -497,7 +492,7 @@ impl Worker {
             }
         } else {
             ObservedState::Failed {
-                category: retained_category(error),
+                category: error.typed_category(),
                 stage: StartupStage::Preparation,
                 reason: reason::of(&error),
             }
@@ -510,17 +505,8 @@ impl Worker {
         let Some(snapshot) = snapshot else {
             return Ok(false);
         };
-        if snapshot.host_boot_id != self.boot {
-            return Ok(false);
-        }
-
-        if capsid_host::process_is_live(&snapshot.supervisor)? {
-            return Ok(true);
-        }
-        match &snapshot.runtime {
-            ProcessState::Running { process } => Ok(capsid_host::process_is_live(process)?),
-            _ => Ok(false),
-        }
+        Ok(snapshot.host_boot_id == self.boot
+            && (snapshot.live(&self.boot)? || snapshot.runtime.is_live()?))
     }
 
     pub(crate) fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {

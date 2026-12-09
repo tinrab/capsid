@@ -1,15 +1,7 @@
-use std::str::FromStr;
-
-use capsid_protocol::named_enum;
+use capsid_core::{named_enum, units::HOUR_MS};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    ProjectId,
-    error::{Error, Result},
-    time::UnixMillis,
-};
-
-pub const HOUR_MS: u64 = 60 * 60 * 1000;
+use crate::{ProjectId, time::UnixMillis};
 
 // Buckets older than this are deleted.
 pub const RETENTION_MS: u64 = 35 * 24 * HOUR_MS;
@@ -47,14 +39,6 @@ impl Meter {
     }
 }
 
-impl FromStr for Meter {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value).ok_or_else(|| Error::invalid(format!("unknown meter: {value}")))
-    }
-}
-
 // The hour a time falls in, as the time the hour starts.
 pub fn hour_of(at: UnixMillis) -> UnixMillis {
     UnixMillis::from_ms(at.as_ms() - at.as_ms() % HOUR_MS)
@@ -87,15 +71,6 @@ named_enum! {
         Hour = "hour",
         // The project's children, with its own usage under its own name.
         Child = "child",
-    }
-}
-
-impl FromStr for Grouping {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("usage is grouped by meter, resource, hour, or child"))
     }
 }
 
@@ -151,6 +126,7 @@ pub struct Export {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Result;
 
     #[test]
     fn test_times_fall_in_the_hour_that_starts_before_them() {

@@ -1,6 +1,9 @@
-use std::fs;
+use std::{fs, future, result};
 
-use openraft::{StorageError, testing::StoreBuilder};
+use openraft::{
+    StorageError,
+    testing::{StoreBuilder, Suite},
+};
 
 use super::DatabaseStore;
 use crate::{
@@ -58,7 +61,7 @@ async fn test_members_apply_the_same_changesets_and_a_lagging_member_installs_a_
     // Each member keeps only its latest snapshot, as one file.
     let mut files: Vec<_> = fs::read_dir(cluster.root())?
         .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
-        .collect::<std::result::Result<_, _>>()?;
+        .collect::<result::Result<_, _>>()?;
     files.retain(|name| name.contains(".snapshot"));
     files.sort();
     assert_eq!(
@@ -137,21 +140,24 @@ async fn test_a_restarted_member_keeps_its_database_and_applied_position() -> Re
 
 struct Builder;
 
+type Stores = (tempfile::TempDir, LogStore, DatabaseStore);
+
 impl StoreBuilder<TypeConfig, LogStore, DatabaseStore, tempfile::TempDir> for Builder {
-    async fn build(
-        &self,
-    ) -> std::result::Result<(tempfile::TempDir, LogStore, DatabaseStore), StorageError<MemberId>>
-    {
-        let root = tempfile::tempdir().map_err(storage)?;
-        let log = root.path().join("log.db");
-        let store =
-            DatabaseStore::open(&[(MAIN, &root.path().join("state.db"))], &log).map_err(storage)?;
-        Ok((root, LogStore::open(&log).map_err(storage)?, store))
+    fn build(&self) -> impl Future<Output = result::Result<Stores, StorageError<MemberId>>> + Send {
+        future::ready(temporary_stores())
     }
+}
+
+fn temporary_stores() -> result::Result<Stores, StorageError<MemberId>> {
+    let root = tempfile::tempdir().map_err(storage)?;
+    let log = root.path().join("log.db");
+    let store =
+        DatabaseStore::open(&[(MAIN, &root.path().join("state.db"))], &log).map_err(storage)?;
+    Ok((root, LogStore::open(&log).map_err(storage)?, store))
 }
 
 #[test]
 fn test_database_storage_passes_the_openraft_conformance_suite() -> Result {
-    openraft::testing::Suite::test_all(Builder)?;
+    Suite::test_all(Builder)?;
     Ok(())
 }

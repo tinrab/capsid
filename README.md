@@ -24,7 +24,7 @@
 
 ### Guest programs
 
-- [capsid-guest](./capsid-guest): Code that the Capsid guest programs share: boot configuration, the host channel, and atomic files.
+- [capsid-guest](./capsid-guest): Code that the Capsid guest programs share: boot configuration, the host channel, and the guest error type.
 - [capsid-agent](./capsid-agent): The init process and application supervisor that runs as PID 1 in every Capsid guest.
 - [capsid-builder](./capsid-builder): Unpacks OCI images into root filesystem disks inside a Capsid builder VM.
 - [capsid-workspace](./capsid-workspace): The guest service that stores Capsid's shared workspaces and serves them over confined SFTP sessions.

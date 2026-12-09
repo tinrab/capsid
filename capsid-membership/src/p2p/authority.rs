@@ -1,10 +1,12 @@
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use capsid_cluster_protocol::Binding;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{NodeId, cluster::Role};
 use capsid_p2p::PeerId;
+use tokio::time;
 
 use crate::{
     load_membership,
@@ -21,7 +23,7 @@ struct Authority {
 }
 
 pub async fn with_authority<F: Future<Output = Result<()>>>(
-    root: &Path,
+    root: &StateRoot,
     role: Role,
     peer: PeerId,
     serve: impl FnOnce(Origin) -> F,
@@ -30,7 +32,7 @@ pub async fn with_authority<F: Future<Output = Result<()>>>(
     let serving = serve(Origin(authority.remote.clone()));
     let checking = async {
         loop {
-            tokio::time::sleep(AUTHORITY_INTERVAL).await;
+            time::sleep(AUTHORITY_INTERVAL).await;
             let current = authorize(root, role, peer).await?;
             if authority.local_generation != current.local_generation
                 || authority.remote.as_ref().map(|b| b.generation)
@@ -43,7 +45,7 @@ pub async fn with_authority<F: Future<Output = Result<()>>>(
     tokio::select! { result = serving => result, result = checking => result }
 }
 
-async fn authorize(root: &Path, role: Role, remote: PeerId) -> Result<Authority> {
+async fn authorize(root: &StateRoot, role: Role, remote: PeerId) -> Result<Authority> {
     let member = load_membership(root, role)?;
     capsid_host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
         let local = local_binding(root, &member).await?;
@@ -101,10 +103,10 @@ impl Origin {
 
 #[cfg(test)]
 mod tests {
-    use capsid_model::{Category, ClusterId, time::UnixMillis, versions};
+    use capsid_core::{Category, testing::Result as TestResult};
+    use capsid_model::{ClusterId, time::UnixMillis, versions};
 
     use super::*;
-    use crate::testing::Result as TestResult;
 
     fn member(role: Role) -> Origin {
         Origin(Some(Binding {

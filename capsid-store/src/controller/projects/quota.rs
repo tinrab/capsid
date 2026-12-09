@@ -198,7 +198,10 @@ pub(crate) fn admit_launch(
     needed: &Usage,
 ) -> Result<()> {
     let path = path_to(connection, project)?;
-    let adds = Limit::ALL.into_iter().any(|limit| needed.get(limit) > 0);
+    let adds = Limit::ALL
+        .iter()
+        .copied()
+        .any(|limit| needed.get(limit) > 0);
     check_open(&path, adds, home)?;
     let terms = terms_for(connection, project, home)?;
 
@@ -214,7 +217,8 @@ pub(crate) fn admit_launch(
 
     for (level, at) in terms.levels.iter().enumerate() {
         let limited = Limit::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .any(|limit| needed.get(limit) > 0 && terms.level_limit(level, limit).is_some());
         if !limited {
             continue;

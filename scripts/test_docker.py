@@ -9,16 +9,15 @@ import fcntl
 import json
 import os
 import pty
-import signal
 import struct
 import subprocess
 import termios
 import urllib.request
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_process import kill
+from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import free_endpoint
 
@@ -188,51 +187,58 @@ def main():
     )
     args = parser.parse_args()
     gvisor = args.isolation == "gvisor"
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     before = containers()
     # Docker bind-mounts state below this root, so the daemon must see it.
-    base = Path(scratch.mkdtemp(prefix="capsid-docker-", default_dir="/var/tmp"))
-    root = base / "state"
-    root.mkdir(mode=0o700)
-    key = base / "seal.key"
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        diagnostic_unjailed=True,
-        guest_assets=args.assets,
-        daemon_args=[
-            "--docker-socket",
-            args.docker_socket,
-            "--seal-file",
-            key,
-            *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
-            *(
-                ["--gvisor-gpu-runtime", args.gvisor_gpu_runtime]
-                if gvisor and args.gpu
-                else []
-            ),
-        ],
-    )
-    subprocess.run(
-        [session.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
-    check = report.checked
-    completed = False
+    with suite(args, "capsid-docker-", requires=None) as report:
+        base = report.root
 
-    def run(session, *argv, **options):
-        return launch(session, *argv, isolation=args.isolation, **options)
+        @report.defer
+        def remove_leaked():
+            leaked = containers() - before
+            if leaked:
+                subprocess.run(["docker", "rm", "-f", *leaked], check=False)
+            report["leaked_containers"] = sorted(leaked)
+            if leaked:
+                raise RuntimeError(f"containers outlived the suite: {sorted(leaked)}")
 
-    try:
+        root = base / "state"
+        root.mkdir(mode=0o700)
+        key = base / "seal.key"
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            diagnostic_unjailed=True,
+            guest_assets=args.assets,
+            daemon_args=[
+                "--docker-socket",
+                args.docker_socket,
+                "--seal-file",
+                key,
+                *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
+                *(
+                    ["--gvisor-gpu-runtime", args.gvisor_gpu_runtime]
+                    if gvisor and args.gpu
+                    else []
+                ),
+            ],
+        )
+        report.defer(session.stop_daemon)
+        subprocess.run(
+            [session.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+
+        def run(session, *argv, **options):
+            return launch(session, *argv, isolation=args.isolation, **options)
+
         session.start()
         if gvisor:
             node = session.json("node", "inspect")
             assert "gvisor" in node["capabilities"], node
-            check("gvisor_runtime_passes_its_probe")
+            report.check("gvisor_runtime_passes_its_probe")
         refused = session.execute(
             "run",
             "--runtime",
@@ -247,10 +253,10 @@ def main():
         )
         assert refused.returncode != 0, refused
         assert "gvisor isolation requires the docker runtime" in refused.stderr, refused
-        check("firecracker_refuses_gvisor_isolation")
+        report.check("firecracker_refuses_gvisor_isolation")
 
         session.command("pull", "--runtime", "docker", IMAGE, timeout=600)
-        check("image_pulls_and_loads_into_docker")
+        report.check("image_pulls_and_loads_into_docker")
 
         if args.gpu:
             session.command("pull", "--runtime", "docker", GPU_IMAGE, timeout=600)
@@ -258,7 +264,7 @@ def main():
                 session, "--rm", "--gpus", "1", GPU_IMAGE, "--", "nvidia-smi", "-L"
             )
             assert listed.stdout.startswith("GPU 0:"), listed
-            check("a_gpu_reaches_the_container")
+            report.check("a_gpu_reaches_the_container")
 
             node = session.json("node", "inspect")
             gpus = node["capacity"]["gpus"]
@@ -320,7 +326,7 @@ def main():
             for name in [f"gpu-{index}" for index in range(1, gpus)] + ["gpu-waiter"]:
                 session.command("stop", name, timeout=120)
                 session.command("rm", name, timeout=120)
-            check("gpus_stay_assigned_until_removal")
+            report.check("gpus_stay_assigned_until_removal")
 
         result = run(
             session,
@@ -334,7 +340,7 @@ def main():
         )
         assert result.returncode == 3, result
         assert "hello" in result.stdout, result
-        check("run_reports_output_and_exit_code")
+        report.check("run_reports_output_and_exit_code")
 
         session.json("secret", "put", "token", input="secret-value", timeout=30)
         result = run(
@@ -349,7 +355,7 @@ def main():
             'test "$TOKEN" = secret-value && echo secret-ok',
         )
         assert "secret-ok" in result.stdout, result
-        check("secret_environment_reaches_the_container")
+        report.check("secret_environment_reaches_the_container")
 
         session.command(
             "volume", "create", "data", "--size", "64MiB", "--runtime", "docker"
@@ -372,7 +378,7 @@ def main():
         assert result.stdout.strip() == "persisted", result
         session.command("volume", "rm", "data", timeout=120)
         session.wait(lambda: "data" not in session.command("volume", "ls"), timeout=60)
-        check("docker_volumes_outlive_their_containers")
+        report.check("docker_volumes_outlive_their_containers")
 
         endpoint = free_endpoint()
         server = (
@@ -396,7 +402,7 @@ def main():
         )
         session.wait(lambda: observed(session, "web") == "running", timeout=60)
         assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
-        check("published_port_reaches_the_container")
+        report.check("published_port_reaches_the_container")
 
         listed = session.command("ps")
         runtime = "docker+gvisor" if gvisor else "docker"
@@ -409,19 +415,19 @@ def main():
         if gvisor and args.gvisor_runtime != "runc":
             kernel = session.command("exec", "web", "--", "dmesg")
             assert "Starting gVisor" in kernel, kernel
-            check("instances_run_on_the_gvisor_kernel")
+            report.check("instances_run_on_the_gvisor_kernel")
         assert "starting web" in session.command("logs", "web")
         assert (
             session.command("exec", "web", "--", "cat", "/served").strip() == "served"
         )
-        check("logs_and_exec_reach_the_container")
+        report.check("logs_and_exec_reach_the_container")
 
         code, screen = interactive(session, "web", "tty; echo interactive done")
         assert code == 0 and "/dev/pts/" in screen and "interactive done" in screen, (
             code,
             screen,
         )
-        check("interactive_sessions_get_a_terminal")
+        report.check("interactive_sessions_get_a_terminal")
 
         session.command("exec", "web", "--", "/bin/sh", "-c", "echo kept > /kept.txt")
         session.command("stop", "web", timeout=120)
@@ -432,7 +438,7 @@ def main():
         download = base / "download.txt"
         session.command("cp", "web:/kept.txt", download, timeout=180)
         assert download.read_text() == "kept\n", download.read_text()
-        check("copy_reaches_a_stopped_container")
+        report.check("copy_reaches_a_stopped_container")
         session.command("start", "web", timeout=120)
         session.wait(lambda: observed(session, "web") == "running", timeout=60)
         assert (
@@ -443,7 +449,7 @@ def main():
             == "uploaded"
         )
         assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
-        check("stop_and_start_keep_container_files")
+        report.check("stop_and_start_keep_container_files")
 
         session.crash_daemon()
         session.start()
@@ -451,16 +457,16 @@ def main():
         assert (
             session.command("exec", "web", "--", "cat", "/kept.txt").strip() == "kept"
         )
-        check("a_restarted_daemon_adopts_a_running_container")
+        report.check("a_restarted_daemon_adopts_a_running_container")
 
         attempt = session.inspect("web")["attempt"]
         status = json.loads((root / "attempts" / attempt / "status.json").read_text())
-        os.kill(status["supervisor"]["pid"], signal.SIGKILL)
+        assert kill(status["supervisor"])
         session.wait(lambda: not running("web", session), timeout=60)
         session.wait(
             lambda: observed(session, "web") not in ("running", "pending"), timeout=60
         )
-        check("a_container_without_its_supervisor_is_stopped")
+        report.check("a_container_without_its_supervisor_is_stopped")
 
         run(
             session,
@@ -477,7 +483,7 @@ def main():
         )
         first = session.inspect("flaky")["attempt"]
         session.wait(lambda: session.inspect("flaky")["attempt"] != first, timeout=120)
-        check("failed_containers_restart_by_policy")
+        report.check("failed_containers_restart_by_policy")
 
         owned = container_volumes(root.resolve())
         assert owned, "the containers mount no docker volumes"
@@ -486,7 +492,7 @@ def main():
             session.command("rm", name, timeout=120)
         session.wait(lambda: not (containers() - before), timeout=60)
         session.wait(lambda: not (owned & volumes()), timeout=60)
-        check("removal_deletes_the_container_and_its_volumes")
+        report.check("removal_deletes_the_container_and_its_volumes")
 
         manifest = session.json("image", "inspect", IMAGE)
         manifest = manifest["preparation"]["state"]["image"]["manifest"]
@@ -494,19 +500,9 @@ def main():
         session.stop_daemon()
         session.start()
         session.wait(lambda: not image_loaded(manifest), timeout=60)
-        check("pruned_images_leave_docker")
-        completed = True
-    finally:
-        session.stop_daemon()
-        leaked = containers() - before
-        if leaked:
-            subprocess.run(["docker", "rm", "-f", *leaked], check=False)
-        report["leaked_containers"] = sorted(leaked)
-        if completed and not leaked:
-            report.succeed()
-        report.save()
-    return 0 if report.passed else 1
+        report.check("pruned_images_leave_docker")
+        report.succeed()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

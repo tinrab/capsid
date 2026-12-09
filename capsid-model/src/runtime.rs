@@ -1,12 +1,9 @@
-use std::str::FromStr;
-
-use capsid_protocol::named_enum;
+use capsid_core::{is_default, named_enum, range};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, PublishedPort,
+    EgressPolicy, PublishedPort, Validate,
     error::{Error, Result},
-    is_default,
 };
 
 named_enum! {
@@ -20,6 +17,9 @@ named_enum! {
         Host = "host",
     }
 }
+
+#[cfg(feature = "sql")]
+capsid_core::sql_text!(Runtime);
 
 // What a launch or an instance asks of its runtime.
 pub struct Demand<'a> {
@@ -95,32 +95,6 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
     Ok(())
 }
 
-impl FromStr for Runtime {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("runtime requires firecracker, docker, or host"))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::ToSql for Runtime {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for Runtime {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-    }
-}
-
 named_enum! {
     #[derive(
         Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -129,15 +103,6 @@ named_enum! {
         #[default]
         Standard = "standard",
         Gvisor = "gvisor",
-    }
-}
-
-impl FromStr for Isolation {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("isolation requires standard or gvisor"))
     }
 }
 
@@ -197,16 +162,19 @@ impl Default for Resources {
     }
 }
 
-impl Resources {
-    pub fn validate(&self) -> Result<()> {
-        if !(1..=MAX_VCPUS).contains(&self.vcpus)
-            || !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&self.memory_mib)
-            || !(MIN_WRITABLE_MIB..=MAX_WRITABLE_MIB).contains(&self.writable_mib)
-        {
-            return Err(Error::invalid(format!(
-                "invalid resources: vcpus 1..{MAX_VCPUS}, memory {MIN_MEMORY_MIB}..{MAX_MEMORY_MIB} MiB, writable disk {MIN_WRITABLE_MIB}..{MAX_WRITABLE_MIB} MiB"
-            )));
-        }
+impl Validate for Resources {
+    fn validate(&self) -> Result<()> {
+        range::check("vcpus", self.vcpus, 1..=MAX_VCPUS)?;
+        range::check(
+            "memory_mib",
+            self.memory_mib,
+            MIN_MEMORY_MIB..=MAX_MEMORY_MIB,
+        )?;
+        range::check(
+            "writable_mib",
+            self.writable_mib,
+            MIN_WRITABLE_MIB..=MAX_WRITABLE_MIB,
+        )?;
         Ok(())
     }
 }

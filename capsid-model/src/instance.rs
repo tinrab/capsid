@@ -1,11 +1,12 @@
 use std::fmt;
 
+use capsid_core::{Category, is_default, named_enum};
 use capsid_protocol::{ExitOutcome, check, lifecycle::SidecarStatus, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Category, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId,
-    ProjectId, WorkloadId, access::Principal, is_default, restart::Control,
+    AttemptId, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId, ProjectId,
+    WorkloadId, access::Principal, restart::Control,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,8 +40,8 @@ pub enum StartupStage {
 }
 
 impl fmt::Display for StartupStage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
             Self::Admission => "resource admission",
             Self::Preparation => "disk preparation",
             Self::Boot => "guest boot",
@@ -123,13 +124,40 @@ pub enum ObservedState {
     Removed,
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ObservedKind {
+        Pending = "pending",
+        Running = "running",
+        Stopped = "stopped",
+        Failed = "failed",
+        Unknown = "unknown",
+        Deleting = "deleting",
+        Removed = "removed",
+    }
+}
+
+impl ObservedState {
+    pub fn kind(&self) -> ObservedKind {
+        match self {
+            Self::Pending { .. } => ObservedKind::Pending,
+            Self::Running { .. } => ObservedKind::Running,
+            Self::Stopped { .. } => ObservedKind::Stopped,
+            Self::Failed { .. } => ObservedKind::Failed,
+            Self::Unknown { .. } => ObservedKind::Unknown,
+            Self::Deleting => ObservedKind::Deleting,
+            Self::Removed => ObservedKind::Removed,
+        }
+    }
+}
+
 impl fmt::Display for ObservedState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pending { stage, reason } => {
-                write!(f, "waiting for {stage}")?;
+                write!(formatter, "waiting for {stage}")?;
                 if let Some(reason) = reason {
-                    write!(f, ": {reason}")?;
+                    write!(formatter, ": {reason}")?;
                 }
                 Ok(())
             }
@@ -139,27 +167,26 @@ impl fmt::Display for ObservedState {
                 sidecars,
             } => {
                 match (application_ready, readiness) {
-                    (true, _) => f.write_str("application is ready")?,
+                    (true, _) => formatter.write_str("application is ready")?,
                     (false, Some(status)) => match &status.last_result {
-                        Some(check::CheckResult::Success) => f.write_str(
+                        Some(check::CheckResult::Success) => formatter.write_str(
                             "application is running; readiness threshold is not yet met",
                         )?,
-                        Some(result) => write!(f, "application is running; {result}")?,
-                        None => {
-                            f.write_str("application is running; waiting for a readiness result")?
-                        }
+                        Some(result) => write!(formatter, "application is running; {result}")?,
+                        None => formatter
+                            .write_str("application is running; waiting for a readiness result")?,
                     },
-                    (false, None) => f.write_str("application is running")?,
+                    (false, None) => formatter.write_str("application is running")?,
                 }
 
                 for sidecar in sidecars {
                     if !sidecar.running {
-                        write!(f, "; sidecar {} is not running", sidecar.name)?;
+                        write!(formatter, "; sidecar {} is not running", sidecar.name)?;
                     }
 
                     if sidecar.restarts > 0 {
                         write!(
-                            f,
+                            formatter,
                             "; sidecar {} restarted {} times",
                             sidecar.name, sidecar.restarts
                         )?;
@@ -169,25 +196,25 @@ impl fmt::Display for ObservedState {
             }
             Self::Stopped {
                 outcome: Some(ExitOutcome::Code(code)),
-            } => write!(f, "application exited with status {code}"),
+            } => write!(formatter, "application exited with status {code}"),
             Self::Stopped {
                 outcome: Some(ExitOutcome::Signal(signal)),
-            } => write!(f, "application terminated by signal {signal}"),
+            } => write!(formatter, "application terminated by signal {signal}"),
             Self::Stopped {
                 outcome: Some(ExitOutcome::Unhealthy),
-            } => f.write_str("application stopped after failing its liveness check"),
+            } => formatter.write_str("application stopped after failing its liveness check"),
             Self::Stopped { outcome: None } => {
-                f.write_str("application stopped; exit status is unknown")
+                formatter.write_str("application stopped; exit status is unknown")
             }
-            Self::Failed { stage, reason, .. } => write!(f, "{stage} failed: {reason}"),
-            Self::Unknown { reason } => write!(f, "execution outcome is unknown: {reason}"),
-            Self::Deleting => f.write_str("removal is waiting for resource cleanup"),
-            Self::Removed => f.write_str("resources removed"),
+            Self::Failed { stage, reason, .. } => write!(formatter, "{stage} failed: {reason}"),
+            Self::Unknown { reason } => write!(formatter, "execution outcome is unknown: {reason}"),
+            Self::Deleting => formatter.write_str("removal is waiting for resource cleanup"),
+            Self::Removed => formatter.write_str("resources removed"),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instance {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -240,7 +267,7 @@ pub struct Instance {
     pub operation: OperationId,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub id: AttemptId,
 
@@ -249,7 +276,7 @@ pub struct Attempt {
     pub observed: ObservedState,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Completion {
     pub attempt: Attempt,
 
@@ -259,19 +286,6 @@ pub struct Completion {
 }
 
 impl ObservedState {
-    // The `kind` the state serializes with.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Pending { .. } => "pending",
-            Self::Running { .. } => "running",
-            Self::Stopped { .. } => "stopped",
-            Self::Failed { .. } => "failed",
-            Self::Unknown { .. } => "unknown",
-            Self::Deleting => "deleting",
-            Self::Removed => "removed",
-        }
-    }
-
     pub fn serves_traffic(&self, probed: bool) -> bool {
         match self {
             Self::Running {

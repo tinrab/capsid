@@ -1,6 +1,6 @@
 [package]
 name = "capsid-guest"
-description = "Code that the Capsid guest programs share: boot configuration, the host channel, and atomic files."
+description = "Code that the Capsid guest programs share: boot configuration, the host channel, and the guest error type."
 version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ categories = ["virtualization", "os::linux-apis"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-file.workspace = true
 capsid-protocol.workspace = true
 capsid-relay.workspace = true
@@ -21,7 +22,6 @@ rustix = { workspace = true, features = ["fs", "event"] }
 serde_json.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
-uuid = { workspace = true, features = ["v4"] }
 vsock.workspace = true
 
 [dev-dependencies]

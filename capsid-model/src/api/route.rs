@@ -1,321 +1,264 @@
 use std::fmt::Display;
 
-use crate::{LedgerId, NAME, PolicyReference, SECRET_NAME, SELECTOR, error::Result};
+use crate::EgressSelector;
 
-// Each item route is written once: the axum router mounts the pattern constant and
-// clients build the same path with the function of the same name.
+// Each route is written once: the axum router mounts the pattern constant,
+// clients build an item's path with the function of the same name, and `ALL`
+// lists every pattern.
 macro_rules! routes {
-    ($($pattern:ident, $builder:ident = $path:literal ($($arg:ident),+);)*) => {
+    (
+        paths { $($path:ident = $path_pattern:literal;)* }
+        items { $($pattern:ident, $builder:ident = $item_pattern:literal ($($arg:ident),+);)* }
+    ) => {
+        $(pub const $path: &str = $path_pattern;)*
+
         $(
-            pub const $pattern: &str = $path;
+            pub const $pattern: &str = $item_pattern;
 
             pub fn $builder($($arg: impl Display),+) -> String {
-                format!($path, $($arg = $arg),+)
+                format!($item_pattern, $($arg = $arg),+)
             }
         )*
+
+        pub const ALL: &[&str] = &[$($path,)* $($pattern,)*];
     };
 }
 
-pub const HEALTH: &str = "/v1/health";
-
-pub const NODE: &str = "/v1/node";
-
-pub const GUEST: &str = "/v1/guest";
-
-pub const INSTANCES: &str = "/v1/instances";
-
-pub const RUNS: &str = "/v1/runs";
-
-pub const OPERATIONS: &str = "/v1/operations";
-
-pub const VOLUMES: &str = "/v1/volumes";
-
-pub const BACKUPS: &str = "/v1/backups";
-
-pub const NETWORKS: &str = "/v1/networks";
-
-pub const PRIVATE_CONNECT: &str = "/v1/private/connect";
-
-pub const IMAGE_CATALOG: &str = "/v1/image-catalog";
-
-pub const IMAGE: &str = "/v1/image-catalog/{*name}";
-
-pub const IMAGE_SHARES: &str = "/v1/image-shares";
-
-pub const IMAGE_PULLS: &str = "/v1/image-pulls";
-
-pub const IMAGE_IMPORTS: &str = "/v1/image-imports";
-
-pub const IMAGE_ARCHIVES: &str = "/v1/image-archives";
-
-pub const IMAGE_ARCHIVE: &str = "/v1/image-archives/{*name}";
-
-pub const IMAGE_PUSHES: &str = "/v1/image-pushes";
-
+// Collection prefixes that clients match paths against; no route mounts them.
 pub const ARTIFACTS: &str = "/v1/artifacts";
-
-pub const BUNDLES: &str = "/v1/bundles";
 
 pub const PREPARED_IMAGES: &str = "/v1/images";
 
-pub const CACHE: &str = "/v1/cache";
-
-pub const CACHE_PRUNES: &str = "/v1/cache/prunes";
-
-pub const CHECKPOINTS: &str = "/v1/checkpoints";
-
-pub const RELOCATIONS: &str = "/v1/relocations";
-
-pub const POOLS: &str = "/v1/pools";
-
-pub const DURABLE_CLASSES: &str = "/v1/durable-classes";
-
-pub const SCRIPTS: &str = "/v1/scripts";
-
-pub const WORKLOADS: &str = "/v1/workloads";
-
-// What a deploy would do. Kept apart from `/v1/workloads/{name}` so a
-// workload named "plan" stays reachable.
-pub const WORKLOAD_PLANS: &str = "/v1/workload-plans";
-
-pub const JOB_GROUPS: &str = "/v1/job-groups";
-
-pub const WORKSPACES: &str = "/v1/workspaces";
-
-pub const WORKSPACE_DATA: &str = "/v1/workspace-data";
-
-pub const SECRETS: &str = "/v1/secrets";
-
-pub const ISSUERS: &str = "/v1/issuers";
-
-pub const HOOKS: &str = "/v1/hooks";
-
-pub const REGISTRY_LOGINS: &str = "/v1/registry-logins";
-
-pub const REGISTRY_LOGOUT: &str = "/v1/registry-logins/remove";
-
-pub const LEDGERS: &str = "/v1/ledgers";
-
-pub const EGRESS: &str = "/v1/egress";
-
-pub const EGRESS_REMOVE: &str = "/v1/egress/remove";
-
-pub const EGRESS_LOCAL: &str = "/v1/egress/local";
-
-pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
-
-pub const CLUSTER: &str = "/v1/cluster";
-
-pub const CLUSTER_CONTROLLERS: &str = "/v1/cluster/controllers";
-
-pub const CLUSTER_NETWORKING: &str = "/v1/cluster/networking";
-
-pub const CLUSTER_PEERS: &str = "/v1/cluster/peers";
-
-pub const CLUSTER_PEER_REPLACE: &str = "/v1/cluster/peers/replace";
-
-pub const CLUSTER_RELAYS: &str = "/v1/cluster/relays";
-
-pub const CLUSTER_NODES: &str = "/v1/cluster/nodes";
-
-pub const CLUSTER_SNAPSHOTS: &str = "/v1/cluster/snapshots";
-
-pub const CLUSTER_TOKENS: &str = "/v1/cluster/tokens";
-
-pub const CLUSTER_RECOVER: &str = "/v1/cluster/recover";
-
-pub const KEYRING: &str = "/v1/cluster/keyring";
-
-pub const KEYRING_INIT: &str = "/v1/cluster/keyring/init";
-
-pub const KEYRING_UNSEAL: &str = "/v1/cluster/keyring/unseal";
-
-pub const KEYRING_ROTATE: &str = "/v1/cluster/keyring/rotate";
-
-pub const KEYRING_SEALS: &str = "/v1/cluster/keyring/seals";
-
-pub const IDENTITY: &str = "/v1/identity";
-
-pub const IDENTITY_SETTINGS: &str = "/v1/identity/settings";
-
-pub const IDENTITY_ROTATE: &str = "/v1/identity/rotate";
-
-// Served without a credential, for verifiers outside Capsid.
-pub const IDENTITY_DISCOVERY: &str = "/.well-known/openid-configuration";
-
-pub const IDENTITY_JWKS: &str = "/.well-known/jwks.json";
-
-pub const PROJECTS: &str = "/v1/projects";
-
-pub const TOKENS: &str = "/v1/tokens";
-
-pub const WHOAMI: &str = "/v1/whoami";
-
-pub const ACCESS: &str = "/v1/access";
-
-pub const ACCESS_REVOKE: &str = "/v1/access/revoke";
-
-pub const ROLES: &str = "/v1/roles";
-
-pub const PROFILES: &str = "/v1/profiles";
-
-// The selected project's restriction.
-pub const RESTRICTION: &str = "/v1/restriction";
-
-pub const USAGE: &str = "/v1/usage";
-
-pub const USAGE_EXPORT: &str = "/v1/usage/export";
-
-pub const METRICS: &str = "/v1/metrics";
-
-pub const ACTIVITY: &str = "/v1/activity";
-
-pub const EVENTS: &str = "/v1/events";
+pub const IMAGE_ARCHIVES: &str = "/v1/image-archives";
 
 routes! {
-    PROJECT, project = "/v1/projects/{target}" (target);
-    PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);
-    PROJECT_SUSPEND, project_suspend = "/v1/projects/{target}/suspend" (target);
-    PROJECT_RESUME, project_resume = "/v1/projects/{target}/resume" (target);
-    PROJECT_ROTATE_KEY, project_rotate_key = "/v1/projects/{target}/rotate-key" (target);
-    TOKEN, token = "/v1/tokens/{target}" (target);
-    TOKEN_REVOKE, token_revoke = "/v1/tokens/{target}/revoke" (target);
-    ROLE, role = "/v1/roles/{name}" (name);
-    ROLE_REMOVE, role_remove = "/v1/roles/{name}/remove" (name);
-    PROFILE, profile = "/v1/profiles/{name}" (name);
-    PROFILE_REMOVE, profile_remove = "/v1/profiles/{name}/remove" (name);
+    paths {
+        HEALTH = "/v1/health";
+        NODE = "/v1/node";
+        GUEST = "/v1/guest";
+        INSTANCES = "/v1/instances";
+        RUNS = "/v1/runs";
+        VOLUMES = "/v1/volumes";
+        BACKUPS = "/v1/backups";
+        NETWORKS = "/v1/networks";
+        PRIVATE_CONNECT = "/v1/private/connect";
+        IMAGE_CATALOG = "/v1/image-catalog";
+        IMAGE = "/v1/image-catalog/{*name}";
+        IMAGE_SHARES = "/v1/image-shares";
+        IMAGE_PULLS = "/v1/image-pulls";
+        IMAGE_IMPORTS = "/v1/image-imports";
+        IMAGE_ARCHIVE = "/v1/image-archives/{*name}";
+        IMAGE_PUSHES = "/v1/image-pushes";
+        BUNDLES = "/v1/bundles";
+        CACHE = "/v1/cache";
+        CACHE_PRUNES = "/v1/cache/prunes";
+        CHECKPOINTS = "/v1/checkpoints";
+        RELOCATIONS = "/v1/relocations";
+        POOLS = "/v1/pools";
+        DURABLE_CLASSES = "/v1/durable-classes";
+        SCRIPTS = "/v1/scripts";
+        WORKLOADS = "/v1/workloads";
 
-    RUN, run = "/v1/runs/{id}" (id);
-    RUN_CANCEL, run_cancel = "/v1/runs/{id}/cancel" (id);
-    OPERATION, operation = "/v1/operations/{id}" (id);
+        // What a deploy would do. Kept apart from `/v1/workloads/{name}` so a
+        // workload named "plan" stays reachable.
+        WORKLOAD_PLANS = "/v1/workload-plans";
+        JOB_GROUPS = "/v1/job-groups";
+        WORKSPACES = "/v1/workspaces";
+        WORKSPACE_DATA = "/v1/workspace-data";
+        SECRETS = "/v1/secrets";
+        ISSUERS = "/v1/issuers";
+        HOOKS = "/v1/hooks";
+        REGISTRY_LOGINS = "/v1/registry-logins";
+        REGISTRY_LOGOUT = "/v1/registry-logins/remove";
+        LEDGERS = "/v1/ledgers";
+        EGRESS = "/v1/egress";
+        EGRESS_REMOVE = "/v1/egress/remove";
+        EGRESS_LOCAL = "/v1/egress/local";
+        EGRESS_CREDENTIAL = "/v1/egress/credential";
+        CLUSTER = "/v1/cluster";
+        CLUSTER_CONTROLLERS = "/v1/cluster/controllers";
+        CLUSTER_NETWORKING = "/v1/cluster/networking";
+        CLUSTER_PEERS = "/v1/cluster/peers";
+        CLUSTER_PEER_REPLACE = "/v1/cluster/peers/replace";
+        CLUSTER_RELAYS = "/v1/cluster/relays";
+        CLUSTER_NODES = "/v1/cluster/nodes";
+        CLUSTER_SNAPSHOTS = "/v1/cluster/snapshots";
+        CLUSTER_TOKENS = "/v1/cluster/tokens";
+        CLUSTER_RECOVER = "/v1/cluster/recover";
+        KEYRING = "/v1/cluster/keyring";
+        KEYRING_INIT = "/v1/cluster/keyring/init";
+        KEYRING_UNSEAL = "/v1/cluster/keyring/unseal";
+        KEYRING_ROTATE = "/v1/cluster/keyring/rotate";
+        KEYRING_SEALS = "/v1/cluster/keyring/seals";
+        IDENTITY = "/v1/identity";
+        IDENTITY_SETTINGS = "/v1/identity/settings";
+        IDENTITY_ROTATE = "/v1/identity/rotate";
 
-    INSTANCE, instance = "/v1/instances/{target}" (target);
-    INSTANCE_STOP, instance_stop = "/v1/instances/{target}/stop" (target);
-    INSTANCE_START, instance_start = "/v1/instances/{target}/start" (target);
-    INSTANCE_REMOVE, instance_remove = "/v1/instances/{target}/remove" (target);
-    INSTANCE_MOVE, instance_move = "/v1/instances/{target}/move" (target);
-    INSTANCE_ATTEMPTS, instance_attempts = "/v1/instances/{target}/attempts" (target);
-    INSTANCE_ATTEMPT, instance_attempt = "/v1/instances/{target}/attempts/{attempt}" (target, attempt);
-    INSTANCE_EXEC, instance_exec = "/v1/instances/{target}/exec" (target);
-    INSTANCE_EXEC_STATUS, instance_exec_status = "/v1/instances/{target}/exec/{id}" (target, id);
-    INSTANCE_EXEC_SESSIONS, instance_exec_sessions = "/v1/instances/{target}/exec-sessions" (target);
-    INSTANCE_EXEC_SESSION_ATTACH, instance_exec_session_attach = "/v1/instances/{target}/exec-sessions/{id}/attach" (target, id);
-    INSTANCE_FILES, instance_files = "/v1/instances/{target}/files" (target);
-    INSTANCE_TCP, instance_tcp = "/v1/instances/{target}/tcp/{port}" (target, port);
-    INSTANCE_LOGS, instance_logs = "/v1/instances/{target}/logs" (target);
-    INSTANCE_RESULT, instance_result = "/v1/instances/{target}/result" (target);
-    INSTANCE_EGRESS, instance_egress = "/v1/instances/{target}/egress" (target);
-    INSTANCE_CREDENTIALS, instance_credentials = "/v1/instances/{target}/credentials" (target);
-    INSTANCE_COMMIT, instance_commit = "/v1/instances/{target}/commit" (target);
+        // Served without a credential, for verifiers outside Capsid.
+        IDENTITY_DISCOVERY = "/.well-known/openid-configuration";
+        IDENTITY_JWKS = "/.well-known/jwks.json";
+        PROJECTS = "/v1/projects";
+        TOKENS = "/v1/tokens";
+        WHOAMI = "/v1/whoami";
+        ACCESS = "/v1/access";
+        ACCESS_REVOKE = "/v1/access/revoke";
+        ROLES = "/v1/roles";
+        PROFILES = "/v1/profiles";
 
-    VOLUME, volume = "/v1/volumes/{target}" (target);
-    VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);
-    VOLUME_MOVE, volume_move = "/v1/volumes/{target}/move" (target);
-    VOLUME_BACKUPS, volume_backups = "/v1/volumes/{target}/backups" (target);
-    VOLUME_RESTORE, volume_restore = "/v1/volumes/{target}/restore" (target);
-    VOLUME_BACKUP_POLICY, volume_backup_policy = "/v1/volumes/{target}/backup-policy" (target);
-    BACKUP, backup = "/v1/backups/{target}" (target);
-    BACKUP_REMOVE, backup_remove = "/v1/backups/{target}/remove" (target);
+        // The selected project's restriction.
+        RESTRICTION = "/v1/restriction";
+        USAGE = "/v1/usage";
+        USAGE_EXPORT = "/v1/usage/export";
+        METRICS = "/v1/metrics";
+        ACTIVITY = "/v1/activity";
+        EVENTS = "/v1/events";
+    }
 
-    NETWORK, network = "/v1/networks/{target}" (target);
-    NETWORK_STATUS, network_status = "/v1/networks/{target}/status" (target);
-    NETWORK_REMOVE, network_remove = "/v1/networks/{target}/remove" (target);
+    items {
+        PROJECT, project = "/v1/projects/{target}" (target);
+        PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);
+        PROJECT_SUSPEND, project_suspend = "/v1/projects/{target}/suspend" (target);
+        PROJECT_RESUME, project_resume = "/v1/projects/{target}/resume" (target);
+        PROJECT_ROTATE_KEY, project_rotate_key = "/v1/projects/{target}/rotate-key" (target);
+        TOKEN, token = "/v1/tokens/{target}" (target);
+        TOKEN_REVOKE, token_revoke = "/v1/tokens/{target}/revoke" (target);
+        ROLE, role = "/v1/roles/{name}" (name);
+        ROLE_REMOVE, role_remove = "/v1/roles/{name}/remove" (name);
+        PROFILE, profile = "/v1/profiles/{name}" (name);
+        PROFILE_REMOVE, profile_remove = "/v1/profiles/{name}/remove" (name);
 
-    IMAGE_PULL, image_pull = "/v1/image-pulls/{id}" (id);
-    IMAGE_PREPARATION, image_preparation = "/v1/image-preparations/{id}" (id);
-    ARTIFACT, artifact = "/v1/artifacts/{id}" (id);
-    BUNDLE, bundle = "/v1/bundles/{id}" (id);
-    BUNDLE_REMOVE, bundle_remove = "/v1/bundles/{id}/remove" (id);
-    PREPARED_IMAGE, prepared_image = "/v1/images/{id}" (id);
-    CACHE_PRUNE, cache_prune = "/v1/cache/prunes/{id}" (id);
-    TRANSFER_RELEASE, transfer_release = "/v1/transfers/{id}/release" (id);
+        RUN, run = "/v1/runs/{id}" (id);
+        RUN_CANCEL, run_cancel = "/v1/runs/{id}/cancel" (id);
+        OPERATION, operation = "/v1/operations/{id}" (id);
 
-    CHECKPOINT, checkpoint = "/v1/checkpoints/{target}" (target);
-    CHECKPOINT_RESTORE, checkpoint_restore = "/v1/checkpoints/{target}/restore" (target);
-    CHECKPOINT_FORK, checkpoint_fork = "/v1/checkpoints/{target}/fork" (target);
-    CHECKPOINT_REMOVE, checkpoint_remove = "/v1/checkpoints/{target}/remove" (target);
-    CHECKPOINT_EXPORT, checkpoint_export = "/v1/checkpoints/{target}/export" (target);
+        INSTANCE, instance = "/v1/instances/{target}" (target);
+        INSTANCE_STOP, instance_stop = "/v1/instances/{target}/stop" (target);
+        INSTANCE_START, instance_start = "/v1/instances/{target}/start" (target);
+        INSTANCE_REMOVE, instance_remove = "/v1/instances/{target}/remove" (target);
+        INSTANCE_MOVE, instance_move = "/v1/instances/{target}/move" (target);
+        INSTANCE_ATTEMPTS, instance_attempts = "/v1/instances/{target}/attempts" (target);
+        INSTANCE_ATTEMPT, instance_attempt = "/v1/instances/{target}/attempts/{attempt}" (target, attempt);
+        INSTANCE_EXEC, instance_exec = "/v1/instances/{target}/exec" (target);
+        INSTANCE_EXEC_STATUS, instance_exec_status = "/v1/instances/{target}/exec/{id}" (target, id);
+        INSTANCE_EXEC_SESSIONS, instance_exec_sessions = "/v1/instances/{target}/exec-sessions" (target);
+        INSTANCE_EXEC_SESSION_ATTACH, instance_exec_session_attach = "/v1/instances/{target}/exec-sessions/{id}/attach" (target, id);
+        INSTANCE_FILES, instance_files = "/v1/instances/{target}/files" (target);
+        INSTANCE_TCP, instance_tcp = "/v1/instances/{target}/tcp/{port}" (target, port);
+        INSTANCE_LOGS, instance_logs = "/v1/instances/{target}/logs" (target);
+        INSTANCE_RESULT, instance_result = "/v1/instances/{target}/result" (target);
+        INSTANCE_EGRESS, instance_egress = "/v1/instances/{target}/egress" (target);
+        INSTANCE_CREDENTIALS, instance_credentials = "/v1/instances/{target}/credentials" (target);
+        INSTANCE_COMMIT, instance_commit = "/v1/instances/{target}/commit" (target);
 
-    RELOCATION, relocation = "/v1/relocations/{id}" (id);
+        VOLUME, volume = "/v1/volumes/{target}" (target);
+        VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);
+        VOLUME_MOVE, volume_move = "/v1/volumes/{target}/move" (target);
+        VOLUME_BACKUPS, volume_backups = "/v1/volumes/{target}/backups" (target);
+        VOLUME_RESTORE, volume_restore = "/v1/volumes/{target}/restore" (target);
+        VOLUME_BACKUP_POLICY, volume_backup_policy = "/v1/volumes/{target}/backup-policy" (target);
+        BACKUP, backup = "/v1/backups/{target}" (target);
+        BACKUP_REMOVE, backup_remove = "/v1/backups/{target}/remove" (target);
 
-    POOL, pool = "/v1/pools/{target}" (target);
-    POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);
-    POOL_CLAIM, pool_claim = "/v1/pools/{target}/claim" (target);
-    CLAIM, claim = "/v1/pool-claims/{target}" (target);
-    CLAIM_CANCEL, claim_cancel = "/v1/pool-claims/{target}/cancel" (target);
-    CLAIM_RELEASE, claim_release = "/v1/pool-claims/{target}/release" (target);
+        NETWORK, network = "/v1/networks/{target}" (target);
+        NETWORK_STATUS, network_status = "/v1/networks/{target}/status" (target);
+        NETWORK_REMOVE, network_remove = "/v1/networks/{target}/remove" (target);
 
-    DURABLE_CLASS, durable_class = "/v1/durable-classes/{target}" (target);
-    DURABLE_CLASS_UPDATE, durable_class_update = "/v1/durable-classes/{target}/update" (target);
-    DURABLE_CLASS_REMOVE, durable_class_remove = "/v1/durable-classes/{target}/remove" (target);
-    DURABLES, durables = "/v1/durable-classes/{target}/durables" (target);
-    DURABLE, durable = "/v1/durable-classes/{target}/durables/{key}" (target, key);
-    DURABLE_ACTIVATE, durable_activate = "/v1/durable-classes/{target}/durables/{key}/activate" (target, key);
-    DURABLE_RESTART, durable_restart = "/v1/durable-classes/{target}/durables/{key}/restart" (target, key);
-    DURABLE_REMOVE, durable_remove = "/v1/durable-classes/{target}/durables/{key}/remove" (target, key);
+        IMAGE_PULL, image_pull = "/v1/image-pulls/{id}" (id);
+        IMAGE_PREPARATION, image_preparation = "/v1/image-preparations/{id}" (id);
+        ARTIFACT, artifact = "/v1/artifacts/{id}" (id);
+        BUNDLE, bundle = "/v1/bundles/{id}" (id);
+        BUNDLE_REMOVE, bundle_remove = "/v1/bundles/{id}/remove" (id);
+        PREPARED_IMAGE, prepared_image = "/v1/images/{id}" (id);
+        CACHE_PRUNE, cache_prune = "/v1/cache/prunes/{id}" (id);
+        TRANSFER_RELEASE, transfer_release = "/v1/transfers/{id}/release" (id);
 
-    SCRIPT, script = "/v1/scripts/{target}" (target);
-    SCRIPT_ROLLBACK, script_rollback = "/v1/scripts/{target}/rollback" (target);
-    SCRIPT_REMOVE, script_remove = "/v1/scripts/{target}/remove" (target);
+        CHECKPOINT, checkpoint = "/v1/checkpoints/{target}" (target);
+        CHECKPOINT_RESTORE, checkpoint_restore = "/v1/checkpoints/{target}/restore" (target);
+        CHECKPOINT_FORK, checkpoint_fork = "/v1/checkpoints/{target}/fork" (target);
+        CHECKPOINT_REMOVE, checkpoint_remove = "/v1/checkpoints/{target}/remove" (target);
+        CHECKPOINT_EXPORT, checkpoint_export = "/v1/checkpoints/{target}/export" (target);
 
-    WORKLOAD, workload = "/v1/workloads/{target}" (target);
-    WORKLOAD_REVISIONS, workload_revisions = "/v1/workloads/{target}/revisions" (target);
-    WORKLOAD_RUNS, workload_runs = "/v1/workloads/{target}/runs" (target);
-    WORKLOAD_RUN, workload_run = "/v1/workloads/{target}/runs/{run}" (target, run);
-    WORKLOAD_RETRY, workload_retry = "/v1/workloads/{target}/retry" (target);
-    WORKLOAD_ROLLBACK, workload_rollback = "/v1/workloads/{target}/rollback" (target);
-    WORKLOAD_PROMOTE, workload_promote = "/v1/workloads/{target}/promote" (target);
-    WORKLOAD_TRAFFIC, workload_traffic = "/v1/workloads/{target}/traffic" (target);
-    WORKLOAD_SCALE, workload_scale = "/v1/workloads/{target}/scale" (target);
-    WORKLOAD_AUTOSCALE, workload_autoscale = "/v1/workloads/{target}/autoscale" (target);
-    WORKLOAD_QUEUE, workload_queue = "/v1/workloads/{target}/autoscale/queue" (target);
-    WORKLOAD_QUEUE_REPORT, workload_queue_report = "/v1/workloads/{target}/autoscale/queue/report" (target);
-    WORKLOAD_REMOVE, workload_remove = "/v1/workloads/{target}/remove" (target);
-    WORKLOAD_MOVE, workload_move = "/v1/workloads/{target}/move" (target);
-    WORKLOAD_ACTION, workload_action = "/v1/workloads/{target}/actions/{action}" (target, action);
-    WORKLOAD_ACTION_STATUS, workload_action_status = "/v1/workloads/{target}/actions/{action}/{id}" (target, action, id);
+        RELOCATION, relocation = "/v1/relocations/{id}" (id);
 
-    JOB_GROUP, job_group = "/v1/job-groups/{target}" (target);
-    JOB_GROUP_SUBMIT, job_group_submit = "/v1/job-groups/{target}/submit" (target);
-    JOB_GROUP_CANCEL, job_group_cancel = "/v1/job-groups/{target}/cancel" (target);
-    JOB_GROUP_REMOVE, job_group_remove = "/v1/job-groups/{target}/remove" (target);
+        POOL, pool = "/v1/pools/{target}" (target);
+        POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);
+        POOL_CLAIM, pool_claim = "/v1/pools/{target}/claim" (target);
+        CLAIM, claim = "/v1/pool-claims/{target}" (target);
+        CLAIM_CANCEL, claim_cancel = "/v1/pool-claims/{target}/cancel" (target);
+        CLAIM_RELEASE, claim_release = "/v1/pool-claims/{target}/release" (target);
 
-    WORKSPACE, workspace = "/v1/workspaces/{target}" (target);
-    WORKSPACE_ATTACH, workspace_attach = "/v1/workspaces/{target}/attach" (target);
-    WORKSPACE_REMOVE, workspace_remove = "/v1/workspaces/{target}/remove" (target);
-    WORKSPACE_ATTACHMENT, workspace_attachment = "/v1/workspace-attachments/{id}" (id);
-    WORKSPACE_DETACH, workspace_detach = "/v1/workspace-attachments/{id}/detach" (id);
+        DURABLE_CLASS, durable_class = "/v1/durable-classes/{target}" (target);
+        DURABLE_CLASS_UPDATE, durable_class_update = "/v1/durable-classes/{target}/update" (target);
+        DURABLE_CLASS_REMOVE, durable_class_remove = "/v1/durable-classes/{target}/remove" (target);
+        DURABLES, durables = "/v1/durable-classes/{target}/durables" (target);
+        DURABLE, durable = "/v1/durable-classes/{target}/durables/{key}" (target, key);
+        DURABLE_ACTIVATE, durable_activate = "/v1/durable-classes/{target}/durables/{key}/activate" (target, key);
+        DURABLE_RESTART, durable_restart = "/v1/durable-classes/{target}/durables/{key}/restart" (target, key);
+        DURABLE_REMOVE, durable_remove = "/v1/durable-classes/{target}/durables/{key}/remove" (target, key);
 
-    SECRET, secret = "/v1/secrets/{name}" (name);
-    SECRET_REMOVE, secret_remove = "/v1/secrets/{name}/remove" (name);
+        SCRIPT, script = "/v1/scripts/{target}" (target);
+        SCRIPT_ROLLBACK, script_rollback = "/v1/scripts/{target}/rollback" (target);
+        SCRIPT_REMOVE, script_remove = "/v1/scripts/{target}/remove" (target);
 
-    ISSUER, issuer = "/v1/issuers/{name}" (name);
-    ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
+        WORKLOAD, workload = "/v1/workloads/{target}" (target);
+        WORKLOAD_REVISIONS, workload_revisions = "/v1/workloads/{target}/revisions" (target);
+        WORKLOAD_RUNS, workload_runs = "/v1/workloads/{target}/runs" (target);
+        WORKLOAD_RUN, workload_run = "/v1/workloads/{target}/runs/{run}" (target, run);
+        WORKLOAD_RETRY, workload_retry = "/v1/workloads/{target}/retry" (target);
+        WORKLOAD_ROLLBACK, workload_rollback = "/v1/workloads/{target}/rollback" (target);
+        WORKLOAD_PROMOTE, workload_promote = "/v1/workloads/{target}/promote" (target);
+        WORKLOAD_TRAFFIC, workload_traffic = "/v1/workloads/{target}/traffic" (target);
+        WORKLOAD_SCALE, workload_scale = "/v1/workloads/{target}/scale" (target);
+        WORKLOAD_AUTOSCALE, workload_autoscale = "/v1/workloads/{target}/autoscale" (target);
+        WORKLOAD_QUEUE, workload_queue = "/v1/workloads/{target}/autoscale/queue" (target);
+        WORKLOAD_QUEUE_REPORT, workload_queue_report = "/v1/workloads/{target}/autoscale/queue/report" (target);
+        WORKLOAD_REMOVE, workload_remove = "/v1/workloads/{target}/remove" (target);
+        WORKLOAD_MOVE, workload_move = "/v1/workloads/{target}/move" (target);
+        WORKLOAD_ACTION, workload_action = "/v1/workloads/{target}/actions/{action}" (target, action);
+        WORKLOAD_ACTION_STATUS, workload_action_status = "/v1/workloads/{target}/actions/{action}/{id}" (target, action, id);
 
-    HOOK, hook = "/v1/hooks/{name}" (name);
-    HOOK_REMOVE, hook_remove = "/v1/hooks/{name}/remove" (name);
+        JOB_GROUP, job_group = "/v1/job-groups/{target}" (target);
+        JOB_GROUP_SUBMIT, job_group_submit = "/v1/job-groups/{target}/submit" (target);
+        JOB_GROUP_CANCEL, job_group_cancel = "/v1/job-groups/{target}/cancel" (target);
+        JOB_GROUP_REMOVE, job_group_remove = "/v1/job-groups/{target}/remove" (target);
 
-    LEDGER, ledger = "/v1/ledgers/{target}" (target);
-    LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
-    LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshot" (target);
-    LEDGER_ENTRIES, ledger_entries = "/v1/ledgers/{target}/entries" (target);
+        WORKSPACE, workspace = "/v1/workspaces/{target}" (target);
+        WORKSPACE_ATTACH, workspace_attach = "/v1/workspaces/{target}/attach" (target);
+        WORKSPACE_REMOVE, workspace_remove = "/v1/workspaces/{target}/remove" (target);
+        WORKSPACE_ATTACHMENT, workspace_attachment = "/v1/workspace-attachments/{id}" (id);
+        WORKSPACE_DETACH, workspace_detach = "/v1/workspace-attachments/{id}/detach" (id);
 
-    EGRESS_GRANT, egress_grant = "/v1/egress/grants/{id}" (id);
-    EGRESS_GRANT_INSPECTION, egress_grant_inspection = "/v1/egress/grants/{id}/inspection" (id);
-    EGRESS_GRANT_OPERATIONS, egress_grant_operations = "/v1/egress/grants/{id}/operations" (id);
-    EGRESS_GRANT_REVOKE, egress_grant_revoke = "/v1/egress/grants/{id}/revoke" (id);
-    EGRESS_NAME, egress_name = "/v1/egress/names/{name}" (name);
-    EGRESS_REVISION, egress_revision = "/v1/egress/revisions/{id}/{revision}" (id, revision);
+        SECRET, secret = "/v1/secrets/{name}" (name);
+        SECRET_REMOVE, secret_remove = "/v1/secrets/{name}/remove" (name);
 
-    PEER_DATA, peer_data = "/v1/peer-data/{node}/{peer}" (node, peer);
-    CLUSTER_CONTROLLER_REMOVE, cluster_controller_remove = "/v1/cluster/controllers/{member}/remove" (member);
-    CLUSTER_NODE_DRAIN, cluster_node_drain = "/v1/cluster/nodes/{node}/drain" (node);
-    CLUSTER_NODE_RESUME, cluster_node_resume = "/v1/cluster/nodes/{node}/resume" (node);
-    CLUSTER_NODE_REVOKE, cluster_node_revoke = "/v1/cluster/nodes/{node}/revoke" (node);
-    CLUSTER_NODE_FORGET, cluster_node_forget = "/v1/cluster/nodes/{node}/forget" (node);
-    CLUSTER_NODE_PROXY_OWNERSHIP, cluster_node_proxy_ownership = "/v1/cluster/nodes/{node}/proxy-ownership" (node);
-    CLUSTER_NODE_FENCE_PROXY, cluster_node_fence_proxy = "/v1/cluster/nodes/{node}/fence-proxy" (node);
-    KEYRING_SEAL_REMOVE, keyring_seal_remove = "/v1/cluster/keyring/seals/{kind}/remove" (kind);
+        ISSUER, issuer = "/v1/issuers/{name}" (name);
+        ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
+
+        HOOK, hook = "/v1/hooks/{name}" (name);
+        HOOK_REMOVE, hook_remove = "/v1/hooks/{name}/remove" (name);
+
+        LEDGER, ledger = "/v1/ledgers/{target}" (target);
+        LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
+        LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshot" (target);
+        LEDGER_ENTRIES, ledger_entries = "/v1/ledgers/{target}/entries" (target);
+
+        EGRESS_GRANT, egress_grant = "/v1/egress/grants/{id}" (id);
+        EGRESS_GRANT_INSPECTION, egress_grant_inspection = "/v1/egress/grants/{id}/inspection" (id);
+        EGRESS_GRANT_OPERATIONS, egress_grant_operations = "/v1/egress/grants/{id}/operations" (id);
+        EGRESS_GRANT_REVOKE, egress_grant_revoke = "/v1/egress/grants/{id}/revoke" (id);
+        EGRESS_NAME, egress_name = "/v1/egress/names/{name}" (name);
+        EGRESS_REVISION, egress_revision = "/v1/egress/revisions/{id}/{revision}" (id, revision);
+
+        PEER_DATA, peer_data = "/v1/peer-data/{node}/{peer}" (node, peer);
+        CLUSTER_CONTROLLER_REMOVE, cluster_controller_remove = "/v1/cluster/controllers/{member}/remove" (member);
+        CLUSTER_NODE_DRAIN, cluster_node_drain = "/v1/cluster/nodes/{node}/drain" (node);
+        CLUSTER_NODE_RESUME, cluster_node_resume = "/v1/cluster/nodes/{node}/resume" (node);
+        CLUSTER_NODE_REVOKE, cluster_node_revoke = "/v1/cluster/nodes/{node}/revoke" (node);
+        CLUSTER_NODE_FORGET, cluster_node_forget = "/v1/cluster/nodes/{node}/forget" (node);
+        CLUSTER_NODE_PROXY_OWNERSHIP, cluster_node_proxy_ownership = "/v1/cluster/nodes/{node}/proxy-ownership" (node);
+        CLUSTER_NODE_FENCE_PROXY, cluster_node_fence_proxy = "/v1/cluster/nodes/{node}/fence-proxy" (node);
+        KEYRING_SEAL_REMOVE, keyring_seal_remove = "/v1/cluster/keyring/seals/{kind}/remove" (kind);
+    }
 }
 
 // A project path as one route segment: `x/acme` becomes `x%2Facme`, which
@@ -338,46 +281,18 @@ pub fn within(collection: &str, path: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-pub fn selector(target: &str) -> Result<&str> {
-    SELECTOR.validate(target)?;
-    Ok(target)
-}
-
-pub fn ledger_target(target: &str) -> Result<&str> {
-    if target.parse::<LedgerId>().is_err() {
-        NAME.validate(target)?;
+pub fn egress_policy(selector: &EgressSelector) -> String {
+    match selector {
+        EgressSelector::Name(name) => egress_name(name),
+        EgressSelector::Revision(reference) => egress_revision(reference.id, reference.revision),
     }
-    Ok(target)
-}
-
-pub fn secret_name(name: &str) -> Result<&str> {
-    SECRET_NAME.validate(name)?;
-    Ok(name)
-}
-
-pub fn issuer_name(name: &str) -> Result<&str> {
-    NAME.validate(name)?;
-    Ok(name)
-}
-
-pub fn hook_name(name: &str) -> Result<&str> {
-    NAME.validate(name)?;
-    Ok(name)
-}
-
-// An egress entry selected by name, or by `ID:REVISION` for one revision.
-pub fn egress_policy(selector: &str) -> Result<String> {
-    if selector.contains(':') {
-        let reference: PolicyReference = selector.parse()?;
-        return Ok(egress_revision(reference.id, reference.revision));
-    }
-
-    NAME.validate(selector)?;
-    Ok(egress_name(selector))
 }
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+    use uuid::Uuid;
+
     use super::*;
 
     #[test]
@@ -391,6 +306,18 @@ mod tests {
             image("library/alpine:3"),
             "/v1/image-catalog/library/alpine:3"
         );
+    }
+
+    #[test]
+    fn test_egress_selectors_route_to_a_name_or_a_revision() -> Result {
+        assert_eq!(egress_policy(&"web".parse()?), "/v1/egress/names/web");
+        let id = Uuid::new_v4();
+        assert_eq!(
+            egress_policy(&format!("{id}:2").parse()?),
+            format!("/v1/egress/revisions/{id}/2")
+        );
+        assert!("-web".parse::<EgressSelector>().is_err());
+        Ok(())
     }
 
     #[test]

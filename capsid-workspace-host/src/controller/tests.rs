@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, RequestId, Runtime, Valid, VolumeMount,
     volume::{self, Filesystem},
@@ -10,14 +11,16 @@ use capsid_model::{
 use capsid_runtime::Channel;
 use capsid_store::{
     NewInstance,
-    testing::{Result, valid_name},
+    testing::{self, valid_name},
 };
 
 use super::*;
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let volume = store.create_volume(
         RequestId::new(),
         Valid::create(volume::Spec {
@@ -40,7 +43,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 runtime: Runtime::Firecracker,
                 workspaces: Vec::new(),
                 name: valid_name("storage"),
-                image: capsid_store::testing::image_id('0'),
+                image: testing::image_id('0'),
                 argv: vec!["/bin/capsid-workspace".into()],
                 environment: Default::default(),
                 process: Default::default(),

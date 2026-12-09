@@ -1,5 +1,4 @@
 use capsid_controller::{Context, Request};
-use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, ProjectId, RequestId,
@@ -296,7 +295,7 @@ impl Request for Resume {
             // An instance removed since needs nothing.
             let instance = match context.store.find_instance(id) {
                 Ok(instance) => instance,
-                Err(StoreError::NotFound { .. }) => continue,
+                Err(error) if error.is_not_found() => continue,
                 Err(error) => return Err(error.into()),
             };
             if instance.desired != DesiredState::Stopped {

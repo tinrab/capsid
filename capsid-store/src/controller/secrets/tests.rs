@@ -1,16 +1,16 @@
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
-use capsid_model::{Category, ProjectId};
-
+use capsid_core::{Category, testing::Result};
+use capsid_host::{StateRoot, secret::MAX_SECRET_BYTES};
+use capsid_model::ProjectId;
 use rusqlite::ToSql;
 
 use crate::{
     NewInstance,
     controller::secrets::*,
     scope::Scope,
-    testing::{self, Result, keyring},
+    testing::{self, keyring},
 };
 
 fn wrong() -> Result<Keyring> {
@@ -20,7 +20,7 @@ fn wrong() -> Result<Keyring> {
 #[test]
 fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisions() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let key = keyring(&mut store)?;
     let create = RequestId::new();
@@ -107,7 +107,9 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
 #[test]
 fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let key = keyring(&mut store)?;
     let request = RequestId::new();
     let first = store.put_secret(
@@ -129,7 +131,7 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
     ] {
         assert!(matches!(
             store.put_secret(request, &key, name, expected, value, UnixMillis::now()),
-            Err(StoreError::Conflict(_))
+            Err(ref error) if error.category() == Category::Conflict
         ));
     }
     assert!(
@@ -181,7 +183,7 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
     let count: i64 =
         store
             .connection
-            .query_row("SELECT count(*) FROM managed_secret_revisions", [], |row| {
+            .query_row("SELECT COUNT(*) FROM managed_secret_revisions", [], |row| {
                 row.get(0)
             })?;
     assert_eq!(count, 2);
@@ -191,7 +193,9 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
 #[test]
 fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let correct = keyring(&mut store)?;
     let wrong = wrong()?;
     let request = RequestId::new();
@@ -252,7 +256,7 @@ fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result 
 #[test]
 fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_root_key() -> Result {
     let root = tempfile::tempdir()?;
-    let database = root.path().join("state");
+    let database = StateRoot::new(root.path().join("state"));
     fs::create_dir(&database)?;
     let mut store = ControllerStore::open(&Authority::isolated(&database.controller_db())?)?;
     let key = keyring(&mut store)?;
@@ -298,7 +302,9 @@ fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_root_key() 
 #[test]
 fn test_tampered_ciphertext_and_missing_keyring_fail_closed() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let key = keyring(&mut store)?;
     let item = store.put_secret(
         RequestId::new(),
@@ -309,7 +315,7 @@ fn test_tampered_ciphertext_and_missing_keyring_fail_closed() -> Result {
         UnixMillis::now(),
     )?;
     store.connection.execute_unreplicated(
-        "UPDATE managed_secret_revisions SET envelope=zeroblob(41)",
+        "UPDATE managed_secret_revisions SET envelope = zeroblob(41)",
         [],
     )?;
     assert!(
@@ -344,7 +350,9 @@ fn test_tampered_ciphertext_and_missing_keyring_fail_closed() -> Result {
 #[test]
 fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let key = keyring(&mut store)?;
     for name in [
         "",
@@ -382,7 +390,7 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -
     let count: i64 =
         store
             .connection
-            .query_row("SELECT count(*) FROM project_keys", [], |row| row.get(0))?;
+            .query_row("SELECT COUNT(*) FROM project_keys", [], |row| row.get(0))?;
     assert_eq!(count, 0);
     assert_eq!(store.get_secret("credential")?, None);
     Ok(())
@@ -391,7 +399,9 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -
 #[test]
 fn test_failed_database_write_rolls_back_project_key_revision_and_receipt() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let key = keyring(&mut store)?;
     // Failure after the project key and catalogue INSERTs exercises atomic rollback.
     store.connection.execute_batch_unreplicated(
@@ -421,7 +431,7 @@ fn test_failed_database_write_rolls_back_project_key_revision_and_receipt() -> R
         let count: i64 =
             store
                 .connection
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                     row.get(0)
                 })?;
         assert_eq!(count, 0, "{table}");
@@ -444,9 +454,11 @@ fn test_failed_database_write_rolls_back_project_key_revision_and_receipt() -> R
 #[test]
 fn test_metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let key = keyring(&mut store)?;
-    assert!(store.list_secrets()?.is_empty());
+    assert_eq!(store.list_secrets()?, []);
     let last = store.put_secret(
         RequestId::new(),
         &key,
@@ -505,7 +517,7 @@ fn bound_instance(
 #[test]
 fn test_delivery_follows_the_newest_revision_or_keeps_a_pinned_one() -> Result {
     let root = tempfile::tempdir()?;
-    let state = root.path().join("state");
+    let state = StateRoot::new(root.path().join("state"));
     fs::create_dir(&state)?;
     let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let key = keyring(&mut store)?;
@@ -776,7 +788,7 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
     use capsid_model::{ClusterId, NodeId, snapshot::SnapshotHeader, versions};
 
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let authority = Authority::isolated(&path)?;
     let mut store = ControllerStore::open(&authority)?;
     let key = keyring(&mut store)?;
@@ -809,7 +821,7 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
     assert_eq!(read_header(&mut file.as_slice())?.index, backup.index);
 
     let target = tempfile::tempdir()?;
-    let restored = target.path().controller_db();
+    let restored = StateRoot::new(target.path()).controller_db();
     restore_snapshot(&mut file.as_slice(), &restored, &key.root()?, |_| Ok(()))?;
     let store = ControllerStore::open(&Authority::isolated(&restored)?)?;
     store.verify_root(&key.root()?)?;

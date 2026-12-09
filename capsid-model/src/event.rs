@@ -1,21 +1,16 @@
-use std::{
-    fmt::{Display, Formatter},
-    str::FromStr,
-};
+use std::fmt;
 
+use capsid_core::{UnknownName, named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, NodeId, ProjectId, ReplicaId, RevisionId,
-    admission::Outcome,
-    error::{Error, Result},
-    run::RunStage,
-    time::UnixMillis,
+    AttemptId, InstanceId, NodeId, ProjectId, ReplicaId, RevisionId, admission::Outcome,
+    error::Result, run::RunStage, time::UnixMillis,
 };
 
 // Events older than a day, or past the newest 100,000, are dropped; a reader
 // that falls that far behind re-reads the records it follows.
-pub const RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
+pub const RETENTION_MS: u64 = DAY_MS;
 
 pub const MAX_EVENTS: u64 = 100_000;
 
@@ -23,128 +18,42 @@ pub const DEFAULT_LIMIT: u32 = 100;
 
 pub const MAX_LIMIT: u32 = 1_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Instance,
-
-    Workload,
-
-    JobRun,
-
-    Run,
-
-    Volume,
-
-    Durable,
-
-    JobGroup,
-
-    // A request that admission hooks refused or changed, or that met a hook
-    // that could not answer.
-    Admission,
-}
-
-impl Kind {
-    pub const ALL: [Self; 8] = [
-        Self::Instance,
-        Self::Workload,
-        Self::JobRun,
-        Self::Run,
-        Self::Volume,
-        Self::Durable,
-        Self::JobGroup,
-        Self::Admission,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Instance => "instance",
-            Self::Workload => "workload",
-            Self::JobRun => "job_run",
-            Self::Run => "run",
-            Self::Volume => "volume",
-            Self::Durable => "durable",
-            Self::JobGroup => "job_group",
-            Self::Admission => "admission",
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub enum Kind {
+        Instance = "instance",
+        Workload = "workload",
+        JobRun = "job_run",
+        Run = "run",
+        Volume = "volume",
+        Durable = "durable",
+        JobGroup = "job_group",
+        // A request that admission hooks refused or changed, or that met a
+        // hook that could not answer.
+        Admission = "admission",
     }
 }
 
-impl Display for Kind {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.as_str())
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Change {
+        Created = "created",
+        Updated = "updated",
+        Removed = "removed",
     }
 }
 
-impl FromStr for Kind {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.as_str() == value)
-            .ok_or_else(|| {
-                let expected = Self::ALL.map(Self::as_str).join(", ");
-                Error::invalid(format!(
-                    "unknown event kind {value:?}; expected one of {expected}"
-                ))
-            })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Change {
-    Created,
-
-    Updated,
-
-    Removed,
-}
-
-impl Display for Change {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Created => "created",
-            Self::Updated => "updated",
-            Self::Removed => "removed",
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Preparing,
-
-    Starting,
-
-    Switching,
-
-    Draining,
-
-    Retiring,
-
-    Aborting,
-
-    Succeeded,
-
-    Failed,
-}
-
-impl Display for Phase {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Preparing => "preparing",
-            Self::Starting => "starting",
-            Self::Switching => "switching",
-            Self::Draining => "draining",
-            Self::Retiring => "retiring",
-            Self::Aborting => "aborting",
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-        })
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Phase {
+        Preparing = "preparing",
+        Starting = "starting",
+        Switching = "switching",
+        Draining = "draining",
+        Retiring = "retiring",
+        Aborting = "aborting",
+        Succeeded = "succeeded",
+        Failed = "failed",
     }
 }
 
@@ -276,8 +185,8 @@ pub enum Detail {
     },
 }
 
-impl Display for Detail {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Detail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Worker {
                 worker: Some(worker),
@@ -411,7 +320,8 @@ impl Query {
         let mut parsed = kinds
             .split(',')
             .map(str::parse)
-            .collect::<Result<Vec<Kind>>>()?;
+            .collect::<Result<Vec<Kind>, UnknownName>>()?;
+
         parsed.sort_unstable();
         parsed.dedup();
         Ok(parsed)

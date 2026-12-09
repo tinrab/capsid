@@ -7,9 +7,12 @@ use std::{
     str::FromStr,
 };
 
+use capsid_core::named_enum;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DiskStagingId, InstanceId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
@@ -35,33 +38,28 @@ const OWNER_PID: &str = "owner-pid";
 
 const OWNER_START_TICKS: &str = "owner-start-ticks";
 
-const PREPARE_IMAGE: &str = "prepare-image";
-
-const PREPARE_IMAGE_WORKER: &str = "prepare-image-worker";
-
-const FORMAT_PRIVATE_DISK: &str = "format-private-disk";
-
-const PREPARE_VOLUME: &str = "prepare-volume";
-
-const PUBLISH_SERVICE: &str = "publish-service";
-
-const SUPERVISE: &str = "supervise";
-
-const NETWORK_GATEWAY: &str = "network-gateway";
-
-const NETWORK_PROXY: &str = "network-proxy";
-
-const NETWORK_DNS: &str = "network-dns";
-
-const HOST_UNPACK: &str = "host-unpack";
-
-const HOST_LAUNCH: &str = "host-launch";
-
-const HOST_INIT: &str = "host-init";
+named_enum! {
+    // The name of each task on the command line.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum TaskKind {
+        PrepareImage = "prepare-image",
+        PrepareImageWorker = "prepare-image-worker",
+        FormatPrivateDisk = "format-private-disk",
+        PrepareVolume = "prepare-volume",
+        PublishService = "publish-service",
+        Supervise = "supervise",
+        NetworkGateway = "network-gateway",
+        NetworkProxy = "network-proxy",
+        NetworkDns = "network-dns",
+        HostUnpack = "host-unpack",
+        HostLaunch = "host-launch",
+        HostInit = "host-init",
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
-    pub state_dir: PathBuf,
+    pub state_dir: StateRoot,
 
     pub task: Task,
 }
@@ -126,20 +124,20 @@ pub enum Task {
 }
 
 impl Task {
-    fn name(&self) -> &'static str {
+    pub fn kind(&self) -> TaskKind {
         match self {
-            Self::PrepareImage { .. } => PREPARE_IMAGE,
-            Self::PrepareImageWorker { .. } => PREPARE_IMAGE_WORKER,
-            Self::FormatPrivateDisk { .. } => FORMAT_PRIVATE_DISK,
-            Self::PrepareVolume { .. } => PREPARE_VOLUME,
-            Self::PublishService { .. } => PUBLISH_SERVICE,
-            Self::Supervise { .. } => SUPERVISE,
-            Self::NetworkGateway { .. } => NETWORK_GATEWAY,
-            Self::NetworkProxy { .. } => NETWORK_PROXY,
-            Self::NetworkDns { .. } => NETWORK_DNS,
-            Self::HostUnpack { .. } => HOST_UNPACK,
-            Self::HostLaunch { .. } => HOST_LAUNCH,
-            Self::HostInit { .. } => HOST_INIT,
+            Self::PrepareImage { .. } => TaskKind::PrepareImage,
+            Self::PrepareImageWorker { .. } => TaskKind::PrepareImageWorker,
+            Self::FormatPrivateDisk { .. } => TaskKind::FormatPrivateDisk,
+            Self::PrepareVolume { .. } => TaskKind::PrepareVolume,
+            Self::PublishService { .. } => TaskKind::PublishService,
+            Self::Supervise { .. } => TaskKind::Supervise,
+            Self::NetworkGateway { .. } => TaskKind::NetworkGateway,
+            Self::NetworkProxy { .. } => TaskKind::NetworkProxy,
+            Self::NetworkDns { .. } => TaskKind::NetworkDns,
+            Self::HostUnpack { .. } => TaskKind::HostUnpack,
+            Self::HostLaunch { .. } => TaskKind::HostLaunch,
+            Self::HostInit { .. } => TaskKind::HostInit,
         }
     }
 
@@ -184,56 +182,58 @@ impl Task {
     }
 
     fn parse(name: &OsStr, flags: &mut Flags) -> Result<Self> {
-        Ok(match name.to_str() {
-            Some(PREPARE_IMAGE) => Self::PrepareImage {
+        let kind = name.to_str().and_then(TaskKind::from_name).ok_or_else(|| {
+            Error::invalid(format!("unknown internal command \"{}\"", name.display()))
+        })?;
+        Ok(match kind {
+            TaskKind::PrepareImage => Self::PrepareImage {
                 id: flags.take(ID)?,
             },
-            Some(PREPARE_IMAGE_WORKER) => Self::PrepareImageWorker {
+            TaskKind::PrepareImageWorker => Self::PrepareImageWorker {
                 id: flags.take(ID)?,
                 owner: flags.owner()?,
             },
-            Some(FORMAT_PRIVATE_DISK) => Self::FormatPrivateDisk {
+            TaskKind::FormatPrivateDisk => Self::FormatPrivateDisk {
                 instance: flags.take(INSTANCE)?,
                 attempt: flags.take(ATTEMPT)?,
                 staging: flags.take(STAGING)?,
                 owner: flags.owner()?,
             },
-            Some(PREPARE_VOLUME) => Self::PrepareVolume {
+            TaskKind::PrepareVolume => Self::PrepareVolume {
                 id: flags.take(ID)?,
             },
-            Some(PUBLISH_SERVICE) => Self::PublishService {
+            TaskKind::PublishService => Self::PublishService {
                 workload: flags.take(WORKLOAD)?,
             },
-            Some(SUPERVISE) => Self::Supervise {
+            TaskKind::Supervise => Self::Supervise {
                 attempt: flags.take(ATTEMPT)?,
             },
-            Some(NETWORK_GATEWAY) => Self::NetworkGateway {
+            TaskKind::NetworkGateway => Self::NetworkGateway {
                 attempt: flags.take(ATTEMPT)?,
             },
-            Some(NETWORK_PROXY) => Self::NetworkProxy {
+            TaskKind::NetworkProxy => Self::NetworkProxy {
                 attempt: flags.take(ATTEMPT)?,
             },
-            Some(NETWORK_DNS) => Self::NetworkDns {
+            TaskKind::NetworkDns => Self::NetworkDns {
                 attempt: flags.take(ATTEMPT)?,
             },
-            Some(HOST_UNPACK) => Self::HostUnpack {
+            TaskKind::HostUnpack => Self::HostUnpack {
                 attempt: flags.take(ATTEMPT)?,
             },
-            Some(HOST_LAUNCH) => Self::HostLaunch {
+            TaskKind::HostLaunch => Self::HostLaunch {
                 attempt: flags.take(ATTEMPT)?,
             },
-            Some(HOST_INIT) => Self::HostInit {
+            TaskKind::HostInit => Self::HostInit {
                 attempt: flags.take(ATTEMPT)?,
             },
-            _ => return Err(Error::UnknownName(name.to_owned())),
         })
     }
 }
 
 impl Invocation {
-    pub fn new(state_dir: impl Into<PathBuf>, task: Task) -> Self {
+    pub fn new(state_dir: &StateRoot, task: Task) -> Self {
         Self {
-            state_dir: state_dir.into(),
+            state_dir: state_dir.clone(),
             task,
         }
     }
@@ -241,9 +241,9 @@ impl Invocation {
     pub fn args(&self) -> Vec<OsString> {
         let mut args = vec![
             OsString::from(SUBCOMMAND),
-            OsString::from(self.task.name()),
+            OsString::from(self.task.kind().as_str()),
             OsString::from(format!("--{STATE_DIR}")),
-            self.state_dir.clone().into_os_string(),
+            self.state_dir.as_os_str().to_owned(),
         ];
         for (flag, value) in self.task.flags() {
             args.push(OsString::from(format!("--{flag}")));
@@ -264,12 +264,14 @@ impl Invocation {
 
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self> {
         let mut args = args.into_iter();
-        let name = args.next().ok_or(Error::MissingName)?;
+        let name = args
+            .next()
+            .ok_or_else(|| Error::invalid("missing internal command name"))?;
         let mut flags = Flags::parse(args)?;
-        let state_dir = PathBuf::from(flags.take_raw(STATE_DIR)?);
+        let state_dir = StateRoot::new(flags.take_raw(STATE_DIR)?);
         let task = Task::parse(&name, &mut flags)?;
         if let Some(flag) = flags.values.into_keys().next() {
-            return Err(Error::Unexpected(OsString::from(format!("--{flag}"))));
+            return Err(unexpected(&OsString::from(format!("--{flag}"))));
         }
         Ok(Self { state_dir, task })
     }
@@ -279,35 +281,47 @@ pub fn executable() -> io::Result<PathBuf> {
     fs::read_link(SELF_EXECUTABLE)
 }
 
+fn unexpected(arg: &OsStr) -> Error {
+    Error::invalid(format!(
+        "unexpected internal command argument \"{}\"",
+        arg.display()
+    ))
+}
+
 struct Flags {
     values: BTreeMap<String, OsString>,
 }
 
 impl Flags {
-    fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
+    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut values = BTreeMap::new();
-        let mut args = args.peekable();
         while let Some(arg) = args.next() {
             let Some(flag) = arg.to_str().and_then(|arg| arg.strip_prefix("--")) else {
-                return Err(Error::Unexpected(arg));
+                return Err(unexpected(&arg));
             };
-            let value = args.next().ok_or_else(|| Error::Unexpected(arg.clone()))?;
+            let value = args.next().ok_or_else(|| unexpected(&arg))?;
             if values.insert(flag.to_owned(), value).is_some() {
-                return Err(Error::Unexpected(arg));
+                return Err(unexpected(&arg));
             }
         }
         Ok(Self { values })
     }
 
     fn take_raw(&mut self, flag: &'static str) -> Result<OsString> {
-        self.values.remove(flag).ok_or(Error::Missing(flag))
+        self.values
+            .remove(flag)
+            .ok_or_else(|| Error::invalid(format!("internal command flag --{flag} is missing")))
     }
 
     fn take<T: FromStr>(&mut self, flag: &'static str) -> Result<T> {
         self.take_raw(flag)?
             .to_str()
             .and_then(|value| value.parse().ok())
-            .ok_or(Error::Invalid(flag))
+            .ok_or_else(|| {
+                Error::invalid(format!(
+                    "internal command flag --{flag} has an invalid value"
+                ))
+            })
     }
 
     fn owner(&mut self) -> Result<ProcessIdentity> {
@@ -320,8 +334,9 @@ impl Flags {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::{Category, testing::Result};
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_every_task_round_trips_through_its_arguments() -> Result {
@@ -358,7 +373,7 @@ mod tests {
             Task::HostLaunch { attempt },
             Task::HostInit { attempt },
         ] {
-            let invocation = Invocation::new("/var/lib/capsid", task);
+            let invocation = Invocation::new(&StateRoot::new("/var/lib/capsid"), task);
             let args = invocation.args();
             assert_eq!(args[0], SUBCOMMAND);
             assert_eq!(Invocation::parse(args.into_iter().skip(1))?, invocation);
@@ -368,20 +383,25 @@ mod tests {
 
     #[test]
     fn test_unknown_and_missing_flags_are_rejected() {
-        let parse = |args: &[&str]| Invocation::parse(args.iter().map(OsString::from));
-        assert!(matches!(
+        let parse = |args: &[&str]| {
+            Invocation::parse(args.iter().map(OsString::from))
+                .err()
+                .map(|error| (error.category(), error.to_string()))
+        };
+        let invalid = |message: &str| Some((Category::InvalidInput, message.to_owned()));
+        assert_eq!(
             parse(&["supervise", "--state-dir", "/state"]),
-            Err(Error::Missing(ATTEMPT))
-        ));
-        assert!(matches!(
+            invalid("internal command flag --attempt is missing")
+        );
+        assert_eq!(
             parse(&["supervise", "--state-dir", "/state", "--attempt", "x"]),
-            Err(Error::Invalid(ATTEMPT))
-        ));
-        assert!(matches!(
+            invalid("internal command flag --attempt has an invalid value")
+        );
+        assert_eq!(
             parse(&["mystery", "--state-dir", "/state"]),
-            Err(Error::UnknownName(_))
-        ));
-        assert!(matches!(
+            invalid("unknown internal command \"mystery\"")
+        );
+        assert_eq!(
             parse(&[
                 "supervise",
                 "--state-dir",
@@ -391,7 +411,7 @@ mod tests {
                 "--extra",
                 "1",
             ]),
-            Err(Error::Unexpected(_))
-        ));
+            invalid("unexpected internal command argument \"--extra\"")
+        );
     }
 }

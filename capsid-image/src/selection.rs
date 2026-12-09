@@ -8,9 +8,7 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     Error, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES, Result,
-    error::{Limit, invalid},
-    limits::MAX_LAYERS,
-    platform,
+    error::Limit, limits::MAX_LAYERS, platform,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +77,7 @@ pub fn check_descriptor(descriptor: &Descriptor, max: u64) -> Result<ContentDige
         .as_ref()
         .is_some_and(|urls| !urls.is_empty())
     {
-        return Err(invalid("external descriptor URLs are unsupported"));
+        return Err(Error::invalid("external descriptor URLs are unsupported"));
     }
     Ok(digest)
 }
@@ -90,7 +88,7 @@ pub fn check_index(index: &ImageIndex, descriptor: &Descriptor, remaining: usize
         .as_ref()
         .is_some_and(|media| media != &descriptor.media_type)
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "image index media type differs from its descriptor",
         ));
     }
@@ -107,7 +105,7 @@ pub fn check_manifest(manifest: &ImageManifest, descriptor: &Descriptor) -> Resu
         .as_ref()
         .is_some_and(|media| media != &descriptor.media_type)
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "image manifest media type differs from its descriptor",
         ));
     }
@@ -117,11 +115,13 @@ pub fn check_manifest(manifest: &ImageManifest, descriptor: &Descriptor) -> Resu
     }
 
     if manifest.artifact_type.is_some() {
-        return Err(invalid("artifact manifests are not application images"));
+        return Err(Error::invalid(
+            "artifact manifests are not application images",
+        ));
     }
 
     if !is_configuration(&manifest.config.media_type) {
-        return Err(invalid("unsupported image configuration media type"));
+        return Err(Error::invalid("unsupported image configuration media type"));
     }
 
     check_descriptor(&manifest.config, MAX_DOCUMENT_BYTES)?;
@@ -129,7 +129,7 @@ pub fn check_manifest(manifest: &ImageManifest, descriptor: &Descriptor) -> Resu
     for layer in &manifest.layers {
         check_descriptor(layer, MAX_SOURCE_BYTES)?;
         if LayerEncoding::of(&layer.media_type).is_none() {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "unsupported layer media type; supported encodings are tar and gzip",
             ));
         }
@@ -152,7 +152,7 @@ pub(crate) fn check_configuration(
     if configuration.rootfs.kind != "layers"
         || configuration.rootfs.diff_ids.len() != manifest.layers.len()
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "unsupported rootfs type or inconsistent layer count",
         ));
     }
@@ -199,9 +199,10 @@ pub fn select<D: Documents>(documents: &D, roots: &[Descriptor]) -> Result<Descr
                 }
             }
             None => {
-                return Err(
-                    invalid("descriptor is not a supported container image or index").into(),
-                );
+                return Err(Error::invalid(
+                    "descriptor is not a supported container image or index",
+                )
+                .into());
             }
         }
     }
@@ -209,8 +210,10 @@ pub fn select<D: Documents>(documents: &D, roots: &[Descriptor]) -> Result<Descr
     match <[Descriptor; 1]>::try_from(candidates) {
         Ok([selected]) => Ok(selected),
         Err(candidates) if candidates.is_empty() => {
-            Err(Error::UnsupportedPlatform("no matching Linux amd64 image").into())
+            Err(Error::unsupported("image has no Linux amd64 variant").into())
         }
-        Err(_) => Err(invalid("ambiguous image selection; specify one image reference").into()),
+        Err(_) => {
+            Err(Error::invalid("ambiguous image selection; specify one image reference").into())
+        }
     }
 }

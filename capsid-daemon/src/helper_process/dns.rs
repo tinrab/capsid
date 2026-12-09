@@ -1,13 +1,14 @@
-use std::{os::unix::process::CommandExt, path::Path, process::Command};
+use std::{os::unix::process::CommandExt, process::Command};
 
+use capsid_core::units::mib;
 use capsid_error::Result;
-use capsid_host::limit_resources;
-use capsid_model::{AttemptId, mib};
+use capsid_host::{StateRoot, limit_resources};
+use capsid_model::AttemptId;
 use capsid_network::{Budget, owned_lease};
 use capsid_protocol::network;
 use rustix::process::Resource;
 
-pub(crate) fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
+pub(crate) fn run_dns(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     let lease = owned_lease(root, attempt)?;
     // Debug mode processes TCP synchronously and lets a stalled client block UDP.
     // PID 1 death kills every TCP worker; --kill-child ties it to our owner.

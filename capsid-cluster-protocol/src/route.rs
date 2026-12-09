@@ -138,7 +138,7 @@ impl Route {
     ];
 
     pub fn parse(path: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|route| route.path() == path)
+        Self::ALL.iter().copied().find(|route| route.path() == path)
     }
 
     fn attributes(self) -> Attributes {

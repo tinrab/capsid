@@ -1,9 +1,11 @@
 use std::{
+    fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
-use capsid_database::{AuthorityEpoch, Result, StoreError};
+use capsid_core::{frame, len_u64};
+use capsid_database::{AuthorityEpoch, Result, StoreError, records};
 use capsid_host::secret::{Context, MAX_SECRET_BYTES, SealingKey};
 use capsid_model::{
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
@@ -21,9 +23,12 @@ use crate::{
 
 const MAGIC: &[u8; 8] = b"CAPSIDS1";
 
-const MAX_HEADER_BYTES: u32 = 64 * 1024;
+const MAX_HEADER_BYTES: usize = 64 * 1024;
 
 const MAX_IDENTITY_BYTES: u64 = 1024 * 1024;
+
+// A sealed chunk: one plaintext chunk and the envelope around it.
+const MAX_CHUNK_BYTES: usize = MAX_SECRET_BYTES + 64;
 
 // Generations are counted within an era in the low 32 bits; a restore starts
 // the next era, so every generation it hands out is above any a worker saw
@@ -51,7 +56,7 @@ pub struct Backup {
 
     pub index: u64,
 
-    pub file: std::fs::File,
+    pub file: fs::File,
 }
 
 impl Authority {
@@ -94,15 +99,14 @@ pub fn write_snapshot(
     header.data_key = root.seal_key(Context::snapshot_key(header.authority, header.id)?, &key)?;
     let encoded = serde_json::to_vec(&header)?;
     out.write_all(MAGIC)?;
-    out.write_all(
-        &u32::try_from(encoded.len())
-            .unwrap_or(u32::MAX)
-            .to_be_bytes(),
-    )?;
-    out.write_all(&encoded)?;
+    frame::write_prefixed(out, &encoded, MAX_HEADER_BYTES)?;
     let inner = serde_json::to_vec(&authenticated(&header))?;
-    let inner_length = u32::try_from(inner.len()).unwrap_or(u32::MAX).to_be_bytes();
-    let length = u64::try_from(identity.len()).unwrap_or(u64::MAX);
+    let inner_length = frame::header(inner.len(), MAX_HEADER_BYTES)?;
+    let length = len_u64(identity.len());
+    if length > MAX_IDENTITY_BYTES {
+        return Err(invalid_snapshot("identity is too large"));
+    }
+
     let length = length.to_be_bytes();
     let mut payload = inner_length
         .as_slice()
@@ -118,12 +122,7 @@ pub fn write_snapshot(
         let context = Context::snapshot_chunk(header.authority, header.id, index, last)?;
         let sealed = key.seal(context, &chunk)?;
         out.write_all(&[u8::from(last)])?;
-        out.write_all(
-            &u32::try_from(sealed.len())
-                .unwrap_or(u32::MAX)
-                .to_be_bytes(),
-        )?;
-        out.write_all(&sealed)?;
+        frame::write_prefixed(out, &sealed, MAX_CHUNK_BYTES)?;
         if last {
             break;
         }
@@ -144,15 +143,23 @@ fn authenticated(header: &SnapshotHeader) -> SnapshotHeader {
     }
 }
 
+fn read_frame(input: &mut impl Read, max: usize) -> Result<Vec<u8>> {
+    frame::read_prefixed(input, max).map_err(|error| match error.kind() {
+        io::ErrorKind::UnexpectedEof => invalid_snapshot("truncated"),
+        io::ErrorKind::InvalidData => invalid_snapshot("a frame is empty or too large"),
+        _ => error.into(),
+    })
+}
+
 fn read_chunk(input: &mut impl Read) -> Result<Vec<u8>> {
     let mut chunk = Vec::with_capacity(MAX_SECRET_BYTES);
     input
-        .take(MAX_SECRET_BYTES as u64)
+        .take(len_u64(MAX_SECRET_BYTES))
         .read_to_end(&mut chunk)?;
     Ok(chunk)
 }
 
-fn invalid(message: &'static str) -> StoreError {
+fn invalid_snapshot(message: &'static str) -> StoreError {
     StoreError::invalid(format!("invalid snapshot file: {message}"))
 }
 
@@ -160,23 +167,15 @@ pub fn read_header(input: &mut impl Read) -> Result<SnapshotHeader> {
     let mut magic = [0; 8];
     input
         .read_exact(&mut magic)
-        .map_err(|_| invalid("too short"))?;
+        .map_err(|_| invalid_snapshot("too short"))?;
     if &magic != MAGIC {
-        return Err(invalid("not a Capsid snapshot"));
+        return Err(invalid_snapshot("not a Capsid snapshot"));
     }
 
-    let mut length = [0; 4];
-    input.read_exact(&mut length)?;
-    let length = u32::from_be_bytes(length);
-    if length > MAX_HEADER_BYTES {
-        return Err(invalid("header is too large"));
-    }
-
-    let mut encoded = vec![0; length as usize];
-    input.read_exact(&mut encoded)?;
+    let encoded = read_frame(input, MAX_HEADER_BYTES)?;
     let header: SnapshotHeader = serde_json::from_slice(&encoded)?;
     if header.format != SNAPSHOT_FORMAT {
-        return Err(invalid("unknown format version"));
+        return Err(invalid_snapshot("unknown format version"));
     }
     Ok(header)
 }
@@ -197,27 +196,15 @@ impl<R: Read> Payload<'_, R> {
         let mut last = [0; 1];
         self.input
             .read_exact(&mut last)
-            .map_err(|_| invalid("truncated"))?;
-        let mut length = [0; 4];
-        self.input
-            .read_exact(&mut length)
-            .map_err(|_| invalid("truncated"))?;
-        let length = u32::from_be_bytes(length) as usize;
-        if length > MAX_SECRET_BYTES + 64 {
-            return Err(invalid("chunk is too large"));
-        }
-
-        let mut sealed = vec![0; length];
-        self.input
-            .read_exact(&mut sealed)
-            .map_err(|_| invalid("truncated"))?;
+            .map_err(|_| invalid_snapshot("truncated"))?;
+        let sealed = read_frame(&mut self.input, MAX_CHUNK_BYTES)?;
         let last = last[0] == 1;
         let context =
             Context::snapshot_chunk(self.header.authority, self.header.id, self.index, last)?;
         let opened = self
             .key
             .open(context, &sealed)
-            .map_err(|_| invalid("a chunk does not open; the file is damaged"))?;
+            .map_err(|_| invalid_snapshot("a chunk does not open; the file is damaged"))?;
         self.buffer = opened.expose().to_vec();
         self.position = 0;
         self.index += 1;
@@ -278,46 +265,36 @@ pub fn restore_snapshot(
         position: 0,
         done: false,
     };
-    let mut inner_length = [0; 4];
-    payload.read_exact(&mut inner_length)?;
-    let inner_length = u32::from_be_bytes(inner_length);
-    if inner_length > MAX_HEADER_BYTES {
-        return Err(invalid("header is too large"));
-    }
-
-    let mut inner = vec![0; inner_length as usize];
-    payload.read_exact(&mut inner)?;
+    let inner = read_frame(&mut payload, MAX_HEADER_BYTES)?;
     let inner: SnapshotHeader = serde_json::from_slice(&inner)?;
     if inner != authenticated(&header) {
-        return Err(invalid("the header was changed"));
+        return Err(invalid_snapshot("the header was changed"));
     }
 
     let mut length = [0; 8];
     payload.read_exact(&mut length)?;
     let length = u64::from_be_bytes(length);
     if length > MAX_IDENTITY_BYTES {
-        return Err(invalid("identity is too large"));
+        return Err(invalid_snapshot("identity is too large"));
     }
 
-    let mut written = vec![0; usize::try_from(length).unwrap_or(usize::MAX)];
+    let length = usize::try_from(length).map_err(|_| invalid_snapshot("identity is too large"))?;
+    let mut written = vec![0; length];
     payload.read_exact(&mut written)?;
     identity(&written)?;
 
     let registry = registry_path(controller);
     let databases = [
-        (Database::Controller.name(), controller),
-        (Database::Registry.name(), registry.as_path()),
+        (Database::Controller.as_str(), controller),
+        (Database::Registry.as_str(), registry.as_path()),
     ];
     let restored = capsid_raft::restore(&databases, &mut payload)?;
     let member = header.member;
     {
         let registry = Connection::open(&registry)?;
-        registry.execute(
-            OTHER_CONTROLLERS,
-            [i64::try_from(member).unwrap_or(i64::MAX)],
-        )?;
-        registry.execute(RESTORE_ERA, [])?;
-        Connection::open(controller)?.execute(ADOPT_CHANNELS, [])?;
+        records::execute(&registry, OTHER_CONTROLLERS, [member])?;
+        records::execute(&registry, RESTORE_ERA, [])?;
+        records::execute(&Connection::open(controller)?, ADOPT_CHANNELS, [])?;
     }
 
     let log = log_path(controller);

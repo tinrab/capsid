@@ -1,9 +1,9 @@
 pub mod backup;
 pub mod remote;
 
-use std::{fmt, str::FromStr};
+use std::fmt;
 
-use capsid_protocol::named_enum;
+use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,10 +11,10 @@ use crate::{
     VolumeId, WorkloadId, WorkspaceId,
     access::Principal,
     error::{Error, Result},
-    is_default,
+    project::parse_mib,
 };
 
-pub const MAX_PROVISIONING_JOBS: usize = 2;
+pub const MAX_PROVISIONING_JOBS: u64 = 2;
 
 pub const PROVISIONER_MEMORY_MIB: u64 = 256;
 
@@ -108,14 +108,6 @@ named_enum! {
     }
 }
 
-impl FromStr for Filesystem {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value).ok_or_else(|| Error::invalid("expected ext4 or ext4_quota"))
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
@@ -133,15 +125,36 @@ pub enum State {
     Lost,
 }
 
-impl fmt::Display for State {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Creating = "creating",
+        Ready = "ready",
+        Failed = "failed",
+        Deleting = "deleting",
+        Removed = "removed",
+        Lost = "lost",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
         match self {
-            Self::Creating => f.write_str("creating"),
-            Self::Ready => f.write_str("ready"),
-            Self::Failed { reason } => write!(f, "failed: {reason}"),
-            Self::Deleting => f.write_str("deleting"),
-            Self::Removed => f.write_str("removed"),
-            Self::Lost => f.write_str("lost"),
+            Self::Creating => StateKind::Creating,
+            Self::Ready => StateKind::Ready,
+            Self::Failed { .. } => StateKind::Failed,
+            Self::Deleting => StateKind::Deleting,
+            Self::Removed => StateKind::Removed,
+            Self::Lost => StateKind::Lost,
+        }
+    }
+}
+
+impl fmt::Display for State {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Failed { reason } => write!(formatter, "failed: {reason}"),
+            state => formatter.write_str(state.kind().as_str()),
         }
     }
 }
@@ -180,8 +193,6 @@ impl Claim {
 }
 
 impl Validate for Claim {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&self.size_mib) || !self.path.starts_with('/') {
             return Err(Error::invalid(
@@ -249,7 +260,7 @@ pub enum Export {
     Ready,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Volume {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,8 +303,6 @@ pub struct Volume {
 }
 
 impl Validate for Spec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.runtime == Runtime::Host {
             return Err(Error::unsupported(
@@ -329,27 +338,20 @@ impl Validate for Spec {
     }
 }
 
+// A volume size, written as a quota size is.
 pub fn parse_size(value: &str) -> Result<u64> {
-    for (unit, multiplier) in [("MiB", 1), ("GiB", 1024), ("TiB", 1024 * 1024)] {
-        if let Some(number) = value.strip_suffix(unit) {
-            let size = number
-                .parse::<u64>()
-                .ok()
-                .and_then(|number| number.checked_mul(multiplier));
-            if let Some(size) = size.filter(|size| (MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(size)) {
-                return Ok(size);
-            }
-        }
+    let size = parse_mib(value)?;
+    if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&size) {
+        return Err(Error::invalid("a volume size is between 32MiB and 1TiB"));
     }
-    Err(Error::invalid(
-        "volume size requires an integer MiB, GiB, or TiB value between 32MiB and 1TiB",
-    ))
+    Ok(size)
 }
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> Result {

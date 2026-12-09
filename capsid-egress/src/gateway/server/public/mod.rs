@@ -3,7 +3,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid_host::{lock, net};
+use capsid_core::sync::lock;
+use capsid_host::net;
 use hyper::{
     Method, Request, Response, StatusCode,
     body::Incoming,

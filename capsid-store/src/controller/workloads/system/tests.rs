@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_core::testing::Result;
 use capsid_model::{
     NodeId, RequestId, Valid,
     cluster::Labels,
@@ -12,10 +13,7 @@ use capsid_placement::{
     node::{Capability, Scheduling},
 };
 
-use crate::{
-    ControllerStore,
-    testing::{self, Result},
-};
+use crate::{ControllerStore, testing};
 
 fn labels(pairs: &[(&str, &str)]) -> Result<Labels> {
     Ok(Labels::try_from(
@@ -74,7 +72,7 @@ fn test_a_system_workload_runs_one_replica_on_each_covered_worker() -> Result {
         serde_json::json!({"mode": "cluster", "labels": {"zone": "a"}}),
     )?;
     assert!(workload.system);
-    assert!(workload.replicas.is_empty());
+    assert_eq!(workload.replicas, []);
 
     let gpu = labels(&[("gpu", "yes")])?;
     let workers = [

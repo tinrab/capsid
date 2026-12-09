@@ -1,6 +1,6 @@
 use std::{fmt::Display, time::Duration};
 
-use capsid_host::with_deadline;
+use capsid_host::{net, with_deadline};
 use capsid_model::{
     NodeId,
     api::{PEER_DATA_PROTOCOL, route},
@@ -17,7 +17,7 @@ impl Client {
     // the peer networking the CLI lacks.
     pub async fn peer_data(&self, proxy: NodeId, peer: impl Display) -> Result<Attachment> {
         let request = exchange::build(
-            exchange::upgrade_request(
+            net::upgrade_request(
                 self.identify(
                     Request::builder()
                         .method(Method::GET)

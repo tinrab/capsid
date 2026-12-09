@@ -4,12 +4,12 @@ use std::{
     io::{self, Read, Write},
     net::Shutdown,
     num::NonZeroU16,
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{self, fd::OwnedFd},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use capsid_host::net;
+use capsid_host::{StateRoot, net};
 use capsid_model::AttemptId;
 use capsid_protocol::{
     GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned,
@@ -19,7 +19,10 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
 pub use streams::{CopyOpening, attached};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixStream,
+};
 
 use crate::{Error, LaunchSpec, Result, RuntimeConfig, directory, firecracker::VSOCK_SOCKET};
 
@@ -71,7 +74,7 @@ pub enum Channel {
 }
 
 impl Channel {
-    pub fn of(state: &Path, launch: &LaunchSpec<'_>) -> Self {
+    pub fn of(state: &StateRoot, launch: &LaunchSpec<'_>) -> Self {
         let directory = directory(state, launch);
         match launch.runtime {
             RuntimeConfig::Firecracker(_) => Self::in_directory(&directory),
@@ -146,14 +149,14 @@ impl Channel {
         }
     }
 
-    pub(crate) async fn connect_async(&self, port: u32) -> io::Result<tokio::net::UnixStream> {
+    pub(crate) async fn connect_async(&self, port: u32) -> io::Result<UnixStream> {
         let socket = match self {
             Self::Vsock { socket } => socket,
             Self::Unix { directory } => {
-                return tokio::net::UnixStream::connect(guest_socket(directory, port)).await;
+                return UnixStream::connect(guest_socket(directory, port)).await;
             }
         };
-        let mut stream = tokio::net::UnixStream::connect(socket).await?;
+        let mut stream = UnixStream::connect(socket).await?;
         stream
             .write_all(format!("CONNECT {port}\n").as_bytes())
             .await?;
@@ -171,7 +174,7 @@ impl Channel {
         &self,
         attempt: AttemptId,
         port: NonZeroU16,
-    ) -> Result<tokio::net::UnixStream> {
+    ) -> Result<UnixStream> {
         capsid_host::with_deadline(
             forwarding::CONNECT_TIMEOUT,
             "guest forwarding handshake",
@@ -260,7 +263,7 @@ impl Acknowledgement {
 }
 
 pub struct DeadlineStream {
-    stream: UnixStream,
+    stream: os::unix::net::UnixStream,
     deadline: Instant,
 }
 

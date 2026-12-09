@@ -1,15 +1,33 @@
 use std::{collections::BTreeSet, str::FromStr};
 
+use capsid_core::{len_u64, string_newtype, units::MINUTE_MS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AttemptId, InstanceId, LeaseToken, LedgerId, Name, ProjectId, RequestId, Validate,
+    AttemptId, InstanceId, LeaseToken, LedgerId, NAME, Name, ProjectId, RequestId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
 
 pub const MAX_BINDINGS: usize = 16;
+
+string_newtype! {
+    // A ledger named by its ID or its name.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Target(String);
+    error = Error;
+}
+
+impl Target {
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        if value.parse::<LedgerId>().is_err() {
+            NAME.validate(&value)?;
+        }
+        Ok(Self(value))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,7 +82,7 @@ impl Binding {
     }
 }
 
-pub const MAX_LEDGERS: usize = 256;
+pub const MAX_LEDGERS: u64 = 256;
 
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
 
@@ -74,7 +92,7 @@ pub const MAX_READ_BYTES: usize = 1024 * 1024;
 
 pub const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
 
-pub const MAX_LEASE_MS: u64 = 10 * 60 * 1000;
+pub const MAX_LEASE_MS: u64 = 10 * MINUTE_MS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -93,10 +111,10 @@ impl Default for Limits {
     }
 }
 
-impl Limits {
-    fn validate(self) -> Result<()> {
+impl Validate for Limits {
+    fn validate(&self) -> Result<()> {
         if !(1..=10_000_000).contains(&self.entries)
-            || !(MAX_ENTRY_BYTES as u64..=16 * 1024 * 1024 * 1024).contains(&self.bytes)
+            || !(len_u64(MAX_ENTRY_BYTES)..=16 * 1024 * 1024 * 1024).contains(&self.bytes)
         {
             return Err(Error::invalid(
                 "ledger limits require 1 to 10,000,000 entries and 64 KiB to 16 GiB",
@@ -116,8 +134,6 @@ pub struct Spec {
 }
 
 impl Validate for Spec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.limits.validate()
     }
@@ -172,7 +188,7 @@ pub enum Writer {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub index: u64,
@@ -243,7 +259,7 @@ impl Default for Query {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,7 +272,7 @@ pub struct Page {
     pub tail: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub index: u64,
@@ -341,10 +357,11 @@ pub enum LedgerReply {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{Result, valid_name};
+    use crate::testing::valid_name;
 
     #[test]
     fn test_limits_and_names_are_bounded() {
@@ -362,7 +379,7 @@ mod tests {
                 ..Limits::default()
             },
             Limits {
-                bytes: MAX_ENTRY_BYTES as u64 - 1,
+                bytes: len_u64(MAX_ENTRY_BYTES) - 1,
                 ..Limits::default()
             },
         ] {

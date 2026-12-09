@@ -1,5 +1,5 @@
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, Query},
     routing::{get, post},
 };
@@ -10,17 +10,20 @@ use capsid_model::{
     profile::{Profile, ProfileList, ProfileUpdate},
 };
 
-use crate::{ApiState, control::profiles as control};
+use crate::{
+    ApiState,
+    access::{Access, Routes},
+    control::profiles as control,
+};
 
 async fn list(state: ApiState, Query(query): Query<OwnerQuery>) -> Result<Json<ProfileList>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::List {
+        .reply(control::List {
             caller,
             owner: query.owner,
         })
         .await
-        .map(Json)
 }
 
 async fn inspect(
@@ -30,13 +33,12 @@ async fn inspect(
 ) -> Result<Json<Profile>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::Get {
+        .reply(control::Get {
             caller,
             owner: query.owner,
             name,
         })
         .await
-        .map(Json)
 }
 
 async fn put(
@@ -47,14 +49,13 @@ async fn put(
 ) -> Result<Json<Profile>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::Put {
+        .reply(control::Put {
             caller,
             owner: query.owner,
             name,
             update,
         })
         .await
-        .map(Json)
 }
 
 async fn remove(
@@ -64,18 +65,21 @@ async fn remove(
 ) -> Result<Json<Profile>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::Remove {
+        .reply(control::Remove {
             caller,
             owner: query.owner,
             name,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::PROFILES, get(list))
-        .route(route::PROFILE, get(inspect).post(put))
-        .route(route::PROFILE_REMOVE, post(remove))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(route::PROFILES, Access::Authenticated, get(list))
+        .route(
+            route::PROFILE,
+            Access::Authenticated,
+            get(inspect).post(put),
+        )
+        .route(route::PROFILE_REMOVE, Access::Authenticated, post(remove))
 }

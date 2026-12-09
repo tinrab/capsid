@@ -13,6 +13,7 @@ categories = ["filesystem"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-attempt.workspace = true
 capsid-disk.workspace = true
 capsid-error.workspace = true

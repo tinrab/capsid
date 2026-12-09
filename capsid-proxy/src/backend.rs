@@ -1,10 +1,10 @@
-use std::{num::NonZeroU16, os::unix::net::UnixStream, path::Path};
+use std::{num::NonZeroU16, os::unix::net::UnixStream};
 
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId};
-use capsid_protocol::{forwarding, read_frame, write_frame};
+use capsid_protocol::{forwarding, ports, read_frame, write_frame};
 use capsid_runtime::Channel;
 use capsid_worker_journal::WorkerJournal;
 
@@ -27,7 +27,7 @@ impl Backend {
     // Payload starts only after the guest accepts the declared-port handshake.
     pub fn open(
         &self,
-        root: &Path,
+        root: &StateRoot,
         admits: impl FnOnce(&Running) -> Result<()>,
     ) -> Result<UnixStream> {
         let journal = WorkerJournal::open(&root.worker_db())?;
@@ -58,10 +58,8 @@ impl Backend {
         }
 
         admits(&running)?;
-        let mut guest = Channel::of(root, &running.config.launch()).connect(
-            capsid_protocol::ports::FORWARDING,
-            forwarding::CONNECT_TIMEOUT,
-        )?;
+        let mut guest = Channel::of(root, &running.config.launch())
+            .connect(ports::FORWARDING, forwarding::CONNECT_TIMEOUT)?;
         write_frame(
             &mut guest,
             &forwarding::Request::new(self.attempt, self.port),

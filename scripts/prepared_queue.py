@@ -6,11 +6,10 @@ import json
 import shutil
 import time
 import uuid
-from pathlib import Path
 
 from acceptance_process import process
+from acceptance_suite import REPO
 
-REPO = Path(__file__).resolve().parent.parent
 SERVER = """import http.server, json, os, pathlib, sys
 sys.path.insert(0, '/work/deps')
 import six

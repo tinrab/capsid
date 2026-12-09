@@ -1,11 +1,12 @@
 use std::{io, str};
 
+use capsid_core::units::SECOND_NANOS;
 use tar::{EntryType, Header};
 
 use crate::{
     Error, Result,
     archive::{Entry, decimal},
-    error::{input_error, invalid},
+    conversion::to_u32,
 };
 
 const MIN_TIME_NS: i128 = -2_147_483_648_000_000_000;
@@ -20,7 +21,7 @@ pub(crate) fn validate(entry: &Entry<'_>) -> Result<()> {
     let mut atime_override = false;
     for extension in &entry.pax {
         let key = str::from_utf8(extension.key)
-            .map_err(|_| invalid("OCI PAX metadata key is not UTF-8"))?;
+            .map_err(|_| Error::invalid("OCI PAX metadata key is not UTF-8"))?;
         pax_key(key, extension.value)?;
         mtime_override |= key == "mtime";
         atime_override |= key == "atime";
@@ -46,7 +47,7 @@ fn entry_type(kind: EntryType) -> Result<()> {
         | EntryType::Char
         | EntryType::Block
         | EntryType::Fifo => Ok(()),
-        kind => Err(invalid(format!(
+        kind => Err(Error::invalid(format!(
             "unsupported OCI filesystem entry type 0x{:02x}",
             kind.as_byte()
         ))),
@@ -59,7 +60,7 @@ fn ownership(header: &Header) -> Result<()> {
         (&header.as_old().gid[..], header.gid()),
     ] {
         if header_number(raw, value)? >= u64::from(u32::MAX) {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "OCI ownership exceeds supported Linux UID/GID range",
             ));
         }
@@ -72,7 +73,7 @@ fn pax_key(key: &str, value: &[u8]) -> Result<()> {
         "mtime" | "atime" => timestamp(value),
         "uid" | "gid" => {
             if decimal(value)? >= u64::from(u32::MAX) {
-                return Err(invalid(
+                return Err(Error::invalid(
                     "OCI ownership exceeds supported Linux UID/GID range",
                 ));
             }
@@ -92,13 +93,13 @@ fn xattr(key: &str, value: &[u8]) -> Result<()> {
         .strip_prefix("SCHILY.xattr.")
         .ok_or_else(|| unsupported(key))?;
     if name.len() > 255 || name.contains('\0') {
-        return Err(invalid("invalid OCI extended attribute name"));
+        return Err(Error::invalid("invalid OCI extended attribute name"));
     }
     match name {
         "system.posix_acl_access" | "system.posix_acl_default" => Ok(()),
         "security.capability" => {
             if value.len() != 20 || !matches!(&value[..4], [0 | 1, 0, 0, 2]) {
-                return Err(invalid(
+                return Err(Error::invalid(
                     "unsupported OCI file capability encoding; require Linux revision 2",
                 ));
             }
@@ -130,7 +131,7 @@ fn header_timestamp(raw: &[u8; 12], parsed: io::Result<u64>) -> Result<()> {
     } else {
         i128::from(header_number(raw, parsed)?)
     };
-    time_range(seconds * 1_000_000_000)
+    time_range(seconds * i128::from(SECOND_NANOS))
 }
 
 fn header_number(raw: &[u8], parsed: io::Result<u64>) -> Result<u64> {
@@ -139,25 +140,25 @@ fn header_number(raw: &[u8], parsed: io::Result<u64>) -> Result<u64> {
     if raw.iter().all(|&byte| byte == 0 || byte == b' ') {
         Ok(0)
     } else {
-        parsed.map_err(input_error)
+        parsed.map_err(Error::input)
     }
 }
 
 fn unsupported(key: &str) -> Error {
-    invalid(format!(
+    Error::invalid(format!(
         "unsupported OCI filesystem metadata: {}",
         key.escape_debug().take(128).collect::<String>()
     ))
 }
 
 fn timestamp(value: &[u8]) -> Result<()> {
-    let value = str::from_utf8(value).map_err(|_| invalid("invalid OCI PAX timestamp"))?;
+    let value = str::from_utf8(value).map_err(|_| Error::invalid("invalid OCI PAX timestamp"))?;
     let (seconds, fraction) = value.split_once('.').unwrap_or((value, ""));
     let negative = seconds.starts_with('-');
     let magnitude = seconds.strip_prefix(['-', '+']).unwrap_or(seconds);
     let seconds = decimal(magnitude.as_bytes())?;
     if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(invalid("invalid OCI PAX timestamp fraction"));
+        return Err(Error::invalid("invalid OCI PAX timestamp fraction"));
     }
 
     if fraction
@@ -165,7 +166,7 @@ fn timestamp(value: &[u8]) -> Result<()> {
         .get(9..)
         .is_some_and(|tail| tail.iter().any(|&byte| byte != b'0'))
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "unsupported OCI timestamp precision; require exact nanoseconds",
         ));
     }
@@ -176,14 +177,14 @@ fn timestamp(value: &[u8]) -> Result<()> {
     } else {
         decimal(digits.as_bytes())?
     };
-    let magnitude = i128::from(seconds) * 1_000_000_000
-        + i128::from(nanoseconds) * 10_i128.pow(9 - digits.len() as u32);
+    let magnitude = i128::from(seconds) * i128::from(SECOND_NANOS)
+        + i128::from(nanoseconds) * 10_i128.pow(to_u32(9 - digits.len(), "timestamp precision")?);
     time_range(if negative { -magnitude } else { magnitude })
 }
 
 fn time_range(nanoseconds: i128) -> Result<()> {
     if !(MIN_TIME_NS..=MAX_TIME_NS).contains(&nanoseconds) {
-        return Err(invalid(
+        return Err(Error::invalid(
             "unsupported OCI timestamp range; require -2147483648 through 9223372036.854775807 seconds",
         ));
     }

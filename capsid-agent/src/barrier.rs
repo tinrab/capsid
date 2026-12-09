@@ -1,4 +1,7 @@
-use capsid_guest::{Error, Result, process};
+use std::process;
+
+use capsid_core::{IgnoreNotFound, procfs};
+use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
     checkpoint::{Phase, Status},
@@ -42,7 +45,7 @@ impl Barrier {
             || attempt == self.status.source_attempt
             || (self.status.phase == Phase::Bound && attempt != self.status.attempt)
         {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "restored checkpoint or attempt does not match its barrier",
             ));
         }
@@ -53,15 +56,17 @@ impl Barrier {
     }
 
     pub(crate) fn quiesce(&mut self, main: Option<u32>) -> Result<()> {
-        if std::process::id() != 1 {
-            return Err(Error::Conflict("checkpoint barrier requires guest PID 1"));
+        if process::id() != 1 {
+            return Err(Error::conflict("checkpoint barrier requires guest PID 1"));
         }
 
         self.pause.stop_all()?;
         if let Some(main) = main
-            && !process::stat(main)?.is_some_and(|task| !task.exited())
+            && procfs::stat(main)
+                .ignore_not_found()?
+                .is_none_or(|task| task.exited())
         {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "application exited before checkpoint quiescence",
             ));
         }

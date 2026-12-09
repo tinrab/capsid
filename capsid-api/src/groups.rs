@@ -1,83 +1,91 @@
 use axum::{
-    Json, Router,
+    Json,
     extract::Path,
     routing::{get, post},
 };
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest, Valid,
+    IdempotentRequest,
+    access::ObjectKind,
     api::route,
     job::group::{CreateRequest, Group, Inspection, SubmitRequest},
+    workload,
 };
 
-use crate::{ApiState, control::groups as control};
+use crate::{
+    ApiState,
+    access::{Routes, collection, record},
+    control::groups as control,
+};
 
-pub(crate) async fn create(
-    state: ApiState,
-    Json(request): Json<CreateRequest>,
-) -> Result<Json<Inspection>> {
+async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Inspection>> {
     state
-        .call(control::Create {
+        .reply(control::Create {
             request_id: request.request_id,
-            spec: Valid::create(request.spec)?,
+            spec: request.spec,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Group>>> {
-    state.call(control::List).await.map(Json)
+async fn list(state: ApiState) -> Result<Json<Vec<Group>>> {
+    state.reply(control::List).await
 }
 
-pub(crate) async fn inspect(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Inspection>> {
-    state.call(control::Get { target }).await.map(Json)
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
+    state.reply(control::Get { target }).await
 }
 
-pub(crate) async fn submit(
+async fn submit(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<SubmitRequest>,
-) -> Result<Json<capsid_model::workload::Inspection>> {
+) -> Result<Json<workload::Inspection>> {
     state
-        .call(control::Submit {
+        .reply(control::Submit {
             target,
             request_id: request.request_id,
-            spec: Valid::create(request.spec)?,
+            spec: request.spec,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn cancel(
+async fn cancel(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Inspection>> {
-    state
-        .call(control::Cancel { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Cancel { target, request }).await
 }
 
-pub(crate) async fn remove(
+async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Inspection>> {
-    state
-        .call(control::Remove { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Remove { target, request }).await
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::JOB_GROUPS, get(list).post(create))
-        .route(route::JOB_GROUP, get(inspect))
-        .route(route::JOB_GROUP_SUBMIT, post(submit))
-        .route(route::JOB_GROUP_CANCEL, post(cancel))
-        .route(route::JOB_GROUP_REMOVE, post(remove))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::JOB_GROUPS,
+            collection(ObjectKind::JobGroup),
+            get(list).post(create),
+        )
+        .route(route::JOB_GROUP, record(ObjectKind::JobGroup), get(inspect))
+        .route(
+            route::JOB_GROUP_SUBMIT,
+            record(ObjectKind::JobGroup),
+            post(submit),
+        )
+        .route(
+            route::JOB_GROUP_CANCEL,
+            record(ObjectKind::JobGroup),
+            post(cancel),
+        )
+        .route(
+            route::JOB_GROUP_REMOVE,
+            record(ObjectKind::JobGroup),
+            post(remove),
+        )
 }

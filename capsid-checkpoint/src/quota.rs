@@ -1,9 +1,10 @@
 use std::{fs, path::Path};
 
 use capsid_attempt::SupervisorConfig;
+use capsid_core::{Category, IgnoreNotFound, files};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_model::{AttemptId, Category};
+use capsid_host::StateRoot;
+use capsid_model::AttemptId;
 use capsid_runtime::firecracker::{
     CHECKPOINT_STAGE, PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, RESTORE_PRIVATE,
     SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
@@ -12,12 +13,12 @@ use capsid_transfer::open_file;
 
 pub(crate) const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 
-pub fn reserve(root: &Path, additional: u64) -> Result<()> {
-    capsid_host::private_directory(&root.checkpoints())?;
+pub fn reserve(root: &StateRoot, additional: u64) -> Result<()> {
+    files::private_directory(&root.checkpoints())?;
     if used(root)?.saturating_add(additional) > STORAGE_BUDGET
         || !capsid_host::keeps_disk_headroom(root, additional)?
     {
-        return Err(Error::new(
+        return Err(Error::failure(
             Category::StorageFull,
             "checkpoint would exceed its logical storage budget or host disk headroom",
         ));
@@ -31,7 +32,7 @@ fn length(path: &Path) -> Result<u64> {
         .map_or(Ok(0), |file| Ok(file.metadata()?.len()))
 }
 
-pub(crate) fn used(root: &Path) -> Result<u64> {
+pub(crate) fn used(root: &StateRoot) -> Result<u64> {
     let mut used: u64 = 0;
     let checkpoints = root.checkpoints();
     if checkpoints.try_exists()? {
@@ -89,25 +90,24 @@ pub(crate) fn used(root: &Path) -> Result<u64> {
 mod tests {
     use std::fs::File;
 
-    use capsid_host::StateLayout;
-    use capsid_model::{Category, CheckpointId};
+    use capsid_core::{Category, files, testing::Result};
+    use capsid_host::StateRoot;
+    use capsid_model::CheckpointId;
     use capsid_runtime::firecracker::SNAPSHOT_MEMORY;
 
-    use crate::{
-        quota::{STORAGE_BUDGET, reserve, used},
-        testing::Result,
-    };
+    use crate::quota::{STORAGE_BUDGET, reserve, used};
 
     #[test]
     fn test_sparse_checkpoint_is_charged_by_logical_size_before_admission() -> Result {
         let root = tempfile::tempdir()?;
-        let directory = root.path().checkpoint(CheckpointId::new());
-        capsid_host::private_directory(&directory)?;
+        let state = StateRoot::new(root.path());
+        let directory = state.checkpoint(CheckpointId::new());
+        files::private_directory(&directory)?;
         let file = File::create(directory.join(SNAPSHOT_MEMORY))?;
         file.set_len(STORAGE_BUDGET)?;
-        assert_eq!(used(root.path())?, STORAGE_BUDGET);
+        assert_eq!(used(&state)?, STORAGE_BUDGET);
         assert_eq!(
-            reserve(root.path(), 1).err().map(|error| error.category()),
+            reserve(&state, 1).err().map(|error| error.category()),
             Some(Category::StorageFull)
         );
         Ok(())

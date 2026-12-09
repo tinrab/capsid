@@ -1,5 +1,37 @@
 use capsid_model::{ProjectId, access::Principal};
 
+// The rows whose project matches the ancestry pattern bound as `$glob`.
+macro_rules! in_projects {
+    ($glob:literal) => {
+        $crate::scope::in_projects!("project", $glob)
+    };
+    ($column:literal, $glob:literal) => {
+        concat!(
+            $column,
+            " IN (SELECT id FROM projects WHERE ancestry GLOB ",
+            $glob,
+            ")"
+        )
+    };
+}
+
+// The rows of the projects in scope, where `$glob` binds `Scope::glob`.
+macro_rules! in_scope {
+    ($glob:literal) => {
+        $crate::scope::in_scope!("project", $glob)
+    };
+    ($column:literal, $glob:literal) => {
+        concat!(
+            $glob,
+            " IS NULL OR ",
+            $crate::scope::in_projects!($column, $glob)
+        )
+    };
+}
+
+pub(crate) use in_projects;
+pub(crate) use in_scope;
+
 // The projects a request sees.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Scope {
@@ -25,8 +57,7 @@ impl Scope {
     }
 
     // A pattern over `projects.ancestry` that matches the projects in scope,
-    // or `None` for every project. Queries bind it as `?N` in
-    // `?N IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?N)`.
+    // or `None` for every project. Queries bind it as `?N` in `in_scope!("?N")`.
     pub(crate) fn glob(self) -> Option<String> {
         match self {
             Self::All => None,

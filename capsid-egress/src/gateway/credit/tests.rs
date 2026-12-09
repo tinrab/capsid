@@ -1,4 +1,5 @@
 use std::{
+    future,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -6,15 +7,17 @@ use std::{
     time::Duration,
 };
 
-use capsid_model::{Category, EgressGrantId};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use capsid_core::{Category, io_category, sync::lock, testing::Result};
+use capsid_model::EgressGrantId;
+use tokio::{
+    io::{self, AsyncReadExt as _, AsyncWriteExt as _},
+    time,
+};
 
 use super::*;
 use crate::{
     access::{Destination, Operation},
-    error::io_category,
     grants::{Response, Target},
-    testing::Result,
 };
 
 struct Fixture {
@@ -26,7 +29,13 @@ struct Fixture {
 }
 
 impl Authority for Fixture {
-    async fn request(&self, action: Action) -> crate::error::Result<Authorized> {
+    fn request(&self, action: Action) -> impl Future<Output = crate::Result<Authorized>> + Send {
+        future::ready(self.respond(action))
+    }
+}
+
+impl Fixture {
+    fn respond(&self, action: Action) -> crate::Result<Authorized> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         if self.unavailable.load(Ordering::Relaxed) {
             return Err(io::Error::new(
@@ -41,7 +50,7 @@ impl Authority for Fixture {
         if id != self.reservation.id {
             return Err(Error::internal("wrong operation"));
         }
-        let mut charged = capsid_host::lock(&self.charged);
+        let mut charged = lock(&self.charged);
         *charged = (*charged).max(through_bytes.min(self.limit));
         let mut reservation = self.reservation.clone();
         reservation.bytes = *charged;
@@ -79,7 +88,7 @@ fn fixture(limit: u64) -> Result<Arc<Fixture>> {
 #[tokio::test]
 async fn test_read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_byte() -> Result {
     let authority = fixture(5)?;
-    let (inner, mut peer) = tokio::io::duplex(64);
+    let (inner, mut peer) = io::duplex(64);
     let activity = Activity::new();
     let mut stream = Metered::create(
         inner,
@@ -105,7 +114,7 @@ async fn test_read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_b
     assert_eq!(io_category(&error), Category::QuotaExceeded);
     let mut extra = [0; 1];
     assert!(
-        tokio::time::timeout(Duration::from_millis(20), peer.read(&mut extra))
+        time::timeout(Duration::from_millis(20), peer.read(&mut extra))
             .await
             .is_err()
     );
@@ -121,7 +130,7 @@ async fn test_expired_or_unavailable_authority_does_not_write_to_the_underlying_
     for expired in [false, true] {
         let authority = fixture(4096)?;
         authority.unavailable.store(true, Ordering::Relaxed);
-        let (inner, mut peer) = tokio::io::duplex(64);
+        let (inner, mut peer) = io::duplex(64);
         let activity = Activity::new();
         let deadline = if expired {
             Instant::now() - Duration::from_secs(1)
@@ -142,7 +151,7 @@ async fn test_expired_or_unavailable_authority_does_not_write_to_the_underlying_
         );
         let mut byte = [0; 1];
         assert!(
-            tokio::time::timeout(Duration::from_millis(20), peer.read(&mut byte))
+            time::timeout(Duration::from_millis(20), peer.read(&mut byte))
                 .await
                 .is_err()
         );

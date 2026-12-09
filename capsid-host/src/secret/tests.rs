@@ -6,10 +6,12 @@ use std::{
     path::PathBuf,
 };
 
-use capsid_model::{Category, SecretReference};
+use capsid_core::{Category, testing};
+use capsid_model::SecretReference;
+use rustix::fs::{CWD, FileType, mknodat};
 
 use super::*;
-use crate::{secret::shamir::MAX_SHARES, testing};
+use crate::secret::shamir::MAX_SHARES;
 
 fn context() -> Result<Context> {
     Context::value(
@@ -119,7 +121,7 @@ fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not() -> testin
     assert_ne!(combine(&shares[..2])?.as_slice(), secret.expose());
     let parsed: Vec<_> = shares
         .iter()
-        .map(|share| Share::parse(&share.encode()))
+        .map(|share| share.encode().parse::<Share>())
         .collect::<Result<_>>()?;
     assert_eq!(combine(&parsed[2..])?.as_slice(), secret.expose());
     assert!(combine(&[shares[0].clone(), shares[0].clone()]).is_err());
@@ -127,7 +129,7 @@ fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not() -> testin
     assert!(split(secret.expose(), MAX_SHARES + 1, 2).is_err());
     assert!(split(secret.expose(), 3, 0).is_err());
     for invalid in ["", "00ab", "1", "zz00", "01abc"] {
-        assert!(Share::parse(invalid).is_err(), "{invalid}");
+        assert!(invalid.parse::<Share>().is_err(), "{invalid}");
     }
     assert_eq!(format!("{:?}", shares[0]), "Share(1, [redacted])");
     Ok(())
@@ -194,7 +196,7 @@ fn test_empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() ->
 }
 
 #[test]
-fn test_zero_context_identities_and_numbers_are_rejected() -> testing::Result {
+fn test_zero_context_identities_and_numbers_are_rejected() {
     let (authority, project, secret) = (Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(2));
     assert!(Context::value(Uuid::nil(), project, secret, 1, 1).is_err());
     assert!(Context::value(authority, Uuid::nil(), secret, 1, 1).is_err());
@@ -204,7 +206,6 @@ fn test_zero_context_identities_and_numbers_are_rejected() -> testing::Result {
     assert!(Context::term(authority, 0).is_err());
     assert!(Context::project_key(authority, project, 0, 1).is_err());
     assert!(Context::root(Uuid::nil()).is_err());
-    Ok(())
 }
 
 #[test]
@@ -263,13 +264,7 @@ fn test_missing_truncated_and_oversize_keys_are_never_replaced() -> testing::Res
 fn test_special_file_is_rejected_without_waiting_for_a_writer() -> testing::Result {
     let (_directory, path) = key_file()?;
     fs::remove_file(&path)?;
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &path,
-        rustix::fs::FileType::Fifo,
-        Mode::RUSR | Mode::WUSR,
-        0,
-    )?;
+    mknodat(CWD, &path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
     assert!(SealingKey::load(&path).is_err());
     Ok(())
 }

@@ -1,13 +1,30 @@
 use capsid_cluster_protocol::Renewal;
+use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_identity::{Certificate, MemberInfo, PeerDigest};
 use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, ToSql, params, types::ToSqlOutput};
+use rusqlite::{Connection, ToSql, params, types::ToSqlOutput};
 
 use crate::{Registry, ensure_capacity};
 
-const MAX_CERTIFICATES_PER_NODE: u32 = 64;
+const INSERT_CERTIFICATE: &str = "INSERT INTO certificates VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+
+const LIVE_CERTIFICATE_BY_HASH: &str =
+    "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node WHERE
+        c.hash = ?1 AND c.expires > ?2 AND n.revoked = 0 AND n.role = ?3";
+
+const FORGOTTEN_BY_HASH: &str =
+    "SELECT n.forgotten FROM certificates c JOIN nodes n ON n.id = c.node WHERE c.hash = ?1";
+
+const CERTIFICATE_BY_RECEIPT: &str =
+    "SELECT node, csr_hash, record FROM certificates WHERE receipt = ?1";
+
+const DELETE_EXPIRED_CERTIFICATES: &str = "DELETE FROM certificates WHERE expires <= ?1";
+
+const COUNT_CERTIFICATES_BY_NODE: &str = "SELECT COUNT(*) FROM certificates WHERE node = ?1";
+
+const MAX_CERTIFICATES_PER_NODE: u64 = 64;
 
 pub(crate) enum Receipt {
     Join(ContentDigest),
@@ -33,8 +50,9 @@ pub(crate) fn insert_certificate(
     csr_hash: &ContentDigest,
     record: &str,
 ) -> Result<()> {
-    connection.execute(
-        "INSERT INTO certificates VALUES(?1,?2,?3,?4,?5,?6)",
+    records::execute(
+        connection,
+        INSERT_CERTIFICATE,
         params![
             certificate.member.certificate_sha256,
             node,
@@ -61,14 +79,11 @@ pub fn authorize(
     current: UnixMillis,
     role: Role,
 ) -> Result<MemberInfo> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE
-        c.hash=?1 AND c.expires>?2 AND n.revoked=0 AND n.role=?3",
-            params![peer, current, role],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let record: Option<String> = records::value(
+        connection,
+        LIVE_CERTIFICATE_BY_HASH,
+        params![peer, current, role],
+    )?;
     let Some(record) = record else {
         return Err(denial(connection, peer, role)?);
     };
@@ -79,13 +94,7 @@ pub fn authorize(
 // A worker the operator forgot keeps its old state; it learns that it must be
 // wiped rather than wait for a revocation that will not be lifted.
 fn denial(connection: &Connection, peer: &PeerDigest, role: Role) -> Result<Error> {
-    let forgotten: Option<bool> = connection
-        .query_row(
-            "SELECT n.forgotten FROM certificates c JOIN nodes n ON n.id=c.node WHERE c.hash=?1",
-            [peer],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let forgotten: Option<bool> = records::value(connection, FORGOTTEN_BY_HASH, [peer])?;
     Ok(if forgotten == Some(true) {
         Error::denied(
             "this worker was forgotten as lost; wipe its state directory and enroll it again with a new token",
@@ -119,19 +128,14 @@ impl Registry {
         let member = authorize(&tx, peer, current, role)?;
         let receipt = Receipt::Renew(request.request_id);
         let csr_hash = ContentDigest::of(&request.csr);
-        let accepted: Option<AcceptedRenewal> = tx
-            .query_row(
-                "SELECT node,csr_hash,record FROM certificates WHERE receipt=?1",
-                [&receipt],
-                |r| {
-                    Ok(AcceptedRenewal {
-                        node: r.get(0)?,
-                        csr_hash: r.get(1)?,
-                        record: r.get(2)?,
-                    })
-                },
-            )
-            .optional()?;
+        let accepted: Option<AcceptedRenewal> =
+            records::row(&tx, CERTIFICATE_BY_RECEIPT, [&receipt], |r| {
+                Ok(AcceptedRenewal {
+                    node: r.get(0)?,
+                    csr_hash: r.get(1)?,
+                    record: r.get(2)?,
+                })
+            })?;
         if let Some(accepted) = accepted {
             if accepted.node != member.node || accepted.csr_hash != csr_hash {
                 return Err(Error::conflict(
@@ -141,10 +145,10 @@ impl Registry {
             return Ok(serde_json::from_str(&accepted.record)?);
         }
 
-        tx.execute("DELETE FROM certificates WHERE expires<=?1", [current])?;
+        records::execute(&tx, DELETE_EXPIRED_CERTIFICATES, [current])?;
         ensure_capacity(
             &tx,
-            "SELECT count(*) FROM certificates WHERE node=?1",
+            COUNT_CERTIFICATES_BY_NODE,
             [member.node],
             MAX_CERTIFICATES_PER_NODE,
             "node certificate renewal capacity is full until old certificates expire",

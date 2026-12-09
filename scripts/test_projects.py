@@ -9,23 +9,17 @@ the TLS endpoint.
 
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
 import time
-import traceback
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import enroll, free_endpoint
 from committed_image import commit
 from registry_fixture import RegistryFixture
-
-REPO = Path(__file__).resolve().parent.parent
 
 REGISTRY_LOGIN = ("alpha-user", "alpha-password")
 
@@ -79,63 +73,95 @@ def listening(endpoint):
 def main():
     parser = suite_parser(__doc__, "capsid", "prepared", "layout", "assets")
     args = parser.parse_args()
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-projects-", default_dir="/var/tmp"))
-    os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-    state = root / "s"
-    state.mkdir(mode=0o700)
-    api = free_endpoint()
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    registry.login = ":".join(REGISTRY_LOGIN)
-    key = root / "seal.key"
-    subprocess.run(
-        [args.capsid, "keyring", "keygen", "--output", key],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    session = CliSession(
-        args.capsid,
-        state,
-        output,
-        True,
-        args.assets.resolve(),
-        daemon_args=(
-            "--api-listen",
-            api,
-            "--registry-http-loopback",
-            registry.authority,
-            "--seal-file",
-            key,
-        ),
-    )
-    prepared = args.prepared.resolve()
-    worker = None
-    report = Report(output, capsid=session.capsid, state_root=str(root))
-    checked = report.checked
-
-    def run(token, name, *extra, node=None, **options):
-        placement = ("--node", node) if node else ()
-        return token.command(
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--prepared",
-            prepared,
-            "--memory-mib",
-            128,
-            "--writable-mib",
-            64,
-            *placement,
-            *extra,
-            **options,
+    with suite(args, "capsid-projects-") as report:
+        root, output = report.root, report.directory
+        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
+        state = root / "s"
+        state.mkdir(mode=0o700)
+        api = free_endpoint()
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        report.defer(registry.close)
+        registry.login = ":".join(REGISTRY_LOGIN)
+        key = root / "seal.key"
+        subprocess.run(
+            [args.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
         )
+        session = CliSession(
+            args.capsid,
+            state,
+            output,
+            True,
+            args.assets.resolve(),
+            daemon_args=(
+                "--api-listen",
+                api,
+                "--registry-http-loopback",
+                registry.authority,
+                "--seal-file",
+                key,
+            ),
+        )
+        report.defer(session.stop_daemon)
+        prepared = args.prepared.resolve()
+        worker = None
 
-    try:
+        @report.defer
+        def stop_worker():
+            if worker is not None and worker.poll() is None:
+                worker.terminate()
+                try:
+                    worker.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    worker.kill()
+
+        @report.defer
+        def remove_records():
+            if session.daemon is None or session.daemon.poll() is not None:
+                return
+            # Records that hold an instance go first.
+            present = {project["name"] for project in session.json("project", "ls")}
+            for project in ("alpha", "beta"):
+                if project not in present:
+                    continue
+
+                for kind in ("pool", "workload", "checkpoint"):
+                    for item in session.json("--project", project, kind, "ls"):
+                        session.execute(
+                            "--project",
+                            project,
+                            kind,
+                            "rm",
+                            record_id(item),
+                            expected=None,
+                        )
+            for instance in session.json("--all-projects", "ps"):
+                session.command("--all-projects", "stop", instance["id"])
+                session.command("--all-projects", "rm", instance["id"])
+            session.wait(lambda: not session.json("--all-projects", "ps"), 60)
+
+        def run(token, name, *extra, node=None, **options):
+            placement = ("--node", node) if node else ()
+            return token.command(
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--prepared",
+                prepared,
+                "--memory-mib",
+                128,
+                "--writable-mib",
+                64,
+                *placement,
+                *extra,
+                **options,
+            )
+
         session.start()
-        worker = enroll(session, root, root / "w", output)
+        worker, _ = enroll(session, root, root / "w", output)
         controller = session.json("whoami")["controller"]
         nodes = session.json("cluster", "nodes")
         executor = next(node["id"] for node in nodes if node["id"] != controller)
@@ -175,7 +201,9 @@ def main():
         brief.json("ps")
         whoami = alpha_member.json("whoami")
         assert whoami["principal"]["name"] == "alpha-member", whoami
-        checked("credentials_files_reach_the_tls_endpoint_and_whoami_names_the_token")
+        report.check(
+            "credentials_files_reach_the_tls_endpoint_and_whoami_names_the_token"
+        )
 
         # Both projects use the same names; each sees only its own records.
         run(alpha, "web", node=executor)
@@ -189,7 +217,7 @@ def main():
         beta_data = beta.json("volume", "inspect", "data")["volume"]
         assert beta_data["id"] != alpha_data["id"]
         assert [entry["id"] for entry in beta.json("ps")] == [beta_web["id"]]
-        checked("projects_reuse_names_and_list_only_their_own_records")
+        report.check("projects_reuse_names_and_list_only_their_own_records")
 
         beta.refused("inspect", alpha_web["id"], contains="not found")
         beta.refused("volume", "inspect", alpha_data["id"], contains="not found")
@@ -219,7 +247,7 @@ def main():
             mount,
             contains="not found",
         )
-        checked("another_projects_records_are_not_found_by_name_or_id")
+        report.check("another_projects_records_are_not_found_by_name_or_id")
 
         # The other kinds of record, each made in alpha under a name beta
         # also has or could guess, are not found from beta by name or by ID.
@@ -338,7 +366,7 @@ def main():
         workload = alpha.json("deploy", job_file)["workload"]["id"]
         beta.refused("workload", "inspect", "once", contains="not found")
         beta.refused("workload", "inspect", workload, contains="not found")
-        checked("every_kind_of_record_is_not_found_from_another_project")
+        report.check("every_kind_of_record_is_not_found_from_another_project")
 
         session.wait(
             lambda: alpha.json("inspect", "web")["observed"].get(
@@ -350,7 +378,9 @@ def main():
             "delegated\n"
         )
         assert "CAPSID_APP_READY" in alpha_member.command("logs", "web")
-        checked("exec_and_logs_reach_a_worker_sandbox_through_the_network_endpoint")
+        report.check(
+            "exec_and_logs_reach_a_worker_sandbox_through_the_network_endpoint"
+        )
 
         # Forwarded TCP and `cp` reach a published sandbox over the network
         # endpoint; remote runs cannot publish, so this one runs on the
@@ -407,7 +437,7 @@ def main():
             forwarding.wait(timeout=15)
         http_id = alpha.json("inspect", "http")["id"]
         beta.refused("cp", copied, f"{http_id}:/tmp/www/x", contains="not found")
-        checked("forwarded_tcp_and_cp_reach_a_sandbox_over_the_network_endpoint")
+        report.check("forwarded_tcp_and_cp_reach_a_sandbox_over_the_network_endpoint")
 
         # The SDK reaches the same sandbox through a credentials file.
         sdk = subprocess.run(
@@ -425,7 +455,7 @@ def main():
             env={**session.environment, "PYTHONPATH": str(REPO / "sdk/python")},
         )
         assert sdk.returncode == 0 and sdk.stdout == "from-sdk\n", sdk
-        checked("the_python_sdk_runs_with_a_credentials_file")
+        report.check("the_python_sdk_runs_with_a_credentials_file")
 
         # Secrets, ledgers, and bundles stay in their project too.
         alpha.json("secret", "put", "registry", input=REGISTRY_LOGIN[1])
@@ -468,7 +498,7 @@ def main():
             f"{bundle}:/app",
             contains="not found",
         )
-        checked("secrets_ledgers_and_bundles_are_not_found_from_another_project")
+        report.check("secrets_ledgers_and_bundles_are_not_found_from_another_project")
 
         # A private image one project pulled with its login is not handed to a
         # project without one, though its layers are cached.
@@ -491,7 +521,7 @@ def main():
             entry["preparation"]["id"] for entry in beta.json("image", "ls")
         }
         beta.refused("image", "inspect", image, contains="image is not imported")
-        checked("a_private_image_is_refused_to_a_project_without_a_login")
+        report.check("a_private_image_is_refused_to_a_project_without_a_login")
 
         alpha_viewer.refused("exec", "web", "--", "true", contains="may not")
         alpha_viewer.refused("logs", "web", contains="may not")
@@ -502,7 +532,7 @@ def main():
             "volume", "create", "other", "--size", "64MiB", contains="may not"
         )
         alpha_member.refused("token", "create", "extra", contains="may not")
-        checked(
+        report.check(
             "viewers_read_records_but_not_output_or_changes_and_members_cannot_mint_tokens"
         )
 
@@ -550,13 +580,13 @@ def main():
         session.refused("role", "rm", "log-reader", contains="still granted")
         alpha.command("access", "revoke", "log-reader", "--from", "token/alpha-viewer")
         session.command("role", "rm", "log-reader")
-        checked("roles_on_one_record_and_custom_roles_reach_only_what_they_name")
+        report.check("roles_on_one_record_and_custom_roles_reach_only_what_they_name")
 
         session.command("--project", "alpha", "token", "revoke", "alpha-viewer")
         alpha_viewer.refused("ps", contains="invalid or expired token")
         time.sleep(max(0, brief_expires + 2 - time.monotonic()))
         brief.refused("ps", contains="invalid or expired token")
-        checked("revoked_and_expired_tokens_are_refused_on_their_next_request")
+        report.check("revoked_and_expired_tokens_are_refused_on_their_next_request")
 
         session.command("profile", "set", "beta-plan", "--vcpus", 1)
         stderr = beta.refused(
@@ -573,7 +603,7 @@ def main():
             contains="vCPUs",
         )
         assert "project beta uses 1 of 1 vCPUs; this needs 1" in stderr, stderr
-        checked("a_quota_refuses_a_run_with_the_numbers")
+        report.check("a_quota_refuses_a_run_with_the_numbers")
         session.command("profile", "set", "beta-plan", "--unset", "vcpus")
 
         # A project at its limit of a cluster-wide kind of record is refused
@@ -599,7 +629,9 @@ def main():
         beta.command("ledger", "create", "second")
         assert ledger_limit("beta")["quota"] == 32
         assert "quota" not in ledger_limit("default")
-        checked("a_project_at_a_cluster_wide_limit_is_refused_while_another_is_not")
+        report.check(
+            "a_project_at_a_cluster_wide_limit_is_refused_while_another_is_not"
+        )
 
         # The provider's profile caps the largest sandbox; a tenant admin
         # lowers it further for their own project, and neither the tenant nor
@@ -657,7 +689,9 @@ def main():
             "profile", "set", "beta-plan", "--ceiling", "instance_memory_mib"
         )
         session.refused("profile", "rm", "beta-plan", contains="projects still use")
-        checked("a_profile_ceiling_and_a_tenant_restriction_cap_the_largest_sandbox")
+        report.check(
+            "a_profile_ceiling_and_a_tenant_restriction_cap_the_largest_sandbox"
+        )
 
         # Moving a project to another profile changes its limits at once.
         session.command("profile", "set", "small-plan", "--ceiling", "instance_vcpus=1")
@@ -668,7 +702,7 @@ def main():
         assert listed["projects"]["beta-plan"] == 1, listed
         assert "small-plan" not in listed["projects"], listed
         session.command("profile", "rm", "small-plan")
-        checked("moving_a_project_to_another_profile_changes_its_limits")
+        report.check("moving_a_project_to_another_profile_changes_its_limits")
 
         # A rolling update's surge replica that would pass the quota waits
         # with a blocker, and goes ahead once the quota is lifted.
@@ -717,7 +751,7 @@ def main():
             lambda: all(phase["kind"] == "succeeded" for phase in rollout_phases()),
             180,
         )
-        checked("a_surge_replica_waits_for_the_quota_with_a_blocker")
+        report.check("a_surge_replica_waits_for_the_quota_with_a_blocker")
 
         beta.refused(
             "run",
@@ -730,7 +764,7 @@ def main():
             "8080:80",
             contains="does not allow published host ports",
         )
-        checked("the_default_policy_refuses_published_host_ports")
+        report.check("the_default_policy_refuses_published_host_ports")
 
         session.command("project", "set", "beta", "--label", "customer=b-corp")
         labelled = session.json("project", "ls", "--selector", "customer=b-corp")
@@ -750,7 +784,7 @@ def main():
         resumed = session.json("project", "resume", "beta")
         assert resumed["changed"] == ["web"], resumed
         session.wait(lambda: observed("running"), 120)
-        checked("a_suspended_project_stops_its_instances_and_resume_starts_them")
+        report.check("a_suspended_project_stops_its_instances_and_resume_starts_them")
 
         entries = session.json("--all-projects", "activity", "--limit", 1000)
         principals = {
@@ -768,7 +802,7 @@ def main():
             entry["principal"].get("name") == "alpha-member" for entry in own
         ), own
         assert {entry["project_name"] for entry in alpha.json("activity")} == {"alpha"}
-        checked("activity_names_tokens_and_shows_each_role_its_share")
+        report.check("activity_names_tokens_and_shows_each_role_its_share")
 
         alpha_id = record_id(alpha.json("project", "inspect", "alpha")["project"])
         totals = alpha_member.json("usage")
@@ -786,7 +820,9 @@ def main():
         )
         quota = session.json("profile", "inspect", "beta-plan")["quota"]
         assert "token_requests_per_minute" not in quota, quota
-        checked("usage_reads_stay_in_the_project_and_a_token_rate_refuses_with_a_retry")
+        report.check(
+            "usage_reads_stay_in_the_project_and_a_token_rate_refuses_with_a_retry"
+        )
 
         # A platform on Capsid: the provider sells x a plan; x sells its
         # customer acme a profile of its own; acme runs a shop below itself.
@@ -824,7 +860,7 @@ def main():
         acme.refused("--project", "x", "ps", contains="not found")
         acme.refused("--project", "other", "ps", contains="not found")
         acme.refused("project", "set", "acme", "--profile", "rich", contains="may not")
-        checked("a_project_token_sees_its_own_subtree_and_nothing_above_or_beside")
+        report.check("a_project_token_sees_its_own_subtree_and_nothing_above_or_beside")
 
         # x's two vCPUs count its whole subtree: x runs one sandbox, so shop
         # gets one more, though acme's own profile sets no vCPU limit. acme's
@@ -860,14 +896,14 @@ def main():
         )
         assert "project x uses 2 of 2 vCPUs" in stderr, stderr
         acme.refused("project", "create", "acme/blog", contains="projects")
-        checked("a_limit_at_the_top_counts_every_project_below_it")
+        report.check("a_limit_at_the_top_counts_every_project_below_it")
 
         def children():
             rows = platform.json("usage", "--by", "child")
             return {row.get("name") for row in rows}
 
         session.wait(lambda: {"x", "x/acme"} <= children(), 180)
-        checked("usage_by_child_splits_a_platforms_usage_by_customer")
+        report.check("usage_by_child_splits_a_platforms_usage_by_customer")
 
         def shop_kind():
             web = acme.json("--project", "acme/shop", "inspect", "shop-web")
@@ -890,13 +926,13 @@ def main():
         resumed = session.json("project", "resume", "x")
         assert "shop-web" in resumed["changed"], resumed
         session.wait(lambda: shop_kind() == "running", 120)
-        checked("suspending_a_platform_stops_its_customers_and_resume_starts_them")
+        report.check("suspending_a_platform_stops_its_customers_and_resume_starts_them")
 
         session.refused("project", "rm", "x", contains="still holds")
         session.command("project", "rm", "x", "--purge", "--wait", timeout=900)
         session.refused("project", "inspect", "x/acme/shop", contains="not found")
         acme.refused("ps", contains="invalid or expired token")
-        checked("a_purge_removes_a_platform_and_every_project_below_it")
+        report.check("a_purge_removes_a_platform_and_every_project_below_it")
 
         # alpha now holds a record of nearly every kind. A plain removal names
         # what is left, even an unnamed record; a purge removes it all, then
@@ -914,53 +950,10 @@ def main():
         assert session.json("--project", "alpha", "ps") == []
         totals = session.json("--all-projects", "usage")
         assert alpha_id in {total["project"] for total in totals}, totals
-        checked("a_purge_removes_every_record_then_the_project_and_its_tokens")
+        report.check("a_purge_removes_every_record_then_the_project_and_its_tokens")
 
         report.succeed()
-    except Exception:
-        traceback.print_exc()
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                # Records that hold an instance go first.
-                present = {project["name"] for project in session.json("project", "ls")}
-                for project in ("alpha", "beta"):
-                    if project not in present:
-                        continue
-
-                    for kind in ("pool", "workload", "checkpoint"):
-                        for item in session.json("--project", project, kind, "ls"):
-                            session.execute(
-                                "--project",
-                                project,
-                                kind,
-                                "rm",
-                                record_id(item),
-                                expected=None,
-                            )
-                for instance in session.json("--all-projects", "ps"):
-                    session.command("--all-projects", "stop", instance["id"])
-                    session.command("--all-projects", "rm", instance["id"])
-                session.wait(lambda: not session.json("--all-projects", "ps"), 60)
-        except Exception:
-            report.fail()
-            report["cleanup_error"] = traceback.format_exc()
-            traceback.print_exc()
-        if worker is not None and worker.poll() is None:
-            worker.terminate()
-            try:
-                worker.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                worker.kill()
-        session.stop_daemon()
-        registry.close()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root, ignore_errors=True)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

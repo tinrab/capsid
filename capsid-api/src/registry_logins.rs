@@ -1,54 +1,48 @@
 use axum::{
-    Json, Router,
+    Json,
     routing::{get, post},
 };
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_model::{
-    RegistryReference,
+    access::ObjectKind,
     api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route},
 };
 
-use crate::{ApiState, control::registry_logins as control};
+use crate::{
+    ApiState,
+    access::{Routes, collection},
+    control::registry_logins as control,
+};
 
-fn normalize(registry: &str) -> Result<String> {
-    let invalid = || Error::invalid("invalid registry host");
-    if registry.is_empty() || registry.contains(['/', '@']) {
-        return Err(invalid());
-    }
-
-    let reference: RegistryReference = format!("{registry}/capsid/login:latest")
-        .parse()
-        .map_err(|_| invalid())?;
-    Ok(reference.registry().to_owned())
+async fn list(state: ApiState) -> Result<Json<Vec<RegistryLogin>>> {
+    state.reply(control::List).await
 }
 
-pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<RegistryLogin>>> {
-    state.call(control::List).await.map(Json)
+async fn put(state: ApiState, Json(login): Json<RegistryLogin>) -> Result<Json<RegistryLogin>> {
+    state.reply(control::Put { login }).await
 }
 
-pub(crate) async fn put(
-    state: ApiState,
-    Json(mut login): Json<RegistryLogin>,
-) -> Result<Json<RegistryLogin>> {
-    login.registry = normalize(&login.registry)?;
-    capsid_model::SECRET_NAME.validate(&login.secret)?;
-    state.call(control::Put { login }).await.map(Json)
-}
-
-pub(crate) async fn remove(
+async fn remove(
     state: ApiState,
     Json(request): Json<RegistryLogoutRequest>,
 ) -> Result<Json<RegistryLogout>> {
     state
-        .call(control::Remove {
-            registry: normalize(&request.registry)?,
+        .reply(control::Remove {
+            registry: request.registry,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::REGISTRY_LOGINS, get(list).post(put))
-        .route(route::REGISTRY_LOGOUT, post(remove))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::REGISTRY_LOGINS,
+            collection(ObjectKind::Secret),
+            get(list).post(put),
+        )
+        .route(
+            route::REGISTRY_LOGOUT,
+            collection(ObjectKind::Secret),
+            post(remove),
+        )
 }

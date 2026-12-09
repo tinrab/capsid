@@ -1,18 +1,20 @@
 use std::{fs, slice};
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     OperationKind, RequestId,
-    execution::Command,
+    execution::{self, Command},
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::{Candidate, node::Capability};
+use capsid_protocol::copy;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     controller::{management::*, placement},
-    testing::{Result, management::Fixture},
+    testing::{self, management::Fixture},
 };
 
 #[test]
@@ -33,7 +35,7 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
         assert!(matches!(
             f.source
                 .request_operation(original.id, RequestId::new(), action),
-            Err(StoreError::Busy(_))
+            Err(ref error) if error.is_busy()
         ));
     }
     let command = f.deliver()?;
@@ -59,7 +61,7 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     assert!(matches!(
         f.source
             .request_operation(original.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     f.send_observation()?;
     assert!(f.worker.management_confirmed(lease.intent.id)?);
@@ -67,10 +69,7 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     assert_eq!(unchanged.attempt, original.attempt);
     assert_eq!(unchanged.observed, original.observed);
     assert_eq!(unchanged.spec.argv, ["/bin/application"]);
-    assert_eq!(
-        f.source.list_management_images()?,
-        [crate::testing::image_id('d')]
-    );
+    assert_eq!(f.source.list_management_images()?, [testing::image_id('d')]);
     f.source
         .request_operation(original.id, RequestId::new(), OperationKind::Start)?;
     f.deliver()?;
@@ -124,12 +123,12 @@ fn test_source_reconstruction_and_worker_reopen_preserve_close_and_unproven_owne
     f.source.close_management(lease.intent.id)?;
     f.deliver()?;
     f.send_observation()?;
-    let controller = f.root.path().controller_db();
+    let controller = StateRoot::new(f.root.path()).controller_db();
     drop(f.source);
     fs::remove_file(&controller)?;
     f.source = ControllerStore::open(&Authority::isolated(&controller)?)?;
     drop(f.worker);
-    f.worker = WorkerJournal::open(&f.root.path().worker_db())?;
+    f.worker = WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db())?;
     assert_eq!(
         f.source
             .find_management_lease(lease.intent.id)?
@@ -194,7 +193,7 @@ fn test_worker_refuses_reopen_mutation_dropped_ownership_and_application_id_coll
 fn test_receipt_becomes_replayable_only_with_matching_termination_proof_and_exact_ack() -> Result {
     let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;
-    let receipt = capsid_protocol::copy::Receipt {
+    let receipt = copy::Receipt {
         request_id: request.request,
         identity: capsid_protocol::ContentDigest::of(b"b"),
         entries: 1,
@@ -285,10 +284,10 @@ fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application(
         },
     })?;
     f.send_observation()?;
-    assert!(f.source.list_management_images()?.is_empty());
+    assert_eq!(f.source.list_management_images()?, []);
     let dropped = f.deliver()?;
-    assert!(dropped.management.is_empty());
-    assert!(f.worker.list_management_intents()?.is_empty());
+    assert_eq!(dropped.management, []);
+    assert_eq!(f.worker.list_management_intents()?, []);
     let mut resurrect = f.delivery.clone();
     resurrect.command.sequence = dropped.sequence.checked_add(1).ok_or("sequence")?;
     resurrect.command.management = vec![lease.intent.clone()];
@@ -331,13 +330,13 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
             RequestId::new(),
             OperationKind::Remove
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     f.worker
         .connection
         .execute("DROP TABLE execution_management", [])?;
     drop(f.worker);
-    assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
+    assert!(WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db()).is_err());
     Ok(())
 }
 
@@ -355,11 +354,11 @@ fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding
             _ => report.capacity.storage_available_bytes = 512 * 1024 * 1024,
         }
         assert!(f.source.begin_management(&request, &report).is_err());
-        assert!(f.source.list_management_images()?.is_empty());
+        assert_eq!(f.source.list_management_images()?, []);
         assert_eq!(
             f.source
                 .connection
-                .query_row("SELECT count(*) FROM copy_requests", [], |row| row
+                .query_row("SELECT COUNT(*) FROM copy_requests", [], |row| row
                     .get::<_, i64>(0))?,
             0
         );
@@ -373,7 +372,7 @@ fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding
 fn test_failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
     let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;
-    let receipt = capsid_protocol::copy::Receipt {
+    let receipt = copy::Receipt {
         request_id: request.request,
         identity: capsid_protocol::ContentDigest::of(b"b"),
         entries: 1,
@@ -415,7 +414,7 @@ fn test_empty_management_fields_preserve_existing_wire_bytes_and_command_fingerp
             .worker_command(f.report.id, f.worker.get_execution_receipt()?.as_ref())?
             .is_none()
     );
-    let observation = capsid_model::execution::Observation {
+    let observation = execution::Observation {
         checkpoints: Vec::new(),
         management: Vec::new(),
         collected: Vec::new(),
@@ -458,7 +457,7 @@ fn test_scratch_slots_survive_termination_and_released_slot_can_be_replaced_in_o
     let third = f.request();
     assert!(matches!(
         f.source.begin_management(&third, &f.report),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert_eq!(f.worker.list_management_intents()?.len(), 2);
     f.worker.observe_management(&Observation {
@@ -515,7 +514,7 @@ fn test_stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_up
     assert_eq!(
         f.source
             .connection
-            .query_row("SELECT count(*) FROM copy_requests", [], |row| row
+            .query_row("SELECT COUNT(*) FROM copy_requests", [], |row| row
                 .get::<_, i64>(0))?,
         0
     );
@@ -587,14 +586,14 @@ fn test_missing_current_launch_marker_is_refused_without_silently_repairing_owne
     let (_, lease) = f.grant()?;
     f.worker.start_management(lease.intent.id)?;
     f.worker.connection.execute(
-        "UPDATE execution_management SET record=json_remove(record,'$.started')",
+        "UPDATE execution_management SET record = json_remove(record, '$.started')",
         [],
     )?;
     drop(f.worker);
-    assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
-    let raw = Connection::open(f.root.path().worker_db())?;
+    assert!(WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db()).is_err());
+    let raw = Connection::open(StateRoot::new(f.root.path()).worker_db())?;
     assert!(raw.query_row(
-        "SELECT json_type(record,'$.started') IS NULL FROM execution_management",
+        "SELECT json_type(record, '$.started') IS NULL FROM execution_management",
         [],
         |row| row.get::<_, bool>(0)
     )?);

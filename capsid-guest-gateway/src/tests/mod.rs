@@ -11,13 +11,34 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use capsid_authority::Commits;
-use capsid_model::ledger::{Page, Query};
+use capsid_core::testing::Result;
+use capsid_host::{StateRoot, secret::Keyring};
+use capsid_model::{
+    AttemptId, InstanceId, LedgerId, NodeId, RequestId,
+    ledger::{LedgerOperation, LedgerReply, Page, Query},
+    time::UnixMillis,
+};
+use capsid_store::ControllerStore;
+use tokio::time::{self, Instant};
 
 use super::*;
-use crate::testing::Result;
+
+// A guest call decided at `now`, on this host's boot.
+fn execute(
+    root: &StateRoot,
+    store: &mut ControllerStore,
+    keyring: &Keyring,
+    node: Option<NodeId>,
+    call: &GuestCall,
+    now: UnixMillis,
+) -> capsid_error::Result<GuestReply> {
+    let boot = capsid_host::boot_time()?;
+    crate::execute(root, store, keyring, node, call, now, &boot)
+}
 
 fn page(entries: usize) -> GuestReply {
     let entry = serde_json::json!({
@@ -60,9 +81,9 @@ async fn test_an_empty_read_waits_for_an_append_to_its_ledger() -> Result {
         let (commits, appended) = (Arc::clone(&commits), Arc::clone(&appended));
         tokio::spawn(async move {
             // An append to another ledger does not wake the reader.
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
             commits.committed(other);
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
             appended.store(true, Ordering::SeqCst);
             commits.committed(ledger);
         })

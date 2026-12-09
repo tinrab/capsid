@@ -50,11 +50,11 @@ struct Spawner {
 }
 
 impl Spawner {
-    fn spawn(&mut self, name: &str) -> Result<Process> {
+    fn spawn(&mut self, name: &str) -> Process {
         self.next += 1;
         let pid = Pid::from_raw(PID_MAX + self.next);
         self.started.push((name.to_owned(), pid));
-        Ok(Process::tracked(pid))
+        Process::tracked(pid)
     }
 
     fn pid(&self, name: &str) -> Pid {
@@ -62,8 +62,7 @@ impl Spawner {
             .iter()
             .rev()
             .find(|(started, _)| started == name)
-            .map(|(_, pid)| *pid)
-            .unwrap_or(Pid::from_raw(0))
+            .map_or(Pid::from_raw(0), |(_, pid)| *pid)
     }
 }
 
@@ -73,7 +72,7 @@ fn test_init_steps_run_one_at_a_time_and_stop_at_the_first_failure() {
     let mut spawner = Spawner::default();
     let mut init = Init::new(vec![step("first", None), step("second", None)]);
     let advance = |init: &mut Init, spawner: &mut Spawner| {
-        init.advance(now, |step| spawner.spawn(&step.name))
+        init.advance(now, |step| Ok(spawner.spawn(&step.name)))
     };
     assert_eq!(advance(&mut init, &mut spawner), Progress::Running);
     assert_eq!(spawner.started.len(), 1);
@@ -99,7 +98,7 @@ fn test_an_init_step_fails_when_it_outlives_its_timeout_or_cannot_start() {
     let mut spawner = Spawner::default();
     let mut init = Init::new(vec![step("slow", Some(1_000))]);
     assert_eq!(
-        init.advance(start, |step| spawner.spawn(&step.name)),
+        init.advance(start, |step| Ok(spawner.spawn(&step.name))),
         Progress::Running
     );
     assert_eq!(
@@ -111,7 +110,7 @@ fn test_an_init_step_fails_when_it_outlives_its_timeout_or_cannot_start() {
     );
 
     let mut init = Init::new(vec![step("missing", None)]);
-    let progress = init.advance(start, |_| Err(Error::Invalid("no such file")));
+    let progress = init.advance(start, |_| Err(Error::invalid("no such file")));
     assert!(
         matches!(&progress, Progress::Failed { step, reason } if step == "missing" && reason.starts_with("could not start")),
         "{progress:?}"
@@ -123,7 +122,7 @@ fn test_sidecars_start_again_with_a_growing_backoff_until_the_attempt_stops() ->
     let start = Instant::now();
     let mut spawner = Spawner::default();
     let mut sidecars = Sidecars::start(vec![sidecar("proxy")], start, |spec, _| {
-        spawner.spawn(&spec.name)
+        Ok(spawner.spawn(&spec.name))
     })?;
     assert!(sidecars.ready());
     assert!(sidecars.running());
@@ -138,7 +137,7 @@ fn test_sidecars_start_again_with_a_growing_backoff_until_the_attempt_stops() ->
         );
         assert!(!sidecars.running());
         at += Duration::from_secs(delay);
-        sidecars.tick(at, |_, _| true, |spec, _| spawner.spawn(&spec.name));
+        sidecars.tick(at, |_, _| true, |spec, _| Ok(spawner.spawn(&spec.name)));
         assert!(sidecars.running());
     }
     assert_eq!(sidecars.statuses(|_| true)[0].restarts, 3);
@@ -151,7 +150,7 @@ fn test_sidecars_start_again_with_a_growing_backoff_until_the_attempt_stops() ->
 
     // Once the attempt stops, an exit is final.
     at += FIRST_BACKOFF;
-    sidecars.tick(at, |_, _| true, |spec, _| spawner.spawn(&spec.name));
+    sidecars.tick(at, |_, _| true, |spec, _| Ok(spawner.spawn(&spec.name)));
     sidecars.stop(Signal::SIGTERM);
     assert!(sidecars.exited(spawner.pid("proxy"), ExitOutcome::Signal(15)));
     let restarts = sidecars.tick(at + MAX_BACKOFF, |_, _| true, |_, _| unreachable!());

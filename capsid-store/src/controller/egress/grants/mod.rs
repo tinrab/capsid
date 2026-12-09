@@ -2,6 +2,7 @@ mod inspection;
 mod lifecycle;
 mod operations;
 
+use capsid_core::units::SECOND_MS;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits, Policy},
@@ -14,7 +15,8 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, egress::resolve_any, instances::find_instance},
+    controller::{ControllerStore, egress::resolve_any, instances},
+    conversion::to_i64,
     receipts::{self, RequestKind},
     scope::Scope as StoreScope,
 };
@@ -78,12 +80,16 @@ fn attempt_grant(connection: &Connection, attempt: AttemptId) -> Result<Option<E
 }
 
 fn put_grant(connection: &Connection, grant: &Grant) -> Result<()> {
-    connection.prepare_cached(PUT_GRANT)?.execute(params![
-        grant.id,
-        grant.scope.instance,
-        grant.scope.attempt,
-        records::encode(grant)?
-    ])?;
+    records::execute(
+        connection,
+        PUT_GRANT,
+        params![
+            grant.id,
+            grant.scope.instance,
+            grant.scope.attempt,
+            records::encode(grant)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -92,11 +98,15 @@ fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservatio
 }
 
 fn put_grant_operation(connection: &Connection, reservation: &Reservation) -> Result<()> {
-    connection.prepare_cached(PUT_OPERATION)?.execute(params![
-        reservation.id,
-        reservation.grant,
-        records::encode(reservation)?
-    ])?;
+    records::execute(
+        connection,
+        PUT_OPERATION,
+        params![
+            reservation.id,
+            reservation.grant,
+            records::encode(reservation)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -124,7 +134,7 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
         ));
     }
 
-    let instance = find_instance(connection, scope.instance)?;
+    let instance = instances::find(connection, scope.instance)?;
     if instance.attempt != scope.attempt
         || instance.desired != DesiredState::Running
         || matches!(
@@ -160,7 +170,7 @@ fn scope(grant: &Grant, handle: &Handle) -> Result<()> {
 
 // The grant record keeps signed milliseconds, as the egress wire messages do.
 fn millis(now: UnixMillis) -> Result<i64> {
-    records::signed(now.as_ms())
+    to_i64(now.as_ms(), "network grant clock")
 }
 
 fn clock(grant: &Grant, now_ms: i64) -> Result<()> {
@@ -202,7 +212,7 @@ fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64
         lifetime = lifetime.min(route.limits.lifetime_seconds);
     }
     now_ms
-        .checked_add(i64::from(lifetime) * 1000)
+        .checked_add(i64::from(lifetime) * SECOND_MS.cast_signed())
         .ok_or_else(|| StoreError::conflict("network grant deadline overflow"))
 }
 
@@ -266,9 +276,7 @@ fn charge(usage: &mut Usage, limits: &Limits, bytes: u64) -> Result<()> {
         .bytes
         .checked_add(bytes)
         .filter(|total| *total <= limits.bytes)
-        .ok_or(StoreError::quota_exceeded(
-            "restricted byte budget exhausted",
-        ))?;
+        .ok_or_else(|| StoreError::quota_exceeded("restricted byte budget exhausted"))?;
     usage.bytes = total;
     Ok(())
 }
@@ -309,8 +317,9 @@ fn owned_operation(connection: &Connection, id: RequestId, handle: &Handle) -> R
 
 impl ControllerStore {
     pub fn get_attempt_egress_grant(&self, attempt: AttemptId) -> Result<Option<Grant>> {
-        attempt_grant(&self.connection, attempt)?
-            .map(|id| load(&self.connection, id))
+        let tx = self.connection.snapshot()?;
+        attempt_grant(&tx, attempt)?
+            .map(|id| load(&tx, id))
             .transpose()
     }
 

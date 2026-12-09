@@ -1,12 +1,9 @@
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::{Category, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{NamedCreation, Valid, time::UnixMillis, workload::Spec};
 
-use crate::{
-    NewInstance,
-    controller::workload_sources::*,
-    testing::{self, Result},
-};
+use crate::{NewInstance, controller::workload_sources::*, testing};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -25,7 +22,7 @@ fn ready(revision: &Revision) -> Result<AcquisitionState> {
 fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its_cache_root()
 -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let receipt = RequestId::new();
     let mut workload =
@@ -65,7 +62,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
         &testing::boot(),
     )?;
     store.finish_workload_removal(workload.id, UnixMillis::now())?;
-    assert!(store.list_workload_images()?.is_empty());
+    assert_eq!(store.list_workload_images()?, []);
     assert_eq!(store.find_revision_source(revision.id)?, selected);
     Ok(())
 }
@@ -104,7 +101,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
                 manifest
             })
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(
         store
@@ -130,7 +127,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
             ..revision.clone()
         };
         store.connection.execute_unreplicated(
-            "INSERT INTO workload_revisions(id,workload,number,record) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO workload_revisions (id, workload, number, record) VALUES (?1, ?2, ?3, ?4)",
             params![
                 extra.id,
                 extra.workload,
@@ -148,7 +145,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
         ..revision
     };
     store.connection.execute_unreplicated(
-        "INSERT INTO workload_revisions(id,workload,number,record) VALUES(?1,?2,129,?3)",
+        "INSERT INTO workload_revisions (id, workload, number, record) VALUES (?1, ?2, 129, ?3)",
         params![extra.id, extra.workload, serde_json::to_string(&extra)?],
     )?;
     let tx = store.connection.write()?;
@@ -157,7 +154,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
     let deferred = store.find_revision_source(extra.id)?;
     assert!(matches!(
         store.request_revision_source(extra.id),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert_eq!(store.find_revision_source(extra.id)?, deferred);
     assert_eq!(store.request_revision_source(first.revision)?, first);

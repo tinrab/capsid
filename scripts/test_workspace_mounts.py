@@ -8,15 +8,12 @@ import shutil
 import socket
 import subprocess
 import threading
-from pathlib import Path
 
-import scratch
-from acceptance_arguments import REPO, WORKSPACE, suite_parser
+from acceptance_arguments import WORKSPACE, suite_parser
 from acceptance_process import process, wait_until
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from guest_images import digest, make_disk
 from guest_vm import Guest, launch
-from host_prerequisites import block, prerequisites
 from workspace_guest import (
     DATA_PORT,
     VERSION,
@@ -150,14 +147,9 @@ def main():
     args = parser.parse_args()
     if not args.diagnostic_unjailed:
         parser.error("requires explicit --diagnostic-unjailed")
-    if reason := prerequisites(True):
-        return block(reason)
-    args.report_dir.mkdir(parents=True, exist_ok=False)
-    work = Path(scratch.mkdtemp(prefix="capsid-ws-mounts-", default_dir="/var/tmp"))
-    guests, routes = [], []
-    observer = Observer(guests, work)
-    report = Report(
-        args.report_dir,
+    with suite(
+        args,
+        "capsid-ws-mounts-",
         scope="init-owned mount lifecycle; three real diagnostic VMs; fixture data routing, no controller mount integration",
         prepared_sha256=digest(args.prepared),
         inputs=json.loads((args.prepared.parent / "inputs.json").read_text()),
@@ -177,10 +169,46 @@ def main():
         vm_limit=3,
         configured_guest_memory_mib=1024,
         cleanup_errors=[],
-    )
-    checked = report.checked
+    ) as report:
+        work = report.root
+        report.defer(lambda: print(json.dumps(report, indent=2)))
+        guests, routes = [], []
+        observer = Observer(guests, work)
 
-    try:
+        @report.defer
+        def close_guests():
+            for route in routes:
+                try:
+                    route.close()
+                except BaseException as error:
+                    report["cleanup_errors"].append(repr(error))
+            for guest in guests:
+                try:
+                    if guest.process is not None and guest.process.poll() is None:
+                        stop_guest(guest)
+                    guest.close()
+                except BaseException as error:
+                    report["cleanup_errors"].append(repr(error))
+                    try:
+                        guest.close()
+                    except BaseException as close_error:
+                        report["cleanup_errors"].append(repr(close_error))
+                if guest.log_path.exists():
+                    shutil.copyfile(
+                        guest.log_path, report.directory / guest.log_path.name
+                    )
+            report["observer"] = observer.close()
+            report["process_identities"] = [g.identity for g in guests]
+            report["live_processes"] = [
+                g.identity for g in guests if g.identity and process(g.identity)
+            ]
+            if (
+                report["cleanup_errors"]
+                or report["observer"]["errors"]
+                or report["live_processes"]
+            ):
+                report.fail()
+
         disk = work / "workspaces.ext4"
         make_disk(disk, size_mib=128)
         subprocess.run(
@@ -240,7 +268,7 @@ def main():
         assert result["state"]["outcome"] == {"kind": "code", "value": 0}, result
         assert base64.b64decode(result["state"]["stdout"]) == b"first", result
         execute(parent, "echo forbidden > /workspaces/alpha/denied", success=False)
-        checked(
+        report.check(
             "init-owned dynamic mounts publish live data without application client tooling"
         )
         assert (
@@ -267,7 +295,7 @@ def main():
                 child.request({"kind": "workspace_mount", "binding": bad})["kind"]
                 == "error"
             )
-        checked(
+        report.check(
             "conflicting replay, overlapping targets, traversal, and reserved paths are rejected"
         )
         hold = parent.request(
@@ -297,7 +325,7 @@ def main():
         replay = parent.request({"kind": "workspace_mount", "binding": reader_mount})
         assert replay["status"]["state"] == "detached", replay
         execute(parent, "echo forbidden > /workspaces/alpha/local", success=False)
-        checked(
+        report.check(
             "busy detach preserves ownership; completed cleanup is terminal and exposes a read-only directory"
         )
         rpc(storage, {"kind": "revoke", "grant": writer})
@@ -308,7 +336,7 @@ def main():
         unmount(child, writer_mount, force=True)
         wait_mount(child, writer["id"], "detached")
         execute(child, "echo forbidden > /workspaces/alpha/local", success=False)
-        checked(
+        report.check(
             "revocation leaves failed FUSE I/O until explicit cleanup and reaps owned clients"
         )
         rpc(storage, {"kind": "revoke", "grant": reader})
@@ -319,7 +347,7 @@ def main():
         assert execute(child, "cat /workspaces/alpha/result") == "first"
         unmount(child, mount_binding(replacement))
         wait_mount(child, replacement["id"], "detached")
-        checked("fresh grants reuse cleaned targets and preserve stored files")
+        report.check("fresh grants reuse cleaned targets and preserve stored files")
         for generation in range(3, 8):
             rpc(storage, {"kind": "revoke", "grant": replacement})
             replacement = {**writer, "id": identity(), "generation": generation}
@@ -342,50 +370,13 @@ def main():
             child.request({"kind": "workspace_mount", "binding": stale})["kind"]
             == "error"
         )
-        checked(
+        report.check(
             "repeated target reuse releases pinned descriptors and rejects stale generations"
         )
         for guest in guests:
             stop_guest(guest)
         report.succeed()
-    except BaseException as error:
-        report["error"] = repr(error)
-    finally:
-        for route in routes:
-            try:
-                route.close()
-            except BaseException as error:
-                report["cleanup_errors"].append(repr(error))
-        for guest in guests:
-            try:
-                if guest.process is not None and guest.process.poll() is None:
-                    stop_guest(guest)
-                guest.close()
-            except BaseException as error:
-                report["cleanup_errors"].append(repr(error))
-                try:
-                    guest.close()
-                except BaseException as close_error:
-                    report["cleanup_errors"].append(repr(close_error))
-            if guest.log_path.exists():
-                shutil.copyfile(guest.log_path, args.report_dir / guest.log_path.name)
-        report["observer"] = observer.close()
-        report["process_identities"] = [g.identity for g in guests]
-        report["live_processes"] = [
-            g.identity for g in guests if g.identity and process(g.identity)
-        ]
-        if (
-            report["cleanup_errors"]
-            or report["observer"]["errors"]
-            or report["live_processes"]
-        ):
-            report.fail()
-        report.save()
-        if all(g.confirmed_stopped for g in guests):
-            shutil.rmtree(work)
-    print(json.dumps(report, indent=2))
-    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -6,8 +6,9 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateRoot;
 use capsid_model::{
     RuntimeMode,
     checkpoint::{Artifact, Manifest},
@@ -24,6 +25,7 @@ use capsid_transfer::{MANIFEST, open_file};
 
 use crate::{
     capture,
+    conversion::to_u64,
     manifest::{validate, verify_manifest},
 };
 
@@ -31,7 +33,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-pub fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
+pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()> {
     let vm = capsid_runtime::directory(root, &config.launch());
     let stage = vm.join(CHECKPOINT_STAGE);
     // Snapshot clones link restore-memory and restore-machine too.
@@ -59,7 +61,7 @@ pub fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
     Ok(())
 }
 
-pub fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Result<()> {
+pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result<()> {
     let restore = config
         .restore
         .as_ref()
@@ -115,14 +117,7 @@ pub fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Result<()> 
 // verify_manifest hashed the checkpoint's files just before; their size
 // guards the clone against a file replaced in between.
 fn copy(source: &Path, target: &Path, expected: &Artifact) -> Result<()> {
-    let source = open_file(source)?;
-    if source.metadata()?.len() != expected.size_bytes {
-        return Err(Error::invalid("checkpoint file changed during restore"));
-    }
-
-    let target = capsid_host::create_private(target)?;
-    capsid_host::clone_file(&source, &target)?;
-    Ok(target.sync_all()?)
+    Ok(capsid_host::clone_private(source, target, Some(expected.size_bytes))?.sync_all()?)
 }
 
 pub fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
@@ -150,18 +145,12 @@ pub fn resume(
 ) -> Result<()> {
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join(API_SOCKET);
-    capsid_host::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
+    capsid_core::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
         Ok::<_, io::Error>(api.try_exists()?.then_some(()))
     })?
     .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
 
-    let file = |name: &str| {
-        if config.mode == RuntimeMode::Jailed {
-            format!("/{name}")
-        } else {
-            name.to_owned()
-        }
-    };
+    let file = |name: &str| firecracker::guest_path(config.mode, name);
     firecracker::load_snapshot(
         &api,
         &file(RESTORE_MACHINE),
@@ -171,7 +160,7 @@ pub fn resume(
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
     firecracker::set_state(&api, VmState::Resumed)?;
-    capsid_host::poll_until(
+    capsid_core::poll_until(
         deadline.saturating_duration_since(Instant::now()),
         BIND_POLL_INTERVAL,
         || {
@@ -210,5 +199,5 @@ fn realtime_ns() -> Result<u64> {
     let elapsed = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_err(|_| Error::internal("host clock is before the epoch"))?;
-    u64::try_from(elapsed.as_nanos()).map_err(|_| Error::internal("host clock is out of range"))
+    to_u64(elapsed.as_nanos(), "host clock nanoseconds")
 }

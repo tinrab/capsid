@@ -1,17 +1,18 @@
 use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 
+use capsid_core::{Category, IgnoreNotFound, len_u64, procfs, units::mib};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_membership::p2p;
 use capsid_model::{
-    Category, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
-    StartupStage, mib,
+    Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
+    StartupStage, restart,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_network::protection;
 use capsid_placement::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations};
 use capsid_preparation::pull::{ACQUISITION_RESERVATION, AcquisitionAdmission};
-use rustix::fs::MetadataExt;
+use rustix::fs::{MetadataExt, statvfs};
 
 use crate::{
     Worker,
@@ -21,11 +22,39 @@ use crate::{
 
 impl AcquisitionAdmission for Worker {
     fn reserve_acquisitions(&mut self, reservations: Reservations) {
-        Worker::reserve_acquisitions(self, reservations);
+        self.admission.acquisitions = reservations;
     }
 
-    fn acquisition_wait(&self, instances: &[Instance]) -> Result<Option<PendingReason>> {
-        Worker::acquisition_wait(self, instances)
+    fn acquisition_wait(&self, all: &[Instance]) -> Result<Option<PendingReason>> {
+        let Some(auxiliary) = self.auxiliary() else {
+            return Ok(Some(PendingReason::ReservationsUnavailable));
+        };
+        let shared = self.reservations(all, None)?
+            + auxiliary
+            + Reservations {
+                memory_mib: self.admission.publication_memory_mib,
+                disk_bytes: 0,
+            };
+        let needed = ACQUISITION_RESERVATION;
+        let procfs::Meminfo {
+            total_mib: total,
+            available_mib: available,
+        } = procfs::meminfo()?;
+        let disk = statvfs(&*self.root)?;
+        Ok(
+            if !shared.fits_memory(total, needed.memory_mib)
+                || !Reservations::default().fits_memory(available, needed.memory_mib)
+            {
+                Some(PendingReason::MemoryCapacity)
+            } else if !shared.fits_disk(
+                disk.f_bavail.saturating_mul(disk.f_frsize),
+                needed.disk_bytes,
+            ) {
+                Some(PendingReason::DiskCapacity)
+            } else {
+                None
+            },
+        )
     }
 }
 
@@ -41,10 +70,6 @@ impl Worker {
 
     pub fn reserve_publications(&mut self, memory_mib: u64) {
         self.admission.publication_memory_mib = memory_mib;
-    }
-
-    pub fn reserve_acquisitions(&mut self, reservations: Reservations) {
-        self.admission.acquisitions = reservations;
     }
 
     pub fn auxiliary(&self) -> Option<Reservations> {
@@ -71,10 +96,10 @@ impl Worker {
         reservation: Option<capsid_p2p::MemoryReservation>,
     ) -> Result<()> {
         if let Some(reservation) = reservation {
-            let capsid_host::HostMemory {
+            let procfs::Meminfo {
                 total_mib: total,
                 available_mib: available,
-            } = capsid_host::host_memory()?;
+            } = procfs::meminfo()?;
             if !reservation.fits(total) {
                 return Err(Error::invalid("invalid peer networking memory reservation"));
             }
@@ -96,10 +121,10 @@ impl Worker {
         config: &capsid_p2p::Config,
         all: &[Instance],
     ) -> Result<()> {
-        let config = capsid_membership::p2p::normalize_peer_profile(config)?;
+        let config = p2p::normalize_peer_profile(config)?;
         let extra_protection = config.ip_addresses().into_iter().filter_map(|ip| match ip {
             IpAddr::V4(ip) => Some(ip),
-            _ => None,
+            IpAddr::V6(_) => None,
         });
         protection::publish(
             &self.root,
@@ -113,43 +138,11 @@ impl Worker {
             .saturating_sub(previous.map_or(0, |old| old.memory_mib));
         self.admit_capacity(extra, self.reservations(all, None)?, 0)?;
         self.reserve_peer_network(Some(reservation))?;
-        if let Err(error) = capsid_membership::p2p::install_peer_profile(&self.root, &config) {
+        if let Err(error) = p2p::install_peer_profile(&self.root, &config) {
             self.admission.peer_network = previous;
             return Err(error);
         }
         Ok(())
-    }
-
-    pub fn acquisition_wait(&self, all: &[Instance]) -> Result<Option<PendingReason>> {
-        let Some(auxiliary) = self.auxiliary() else {
-            return Ok(Some(PendingReason::ReservationsUnavailable));
-        };
-        let shared = self.reservations(all, None)?
-            + auxiliary
-            + Reservations {
-                memory_mib: self.admission.publication_memory_mib,
-                disk_bytes: 0,
-            };
-        let needed = ACQUISITION_RESERVATION;
-        let capsid_host::HostMemory {
-            total_mib: total,
-            available_mib: available,
-        } = capsid_host::host_memory()?;
-        let disk = rustix::fs::statvfs(&self.root)?;
-        Ok(
-            if !shared.fits_memory(total, needed.memory_mib)
-                || !Reservations::default().fits_memory(available, needed.memory_mib)
-            {
-                Some(PendingReason::MemoryCapacity)
-            } else if !shared.fits_disk(
-                disk.f_bavail.saturating_mul(disk.f_frsize),
-                needed.disk_bytes,
-            ) {
-                Some(PendingReason::DiskCapacity)
-            } else {
-                None
-            },
-        )
     }
 
     pub fn admit_replacement(&self, footprint: Footprint<'_>, all: &[Instance]) -> Result<()> {
@@ -268,7 +261,7 @@ impl Worker {
     pub fn reserve_upload(&mut self, bytes: u64, all: &[Instance]) -> Result<UploadAllocation> {
         let auxiliary = self.auxiliary().ok_or_else(|| Error::busy("shared resource reservations are unavailable; retry after node state can be inspected"))?;
         let shared = self.reservations(all, None)? + auxiliary;
-        let disk = rustix::fs::statvfs(&self.root)?;
+        let disk = statvfs(&*self.root)?;
         let block = NonZeroU64::new(disk.f_frsize)
             .ok_or_else(|| Error::internal("filesystem reported a zero allocation block size"))?
             .get();
@@ -277,7 +270,7 @@ impl Worker {
             .checked_mul(block)
             .ok_or_else(|| Error::internal("artifact reservation overflow"))?;
         if !shared.fits_disk(disk.f_bavail.saturating_mul(block), reserved) {
-            return Err(Error::new(
+            return Err(Error::failure(
                 Category::StorageFull,
                 "insufficient unreserved disk capacity for artifact staging and cleanup headroom",
             ));
@@ -314,7 +307,7 @@ impl Worker {
         let cpus = self
             .reserved_cpus(all, exclude)?
             .saturating_add(u64::from(resources.vcpus));
-        if cpus > thread::available_parallelism()?.get() as u64 {
+        if cpus > len_u64(thread::available_parallelism()?.get()) {
             return Err(Error::from(PendingReason::CpuCapacity));
         }
         Ok(())
@@ -393,7 +386,7 @@ impl Worker {
             )),
         };
         if let Some((exists, what)) = retained {
-            if !exists && !capsid_model::restart::unallocated_admission(instance) {
+            if !exists && !restart::unallocated_admission(instance) {
                 return Err(Error::conflict(format!(
                     "retained instance {what} is missing; refusing to create an empty replacement"
                 )));
@@ -413,7 +406,7 @@ impl Worker {
             }
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
-                    && capsid_model::restart::unallocated_admission(instance) => {}
+                    && restart::unallocated_admission(instance) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(Error::conflict(
                     "retained instance writable disk is missing; refusing to create an empty replacement",
@@ -433,7 +426,7 @@ impl Worker {
         self.admit_resources(
             &instance.spec,
             self.reservations(all, Some(instance.id))?,
-            if capsid_model::restart::unallocated_admission(instance) {
+            if restart::unallocated_admission(instance) {
                 u64::from(instance.spec.resources.writable_mib)
             } else {
                 0
@@ -462,10 +455,10 @@ impl Worker {
         let auxiliary = self
             .auxiliary()
             .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;
-        let capsid_host::HostMemory {
+        let procfs::Meminfo {
             total_mib: total_memory,
             available_mib: available_memory,
-        } = capsid_host::host_memory()?;
+        } = procfs::meminfo()?;
         let shared = reserved + auxiliary;
         let publications = Reservations {
             memory_mib: self.admission.publication_memory_mib,
@@ -477,7 +470,7 @@ impl Worker {
             return Err(Error::from(PendingReason::MemoryCapacity));
         }
 
-        let disk = rustix::fs::statvfs(&self.root)?;
+        let disk = statvfs(&*self.root)?;
         let available = disk.f_bavail.saturating_mul(disk.f_frsize);
         if !shared.fits_disk(available, mib(disk_mib)) {
             return Err(Error::from(PendingReason::DiskCapacity));

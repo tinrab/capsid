@@ -1,8 +1,9 @@
 use std::fs;
 
 use capsid_authority::{Authority, CONTROLLER_SCHEMA};
+use capsid_core::{Category, testing::Result};
 use capsid_database::schema;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DesiredState, OperationKind, RequestId,
     execution::{ACTIVE_CAPACITY, Completion},
@@ -13,7 +14,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::dispatch::*,
-    testing::{self, Result, small_spec, valid_name},
+    testing::{self, small_spec, valid_name},
 };
 
 #[test]
@@ -98,7 +99,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
     let old = AttemptId::new();
     let save = |observation| -> Result {
         connection.execute(
-            "INSERT OR REPLACE INTO execution_assignments VALUES(?1,?2)",
+            "INSERT OR REPLACE INTO execution_assignments VALUES (?1, ?2)",
             params![
                 instance.id,
                 serde_json::to_string(&Assignment {
@@ -176,7 +177,7 @@ fn observation(
 #[test]
 fn test_command_retries_and_controller_recovery_preserve_the_original_pending_payload() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let request = RequestId::new();
@@ -368,7 +369,7 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     let request = RequestId::new();
     assert!(matches!(
         store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     assert!(store.get_creation(request)?.is_none());
     let (original, specification, instance) = first.ok_or("missing first instance")?;
@@ -388,7 +389,7 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     assert!(matches!(
         store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
     store.create_instance(NewInstance::new(request, small_spec("remote")).on(node))?;
@@ -467,7 +468,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
         };
         accepted = command.receipt()?;
         if command.instance.id == source.id {
-            assert!(command.checkpoints.is_empty());
+            assert_eq!(command.checkpoints, []);
         }
         if command.instance.id == fork.id {
             restore = command.restore;
@@ -591,6 +592,6 @@ fn test_after_a_restore_a_worker_channel_adopts_its_receipt_and_names_strays() -
     // Once the worker reports it stopped, it is no longer a stray.
     unknown.instance.observed = ObservedState::Stopped { outcome: None };
     store.worker_observation(node, &unknown)?;
-    assert!(store.worker_strays(node)?.is_empty());
+    assert_eq!(store.worker_strays(node)?, []);
     Ok(())
 }

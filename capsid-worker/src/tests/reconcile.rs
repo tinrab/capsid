@@ -1,3 +1,5 @@
+use capsid_host::StateRoot;
+
 use super::*;
 
 #[test]
@@ -77,7 +79,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         None,
         Some(ProcessState::Starting),
         Some(ProcessState::Running {
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
         }),
         Some(ProcessState::Exited { code: None }),
     ] {
@@ -91,7 +93,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         let directory = worker.root.attempt(instance.attempt);
         if let Some(vmm) = vmm {
             if matches!(vmm, ProcessState::Running { .. }) {
-                snapshot.supervisor = capsid_host::process_identity(std::process::id())?;
+                snapshot.supervisor = capsid_host::process_identity(process::id())?;
             }
             snapshot.runtime = vmm;
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
@@ -306,7 +308,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
         let directory = worker.root.attempt(instance.attempt);
         fs::remove_file(directory.launch_intent())?;
         let private = worker.root.join("instances").join(instance.id.to_string());
-        capsid_host::private_directory(&private)?;
+        files::private_directory(&private)?;
         fs::write(private.join("private.ext4"), "retain execution data")?;
         worker.journal.put(&WorkerRecord {
             instance: instance.id,
@@ -356,7 +358,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
 #[test]
 fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("owned");
+    let root = StateRoot::new(temporary.path().join("owned"));
     let mut worker = testing::worker(&root)?;
     let mut store = open_store(&root.controller_db())?;
     let instance = store
@@ -381,7 +383,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 script_host: false,
                 events: Default::default(),
                 name: valid_name("cleanup"),
-                image: capsid_store::testing::image_id('0'),
+                image: image_id('0'),
                 argv: vec!["/app/hello".to_owned()],
                 environment: Default::default(),
                 process: Default::default(),
@@ -401,13 +403,13 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     )?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     let directory = root.attempt(instance.attempt);
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     fs::write(
         directory.launch_intent(),
         "supervisor metadata was removed first",
     )?;
     let private = root.join("instances").join(instance.id.to_string());
-    capsid_host::private_directory(&private)?;
+    files::private_directory(&private)?;
     fs::write(private.join("private.ext4"), "retained data")?;
     let unrelated = root.join("instances/unrelated");
     fs::write(&unrelated, "preserve")?;
@@ -426,7 +428,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     drop(worker);
     let mut reopened = testing::worker(&root)?;
     reopened.reconcile(&mut store)?;
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, [] as [Instance; 0]);
     assert!(!directory.exists());
     assert!(!private.exists());
     assert_eq!(fs::read_to_string(unrelated)?, "preserve");

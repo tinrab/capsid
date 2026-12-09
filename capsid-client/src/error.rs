@@ -1,37 +1,28 @@
-use std::{borrow::Cow, error::Error as StdError, io};
+use std::{io, result};
 
-use capsid_model::{
-    Category,
-    api::{ErrorBody, NOT_LEADER},
-};
-use capsid_protocol::ErrorReport as _;
+use capsid_core::{Categorized, Category, Failure, io_category, thread::Panicked};
+use capsid_model::api::{ErrorBody, NOT_LEADER};
 use hyper::StatusCode;
+use tokio::task::JoinError;
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{message}")]
-    Rejected {
-        category: Category,
-        message: Cow<'static, str>,
-    },
-
-    #[error("{message}")]
-    Context {
-        category: Category,
-        message: Cow<'static, str>,
-        source: Box<dyn StdError + Send + Sync>,
-    },
+    #[error(transparent)]
+    Failure(Failure),
 
     #[error("{NOT_LEADER}")]
     NotLeader,
 
     #[error(transparent)]
-    Io(io::Error),
+    Io(#[from] io::Error),
 
     #[error(transparent)]
-    Host(#[from] capsid_host::Error),
+    Json(#[from] serde_json::Error),
+
+    #[error(transparent)]
+    Host(capsid_host::Error),
 
     #[error(transparent)]
     Model(#[from] capsid_model::Error),
@@ -50,75 +41,27 @@ pub enum Error {
 }
 
 impl Error {
-    pub fn new(category: Category, message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Rejected {
-            category,
-            message: message.into(),
-        }
-    }
-
-    pub(crate) fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::InvalidInput, message)
-    }
-
-    pub(crate) fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::Conflict, message)
-    }
-
-    pub(crate) fn denied(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::PermissionDenied, message)
-    }
-
-    pub(crate) fn unsupported(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::Unsupported, message)
-    }
-
-    pub(crate) fn internal(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::Internal, message)
-    }
-
-    pub fn with_source(self, source: impl Into<Box<dyn StdError + Send + Sync>>) -> Self {
-        let source = source.into();
-        match self {
-            Self::Rejected { category, message } => Self::Context {
-                category,
-                message,
-                source,
-            },
-            error => Self::Context {
-                category: error.category(),
-                message: error.report().to_string().into(),
-                source,
-            },
-        }
-    }
-
-    pub fn context(self, message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Context {
-            category: self.category(),
-            message: message.into(),
-            source: Box::new(self),
-        }
-    }
+    capsid_core::failure_constructors!();
 
     pub fn into_io(self) -> io::Error {
         match self {
             Self::Io(error) => error,
-            error => io::Error::new(error.category().io_kind(), error),
+            Self::Failure(failure) => failure.into_io(),
+            error => Failure::wrap(error).into_io(),
         }
     }
 
     pub fn category(&self) -> Category {
         match self {
-            Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
+            Self::Failure(failure) => failure.category(),
             Self::NotLeader => Category::Busy,
             Self::Io(error) => io_category(error),
+            Self::Json(_) | Self::Digest(_) => Category::InvalidInput,
             Self::Host(error) => error.category(),
             Self::Model(error) => error.category(),
-            Self::Protocol(error) => Category::from_protocol(error),
-            Self::Digest(_) => Category::InvalidInput,
-            Self::Files(error) => files_category(error),
-            Self::Image(error) => Category::from_failure(error.category()),
+            Self::Protocol(error) => error.category(),
+            Self::Files(error) => error.category(),
+            Self::Image(error) => error.category(),
         }
     }
 
@@ -129,8 +72,8 @@ impl Error {
         }
 
         match serde_json::from_slice::<ErrorBody<'_>>(bytes) {
-            Ok(body) => Self::new(body.category, body.error.into_owned()),
-            Err(_) => Self::new(
+            Ok(body) => Self::failure(body.category, body.error.into_owned()),
+            Err(_) => Self::failure(
                 Category::from_status(status.as_u16()),
                 String::from_utf8_lossy(bytes).into_owned(),
             ),
@@ -138,59 +81,40 @@ impl Error {
     }
 }
 
-fn io_category(error: &io::Error) -> Category {
-    error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<Error>())
-        .map_or_else(|| Category::from_io_kind(error.kind()), Error::category)
-}
-
-fn files_category(error: &capsid_file::Error) -> Category {
-    match error {
-        capsid_file::Error::Io(error) => io_category(error),
-        capsid_file::Error::Json(_)
-        | capsid_file::Error::Nul(_)
-        | capsid_file::Error::Invalid(_) => Category::InvalidInput,
-        capsid_file::Error::Source(_) => Category::Internal,
-        capsid_file::Error::Interrupted { source, .. } => files_category(source),
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
     }
 }
 
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        if !error.get_ref().is_some_and(|inner| inner.is::<Self>()) {
-            return Self::Io(error);
-        }
-
-        match error.into_inner().map(|inner| inner.downcast::<Self>()) {
-            Some(Ok(error)) => *error,
-            _ => Self::internal("wrapped error was lost"),
+impl From<capsid_host::Error> for Error {
+    fn from(error: capsid_host::Error) -> Self {
+        match error {
+            capsid_host::Error::Io(error) => Self::Io(error),
+            error => Self::Host(error),
         }
     }
 }
 
-impl From<serde_json::Error> for Error {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Io(error.into())
-    }
-}
-
-impl From<rustix::io::Errno> for Error {
-    fn from(error: rustix::io::Errno) -> Self {
-        Self::Io(error.into())
-    }
-}
-
-impl From<tokio::task::JoinError> for Error {
-    fn from(error: tokio::task::JoinError) -> Self {
+impl From<JoinError> for Error {
+    fn from(error: JoinError) -> Self {
         Self::internal("background task failed").with_source(error)
     }
 }
 
+impl From<Panicked> for Error {
+    fn from(error: Panicked) -> Self {
+        Self::internal(error.to_string())
+    }
+}
+
+capsid_core::errno_conversion!(Error);
+
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_response_body_keeps_its_category() -> Result {

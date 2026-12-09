@@ -1,10 +1,11 @@
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_host::{StateLayout, boot_time};
+use capsid_core::{Category, testing::Result};
+use capsid_host::{StateRoot, boot_time};
 use capsid_model::{
     DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
-    job::{Outcome, RetryRequest},
+    job::{self, Outcome, RetryRequest},
     run::RunSource,
     time::UnixMillis,
     volume,
@@ -14,13 +15,13 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::drain::*,
-    testing::{self, Result, small_spec, valid_name},
+    testing::{self, small_spec, valid_name},
 };
 
 #[test]
 fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let first = drain::DrainRequest {
@@ -54,11 +55,11 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     changed.timeout_ms = 11_000;
     assert!(matches!(
         store.drain_node(node, changed, UnixMillis::from_ms(600)),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         store.resume_node(node, first.request_id, UnixMillis::from_ms(600)),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     drop(store);
     fs::remove_file(&path)?;
@@ -131,7 +132,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     );
     assert!(matches!(
         store.create_instance(NewInstance::new(RequestId::new(), small_spec("new")).on(node)),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(matches!(
         store.create_volume_on(
@@ -142,7 +143,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
             })?,
             Some(node)
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let run: RunSpec = serde_json::from_value(
         serde_json::json!({"name":"pending","image":"hello","resources":small_spec("pending").resources}),
@@ -157,11 +158,11 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
             },
             Some(node)
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(matches!(
         store.request_operation(first.instance.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let status = store.node_drain(node, UnixMillis::from_ms(200))?;
     assert_eq!(status.phase, Phase::Blocked);
@@ -260,7 +261,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     let run = store.find_job_run(workload.id.to_string(), job)?;
     let mut finished = run.clone();
     finished.attempts = 1;
-    finished.state = capsid_model::job::State::Finished {
+    finished.state = job::State::Finished {
         result: Outcome::Exited {
             attempt: instance.attempt,
             outcome: capsid_protocol::ExitOutcome::Code(0),
@@ -292,7 +293,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
             UnixMillis::now(),
             &boot_time()?
         ),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert_eq!(store.list_job_runs(workload.id.to_string())?.len(), 1);
     Ok(())

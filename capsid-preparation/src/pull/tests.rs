@@ -1,7 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{api::RegistryLogin, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use capsid_registry::RegistryClient;
@@ -13,7 +14,6 @@ use tokio::{
 };
 
 use super::*;
-use crate::testing::Result;
 
 const USERNAME: &str = "puller";
 
@@ -129,7 +129,9 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
 {
     let registry = private_registry().await?;
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = ControllerStore::open(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let key = keyring(&mut store)?;
     store.put_secret(
         RequestId::new(),

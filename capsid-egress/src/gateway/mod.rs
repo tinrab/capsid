@@ -5,7 +5,7 @@ mod server;
 
 use std::{future::Future, io, path::PathBuf, time::Duration};
 
-use capsid_client::Error as ClientError;
+use capsid_core::{Failure, find};
 use capsid_host::secret::Value;
 use capsid_model::{EgressPolicy, RequestId};
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub const MEMORY_MIB: u64 = 256;
 
-const MAX_AUTHORITY_WINDOW: Duration = Duration::from_secs(60 * 60);
+const MAX_AUTHORITY_WINDOW: Duration = Duration::from_hours(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Proxied {
@@ -44,7 +44,8 @@ pub fn proxied(egress: EgressPolicy) -> Proxied {
 
 // A lost connection to the authority is a busy authority, not a denial.
 pub fn authority_error(error: Error) -> Error {
-    let unreachable = matches!(&error, Error::Io(error) | Error::Client(ClientError::Io(error)) if matches!(
+    // An I/O error that carries a failure is the authority's answer.
+    let unreachable = matches!(&error, Error::Io(error) if find::<Failure>(error).is_none() && matches!(
         error.kind(),
         io::ErrorKind::NotFound
             | io::ErrorKind::NotConnected
@@ -78,8 +79,8 @@ impl Authorized {
     pub fn deadline(&self, deadline_ms: i64) -> Result<Instant> {
         let remaining = deadline_ms
             .checked_sub(self.response.now_ms)
-            .and_then(|value| u64::try_from(value).ok())
-            .map(Duration::from_millis)
+            .filter(|value| *value >= 0)
+            .map(|value| Duration::from_millis(value.unsigned_abs()))
             .filter(|remaining| *remaining <= MAX_AUTHORITY_WINDOW)
             .ok_or_else(|| Error::denied("invalid or expired gateway authority"))?;
         let deadline = self

@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -17,19 +17,21 @@ use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
 use capsid_cluster::{Service, egress_authority};
 use capsid_controller::Channel;
+use capsid_core::{ErrorReport, diagnostic, files, sync};
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, diagnostic, net::bind_unserved_socket, secret::Keyring};
+use capsid_host::{ServiceTask, StateRoot, net::bind_unserved_socket, secret::Keyring};
 use capsid_model::{
     NodeId, RuntimeMode,
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
 };
-use capsid_protocol::ErrorReport;
-use tokio::{net::UnixListener, sync::Semaphore};
+use capsid_protocol::{copy, session};
+use tokio::{net::UnixListener, sync::Semaphore, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
-    commits,
+    ApiState, PeerSocket,
+    access::{self, Gate, Routes, Transport},
+    activity, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
     durables, egress, events, grants, groups, health, hooks, identity, images, instances, issuers,
     keyring, ledgers, metrics, networks, pools, profiles, projects, registry_logins, relocations,
@@ -43,7 +45,7 @@ const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
 const API_ADDRESS_POLL: Duration = Duration::from_secs(5);
 
 pub struct Config {
-    pub root: PathBuf,
+    pub root: StateRoot,
 
     pub mode: RuntimeMode,
 
@@ -76,8 +78,8 @@ pub async fn serve(
         root: Arc::new(config.root),
         controller: config.controller,
         uploads: config.uploads,
-        sessions: Arc::new(Semaphore::new(capsid_protocol::session::MAX_ACTIVE)),
-        copies: Arc::new(Semaphore::new(capsid_protocol::copy::MAX_ACTIVE)),
+        sessions: Arc::new(Semaphore::new(session::MAX_ACTIVE)),
+        copies: Arc::new(Semaphore::new(copy::MAX_ACTIVE)),
         egress_calls: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
         management_attachments: Arc::new(Mutex::new(HashSet::new())),
         mode: config.mode,
@@ -123,12 +125,13 @@ async fn serve_network(
         identity = tls::identity(&state.root) => identity,
         () = stop.cancelled() => return,
     };
-    let address = match flag {
-        Some(address) => address,
-        None => tokio::select! {
+    let address = if let Some(address) = flag {
+        address
+    } else {
+        tokio::select! {
             address = stored_api(&state, identity.node) => address,
             () = stop.cancelled() => return,
-        },
+        }
     };
     let listener = match tls::Listener::bind(address, &identity).await {
         Ok(listener) => listener,
@@ -156,70 +159,77 @@ async fn stored_api(state: &ApiState, node: NodeId) -> SocketAddr {
             Err(error) => diagnostic::warning!("network API address: {}", error.report()),
         }
 
-        tokio::time::sleep(API_ADDRESS_POLL).await;
+        time::sleep(API_ADDRESS_POLL).await;
     }
 }
 
 // Replaces a stale socket left by a stopped daemon, never a live or foreign one.
 pub async fn bind(socket: &Path) -> Result<UnixListener> {
     if let Some(parent) = socket.parent() {
-        capsid_host::private_directory(parent)?;
+        files::private_directory(parent)?;
     }
     Ok(bind_unserved_socket(socket).await?)
+}
+
+// Every API route with its access.
+pub(crate) fn routes() -> Routes {
+    [
+        cluster::routes(),
+        keyring::routes(),
+        identity::routes(),
+        workspaces::routes(),
+        networks::routes(),
+        ledgers::routes(),
+        secrets::routes(),
+        issuers::routes(),
+        hooks::routes(),
+        commits::routes(),
+        registry_logins::routes(),
+        egress::routes(),
+        workloads::routes(),
+        groups::routes(),
+        health::routes(),
+        volumes::routes(),
+        images::routes(),
+        bundles::routes(),
+        instances::routes(),
+        cache::routes(),
+        checkpoints::routes(),
+        relocations::routes(),
+        pools::routes(),
+        durables::routes(),
+        scripts::routes(),
+        projects::routes(),
+        profiles::routes(),
+        grants::routes(),
+        usage::routes(),
+        metrics::routes(),
+        events::routes(),
+        activity::routes(),
+    ]
+    .into_iter()
+    .fold(Routes::new(), Routes::merge)
 }
 
 fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Router {
     let authenticating = state.clone();
     let recording = state.clone();
     let following = state.clone();
-    let authenticating_leadership = leadership.clone();
+    let (router, rules) = routes().into_parts();
+    let gate = Gate {
+        leadership: leadership.clone(),
+        transport,
+        rules: Arc::new(rules),
+    };
     let leaders = Arc::new(Leaders::default());
-    Router::new()
-        .merge(cluster::routes())
-        .merge(keyring::routes())
-        .merge(identity::routes())
-        .merge(workspaces::routes())
-        .merge(networks::routes())
-        .merge(ledgers::routes())
-        .merge(secrets::routes())
-        .merge(issuers::routes())
-        .merge(hooks::routes())
-        .merge(commits::routes())
-        .merge(registry_logins::routes())
-        .merge(egress::routes())
-        .merge(workloads::routes())
-        .merge(groups::routes())
-        .merge(health::routes())
-        .merge(volumes::routes())
-        .merge(images::routes())
-        .merge(bundles::routes())
-        .merge(instances::routes())
-        .merge(cache::routes())
-        .merge(checkpoints::routes())
-        .merge(relocations::routes())
-        .merge(pools::routes())
-        .merge(durables::routes())
-        .merge(scripts::routes())
-        .merge(projects::routes())
-        .merge(profiles::routes())
-        .merge(grants::routes())
-        .merge(usage::routes())
-        .merge(metrics::routes())
-        .merge(events::routes())
-        .merge(activity::routes())
+    router
         // Inside authentication, so it sees the caller.
         .route_layer(middleware::from_fn(move |request, next| {
             activity::record(recording.clone(), request, next)
         }))
         // A route layer sees the matched route, which the permission table keys on.
         .route_layer(middleware::from_fn(move |request, next| {
-            access::authenticate(
-                authenticating.clone(),
-                authenticating_leadership.clone(),
-                transport,
-                request,
-                next,
-            )
+            access::authenticate(authenticating.clone(), gate.clone(), request, next)
         }))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(require_version))
@@ -242,7 +252,7 @@ struct Leaders(Mutex<HashMap<u64, NodeId>>);
 
 impl Leaders {
     async fn node(&self, state: &ApiState, member: u64) -> Option<NodeId> {
-        if let Some(node) = capsid_host::lock(&self.0).get(&member) {
+        if let Some(node) = sync::lock(&self.0).get(&member) {
             return Some(*node);
         }
 
@@ -252,7 +262,7 @@ impl Leaders {
             .await
             .ok()
             .flatten()?;
-        capsid_host::lock(&self.0).insert(member, node);
+        sync::lock(&self.0).insert(member, node);
         Some(node)
     }
 }

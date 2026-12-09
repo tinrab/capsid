@@ -12,6 +12,7 @@ use capsid_model::{
         Intent, State, Workspace,
     },
 };
+use capsid_protocol::workspace::RequiredMount;
 pub use observations::GrantReport;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ use crate::{
     controller::{ControllerStore, workspaces::attachments::apply_detach},
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_projects, in_scope},
 };
 
 const REFERENCES_ATTEMPT: &str = "
@@ -85,20 +86,45 @@ const INSERT_ATTACHMENT: &str = "
     INSERT INTO workspace_attachments (id, workspace, instance, mounted, reconciling, record)
     VALUES (?2, ?3, ?4, 0, 0, ?1)";
 
+const WORKSPACE_ATTACHMENT_BY_ID: &str = concat!(
+    "SELECT record FROM workspace_attachments WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
+            SELECT 1 FROM workspaces WHERE workspaces.id = workspace_attachments.workspace
+            AND ",
+    in_projects!("workspaces.project", "?2"),
+    "))"
+);
+
+const LIST_WORKSPACES: &str = concat!(
+    "SELECT record FROM workspaces
+            WHERE name IS NOT NULL
+                AND (",
+    in_scope!("?1"),
+    ")
+            ORDER BY rowid"
+);
+
 impl Named for Workspace {
     type Id = WorkspaceId;
 
     const RESOURCE: Resource = Resource::Workspace;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM workspaces
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM workspaces
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,9 +154,9 @@ fn insert_receipt(
     scope: Scope,
     id: RequestId,
     receipt: &Receipt,
-    limit: usize,
+    limit: u64,
 ) -> Result<()> {
-    receipts::ensure_capacity(connection, RequestKind::Workspace, scope, 0, limit as u64)?;
+    receipts::ensure_capacity(connection, RequestKind::Workspace, scope, 0, limit)?;
     receipts::insert(connection, scope, RequestKind::Workspace, id, receipt)
 }
 
@@ -154,11 +180,11 @@ pub(crate) fn protects_instance(connection: &Connection, id: InstanceId) -> Resu
 pub(crate) fn startup_mounts(
     connection: &Connection,
     id: InstanceId,
-) -> Result<Vec<capsid_protocol::workspace::RequiredMount>> {
+) -> Result<Vec<RequiredMount>> {
     Ok(attachments(connection, None, Some(id))?
         .into_iter()
         .filter(|value| value.intent == Intent::Attached)
-        .map(|value| capsid_protocol::workspace::RequiredMount {
+        .map(|value| RequiredMount {
             attachment: value.id,
             target: value.target,
             access: value.access,
@@ -185,9 +211,7 @@ fn attachment(
 ) -> Result<Attachment> {
     records::find(
         connection,
-        "SELECT record FROM workspace_attachments WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
-            SELECT 1 FROM workspaces WHERE workspaces.id = workspace_attachments.workspace
-            AND workspaces.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))",
+        WORKSPACE_ATTACHMENT_BY_ID,
         params![id, scope.glob()],
         Resource::Workspace,
         id,
@@ -217,7 +241,8 @@ fn update_workspace(connection: &Connection, value: &Workspace) -> Result<()> {
 }
 
 fn update_attachment(connection: &Connection, value: &Attachment) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         UPDATE_ATTACHMENT,
         params![records::encode(value)?, value.id],
     )?;
@@ -225,7 +250,8 @@ fn update_attachment(connection: &Connection, value: &Attachment) -> Result<()> 
 }
 
 fn insert_attachment(connection: &Connection, value: &Attachment) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         INSERT_ATTACHMENT,
         params![
             records::encode(value)?,
@@ -243,7 +269,7 @@ impl ControllerStore {
         ids.into_iter()
             .map(|id| {
                 id.parse()
-                    .map_err(|_| StoreError::corrupt("workspace identity"))
+                    .map_err(|_| StoreError::corrupt("stored workspace identity is corrupt"))
             })
             .collect()
     }
@@ -253,14 +279,7 @@ impl ControllerStore {
     }
 
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM workspaces
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-            ORDER BY rowid",
-            [self.scope.glob()],
-        )
+        records::list(&self.connection, LIST_WORKSPACES, [self.scope.glob()])
     }
 
     pub fn inspect_workspace(&self, target: impl Into<Target<WorkspaceId>>) -> Result<Inspection> {

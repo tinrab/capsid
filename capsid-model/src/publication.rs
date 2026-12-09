@@ -1,13 +1,15 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::RangeInclusive,
+    time::Duration,
 };
 
-use capsid_protocol::named_enum;
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
-    AttemptId, InstanceId, ProcessIdentity, RevisionId,
+    AttemptId, InstanceId, ProcessIdentity, RevisionId, Validate,
     error::{Error, Result},
     time::BootTime,
     versions,
@@ -64,7 +66,36 @@ impl Default for Http {
 }
 
 impl Http {
-    pub fn validate(&self) -> Result<()> {
+    pub fn header_timeout(&self) -> Duration {
+        Duration::from_millis(self.header_timeout_ms)
+    }
+
+    pub fn body_timeout(&self) -> Duration {
+        Duration::from_millis(self.body_timeout_ms)
+    }
+
+    pub fn activation_timeout(&self) -> Duration {
+        Duration::from_millis(self.activation_timeout_ms)
+    }
+
+    pub fn upstream_timeout(&self) -> Duration {
+        Duration::from_millis(self.upstream_timeout_ms)
+    }
+
+    pub fn response_timeout(&self) -> Duration {
+        Duration::from_millis(self.response_timeout_ms)
+    }
+
+    pub fn memory_mib(&self) -> u64 {
+        // Body collection may temporarily retain both the parser frame and its copy.
+        (2 * u64::from(self.buffer_bytes)
+            + u64::from(self.max_connections) * (u64::from(self.header_bytes) + 128 * 1024))
+            .div_ceil(1024 * 1024)
+    }
+}
+
+impl Validate for Http {
+    fn validate(&self) -> Result<()> {
         if !(1..=128).contains(&self.max_connections)
             || !(1..=128).contains(&self.max_waiting)
             || !(1..=64).contains(&self.max_active)
@@ -86,13 +117,6 @@ impl Http {
             ));
         }
         Ok(())
-    }
-
-    pub fn memory_mib(&self) -> u64 {
-        // Body collection may temporarily retain both the parser frame and its copy.
-        (2 * u64::from(self.buffer_bytes)
-            + u64::from(self.max_connections) * (u64::from(self.header_bytes) + 128 * 1024))
-            .div_ceil(1024 * 1024)
     }
 }
 
@@ -209,6 +233,14 @@ fn rotate<T>(items: &mut [T], turn: usize) {
         let start = turn % items.len();
         items.rotate_left(start);
     }
+}
+
+// A random pick number for `ordered`, for a caller that keeps no turn of
+// its own, so its connections spread over the backends.
+pub fn random_turn() -> usize {
+    let mut bytes = [0; size_of::<usize>()];
+    bytes.copy_from_slice(&Uuid::new_v4().as_bytes()[..size_of::<usize>()]);
+    usize::from_ne_bytes(bytes)
 }
 
 // The order to try `backends` in for pick number `turn`. Without a split it is

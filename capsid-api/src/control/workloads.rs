@@ -1,9 +1,7 @@
-use std::path::Path;
-
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Request};
-use capsid_database::{Resource, StoreError};
 use capsid_error::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     InstanceId, JobRunId, Name, RequestId, Valid,
     autoscale::{self, queue},
@@ -16,7 +14,7 @@ use capsid_model::{
     },
 };
 use capsid_network as network;
-use capsid_placement::reservation::Footprint;
+use capsid_placement::{Demand, reservation::Footprint};
 use capsid_store::{ActionRun, ControllerStore};
 use capsid_workload::{inspect, reconcile_system};
 
@@ -24,12 +22,12 @@ use crate::control::secrets::require_no_restart;
 
 // The inspection a mutation answers with, carrying what its request selected.
 fn submission(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     workload: Workload,
     request: RequestId,
 ) -> Result<Inspection> {
-    let mut inspection = inspect(store, root, workload)?;
+    let mut inspection = inspect(root, store, workload)?;
     inspection.submission = store.get_workload_selection(request)?;
     inspection.job_submission = job_submission(store, &inspection, request)?;
     Ok(inspection)
@@ -105,23 +103,16 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
 
     context.store.check_bindings(&template.launch.secrets)?;
 
-    if !template.launch.published_ports.is_empty() {
-        match context.store.find_workload(&template.name) {
-            Ok(_) => {}
-            Err(StoreError::NotFound {
-                resource: Resource::Workload,
-                ..
-            }) => {
-                context
-                    .worker
-                    .reserve_publications(context.store.publication_memory_mib()?);
-                context.worker.admit_publication(
-                    &context.store.all_instances()?,
-                    template.http.as_ref().map_or(0, Http::memory_mib),
-                )?;
-            }
-            Err(error) => return Err(error.into()),
-        }
+    if !template.launch.published_ports.is_empty()
+        && context.store.get_workload(&template.name)?.is_none()
+    {
+        context
+            .worker
+            .reserve_publications(context.store.publication_memory_mib()?);
+        context.worker.admit_publication(
+            &context.store.all_instances()?,
+            template.http.as_ref().map_or(0, Http::memory_mib),
+        )?;
     }
     Ok(())
 }
@@ -140,7 +131,7 @@ impl Request for Plan {
         admit(&mut context, &spec)?;
         let candidates = match &spec.template.placement {
             Placement::Local => None,
-            Placement::Cluster(_) => match placement_candidates(context.store, context.root) {
+            Placement::Cluster(_) => match placement_candidates(context.root, context.store) {
                 Ok(candidates) => Some(candidates),
                 Err(error) if error.is_infrastructure() => return Err(error),
                 // Without an inventory there is no worker to place on,
@@ -155,7 +146,7 @@ impl Request for Plan {
             None => context
                 .worker
                 .admit_replacement(
-                    Footprint::from(&spec.template.launch),
+                    Footprint::from(&Demand::from(&spec.template.launch)),
                     &context.store.all_instances()?,
                 )
                 .err()
@@ -194,8 +185,8 @@ impl Request for Get {
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         inspect(
-            context.store,
             context.root,
+            context.store,
             context.store.find_workload(&self.target)?,
         )
     }
@@ -267,7 +258,7 @@ impl Request for JobRetry {
             context
                 .store
                 .retry_job(&self.target, &self.request, context.wall, &context.boot)?;
-        let mut inspection = inspect(context.store, context.root, workload)?;
+        let mut inspection = inspect(context.root, context.store, workload)?;
         inspection.job_submission =
             job_submission(context.store, &inspection, self.request.request_id)?;
         Ok(inspection)
@@ -297,7 +288,7 @@ impl Request for Rollback {
             request.revision,
             context.wall,
         )?;
-        let mut inspection = inspect(context.store, context.root, workload)?;
+        let mut inspection = inspect(context.root, context.store, workload)?;
         inspection.submission = context.store.get_workload_selection(request.request_id)?;
         Ok(inspection)
     }
@@ -352,7 +343,7 @@ impl Request for Promote {
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let workload = context.store.promote_workload(&self.target, context.wall)?;
-        inspect(context.store, context.root, workload)
+        inspect(context.root, context.store, workload)
     }
 }
 
@@ -374,7 +365,7 @@ impl Request for Traffic {
             context
                 .store
                 .set_workload_traffic(&self.target, self.request.percent, context.wall)?;
-        inspect(context.store, context.root, workload)
+        inspect(context.root, context.store, workload)
     }
 }
 
@@ -408,7 +399,7 @@ impl Request for Scale {
                 context.wall,
             )?,
         };
-        let mut inspection = inspect(context.store, context.root, workload)?;
+        let mut inspection = inspect(context.root, context.store, workload)?;
         inspection.submission = context.store.get_workload_selection(request.request_id)?;
         Ok(inspection)
     }
@@ -429,7 +420,7 @@ impl Request for Autoscale {
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let workload = context.store.put_autoscale(&self.target, &self.mutation)?;
-        inspect(context.store, context.root, workload)
+        inspect(context.root, context.store, workload)
     }
 }
 
@@ -503,6 +494,6 @@ impl Request for Remove {
             context.wall,
             &context.boot,
         )?;
-        inspect(context.store, context.root, workload)
+        inspect(context.root, context.store, workload)
     }
 }

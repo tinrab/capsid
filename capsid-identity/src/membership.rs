@@ -1,6 +1,5 @@
-use std::path::Path;
-
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_core::IgnoreNotFound;
+use capsid_host::StateRoot;
 use capsid_model::cluster::Endpoint;
 use serde::{Deserialize, Serialize};
 
@@ -46,7 +45,7 @@ pub enum Connectivity {
 }
 
 impl Connectivity {
-    pub fn load(root: &Path) -> Result<Self> {
+    pub fn load(root: &StateRoot) -> Result<Self> {
         Ok(private_read(&root.worker_connectivity())
             .ignore_not_found()?
             .unwrap_or(Self::ControlOnly))

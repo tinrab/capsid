@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, OperationKind, RequestId,
@@ -6,10 +5,11 @@ use capsid_model::{
     time::BootTime,
 };
 use capsid_placement::Candidate;
+use rusqlite::Connection;
 
 use crate::controller::{
     ControllerStore, dispatch,
-    instances::{find_instance, request_in_transaction, update_instance},
+    instances::{self, request_in_transaction, update_instance},
     placement,
 };
 
@@ -22,7 +22,7 @@ impl ControllerStore {
         control: Control,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut instance = find_instance(&tx, id)?;
+        let mut instance = instances::find(&tx, id)?;
         if instance.attempt != attempt
             || instance.desired == DesiredState::Absent
             || &instance.restart != expected
@@ -41,7 +41,7 @@ impl ControllerStore {
 
     pub fn quiesce_restart(&mut self, id: InstanceId, plan: &Plan) -> Result<()> {
         let tx = self.connection.write()?;
-        let instance = find_instance(&tx, id)?;
+        let instance = instances::find(&tx, id)?;
         if instance.attempt == plan.attempt
             && matches!(&instance.restart.phase, Phase::Backoff { plan: current, .. } if current.as_ref() == plan)
             && instance.desired != DesiredState::Absent
@@ -70,7 +70,7 @@ impl ControllerStore {
         candidates: &[Candidate],
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let instance = find_instance(&tx, id)?;
+        let instance = instances::find(&tx, id)?;
         if decision(instance.spec.restart, &plan.previous) != Decision::Retry {
             return Err(StoreError::conflict(
                 "restart policy does not permit this recorded outcome",
@@ -108,18 +108,19 @@ impl ControllerStore {
 // Starts a stopped instance again: on its own worker, or on another when that
 // worker was lost.
 pub(crate) fn start_again(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     instance: &Instance,
     candidates: &[Candidate],
     request: RequestId,
     origin: Origin<'_>,
 ) -> Result<()> {
-    let mut moved = None;
-    if let Some(node) = instance.worker {
+    let moved = if let Some(node) = instance.worker {
         let target = placement::admit_restart(tx, instance, candidates)?;
         placement::admit_node(tx, target)?;
-        moved = (target != node).then_some(target);
-    }
+        (target != node).then_some(target)
+    } else {
+        None
+    };
 
     request_in_transaction(tx, None, instance.id, request, OperationKind::Start, origin)?;
     if let Some(target) = moved {

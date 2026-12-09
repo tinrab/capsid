@@ -1,8 +1,9 @@
 use std::fs;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_egress::access::{BrokerRoute, Destination, Limits, Operation, Permission, Policy};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     EgressPolicy, InstanceSpec, NamedCreation, PolicyReference, PreparationId, RunSpec,
     SecretReference,
@@ -11,11 +12,7 @@ use capsid_model::{
     workload::{AcquisitionState, Spec},
 };
 
-use crate::{
-    NewInstance,
-    controller::egress::*,
-    testing::{self, Result},
-};
+use crate::{NewInstance, controller::egress::*, testing};
 
 fn policy(host: &str) -> Result<Definition> {
     Ok(Definition::Policy(Policy {
@@ -37,7 +34,7 @@ fn policy(host: &str) -> Result<Definition> {
 #[test]
 fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let create = RequestId::new();
     let first = store.put_egress(
@@ -168,7 +165,8 @@ fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
 #[test]
 fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let state = StateRoot::new(root.path());
+    let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let key = testing::keyring(&mut store)?;
     let Definition::Policy(policy) = policy("api.example.com:443")? else {
         unreachable!()
@@ -222,7 +220,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
         UnixMillis::now(),
     )?;
     drop(store);
-    let store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     assert_eq!(store.find_egress_revision(published.reference)?, published);
     let json = serde_json::to_string(&published)?;
     assert!(!json.contains("first-value") && !json.contains("second-value"));
@@ -395,7 +393,7 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
             )
             .is_err()
     );
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     let existing = store.put_egress(
         RequestId::new(),
         "valid",

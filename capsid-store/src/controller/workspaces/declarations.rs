@@ -5,6 +5,7 @@ use capsid_model::{
     Instance, ProjectId, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest,
     workspace::{AttachRequest, State},
 };
+use capsid_protocol::{path, workspace};
 use rusqlite::Connection;
 
 use crate::{
@@ -59,7 +60,7 @@ pub(crate) fn validate(
         }
         if blocks
             .iter()
-            .any(|block| capsid_protocol::path::overlap(&block.target, &mount.target))
+            .any(|block| path::overlap(&block.target, &mount.target))
         {
             return Err(StoreError::conflict(
                 "workspace target overlaps a block volume",
@@ -83,13 +84,11 @@ pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result
                 access: mount.access,
             },
         )?;
-        instance
-            .startup_workspaces
-            .push(capsid_protocol::workspace::RequiredMount {
-                attachment: value.id,
-                target: value.target,
-                access: value.access,
-            });
+        instance.startup_workspaces.push(workspace::RequiredMount {
+            attachment: value.id,
+            target: value.target,
+            access: value.access,
+        });
     }
     Ok(())
 }
@@ -112,7 +111,7 @@ fn owners<T: FromStr>(connection: &Connection, sql: &str, id: WorkspaceId) -> Re
         .map(|owner| {
             owner
                 .parse()
-                .map_err(|_| StoreError::corrupt("workspace declaration owner"))
+                .map_err(|_| StoreError::corrupt("stored workspace declaration owner is corrupt"))
         })
         .collect()
 }

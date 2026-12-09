@@ -1,6 +1,10 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
-use capsid_protocol::{ContentDigest, Probe, named_enum};
+use capsid_core::{
+    named_enum, range,
+    units::{DAY_MS, SECOND_MS},
+};
+use capsid_protocol::{ContentDigest, Probe};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -14,10 +18,10 @@ use crate::{
 };
 
 // The most classes the cluster holds across every project.
-pub const MAX_CLASSES: u32 = 64;
+pub const MAX_CLASSES: u64 = 64;
 
 // The most sandboxes, removed ones aside, that one class holds.
-pub const MAX_DURABLES_PER_CLASS: u32 = 4096;
+pub const MAX_DURABLES_PER_CLASS: u64 = 4096;
 
 // A class name leaves room in an instance name for the key's hash.
 const MAX_CLASS_NAME_LEN: usize = 50;
@@ -25,19 +29,19 @@ const MAX_CLASS_NAME_LEN: usize = 50;
 // Hex digits of the key's hash in the instance name.
 const KEY_HASH_LEN: usize = 12;
 
-const MIN_IDLE_MS: u64 = 1000;
+const MIN_IDLE_MS: u64 = SECOND_MS;
 
-const MAX_IDLE_MS: u64 = 86_400_000;
+const MAX_IDLE_MS: u64 = DAY_MS;
 
 const MIN_READY_TIMEOUT_MS: u64 = 100;
 
 const MAX_READY_TIMEOUT_MS: u64 = 600_000;
 
-fn idle_default() -> u64 {
+fn default_idle_ms() -> u64 {
     300_000
 }
 
-fn ready_timeout_default() -> u64 {
+fn default_ready_timeout_ms() -> u64 {
     60_000
 }
 
@@ -55,14 +59,14 @@ pub struct ClassSpec {
     pub port: NonZeroU16,
 
     // A sandbox with no request for this long stops.
-    #[serde(default = "idle_default")]
+    #[serde(default = "default_idle_ms")]
     pub idle_ms: u64,
 
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub idle: Idle,
 
     // How long a request waits for a sandbox to start and become ready.
-    #[serde(default = "ready_timeout_default")]
+    #[serde(default = "default_ready_timeout_ms")]
     pub ready_timeout_ms: u64,
 
     // The worker that holds every sandbox of the class and its volume;
@@ -101,8 +105,6 @@ pub enum Idle {
 }
 
 impl Validate for ClassSpec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.name.as_str().len() > MAX_CLASS_NAME_LEN {
             return Err(Error::invalid(format!(
@@ -110,17 +112,12 @@ impl Validate for ClassSpec {
             )));
         }
 
-        if !(MIN_IDLE_MS..=MAX_IDLE_MS).contains(&self.idle_ms) {
-            return Err(Error::invalid(format!(
-                "idle_ms must be between {MIN_IDLE_MS} and {MAX_IDLE_MS}"
-            )));
-        }
-
-        if !(MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS).contains(&self.ready_timeout_ms) {
-            return Err(Error::invalid(format!(
-                "ready_timeout_ms must be between {MIN_READY_TIMEOUT_MS} and {MAX_READY_TIMEOUT_MS}"
-            )));
-        }
+        range::check("idle_ms", self.idle_ms, MIN_IDLE_MS..=MAX_IDLE_MS)?;
+        range::check(
+            "ready_timeout_ms",
+            self.ready_timeout_ms,
+            MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS,
+        )?;
 
         if let Some(volume) = &self.volume {
             volume.validate()?;
@@ -255,7 +252,7 @@ pub struct Durable {
     pub state: State,
 
     // Replace the instance at the next stop, whatever its revision.
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub replace: bool,
 
     // The sandbox stays up until this time; each request moves it later.
@@ -306,17 +303,15 @@ impl Inspection {
     // Running and ready for requests on the class port.
     pub fn ready(&self) -> bool {
         self.durable.state == State::Running
-            && self
-                .instance
-                .as_ref()
-                .is_some_and(|instance| instance.serves_traffic())
+            && self.instance.as_ref().is_some_and(Instance::serves_traffic)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_key_maps_to_one_valid_instance_name() -> Result {

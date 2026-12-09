@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     ProjectId,
@@ -15,13 +13,13 @@ use crate::controller::{
 
 const BY_NAME: &str = "SELECT record FROM profiles WHERE owner = ?1 AND name = ?2";
 
-const LIST: &str = "SELECT record FROM profiles WHERE owner = ?1 ORDER BY name";
+const LIST_PROFILES: &str = "SELECT record FROM profiles WHERE owner = ?1 ORDER BY name";
 
-const PUT: &str = "
+const PUT_PROFILE: &str = "
     INSERT INTO profiles (owner, name, record) VALUES (?1, ?2, ?3)
     ON CONFLICT(owner, name) DO UPDATE SET record = excluded.record";
 
-const DELETE: &str = "DELETE FROM profiles WHERE owner = ?1 AND name = ?2";
+const DELETE_PROFILE: &str = "DELETE FROM profiles WHERE owner = ?1 AND name = ?2";
 
 const DELETE_OWNED: &str = "DELETE FROM profiles WHERE owner = ?1";
 
@@ -57,20 +55,18 @@ pub(crate) fn find(
     owner: Option<ProjectId>,
     name: &str,
 ) -> Result<Profile> {
-    get(connection, owner, name)?.ok_or_else(|| StoreError::not_found(Resource::Profile, name))
+    get(connection, owner, name)?.ok_or_else(|| StoreError::missing(Resource::Profile, name))
 }
 
 pub(crate) fn remove_owned(connection: &Connection, owner: ProjectId) -> Result<()> {
-    connection
-        .prepare_cached(DELETE_OWNED)?
-        .execute([owner_column(Some(owner))])?;
+    records::execute(connection, DELETE_OWNED, [owner_column(Some(owner))])?;
     Ok(())
 }
 
 // Refuses a profile of `owner` that gives more than the owner has.
 fn check_within(connection: &Connection, owner: ProjectId, profile: &Profile) -> Result<()> {
     let terms = projects::terms(connection, owner)?;
-    for limit in Limit::ALL {
+    for &limit in Limit::ALL {
         if let (Some(value), Some(maximum)) = (profile.quota.get(limit), terms.limit(limit))
             && value > maximum
         {
@@ -83,7 +79,7 @@ fn check_within(connection: &Connection, owner: ProjectId, profile: &Profile) ->
         }
     }
 
-    for ceiling in Ceiling::ALL {
+    for &ceiling in Ceiling::ALL {
         let maximum = terms.ceiling(ceiling);
         if let Some(value) = profile.ceilings.get(ceiling)
             && value > maximum
@@ -105,8 +101,8 @@ impl ControllerStore {
     // The profiles a project, or the cluster, gives its children, and how
     // many children name each.
     pub fn list_profiles(&self, owner: Option<ProjectId>) -> Result<ProfileList> {
-        let mut profiles: Vec<Profile> =
-            records::list(&self.connection, LIST, [owner_column(owner)])?;
+        let tx = self.connection.snapshot()?;
+        let mut profiles: Vec<Profile> = records::list(&tx, LIST_PROFILES, [owner_column(owner)])?;
         if owner.is_none() {
             if !profiles
                 .iter()
@@ -119,16 +115,13 @@ impl ControllerStore {
         }
 
         profiles.sort_by(|first, second| first.name.cmp(&second.name));
-        let counted: Vec<(String, i64)> = self
-            .connection
-            .prepare_cached(USERS)?
-            .query_map([owner_column(owner)], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let projects = counted
-            .into_iter()
-            .map(|(name, count)| Ok((name, records::unsigned(count)?)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        Ok(ProfileList { profiles, projects })
+        let projects = records::rows(&tx, USERS, [owner_column(owner)], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+        })?;
+        Ok(ProfileList {
+            profiles,
+            projects: projects.into_iter().collect(),
+        })
     }
 
     // Changes a profile, or creates it from `default` as Capsid ships it.
@@ -146,22 +139,17 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        let mut profile = match get(&tx, owner, name)? {
-            Some(profile) => profile,
-            None => {
-                records::ensure_capacity(
-                    &tx,
-                    COUNT,
-                    [owner_column(owner)],
-                    MAX_PROFILES,
-                    StoreError::quota_exceeded(format!(
-                        "a project or the cluster holds at most {MAX_PROFILES} profiles"
-                    )),
-                )?;
-                Profile {
-                    owner,
-                    ..Profile::named(name)
-                }
+        let mut profile = if let Some(profile) = get(&tx, owner, name)? {
+            profile
+        } else {
+            records::ensure_capacity(&tx, COUNT, [owner_column(owner)], MAX_PROFILES, || {
+                StoreError::quota_exceeded(format!(
+                    "a project or the cluster holds at most {MAX_PROFILES} profiles"
+                ))
+            })?;
+            Profile {
+                owner,
+                ..Profile::named(name)
             }
         };
         update.apply(&mut profile)?;
@@ -169,11 +157,15 @@ impl ControllerStore {
             check_within(&tx, owner, &profile)?;
         }
 
-        tx.prepare_cached(PUT)?.execute(params![
-            owner_column(owner),
-            profile.name,
-            records::encode(&profile)?
-        ])?;
+        records::execute(
+            &tx,
+            PUT_PROFILE,
+            params![
+                owner_column(owner),
+                profile.name,
+                records::encode(&profile)?
+            ],
+        )?;
         tx.commit()?;
         Ok(profile)
     }
@@ -193,8 +185,7 @@ impl ControllerStore {
             )));
         }
 
-        tx.prepare_cached(DELETE)?
-            .execute(params![owner_column(owner), name])?;
+        records::execute(&tx, DELETE_PROFILE, params![owner_column(owner), name])?;
         tx.commit()?;
         Ok(profile)
     }

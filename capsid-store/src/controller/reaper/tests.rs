@@ -1,6 +1,7 @@
 use std::net::Ipv4Addr;
 
-use capsid_database::{StoreError, records};
+use capsid_core::testing::Result;
+use capsid_database::records;
 use capsid_model::{
     Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid,
     ledger::{Limits, Spec},
@@ -10,7 +11,7 @@ use capsid_model::{
 use super::*;
 use crate::{
     NewInstance,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 const START: u64 = 1_000_000;
@@ -46,11 +47,11 @@ fn test_a_removed_instance_stays_a_day_then_goes_with_its_operations() -> Result
     assert!(store.reap_removed(at(REMOVED_RETENTION_MS))? >= 1);
     assert!(matches!(
         store.find_instance(instance.id),
-        Err(StoreError::NotFound { .. })
+        Err(ref error) if error.is_not_found()
     ));
     assert!(matches!(
         store.find_operation(operation.id),
-        Err(StoreError::NotFound { .. })
+        Err(ref error) if error.is_not_found()
     ));
     Ok(())
 }

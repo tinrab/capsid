@@ -1,13 +1,15 @@
 pub mod fencing;
 
-use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
+use std::{collections::BTreeMap, num::NonZeroU64};
 
+use capsid_cluster_protocol::{Call, Route as ClusterRoute};
 use capsid_cluster_registry::{
     self as registry, Registry, Worker, controllers, ensure_capacity,
     poll::{self, generation_fits},
 };
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateRoot;
 use capsid_identity::{Certificate, PeerDigest};
 use capsid_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
@@ -27,7 +29,7 @@ use crate::ingress::{self, Configuration};
 
 const MAX_SERVICE_BYTES: usize = 128;
 
-const MAX_PROXY_ROUTES: u32 = 1024;
+const MAX_PROXY_ROUTES: u64 = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -50,6 +52,22 @@ pub struct RoutePoll {
     pub service: String,
     pub ports: Vec<PublishedPort>,
     pub observation: Observation,
+}
+
+impl Call for RoutePoll {
+    type Reply = RouteAssignment;
+
+    fn route(&self) -> ClusterRoute {
+        ClusterRoute::ProxyRoutes
+    }
+}
+
+impl Call for Close {
+    type Reply = Released;
+
+    fn route(&self) -> ClusterRoute {
+        ClusterRoute::ProxyClose
+    }
 }
 
 // The controller's acknowledgement that a proxy actor released its listeners.
@@ -115,12 +133,12 @@ fn records(registry: &Registry, workload: WorkloadId) -> Result<Vec<Record>> {
 }
 
 pub fn merge(
+    root: &StateRoot,
     store: &ControllerStore,
-    root: &Path,
     workload: WorkloadId,
     publication: &mut Publication,
 ) -> Result<()> {
-    let Some(registry) = Registry::load_if_initialized(store, root)? else {
+    let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(());
     };
     let rows = records(&registry, workload)?;
@@ -163,8 +181,8 @@ pub fn merge(
     Ok(())
 }
 
-pub fn stopped(store: &ControllerStore, root: &Path, workload: WorkloadId) -> Result<bool> {
-    let Some(registry) = Registry::load_if_initialized(store, root)? else {
+pub fn stopped(root: &StateRoot, store: &ControllerStore, workload: WorkloadId) -> Result<bool> {
+    let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(true);
     };
     Ok(records(&registry, workload)?.iter().all(|r| r.closed))
@@ -344,7 +362,7 @@ fn check_first(
     poll::first_sequence(request.sequence, "proxy")
 }
 
-fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route> {
+fn current_route(root: &StateRoot, workload: WorkloadId, stop: bool) -> Result<Route> {
     let route = if stop {
         Route {
             version: versions::STATE_RECORD,
@@ -364,7 +382,7 @@ fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route>
 }
 
 fn ingress(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     workload: WorkloadId,
     route: &Route,

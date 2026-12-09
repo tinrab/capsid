@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::testing::Result;
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
     rr::{RData, Record, rdata::A},
@@ -17,7 +18,6 @@ use tokio::{
 };
 
 use super::*;
-use crate::testing::Result;
 
 async fn dns(answer: Ipv4Addr) -> io::Result<(SocketAddrV4, JoinHandle<io::Result<()>>)> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;

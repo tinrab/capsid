@@ -1,10 +1,5 @@
 use std::{
-    collections::BTreeMap,
-    fs,
-    num::NonZeroU16,
-    os::unix::net::UnixStream,
-    path::{Path, PathBuf},
-    thread,
+    collections::BTreeMap, fs, num::NonZeroU16, os::unix::net::UnixStream, path::PathBuf, thread,
     time::Duration,
 };
 
@@ -13,27 +8,33 @@ use capsid_attachment::{
     direct::Handshake,
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
-use capsid_cluster_protocol::{Claim, Route};
+use capsid_cluster_protocol::Claim;
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated};
 use capsid_error::{Error, Result};
 use capsid_host::{
-    IgnoreNotFound, StateLayout, diagnostic,
+    StateRoot,
     net::{self, write_frame},
 };
 use capsid_membership::load_membership;
 use capsid_model::{
-    AttemptId, DesiredState, Instance, RequestId, TicketId,
+    AttemptId, DesiredState, Instance, RequestId, TicketId, Validate,
     cluster::{Role, WorkerSession},
     logs::RetainedLog,
     management as remote,
     time::UnixMillis,
 };
-use capsid_protocol::{ErrorReport, GuestResult, copy, forwarding, reason};
+use capsid_protocol::{GuestResult, copy, forwarding, ports, reason, session};
 use capsid_runtime::{Channel, DeadlineStream};
 use capsid_worker::management::transfer;
 use capsid_worker_journal::WorkerJournal;
 use capsid_workspace_host::{data, storage};
 use serde::Serialize;
-use tokio::{io::AsyncWriteExt, task::JoinSet};
+use tokio::{
+    io::{self, AsyncWriteExt},
+    net::UnixStream as TokioUnixStream,
+    task::{self, JoinSet},
+    time,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -55,13 +56,13 @@ pub struct Attachments {
 }
 
 impl Attachments {
-    pub fn start(root: PathBuf, management: ManagementHandle) -> Self {
+    pub fn start(root: StateRoot, management: ManagementHandle) -> Self {
         let work = Tickets {
             root,
             management,
             channels: JoinSet::new(),
             active: BTreeMap::new(),
-            poll_error: None,
+            poll_error: Repeated::default(),
         };
         Self {
             poller: SessionPoller::start("worker attachment poll", POLL_INTERVAL, work),
@@ -85,25 +86,18 @@ impl Attachments {
 }
 
 struct Tickets {
-    root: PathBuf,
+    root: StateRoot,
     management: ManagementHandle,
     channels: JoinSet<TicketId>,
     // Ticket identifiers in flight, mapped to whether each one moves data.
     active: BTreeMap<TicketId, bool>,
-    poll_error: Option<String>,
+    poll_error: Repeated,
 }
 
 impl Tickets {
     fn report(&mut self, result: &Result<Vec<Ticket>>) {
-        let Err(error) = result else {
-            self.poll_error = None;
-            return;
-        };
-        let message = reason::of(error);
-        if self.poll_error.as_ref() != Some(&message) {
-            diagnostic::error!("worker attachment poll: {message}");
-            self.poll_error = Some(message);
-        }
+        let failure = result.as_ref().err().map(reason::of);
+        self.poll_error.update("worker attachment poll", failure);
     }
 
     fn serve(&mut self, session: WorkerSession, ticket: Ticket) {
@@ -141,11 +135,10 @@ impl SessionWork<WorkerSession> for Tickets {
 
         let result = async {
             let member = load_membership(&self.root, Role::Worker)?;
-            capsid_cluster_protocol::request::<Vec<Ticket>>(
+            capsid_cluster_protocol::call(
                 &self.root,
                 &member.cluster,
                 Some(member.credentials()),
-                Route::Attachments,
                 &AttachmentPoll { session },
             )
             .await
@@ -190,7 +183,7 @@ fn validate_workspace_action(action: &capsid_protocol::GuestAction) -> Result<()
     Ok(())
 }
 
-pub fn prepare(root: &Path, session: WorkerSession, ticket: &Ticket) -> Result<Prepared> {
+pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Result<Prepared> {
     if let Operation::WorkspaceClient { action, .. } = &ticket.operation {
         validate_workspace_action(action)?;
     }
@@ -259,7 +252,7 @@ pub fn prepare(root: &Path, session: WorkerSession, ticket: &Ticket) -> Result<P
 }
 
 fn prepare_managed(
-    root: &Path,
+    root: &StateRoot,
     journal: &WorkerJournal,
     instance: &Instance,
     ticket: &Ticket,
@@ -292,7 +285,7 @@ fn prepare_managed(
 }
 
 struct Running<'a> {
-    root: &'a Path,
+    root: &'a StateRoot,
     ticket: &'a Ticket,
     instance: &'a Instance,
     snapshot: &'a Snapshot,
@@ -336,9 +329,7 @@ impl Running<'_> {
             Operation::Tcp { port } => self.tcp(*port),
             Operation::Copy { request_id, action } => {
                 action.validate()?;
-                let mut wire = self
-                    .socket
-                    .connect(capsid_protocol::ports::COPY, GUEST_CONNECT_TIMEOUT)?;
+                let mut wire = self.socket.connect(ports::COPY, GUEST_CONNECT_TIMEOUT)?;
                 capsid_protocol::write_frame(
                     &mut wire,
                     &copy::Request {
@@ -365,12 +356,10 @@ impl Running<'_> {
                 framed(&self.socket.request(attempt, request_id, action.clone())?)
             }
             Operation::Attach { exec_id, offset } => {
-                let mut wire = self
-                    .socket
-                    .connect(capsid_protocol::ports::SESSION, GUEST_CONNECT_TIMEOUT)?;
+                let mut wire = self.socket.connect(ports::SESSION, GUEST_CONNECT_TIMEOUT)?;
                 capsid_protocol::write_frame(
                     &mut wire,
-                    &capsid_protocol::session::Attach {
+                    &session::Attach {
                         version: capsid_protocol::VERSION,
                         attempt_id: attempt,
                         exec_id: exec_id.clone(),
@@ -409,10 +398,9 @@ impl Running<'_> {
             ));
         }
 
-        let mut wire = self.socket.connect(
-            capsid_protocol::ports::FORWARDING,
-            forwarding::CONNECT_TIMEOUT,
-        )?;
+        let mut wire = self
+            .socket
+            .connect(ports::FORWARDING, forwarding::CONNECT_TIMEOUT)?;
         capsid_protocol::write_frame(&mut wire, &forwarding::Request::new(attempt, port))?;
         let response: forwarding::Response = capsid_protocol::read_frame(&mut wire)?;
         response.verify(attempt)?;
@@ -433,7 +421,7 @@ fn detach(wire: DeadlineStream) -> Result<UnixStream> {
 }
 
 async fn serve(
-    root: &Path,
+    root: &StateRoot,
     session: WorkerSession,
     ticket: Ticket,
     management: ManagementHandle,
@@ -454,46 +442,48 @@ async fn serve(
     answer(root, session, ticket, channel, management).await
 }
 
-pub async fn answer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
-    root: &Path,
+pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
+    root: &StateRoot,
     session: WorkerSession,
     ticket: Ticket,
     mut channel: T,
     management: ManagementHandle,
 ) -> Result<()> {
     let directory = root.to_owned();
-    let prepared =
-        tokio::task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
+    let prepared = task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
     let failure = prepared.as_ref().err().map(|error| Failure {
         category: error.category(),
         message: reason::of(&error),
     });
     write_frame(&mut channel, &Handshake { failure })
         .await
-        .map_err(|error| Error::from(error).context("sending attachment handshake"))?;
+        .map_err(|error| {
+            let error = Error::from(error);
+            Error::failure(error.category(), "sending attachment handshake").with_source(error)
+        })?;
     match prepared {
         Ok(prepared) => transfer(root, prepared, channel, management).await,
         Err(error) => {
             // Dropping a peer tunnel can discard its buffered final frame.
-            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
+            let _ = time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
             Err(error)
         }
     }
 }
 
-async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
-    root: &Path,
+async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
+    root: &StateRoot,
     prepared: Prepared,
     mut channel: T,
     management: ManagementHandle,
 ) -> Result<()> {
     match prepared {
         Prepared::WorkspaceData(socket) => {
-            let mut guest = tokio::net::UnixStream::from_std(socket)?;
+            let mut guest = TokioUnixStream::from_std(socket)?;
             net::relay_until_eof(&mut channel, &mut guest).await?;
         }
         Prepared::Tcp(socket) => {
-            let mut guest = tokio::net::UnixStream::from_std(socket)?;
+            let mut guest = TokioUnixStream::from_std(socket)?;
             net::relay_framed(&mut channel, &mut guest).await?;
         }
         Prepared::Managed {
@@ -506,7 +496,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
             channel.shutdown().await?;
         }
         Prepared::Stream(socket) => {
-            let mut guest = tokio::net::UnixStream::from_std(socket)?;
+            let mut guest = TokioUnixStream::from_std(socket)?;
             net::copy(&mut channel, &mut guest).await?;
         }
     }
@@ -514,7 +504,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
 }
 
 async fn managed<T>(
-    root: &Path,
+    root: &StateRoot,
     request: copy::Request,
     id: AttemptId,
     staging: PathBuf,
@@ -522,13 +512,13 @@ async fn managed<T>(
     management: ManagementHandle,
 ) -> Result<()>
 where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static,
 {
     let cancel = CancellationToken::new();
     let _cancel_on_drop = cancel.clone().drop_guard();
     let acquiring = {
         let (root, request, cancel) = (root.to_owned(), request.clone(), cancel.clone());
-        tokio::task::spawn_blocking(move || {
+        task::spawn_blocking(move || {
             wait_management_image(&root, id, &cancel)?;
             management.acquire(id, request, cancel)
         })
@@ -547,7 +537,7 @@ where
     // Claim the transport before bootstrap; the public client may stage input
     // while the bounded helper is starting.
     write_frame(&mut channel, &copy::Response::Ready).await?;
-    let (mut channel, result) = tokio::task::spawn_blocking(move || {
+    let (mut channel, result) = task::spawn_blocking(move || {
         let result = transfer::run(&mut channel, staging, request, &owner, cancel);
         (channel, result)
     })
@@ -559,7 +549,11 @@ where
     Ok(closed??)
 }
 
-fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken) -> Result<()> {
+fn wait_management_image(
+    root: &StateRoot,
+    id: AttemptId,
+    cancel: &CancellationToken,
+) -> Result<()> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     loop {
         if cancel.is_cancelled() {
@@ -595,18 +589,18 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
 #[cfg(test)]
 mod tests {
     use capsid_attachment::Target;
-    use capsid_model::{Category, NodeId, execution::Delivery, logs::LogStream};
+    use capsid_core::{Category, testing::Result as TestResult};
+    use capsid_model::{NodeId, execution::Delivery, logs::LogStream};
     use capsid_store::{NewInstance, testing};
 
     use super::*;
-    use crate::testing::Result as TestResult;
 
     // The worker trusts a ticket only for an attempt its own journal accepted
     // for that instance, on its own node.
     #[test]
     fn test_a_ticket_for_an_attempt_of_another_instance_or_node_is_refused() -> TestResult {
         let temporary = tempfile::tempdir()?;
-        let root = temporary.path();
+        let root = &StateRoot::new(temporary.path());
         let (mut journal, session) = testing::enrolled_journal(&root.worker_db())?;
         let mut source = testing::store()?;
         let mut accepted = Vec::new();

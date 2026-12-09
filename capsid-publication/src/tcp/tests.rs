@@ -1,7 +1,11 @@
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, Shutdown, TcpStream},
-    os::unix::net::{UnixListener, UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::net::{UnixListener, UnixStream},
+    },
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -11,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_model::publication::MAX_ROUTED_ATTEMPTS;
 use capsid_protocol::{
     forwarding::{Request, Response},
@@ -20,7 +25,7 @@ use capsid_relay::StopFlag;
 use capsid_runtime::Channel;
 
 use super::*;
-use crate::testing::{self, Result};
+use crate::testing;
 
 fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
     Endpoint {
@@ -132,7 +137,7 @@ struct Guest {
 
 impl Guest {
     fn create(
-        root: &std::path::Path,
+        root: &Path,
         marker: &'static [u8],
         binding: PublishedPort,
         paused: bool,
@@ -152,9 +157,8 @@ impl Guest {
                     Ok((stream, _)) => {
                         let (sender, gate) = (sender.clone(), Arc::clone(&gate));
                         connections.spawn(move |stop| {
-                            let mut wire = capsid_relay::Handshake::new(
-                                std::os::fd::OwnedFd::from(stream).into(),
-                            );
+                            let mut wire =
+                                capsid_relay::Handshake::new(OwnedFd::from(stream).into());
                             let request = testing::accept_forwarding(&mut wire)?;
                             let accepted =
                                 request.attempt == attempt && request.port == binding.guest_port;
@@ -172,18 +176,16 @@ impl Guest {
                                 application.shutdown(Shutdown::Write)
                             });
                             let result = capsid_relay::relay(
-                                std::os::fd::OwnedFd::from(raw).into(),
+                                OwnedFd::from(raw).into(),
                                 wire.into_socket(),
                                 stop,
                             );
-                            let returned = app
-                                .join()
-                                .map_err(|_| io::Error::other("test application panicked"))?;
+                            let returned = app.join_named("test application")?;
                             result.and(returned)
                         })?;
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(1))
+                        thread::sleep(Duration::from_millis(1));
                     }
                     Err(error) => return Err(error),
                 }
@@ -329,7 +331,7 @@ fn test_a_failed_selected_backend_never_replays_the_connection_on_another_target
     )?);
     publication.start_routed(routing)?;
     match exchange(&publication, b"do-not-replay") {
-        Ok(bytes) => assert!(bytes.is_empty()),
+        Ok(bytes) => assert_eq!(bytes, [] as [u8; 0]),
         Err(error) => assert!(matches!(
             error.kind(),
             io::ErrorKind::ConnectionReset

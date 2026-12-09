@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    fmt::{self, Display, Formatter},
-    num::NonZeroU16,
-    str::FromStr,
-};
+use std::{collections::BTreeSet, fmt, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -69,8 +64,6 @@ impl Rules {
 }
 
 impl Validate for Rules {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.prefer.len() > MAX_PREFERENCES
             || self.prefer.iter().any(|preference| {
@@ -138,8 +131,8 @@ impl From<Priority> for u8 {
     }
 }
 
-impl Display for Priority {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+impl fmt::Display for Priority {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }
@@ -208,8 +201,9 @@ impl Tolerations {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_rules_rank_by_preference_and_validate_their_parts() -> Result {

@@ -13,6 +13,7 @@ use std::{
     thread,
 };
 
+use capsid_core::{ErrorReport, diagnostic, thread::JoinExt as _};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     boot::Platform,
@@ -27,7 +28,7 @@ pub(crate) fn start(transport: &Transport) -> Result<()> {
     let socket = platform::application_root().join(SOCKET.trim_start_matches('/'));
     let directory = socket
         .parent()
-        .ok_or(Error::Invalid("local socket has no parent"))?;
+        .ok_or_else(|| Error::invalid("local socket has no parent"))?;
     fs::create_dir_all(directory)?;
     // Keep the socket off persistent application storage. A container runtime
     // mounts this tmpfs itself.
@@ -75,7 +76,7 @@ fn serve<S: Local>(
         let transport = transport.clone();
         thread::spawn(move || {
             if let Err(error) = splice(local, &transport, port) {
-                eprintln!("local socket: {}", capsid_guest::diagnostic(&error));
+                diagnostic::warning!("local socket: {}", error.report());
             }
 
             active.fetch_sub(1, Ordering::AcqRel);
@@ -91,21 +92,21 @@ trait Local: Read + Write + Send + Sized + 'static {
 
 impl Local for UnixStream {
     fn try_clone(&self) -> io::Result<Self> {
-        UnixStream::try_clone(self)
+        Self::try_clone(self)
     }
 
     fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        UnixStream::shutdown(self, how)
+        Self::shutdown(self, how)
     }
 }
 
 impl Local for TcpStream {
     fn try_clone(&self) -> io::Result<Self> {
-        TcpStream::try_clone(self)
+        Self::try_clone(self)
     }
 
     fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        TcpStream::shutdown(self, how)
+        Self::shutdown(self, how)
     }
 }
 
@@ -123,9 +124,7 @@ fn splice<S: Local>(local: S, transport: &Transport, port: u32) -> Result<()> {
     let result = copy(&mut download_from, &mut download_to);
     let _ = Local::shutdown(&download_to, Shutdown::Both);
     let _ = download_from.shutdown(Shutdown::Both);
-    upload
-        .join()
-        .map_err(|_| Error::Internal("local socket upload panicked"))??;
+    upload.join_named("local socket upload")??;
     result?;
     Ok(())
 }

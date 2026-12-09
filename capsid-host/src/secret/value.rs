@@ -1,5 +1,7 @@
 use std::{fmt, io::Read};
 
+use aws_lc_rs::constant_time;
+use capsid_core::len_u64;
 use capsid_protocol::secrets::MAX_SECRET_BYTES;
 use zeroize::Zeroizing;
 
@@ -15,7 +17,7 @@ impl Value {
     pub fn read_from(reader: impl Read) -> Result<Self> {
         let mut bytes = Zeroizing::new(Vec::new());
         reader
-            .take(MAX_SECRET_BYTES as u64 + 1)
+            .take(len_u64(MAX_SECRET_BYTES) + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_SECRET_BYTES {
             return Err(Error::invalid("secret exceeds 64 KiB"));
@@ -29,12 +31,12 @@ impl Value {
 
     // Compares in constant time, so a mismatch reveals nothing about the value.
     pub fn matches(&self, bytes: &[u8]) -> bool {
-        aws_lc_rs::constant_time::verify_slices_are_equal(&self.0, bytes).is_ok()
+        constant_time::verify_slices_are_equal(&self.0, bytes).is_ok()
     }
 }
 
 impl fmt::Debug for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("secret::Value([redacted])")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("secret::Value([redacted])")
     }
 }

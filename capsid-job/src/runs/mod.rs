@@ -1,11 +1,11 @@
 use capsid_artifact::ArtifactCache;
 use capsid_cluster_registry::placement::require_private_worker;
 use capsid_controller::{Context, Destination};
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    Category, InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Validate, VolumeMount,
-    WorkspaceMount,
+    InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Validate, VolumeMount, WorkspaceMount,
     api::Creation,
     placement::Blocked,
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
@@ -64,10 +64,7 @@ fn try_create(
     };
     match context.create_instance(NewInstance::new(request, spec).run(input), destination) {
         Ok(creation) => Ok(Attempt::Created(Box::new(creation))),
-        Err(error)
-            if error.category() == Category::Busy
-                && context.store.get_creation(request)?.is_none() =>
-        {
+        Err(error) if error.is_busy() && context.store.get_creation(request)?.is_none() => {
             Ok(Attempt::Waiting(error.blocked()))
         }
         Err(error) => Err(error),
@@ -165,7 +162,7 @@ fn admit(
     if run.launch.private_network.is_some()
         && let Some(node) = target
     {
-        require_private_worker(context.store, context.root, node)?;
+        require_private_worker(context.root, context.store, node)?;
     }
 
     let mounts = context.store.resolve_mounts(&run.launch.mounts)?;
@@ -194,7 +191,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             }
             Ok(None) => {}
             Err(error) if error.is_infrastructure() => return Err(error),
-            Err(error) if error.category() == Category::Busy => {}
+            Err(error) if error.is_busy() => {}
             // A launch accepted before the project filled waits for room.
             Err(error) if error.category() == Category::QuotaExceeded => {
                 let waiting = State::Pending {
@@ -259,8 +256,8 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State
 
     let _guard = ArtifactCache::open(context.root).try_lock()?;
     let mut spec = intent.run.resolve(&image.id, &image.defaults)?;
-    spec.mounts = intent.mounts.clone();
-    spec.workspaces = intent.workspaces.clone();
+    spec.mounts.clone_from(&intent.mounts);
+    spec.workspaces.clone_from(&intent.workspaces);
     let input = NamedCreation {
         run: intent.run.clone(),
         manifest: image.manifest,

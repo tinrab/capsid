@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 
-use capsid_client::Framed;
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_host::{lock, net::hop};
+use capsid_host::net::{Framed, hop};
 use capsid_model::{PublishedPort, publication::Failure};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{
@@ -18,11 +18,12 @@ use hyper::{
     body::{Body, Bytes, Frame, Incoming, SizeHint},
     client::conn::http1,
     header::{self, HeaderValue},
+    http::HeaderName,
 };
 use hyper_util::rt::TokioIo;
 use tokio::{
     net::UnixStream,
-    time::{Instant, Sleep},
+    time::{self, Instant, Sleep},
 };
 
 use crate::{
@@ -50,7 +51,7 @@ impl Upload {
         };
         let names = trailers
             .keys()
-            .map(|name| name.as_str())
+            .map(HeaderName::as_str)
             .collect::<Vec<_>>()
             .join(", ");
         headers.insert(
@@ -200,9 +201,13 @@ async fn handle(
         );
 
     lease.clock = Some(clock);
-    let upload = tokio::time::timeout(
-        Duration::from_millis(limits.body_timeout_ms),
-        collect(request.body_mut(), limits.body_bytes, limits.header_bytes),
+    let upload = time::timeout(
+        limits.body_timeout(),
+        collect(
+            request.body_mut(),
+            lease.shared.sizes.body_bytes,
+            lease.shared.sizes.header_bytes,
+        ),
     )
     .await
     .map_err(|_| (StatusCode::REQUEST_TIMEOUT, Failure::BodyTimeout))?
@@ -216,8 +221,8 @@ async fn handle(
         .into_body(&mut parts.headers)
         .map_err(|status| (status, Failure::RequestTrailers))?;
     let request = Request::from_parts(parts, body);
-    tokio::time::timeout(
-        Duration::from_millis(limits.upstream_timeout_ms),
+    time::timeout(
+        limits.upstream_timeout(),
         forward(endpoint, port, request, lease),
     )
     .await
@@ -255,29 +260,25 @@ async fn select_target(
     binding: &PublishedPort,
     lease: &mut Admission,
 ) -> Result<(Endpoint, NonZeroU16), Rejection> {
-    let deadline = Instant::now() + Duration::from_millis(shared.limits.activation_timeout_ms);
     let mut cursor = shared.cursor.fetch_add(1, Ordering::Relaxed);
-    loop {
-        match lease.select(binding, &mut cursor) {
-            Ok(Some(target)) => return Ok(target),
-            Err(_) => {
-                return Err((StatusCode::SERVICE_UNAVAILABLE, Failure::ServiceUnavailable));
-            }
-            Ok(None) => {}
-        }
-
-        if Instant::now() >= deadline {
-            return Err((StatusCode::GATEWAY_TIMEOUT, Failure::ActivationTimeout));
-        }
-
-        tokio::time::sleep(ACTIVATION_POLL_INTERVAL).await;
-    }
+    capsid_host::poll_until_async(
+        shared.limits.activation_timeout(),
+        ACTIVATION_POLL_INTERVAL,
+        || {
+            let selected = lease
+                .select(binding, &mut cursor)
+                .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, Failure::ServiceUnavailable));
+            async move { selected }
+        },
+    )
+    .await?
+    .ok_or((StatusCode::GATEWAY_TIMEOUT, Failure::ActivationTimeout))
 }
 
 async fn collect(
     body: &mut Incoming,
-    maximum: u32,
-    header_bytes: u32,
+    maximum: usize,
+    header_bytes: usize,
 ) -> Result<Upload, StatusCode> {
     let mut bytes = Vec::new();
     let mut trailers = None;
@@ -285,7 +286,7 @@ async fn collect(
         let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
         match frame.into_data() {
             Ok(data) => {
-                if data.len() > (maximum as usize).saturating_sub(bytes.len()) {
+                if data.len() > maximum.saturating_sub(bytes.len()) {
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
 
@@ -297,7 +298,7 @@ async fn collect(
                     .iter()
                     .map(|(name, value)| name.as_str().len() + value.len() + 4)
                     .sum::<usize>()
-                    > header_bytes as usize
+                    > header_bytes
                 {
                     return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
                 }
@@ -339,7 +340,7 @@ async fn forward(
         .await
         .inspect_err(|error| lease.shared.stage_failure(Failure::GuestHandshake, error))?;
     let (mut client, driver) = http1::Builder::new()
-        .max_buf_size(lease.shared.limits.header_bytes as usize)
+        .max_buf_size(lease.shared.sizes.header_bytes)
         .handshake(TokioIo::new(Framed::from(stream)))
         .await
         .map_err(|error| Error::internal("upstream HTTP handshake failed").with_source(error))
@@ -380,7 +381,7 @@ async fn forward(
 
     hop::strip(response.headers_mut())?;
     let (parts, incoming) = response.into_parts();
-    let duration = Duration::from_millis(lease.shared.limits.response_timeout_ms);
+    let duration = lease.shared.limits.response_timeout();
     if let Some(clock) = &lease.clock {
         *lock(clock) = Instant::now() + duration;
     }
@@ -389,7 +390,7 @@ async fn forward(
         ResponseBody::Stream(Box::new(Streaming {
             incoming,
             driver: if finished { None } else { Some(driver) },
-            deadline: Box::pin(tokio::time::sleep(duration)),
+            deadline: Box::pin(time::sleep(duration)),
             admission: lease,
             ended: false,
         })),

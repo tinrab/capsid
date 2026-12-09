@@ -4,7 +4,7 @@ use capsid_controller::{Context, Destination};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    Category, InstanceSpec, Name, NamedCreation, RequestId, VolumeMountRequest,
+    InstanceSpec, Name, NamedCreation, RequestId, VolumeMountRequest,
     api::Creation,
     image::PreparedRecord,
     run::RunStage,
@@ -35,7 +35,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
         match advance(context, &revision, &source) {
             Ok(()) => {}
             Err(error) if error.is_infrastructure() => return Err(error),
-            Err(error) if error.category() == Category::Busy => {}
+            Err(error) if error.is_busy() => {}
             Err(error) => context.store.observe_revision_source(
                 &source,
                 AcquisitionState::Failed {
@@ -57,8 +57,8 @@ fn pin(
         .spec
         .run(revision.id)
         .resolve(&image.id, &image.defaults)?;
-    resolved.mounts = revision.mounts.clone();
-    resolved.workspaces = revision.workspaces.clone();
+    resolved.mounts.clone_from(&revision.mounts);
+    resolved.workspaces.clone_from(&revision.workspaces);
     store.observe_revision_source(
         source,
         AcquisitionState::Ready {
@@ -242,7 +242,7 @@ fn create_volumes(
                 return Ok(Launched::Waiting(None));
             };
             spec.placement = rules.clone();
-            let candidates = placement_candidates(context.store, context.root)?;
+            let candidates = placement_candidates(context.root, context.store)?;
             Some(
                 context
                     .store
@@ -263,15 +263,17 @@ fn create_volumes(
 mod tests {
     use std::fs;
 
+    use capsid_artifact::testing::manifest;
     use capsid_controller::testing;
-    use capsid_host::StateLayout;
+    use capsid_core::{procfs, testing::Result};
+    use capsid_host::StateRoot;
     use capsid_model::{
-        Category, RequestId, Valid,
+        RequestId, Valid,
         time::UnixMillis,
         workload::{AcquisitionState, Kind, Spec},
     };
     use capsid_placement::reservation::Reservations;
-    use capsid_store::testing::{Result, image_id, spec};
+    use capsid_store::testing::{image_id, spec};
 
     use super::launch;
 
@@ -285,7 +287,7 @@ mod tests {
 
     fn capacity_wait(kind: Kind) -> Result {
         let temporary = tempfile::tempdir()?;
-        let root = temporary.path().join("node");
+        let root = StateRoot::new(temporary.path().join("node"));
         let mut core = testing::core(&root)?;
         let store = &mut core.store;
         let mut definition: Spec = serde_json::from_value(serde_json::json!({
@@ -313,10 +315,10 @@ mod tests {
         fs::create_dir_all(root.image(&resolved.image))?;
         fs::write(
             root.image(&resolved.image).manifest(),
-            capsid_artifact::testing::manifest("unopened.ext4", &image_id('0'), 1, "/bin/true")?,
+            manifest("unopened.ext4", &image_id('0'), 1, "/bin/true")?,
         )?;
         core.worker.reserve_auxiliary(Some(Reservations {
-            memory_mib: capsid_host::host_memory()?.total_mib,
+            memory_mib: procfs::meminfo()?.total_mib,
             disk_bytes: 0,
         }));
         let replica = job.replicas.first().ok_or("missing replica")?;
@@ -324,7 +326,7 @@ mod tests {
         for _ in 0..2 {
             let revision = core.store.find_workload_revision(job.revision)?;
             match launch(&mut core.context()?, &job, &revision, replica, run_request) {
-                Err(error) if error.category() == Category::Busy => {}
+                Err(error) if error.is_busy() => {}
                 Err(error) => return Err(error.into()),
                 Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
             }

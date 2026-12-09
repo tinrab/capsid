@@ -1,16 +1,16 @@
 use std::io;
 
 use capsid_controller::Context;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::StateLayout;
 use capsid_model::{
-    Category, DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
+    DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
     logs::{LogStream, RetainedLog},
     run::State as RunState,
     workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
-use capsid_placement::reservation::Footprint;
+use capsid_placement::{Demand, reservation::Footprint};
 use capsid_protocol::reason;
 
 use crate::{
@@ -137,7 +137,7 @@ pub fn poll(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -
     }
 
     match &rollout.phase {
-        UpdatePhase::Preparing { .. } if error.category() == Category::Busy => {
+        UpdatePhase::Preparing { .. } if error.is_busy() => {
             let blocked = Some(reason::of(&error));
             update.enter(context, UpdatePhase::Preparing { blocked }, None)
         }
@@ -306,9 +306,10 @@ fn prepare(
 
     if matches!(revision.spec.placement, Placement::Local) {
         let instances = context.store.all_instances()?;
-        context
-            .worker
-            .admit_replacement(Footprint::from(&revision.spec.launch), &instances)?;
+        context.worker.admit_replacement(
+            Footprint::from(&Demand::from(&revision.spec.launch)),
+            &instances,
+        )?;
     }
 
     context.store.request_revision_source(revision.id)?;
@@ -396,7 +397,7 @@ fn traffic_moved(
     }
 
     let Some(publication) =
-        publishers::acknowledged(context.store, context.root, update.workload.id)?
+        publishers::acknowledged(context.root, context.store, update.workload.id)?
     else {
         return Ok(false);
     };

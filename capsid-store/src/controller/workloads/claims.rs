@@ -8,7 +8,7 @@ use capsid_placement::Candidate;
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, placement, projects::policy, workloads::find_by_id},
+    controller::{ControllerStore, placement, projects::policy, workloads::find},
     scope::Scope,
 };
 
@@ -171,7 +171,7 @@ impl ControllerStore {
         ordinal: u16,
         worker: Option<NodeId>,
     ) -> Result<()> {
-        let workload = find_by_id(&self.connection, workload)?;
+        let workload = find(&self.connection, workload)?;
         let scope = self.scope;
         self.set_scope(Scope::Project(workload.project));
         let created = self.create_claims(&workload, template, ordinal, worker);
@@ -218,10 +218,11 @@ impl ControllerStore {
         spec: &InstanceSpec,
         candidates: &[Candidate],
     ) -> Result<NodeId> {
-        let workload = find_by_id(&self.connection, workload)?;
-        let candidates = policy::placement(&self.connection, workload.project, candidates, None)?;
+        let tx = self.connection.snapshot()?;
+        let workload = find(&tx, workload)?;
+        let candidates = policy::placement(&tx, workload.project, candidates, None)?;
         placement::select_replica(
-            &self.connection,
+            &tx,
             workload.project,
             workload.id,
             template,
@@ -232,7 +233,7 @@ impl ControllerStore {
 
     // Removes the volumes a removed workload's replicas owned.
     pub fn remove_owned_volumes(&mut self, workload: WorkloadId) -> Result<()> {
-        let workload = find_by_id(&self.connection, workload)?;
+        let workload = find(&self.connection, workload)?;
         let scope = self.scope;
         self.set_scope(Scope::Project(workload.project));
         let removed = self.remove_claims(&workload);

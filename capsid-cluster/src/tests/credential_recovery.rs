@@ -1,31 +1,28 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, result, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::Enrollment;
 use capsid_cluster_registry::Registry;
-use capsid_host::{StateLayout, testing::free_address};
+use capsid_core::{files, testing::Result};
+use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{
     CERT_TTL, ControlTransport, Identity, Membership, SigningRequest, SubjectName, private_read,
 };
 use capsid_membership::{
     credential_recovery::{Pending, *},
-    load_membership, lock, verify,
+    load_membership, lock, p2p, peers, verify,
 };
 use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 
-use crate::{Service, testing::Result};
+use crate::Service;
 
-async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf)> {
+async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot)> {
     fixture_as(age, Role::Worker).await
 }
 
-async fn fixture_as(age: Duration, role: Role) -> Result<(tempfile::TempDir, Service, PathBuf)> {
+async fn fixture_as(age: Duration, role: Role) -> Result<(tempfile::TempDir, Service, StateRoot)> {
     fixture_transport(age, role, false).await
 }
 
@@ -33,17 +30,15 @@ async fn fixture_transport(
     age: Duration,
     role: Role,
     peer: bool,
-) -> Result<(tempfile::TempDir, Service, PathBuf)> {
+) -> Result<(tempfile::TempDir, Service, StateRoot)> {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let endpoint = free_address()?.try_into()?;
-    let service = Service::new(
-        root.path().to_owned(),
-        Authority::isolated(&root.path().controller_db())?,
-    );
-    let worker = root.path().join("worker");
-    capsid_host::private_directory(&worker)?;
+    let service = Service::new(state.clone(), Authority::isolated(&state.controller_db())?);
+    let worker = StateRoot::new(root.path().join("worker"));
+    files::private_directory(&worker)?;
     if peer {
-        configure_peers(root.path(), &worker)?;
+        configure_peers(&state, &worker)?;
     }
     let info = service
         .initialize(
@@ -56,7 +51,7 @@ async fn fixture_transport(
             },
         )
         .await?;
-    let identity = Identity::load(root.path())?;
+    let identity = Identity::load(&state)?;
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(
         info.id,
@@ -99,7 +94,7 @@ async fn fixture_transport(
     Ok((root, service, worker))
 }
 
-fn configure_peers(controller: &Path, worker: &Path) -> Result<()> {
+fn configure_peers(controller: &StateRoot, worker: &StateRoot) -> Result<()> {
     use std::collections::BTreeSet;
 
     use capsid_p2p::{Config, Identity, Limits, Peer};
@@ -125,7 +120,7 @@ fn configure_peers(controller: &Path, worker: &Path) -> Result<()> {
             vec![format!("/ip4/127.0.0.1/tcp/{port}/p2p/{controller_id}").parse()?],
         ),
     ] {
-        capsid_membership::p2p::install_peer_profile(
+        p2p::install_peer_profile(
             directory,
             &Config {
                 network: "credential-recovery-tests".into(),
@@ -194,9 +189,9 @@ async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publi
     let mut member = load_membership(&worker, Role::Worker)?;
     member.key = pending.key;
     member.certificate = response.certificate.clone();
-    let network = capsid_membership::p2p::Network::client(&worker, &member.cluster).await?;
-    let binding = capsid_membership::peers::bind_membership(&worker, Role::Worker, &member).await;
-    capsid_membership::p2p::Network::finish(network, binding).await?;
+    let network = p2p::Network::client(&worker, &member.cluster).await?;
+    let binding = peers::bind_membership(&worker, Role::Worker, &member).await;
+    p2p::Network::finish(network, binding).await?;
     assert_eq!(fs::read(worker.membership())?, original);
     assert!(worker.recovery_pending().exists());
     recover(&worker, response.clone(), Role::Worker).await?;
@@ -256,7 +251,7 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
     );
     assert!(!worker.renewal_pending().exists());
     assert!(!worker.recovery_pending().exists());
-    assert!(!pending.is_empty());
+    assert_ne!(pending, [] as [u8; 0]);
     service.shutdown().await;
     Ok(())
 }
@@ -288,7 +283,7 @@ async fn test_failed_recovery_transaction_preserves_the_original_credential_and_
     let (root, service, worker) = fixture(Duration::ZERO).await?;
     let old = load_membership(&worker, Role::Worker)?;
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
-    let identity = Identity::load(root.path())?;
+    let identity = Identity::load(&StateRoot::new(root.path()))?;
     let registry = Registry::open(service.authority(), identity.clone())?;
     registry.connection.execute_batch_unreplicated(
         "CREATE TRIGGER deny_recovery BEFORE INSERT ON certificates BEGIN SELECT
@@ -382,7 +377,7 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
     ]
     .map(|name| fs::read(proxy.join(name)))
     .into_iter()
-    .collect::<std::result::Result<Vec<_>, _>>()?;
+    .collect::<result::Result<Vec<_>, _>>()?;
     assert!(capsid_membership::probe(&proxy, Role::Proxy).await.is_err());
     let request = recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
     assert!(recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)? == request);

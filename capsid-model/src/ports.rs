@@ -113,8 +113,9 @@ impl PublishedPort {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_cli_defaults_to_loopback_and_requires_explicit_external_address() -> Result {

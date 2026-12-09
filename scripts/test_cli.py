@@ -10,48 +10,77 @@ import subprocess
 import sys
 import traceback
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_process import process, terminate_owned
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import digest
-from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "prepared", "diagnostic-unjailed")
     parser.add_argument("--readiness-file")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
-    root = Path(scratch.mkdtemp(prefix="capsid-cli-", default_dir="/var/tmp"))
-    session = CliSession(args.capsid, root, args.report_dir, args.diagnostic_unjailed)
-    socket_path = session.socket_path
-    command, wait, inspect = session.command, session.wait, session.inspect
-    start, stop_daemon = session.start, session.stop_daemon
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
+    with suite(
+        args,
+        "capsid-cli-",
         host_kernel=os.uname().release,
         prepared_sha256=digest(args.prepared),
         observer_sha256=digest(REPO / "scripts/node_observer.py"),
-    )
-    checks = report.checks
-    clean = False
-    observer = NodeObserver(session)
-    readiness = ("--readiness-file", args.readiness_file) if args.readiness_file else ()
+    ) as report:
+        root = report.root
+        session = CliSession(
+            args.capsid, root, report.directory, args.diagnostic_unjailed
+        )
+        socket_path = session.socket_path
+        command, wait, inspect = session.command, session.wait, session.inspect
+        start, stop_daemon = session.start, session.stop_daemon
+        observer = NodeObserver(session)
 
-    try:
+        @report.defer
+        def stop_observer():
+            observed = observer.stop()
+            report["observed_processes"] = observed
+            if any(process(record) for record in observed):
+                raise RuntimeError("recorded lifecycle process remains live")
+
+        report.defer(stop_daemon)
+
+        @report.defer
+        def remove_instances():
+            if session.daemon is None or session.daemon.poll() is not None:
+                raise RuntimeError("the daemon exited before cleanup")
+            for instance in session.json("ps"):
+                try:
+                    command("stop", instance["id"])
+                    command("rm", instance["id"])
+                except Exception as error:
+                    print(
+                        f"cleanup pending for {instance['id']}: {error}",
+                        file=sys.stderr,
+                    )
+            if leftovers := session.json("ps"):
+                raise RuntimeError(f"instances outlived the suite: {leftovers}")
+
+        @report.defer
+        def keep_attempts():
+            for directory in (root / "attempts").glob("*"):
+                destination = report.directory / directory.name
+                destination.mkdir(exist_ok=True, mode=0o700)
+                for name in ("status.json", "application-log.json", "serial-log.json"):
+                    source = directory / name
+                    if source.exists():
+                        shutil.copyfile(source, destination / name)
+
+        readiness = (
+            ("--readiness-file", args.readiness_file) if args.readiness_file else ()
+        )
+
         start()
         assert socket_path.stat().st_mode & 0o777 == 0o600
-        checks.append("protected_api_socket")
+        report.check("protected_api_socket")
         request = str(uuid.uuid4())
         command(
             "run",
@@ -73,7 +102,8 @@ def main():
         assert command("exec", "hello", "--", "echo", "works") == "works\n"
         assert "CAPSID_APP_READY" in command("logs", "hello")
         wait(lambda: "CAPSID_AGENT_READY" in command("logs", "hello", "--serial"))
-        checks += ["prepared_import", "run", "inspect", "exec", "logs"]
+        for name in ("prepared_import", "run", "inspect", "exec", "logs"):
+            report.check(name)
 
         follower = subprocess.Popen(
             [str(session.capsid), "--socket", str(socket_path), "logs", "-f", "hello"],
@@ -96,7 +126,7 @@ def main():
         assert (
             command("exec", "hello", "--", "echo", "still-running") == "still-running\n"
         )
-        checks.append("log_follower_disconnect_preserves_execution")
+        report.check("log_follower_disconnect_preserves_execution")
 
         # Drop a creation response, confirm the original request reached durable
         # state, and retry it through the CLI using the same request identity.
@@ -129,7 +159,7 @@ def main():
         )
         assert inspect("lost")["attempt"] == lost["attempt"]
         assert len(session.json("ps")) == 2
-        checks.append("lost_create_response_deduplication")
+        report.check("lost_create_response_deduplication")
 
         exec_id = str(uuid.uuid4())
         argv = [
@@ -145,7 +175,7 @@ def main():
         assert command(*argv, expected=7) == "captured\n"
         assert command(*argv, expected=7) == "captured\n"
         assert command("exec", "hello", "--", "cat", "/state/events") == "once\n"
-        checks.append("exec_request_deduplication")
+        report.check("exec_request_deduplication")
 
         lost_exec_id = str(uuid.uuid4())
         lost_exec_argv = [
@@ -182,7 +212,7 @@ def main():
             == "recovered\n"
         )
         assert command("exec", "hello", "--", "cat", "/state/lost-exec") == "once\n"
-        checks.append("lost_exec_response_deduplication")
+        report.check("lost_exec_response_deduplication")
 
         snapshot_path = root / "attempts" / first["attempt"] / "status.json"
         before = json.loads(snapshot_path.read_text())
@@ -194,7 +224,7 @@ def main():
             json.loads(snapshot_path.read_text())["supervisor"] == before["supervisor"]
         )
         assert command("exec", "hello", "--", "echo", "survived") == "survived\n"
-        checks.append("worker_restart_preserves_vm")
+        report.check("worker_restart_preserves_vm")
 
         crashed = inspect("lost")
         crash_snapshot = json.loads(
@@ -211,7 +241,7 @@ def main():
             )
         )
         assert unknown["attempt"] == crashed["attempt"]
-        checks.append("vmm_crash_reports_unknown_without_restart")
+        report.check("vmm_crash_reports_unknown_without_restart")
 
         for name in ("hello", "lost"):
             command("stop", name)
@@ -222,12 +252,13 @@ def main():
         assert session.json("ps") == []
         assert not list((root / "attempts").iterdir())
         assert not list((root / "instances").iterdir())
-        checks += [
+        for name in (
             "stop",
             "retained_logs_after_exit",
             "remove",
             "owned_resource_cleanup",
-        ]
+        ):
+            report.check(name)
         command(
             "run",
             "--name",
@@ -248,63 +279,13 @@ def main():
         command("rm", "finite")
         assert not list((root / "attempts").iterdir())
         assert not list((root / "instances").iterdir())
-        checks.append("foreground_application_exit_code")
-        clean = True
-    finally:
-        for directory in (root / "attempts").glob("*"):
-            destination = args.report_dir / directory.name
-            destination.mkdir(exist_ok=True, mode=0o700)
-            for name in ("status.json", "application-log.json", "serial-log.json"):
-                source = directory / name
-                if source.exists():
-                    shutil.copyfile(source, destination / name)
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("ps"):
-                    try:
-                        command("stop", instance["id"])
-                        command("rm", instance["id"])
-                    except Exception as error:
-                        print(
-                            f"cleanup pending for {instance['id']}: {error}",
-                            file=sys.stderr,
-                        )
-                leftovers = session.json("ps")
-                if leftovers:
-                    clean = False
-            else:
-                clean = False
-        finally:
-            stop_daemon()
-        observed, cleanup_error = [], None
-        try:
-            observed = observer.stop()
-            if any(process(record) for record in observed):
-                raise RuntimeError("recorded lifecycle process remains live")
-        except Exception:
-            clean = False
-            cleanup_error = traceback.format_exc()
-        report.update(
-            observed_processes=observed,
-            cleanup_error=cleanup_error,
-            state_root=None if clean else str(root),
+        report.check("foreground_application_exit_code")
+        print(
+            "PASS "
+            + ("DIAGNOSTIC ONLY (unjailed)" if args.diagnostic_unjailed else "JAILED")
+            + ": full CLI workflow and worker recovery"
         )
-        if clean:
-            report.succeed(diagnostic=args.diagnostic_unjailed)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(
-                f"test state retained at {root}; verify supervisor and VM termination before removal",
-                file=sys.stderr,
-            )
-    print(
-        "PASS "
-        + ("DIAGNOSTIC ONLY (unjailed)" if args.diagnostic_unjailed else "JAILED")
-        + ": full CLI workflow and worker recovery"
-    )
-    return 0 if clean else 1
+        report.succeed(diagnostic=args.diagnostic_unjailed)
 
 
 if __name__ == "__main__":
@@ -314,7 +295,7 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        raise SystemExit(main())
+        main()
     except (Exception, KeyboardInterrupt) as error:
         traceback.print_exc()
         print(f"FAIL: {error}", file=sys.stderr)

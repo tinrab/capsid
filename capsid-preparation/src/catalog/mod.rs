@@ -1,20 +1,15 @@
-use std::{
-    collections::HashMap,
-    io,
-    path::{Path, PathBuf},
-    process::Child,
-    time::Instant,
-};
+use std::{collections::HashMap, io, path::Path, process::Child, time::Instant};
 
 use capsid_artifact::Roots;
+use capsid_core::{files, units::MIB};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
-    AttemptId, IMAGE_ALIAS, MIB, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
+    AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
     image::{Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, State},
-    project::{Lineage, Share, queue_refusal},
+    project::{Lineage, Share},
     time::BootId,
     versions,
     worker::CleanupState,
@@ -26,7 +21,11 @@ use capsid_protocol::{
 use capsid_runtime::{Drivers, ManagementRuntime};
 
 use crate::{
-    assets::Assets, builds::BuilderConcurrency, executor::Config, inspection, pull, turns::in_turns,
+    assets::Assets,
+    builds::BuilderConcurrency,
+    executor::Config,
+    inspection, pull,
+    turns::{admit, in_turns},
 };
 
 const MAX_REFERENCE_BYTES: usize = 128;
@@ -36,7 +35,7 @@ const MAX_QUEUED_BUILDS: u64 = 64;
 
 // The image catalog and the builders that fill it; the builder lifecycle is in `builds`.
 pub struct Controller {
-    pub(crate) root: PathBuf,
+    pub(crate) root: StateRoot,
     pub(crate) catalog: ImageCatalog,
     pub(crate) assets: Option<Assets>,
     pub(crate) drivers: Drivers,
@@ -56,14 +55,14 @@ impl Controller {
     }
 
     pub fn open(
-        root: &Path,
+        root: &StateRoot,
         mode: RuntimeMode,
         drivers: Drivers,
         assets: Option<&Path>,
         concurrency: BuilderConcurrency,
     ) -> Result<Self> {
-        capsid_host::private_directory(&root.preparations())?;
-        capsid_host::private_directory(&root.conversions())?;
+        files::private_directory(&root.preparations())?;
+        files::private_directory(&root.conversions())?;
         let catalog = ImageCatalog::open(root)?;
         Ok(Self {
             root: root.to_owned(),
@@ -166,7 +165,7 @@ impl Controller {
 
         if created {
             let directory = self.root.preparation(job.id);
-            capsid_host::private_directory(&directory)?;
+            files::private_directory(&directory)?;
             capsid_host::atomic_json(
                 &directory.config(),
                 &Config {
@@ -424,17 +423,13 @@ impl Controller {
             .into_iter()
             .filter(|job| matches!(job.state, State::Queued))
             .collect();
-        let held = queued.iter().filter(|job| job.project == project).count();
-        match queue_refusal(
+        admit(
             "image build queue",
             MAX_QUEUED_BUILDS,
             project,
-            held as u64,
-            queued.len() as u64,
-        ) {
-            Some(refusal) => Err(Error::busy(refusal)),
-            None => Ok(()),
-        }
+            &queued,
+            |job| job.project,
+        )
     }
 
     pub(crate) fn save(&self, job: &Preparation) -> Result<()> {

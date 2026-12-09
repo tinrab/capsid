@@ -1,9 +1,9 @@
 use std::num::NonZeroU64;
 
+use capsid_core::testing::Result;
 use uuid::Uuid;
 
 use super::*;
-use crate::testing::Result;
 
 pub(crate) fn limits() -> Limits {
     Limits {

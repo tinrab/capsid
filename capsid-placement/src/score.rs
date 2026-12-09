@@ -1,11 +1,11 @@
 use std::{cmp::Reverse, collections::BTreeMap};
 
+use capsid_core::{len_u64, units::mib};
 use capsid_model::{
     EgressPolicy, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ProjectId, Resources,
     Runtime, WorkloadId,
     cluster::Labels,
     execution::ACTIVE_CAPACITY,
-    mib,
     placement::{Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
 };
 use serde::{Deserialize, Serialize};
@@ -77,14 +77,7 @@ impl From<&Launch> for Demand {
 
 impl Demand {
     fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
-        Footprint {
-            resources: &self.resources,
-            egress: self.egress,
-            private_network: self.private_network,
-            runtime: self.runtime,
-            isolation: self.isolation,
-        }
-        .memory_mib(supervisor_mib, network_mib)
+        Footprint::from(self).memory_mib(supervisor_mib, network_mib)
     }
 }
 
@@ -445,7 +438,7 @@ fn missing_capability(
         || (demand.runtime == Runtime::Docker && demand.isolation < report.minimum_isolation)
     {
         Some(Rejection::Isolation)
-    } else if usize::from(demand.resources.gpus) > report.capacity.gpus {
+    } else if u64::from(demand.resources.gpus) > len_u64(report.capacity.gpus) {
         Some(Rejection::Gpus)
     } else if demand.workspaces && !report.has(Capability::WorkspaceData) {
         Some(Rejection::Workspaces)
@@ -465,9 +458,9 @@ fn missing_capability(
 // What the residents of a worker use.
 #[derive(Default)]
 struct Usage {
-    active: i64,
+    active: u64,
     cpu: u64,
-    gpus: usize,
+    gpus: u64,
     memory_mib: u64,
     disk_bytes: u64,
 }
@@ -476,7 +469,7 @@ impl Usage {
     fn add(&mut self, demand: &Demand, memory_mib: u64, restarting: bool, dormant: bool) {
         self.active += 1;
         if !restarting {
-            self.gpus += usize::from(demand.resources.gpus);
+            self.gpus = self.gpus.saturating_add(u64::from(demand.resources.gpus));
         }
 
         if !restarting && !dormant {
@@ -513,9 +506,9 @@ fn load(
         0
     };
     let mut own = Usage {
-        active: i64::from(request.restarting.is_none()),
+        active: u64::from(request.restarting.is_none()),
         cpu: u64::from(demand.resources.vcpus),
-        gpus: usize::from(demand.resources.gpus),
+        gpus: u64::from(demand.resources.gpus),
         memory_mib: memory(demand)
             .saturating_add(authority_memory)
             .saturating_add(peer_memory)
@@ -556,9 +549,9 @@ fn load(
         };
         if usage.active > ACTIVE_CAPACITY {
             Some(Resource::Instances)
-        } else if usage.cpu > capacity.logical_cpus as u64 {
+        } else if usage.cpu > len_u64(capacity.logical_cpus) {
             Some(Resource::Cpu)
-        } else if usage.gpus > capacity.gpus {
+        } else if usage.gpus > len_u64(capacity.gpus) {
             Some(Resource::Gpus)
         } else if !reservations.fits_memory(capacity.memory_total_mib, 0)
             || !Reservations::default().fits_memory(capacity.memory_available_mib, memory(demand))
@@ -577,7 +570,7 @@ fn load(
     let total = Usage {
         active: own.active + held.active,
         cpu: own.cpu.saturating_add(held.cpu),
-        gpus: own.gpus + held.gpus,
+        gpus: own.gpus.saturating_add(held.gpus),
         memory_mib: own.memory_mib.saturating_add(held.memory_mib),
         disk_bytes: own.disk_bytes.saturating_add(held.disk_bytes),
     };

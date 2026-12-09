@@ -1,6 +1,11 @@
 pub mod credentials;
 
-use std::{collections::BTreeMap, fmt, num::NonZeroU64, str::FromStr};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    num::NonZeroU64,
+    str::{self, FromStr},
+};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
@@ -44,11 +49,11 @@ pub enum OnChange {
 }
 
 impl fmt::Display for OnChange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Nothing => f.write_str("none"),
-            Self::Restart => f.write_str("restart"),
-            Self::Signal(signal) => signal.fmt(f),
+            Self::Nothing => formatter.write_str("none"),
+            Self::Restart => formatter.write_str("restart"),
+            Self::Signal(signal) => signal.fmt(formatter),
         }
     }
 }
@@ -61,7 +66,7 @@ impl FromStr for OnChange {
             "none" => Ok(Self::Nothing),
             "restart" => Ok(Self::Restart),
             signal => signal.parse().map(Self::Signal).map_err(|_| {
-                Error::Invalid("a secret's change reaction is none, restart, or a signal")
+                Error::invalid("a secret's change reaction is none, restart, or a signal")
             }),
         }
     }
@@ -96,10 +101,10 @@ impl SecretBinding {
 }
 
 impl fmt::Display for SecretBinding {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.selector())?;
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.selector())?;
         if self.on_change != OnChange::Nothing {
-            write!(f, ":{}", self.on_change)?;
+            write!(formatter, ":{}", self.on_change)?;
         }
         Ok(())
     }
@@ -117,7 +122,7 @@ impl FromStr for SecretBinding {
             Some((secret, revision)) => (
                 secret,
                 Some(revision.parse().map_err(|_| {
-                    Error::Invalid("a secret binding's revision is a positive number")
+                    Error::invalid("a secret binding's revision is a positive number")
                 })?),
             ),
             None => (selector, None),
@@ -126,7 +131,7 @@ impl FromStr for SecretBinding {
             || secret.len() > MAX_SECRET_NAME_BYTES
             || secret.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "a secret binding is NAME, NAME@REVISION, or either with :REACTION",
             ));
         }
@@ -183,13 +188,13 @@ impl Delivery {
             .values()
             .any(|binding| matches!(binding.on_change, OnChange::Signal(_)))
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "a running process keeps its environment, so a secret environment variable takes none or restart",
             ));
         }
 
         if self.files.len() > MAX_FILES {
-            return Err(Error::Invalid("an attempt takes at most 16 secret files"));
+            return Err(Error::invalid("an attempt takes at most 16 secret files"));
         }
 
         for name in self.files.keys() {
@@ -207,7 +212,7 @@ pub(crate) fn validate_file_name(name: &str) -> Result<()> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "secret file and credential names are up to 128 letters, digits, '-', '_', or '.', and do not start with '.'",
         ));
     }
@@ -218,9 +223,9 @@ pub(crate) fn validate_file_name(name: &str) -> Result<()> {
 pub fn validate_environment_value(value: &[u8]) -> Result<()> {
     if value.len() > MAX_ENVIRONMENT_VALUE_BYTES
         || value.contains(&0)
-        || std::str::from_utf8(value).is_err()
+        || str::from_utf8(value).is_err()
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "a secret in the environment must be UTF-8 without NUL, at most 4096 bytes",
         ));
     }
@@ -250,14 +255,15 @@ pub struct SecretValues {
 pub struct SecretValue {
     pub revision: NonZeroU64,
 
-    #[serde(with = "crate::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub value: Vec<u8>,
 }
 
 // A secret, so its `Debug` leaves the value out.
 impl fmt::Debug for SecretValue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SecretValue")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SecretValue")
             .field("revision", &self.revision)
             .finish_non_exhaustive()
     }

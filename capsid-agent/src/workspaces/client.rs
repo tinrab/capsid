@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_guest::{
-    Error, Result,
+    Error, Result, boot,
     files::nonblocking,
     transport::{Stream, Transport},
 };
@@ -19,7 +19,10 @@ use capsid_protocol::{
     write_frame,
 };
 use clap::ValueEnum;
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::{
+    event::{self, PollFd, PollFlags, Timespec},
+    process,
+};
 
 use crate::workspaces::{CLIENT, SESSIONS};
 
@@ -79,9 +82,11 @@ pub(crate) struct ClientArguments {
 }
 
 pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
-    let boot = capsid_guest::boot::load()?;
-    if nix::unistd::getppid().as_raw() != 1 || boot.attempt != arguments.attempt {
-        return Err(Error::Invalid(
+    let boot = boot::load()?;
+    if process::getppid().is_none_or(|parent| !parent.is_init())
+        || boot.attempt != arguments.attempt
+    {
+        return Err(Error::invalid(
             "workspace client requires its owning guest init",
         ));
     }
@@ -100,7 +105,7 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
     )?;
     match read_frame::<DataResponse>(&mut stream)? {
         DataResponse::Connected { grant } if grant == arguments.grant => {}
-        _ => return Err(Error::Internal("workspace data admission failed")),
+        _ => return Err(Error::internal("workspace data admission failed")),
     }
 
     stream.set_nonblocking(true)?;
@@ -124,7 +129,7 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
     let output = child.stdout.take().map(OwnedFd::from).map(fs::File::from);
     let result = (|| {
         let (Some(input), Some(output)) = (&input, &output) else {
-            return Err(Error::Internal("workspace client pipes missing"));
+            return Err(Error::internal("workspace client pipes missing"));
         };
         nonblocking(input)?;
         nonblocking(output)?;
@@ -157,7 +162,7 @@ impl Pending {
 
         let mut buffer = [0; BUFFER_BYTES];
         match source.read(&mut buffer) {
-            Ok(0) => Err(Error::Internal("workspace transport closed")),
+            Ok(0) => Err(Error::internal("workspace transport closed")),
             Ok(length) => {
                 self.bytes.extend_from_slice(&buffer[..length]);
                 Ok(())
@@ -179,7 +184,7 @@ impl Pending {
             return Ok(());
         }
         match destination.write(&self.bytes[self.offset..]) {
-            Ok(0) => Err(Error::Internal("workspace transport stopped writing")),
+            Ok(0) => Err(Error::internal("workspace transport stopped writing")),
             Ok(length) => {
                 self.offset += length;
                 if self.offset == self.bytes.len() {
@@ -206,7 +211,7 @@ fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child)
     let mut to_storage = Pending::default();
     loop {
         if child.try_wait()?.is_some() {
-            return Err(Error::Internal("workspace SSHFS client ended"));
+            return Err(Error::internal("workspace SSHFS client ended"));
         }
 
         let events = |read: bool, write: bool| {
@@ -229,13 +234,13 @@ fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child)
             PollFd::new(output, events(to_storage.bytes.is_empty(), false)),
         ];
         let timeout = Timespec::try_from(POLL_INTERVAL)
-            .map_err(|_| Error::Invalid("invalid workspace poll interval"))?;
-        rustix::event::poll(&mut poll, Some(&timeout))?;
+            .map_err(|_| Error::invalid("invalid workspace poll interval"))?;
+        event::poll(&mut poll, Some(&timeout))?;
         if poll.iter().any(|fd| {
             fd.revents()
                 .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL | PollFlags::RDHUP)
         }) {
-            return Err(Error::Internal("workspace transport disconnected"));
+            return Err(Error::internal("workspace transport disconnected"));
         }
 
         if poll[0].revents().contains(PollFlags::IN) {

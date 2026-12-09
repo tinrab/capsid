@@ -1,14 +1,12 @@
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     grants::{Grant, Handle, Issue, Scope},
 };
 use capsid_model::{EgressPolicy, InstanceSpec, NodeId, RequestId, Valid, time::UnixMillis};
 
-use crate::{
-    ControllerStore, NewInstance,
-    testing::{Result, spec},
-};
+use crate::{ControllerStore, NewInstance, testing::spec};
 
 pub struct Fixture {
     pub store: ControllerStore,

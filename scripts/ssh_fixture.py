@@ -10,7 +10,7 @@ from pathlib import Path
 
 import scratch
 from acceptance_http import unused_port
-from acceptance_process import wait_until
+from acceptance_process import descendants, kill, wait_until
 
 
 class SshFixture:
@@ -91,35 +91,8 @@ class SshFixture:
         """Drop only this disposable server's established sessions, retaining its listener."""
         if not self.server or self.server.poll() is not None:
             return
-        found = {self.server.pid}
-        records = {}
-        changed = True
-        while changed:
-            changed = False
-            for path in Path("/proc").glob("[0-9]*/stat"):
-                try:
-                    fields = path.read_text().rsplit(") ", 1)[1].split()
-                    pid = int(path.parent.name)
-                    if int(fields[1]) in found and pid not in found:
-                        found.add(pid)
-                        records[pid] = int(fields[19])
-                        changed = True
-                except (FileNotFoundError, ProcessLookupError, PermissionError):
-                    pass
-        for pid, ticks in records.items():
-            try:
-                if (
-                    int(
-                        Path(f"/proc/{pid}/stat")
-                        .read_text()
-                        .rsplit(") ", 1)[1]
-                        .split()[19]
-                    )
-                    == ticks
-                ):
-                    os.kill(pid, signal.SIGTERM)
-            except (FileNotFoundError, ProcessLookupError):
-                pass
+        for session in descendants(self.server.pid):
+            kill(session, signal.SIGTERM)
 
     def rotate_host_key(self):
         self.stop()

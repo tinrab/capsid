@@ -1,14 +1,14 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     thread,
 };
 
 use capsid_artifact::{ArtifactCache, Writer};
+use capsid_core::{len_u64, thread::JoinExt as _};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::secret::Keyring;
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
     Instance, PendingReason, PreparationId, ProjectId, RequestId,
@@ -16,13 +16,12 @@ use capsid_model::{
         Availability, ImportRequest, ObjectSpec, State as PreparationState,
         pull::{Pinned, PullOperation, PullRequest, State},
     },
-    project::queue_refusal,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::image::{FailureCategory, ImageFailure};
 use capsid_registry::{Credentials, RegistryClient, RegistryOptions};
 use capsid_store::ControllerStore;
-use tokio::sync::oneshot;
+use tokio::{runtime::Builder, sync::oneshot};
 
 use crate::{
     Controller,
@@ -30,7 +29,7 @@ use crate::{
         ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED,
         acquire::acquire, find, registry_login,
     },
-    turns::in_turns,
+    turns::{admit, in_turns},
 };
 
 fn owner(request: &PullRequest) -> ProjectId {
@@ -81,16 +80,16 @@ struct Work {
 }
 
 pub struct Puller {
-    root: PathBuf,
+    root: StateRoot,
     journal: PullJournal,
     client: RegistryClient,
     work: HashMap<RequestId, Work>,
 }
 
 impl Puller {
-    pub fn open(root: &Path, options: RegistryOptions) -> Result<Self> {
+    pub fn open(root: &StateRoot, options: RegistryOptions) -> Result<Self> {
         Ok(Self {
-            root: root.to_owned(),
+            root: root.clone(),
             journal: PullJournal::open(root)?,
             client: RegistryClient::create(options)?,
             work: HashMap::new(),
@@ -103,8 +102,8 @@ impl Puller {
 
     pub fn reservations(&self) -> Reservations {
         Reservations {
-            memory_mib: ACQUISITION_RESERVATION.memory_mib * self.work.len() as u64,
-            disk_bytes: ACQUISITION_RESERVATION.disk_bytes * self.work.len() as u64,
+            memory_mib: ACQUISITION_RESERVATION.memory_mib * len_u64(self.work.len()),
+            disk_bytes: ACQUISITION_RESERVATION.disk_bytes * len_u64(self.work.len()),
         }
     }
 
@@ -116,14 +115,9 @@ impl Puller {
             )
         })?;
         work.worker
-            .join()
-            .map_err(|_| {
-                ImageFailure::new(
-                    FailureCategory::Interrupted,
-                    "registry acquisition worker panicked",
-                )
-            })?
-            .map_err(|error| error.failure(FailureCategory::Unclassified))
+            .join_named("registry acquisition worker")
+            .map_err(|error| ImageFailure::new(FailureCategory::Interrupted, error))?
+            .map_err(|error| error.image_failure(FailureCategory::Unclassified))
     }
 
     pub fn find(&self, id: RequestId) -> Result<PullOperation> {
@@ -149,21 +143,13 @@ impl Puller {
         }
 
         images.require_assets()?;
-        let queued = self.queued()?;
-        let project = owner(&request);
-        let held = queued
-            .iter()
-            .filter(|job| owner(&job.request) == project)
-            .count();
-        if let Some(refusal) = queue_refusal(
+        admit(
             "registry pull queue",
-            MAX_QUEUED as u64,
-            project,
-            held as u64,
-            queued.len() as u64,
-        ) {
-            return Err(Error::busy(refusal));
-        }
+            MAX_QUEUED,
+            owner(&request),
+            &self.queued()?,
+            |job| owner(&job.request),
+        )?;
 
         let _guard = ArtifactCache::open(&self.root).try_lock()?;
         let operation = PullOperation {
@@ -214,7 +200,7 @@ impl Puller {
 
     fn observe_preparation(
         &self,
-        images: &mut Controller,
+        images: &Controller,
         mut job: PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
@@ -264,7 +250,7 @@ impl Puller {
 
     fn publish(
         &self,
-        images: &mut Controller,
+        images: &Controller,
         job: &PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
@@ -359,7 +345,7 @@ impl Puller {
                         self.save(&job)?;
                     }
                     Err(error) => {
-                        let failure = error.failure(FailureCategory::Unclassified);
+                        let failure = error.image_failure(FailureCategory::Unclassified);
                         self.fail(job, failure)?;
                     }
                 }
@@ -438,7 +424,7 @@ impl Puller {
                     acquire_until_cancelled(&root, &client, &job, credentials, &sender, cancelled)
                         .and_then(|()| fault::point(&root, "pull_worker_finishing", id));
                 if let Err(error) = &result {
-                    let failure = error.failure(FailureCategory::Unclassified);
+                    let failure = error.image_failure(FailureCategory::Unclassified);
                     let _ = sender.send(Event::Failed(failure));
                 }
                 result
@@ -494,16 +480,15 @@ fn import_request(job: &PullOperation, archive: &ObjectSpec) -> ImportRequest {
 }
 
 fn acquire_until_cancelled(
-    root: &Path,
+    root: &StateRoot,
     client: &RegistryClient,
     job: &PullOperation,
     credentials: Option<Credentials>,
     events: &SyncSender<Event>,
     cancelled: oneshot::Receiver<()>,
 ) -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    // no-slop-allow: no-runtime-builder -- a pull runs on its own thread and blocks on synchronous channels inside its async acquisition
+    let runtime = Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
         tokio::select! {
             result = acquire(root, client, job, credentials.as_ref(), events) => result,
@@ -524,15 +509,15 @@ mod tests {
         time::Duration,
     };
 
+    use capsid_core::testing::Result;
     use capsid_protocol::ContentDigest;
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> Result {
         let root = tempfile::tempdir()?;
-        let mut jobs = Puller::open(root.path(), RegistryOptions::default())?;
+        let mut jobs = Puller::open(&StateRoot::new(root.path()), RegistryOptions::default())?;
         let digest = ContentDigest::read(b"plan".as_slice())?;
         let selection = Pinned {
             plan: ObjectSpec {

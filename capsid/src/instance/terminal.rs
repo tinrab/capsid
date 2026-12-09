@@ -9,19 +9,23 @@ use std::{
     },
 };
 
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_protocol::{
-    ExitOutcome, MAX_FRAME_BYTES,
+    ExitOutcome,
     session::{CHUNK, Event, Input, Size},
 };
 use rustix::{
-    fs::OFlags,
+    fs::{self, Mode, OFlags},
     termios::{self, OptionalActions, Termios},
 };
 use serde::Serialize;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, unix::AsyncFd},
+    io::{AsyncRead, AsyncWrite, split, unix::AsyncFd},
     signal::unix::{SignalKind, signal},
+    sync::mpsc,
+    task::JoinHandle,
 };
 
 use crate::output;
@@ -37,9 +41,8 @@ impl Source {
             Self::Regular(input) => input.read(bytes),
             Self::Pollable(input) => loop {
                 let mut ready = input.readable().await?;
-                match ready.try_io(|input| input.get_ref().read(bytes)) {
-                    Ok(result) => return result,
-                    Err(_) => continue,
+                if let Ok(result) = ready.try_io(|input| input.get_ref().read(bytes)) {
+                    return result;
                 }
             },
         }
@@ -80,7 +83,7 @@ impl Drop for Console {
     }
 }
 
-struct ReaderTask(tokio::task::JoinHandle<()>);
+struct ReaderTask(JoinHandle<()>);
 
 impl Drop for ReaderTask {
     fn drop(&mut self) {
@@ -101,12 +104,12 @@ pub(crate) struct Terminal {
 pub(crate) enum OutputEvent {
     Stdout {
         offset: u64,
-        #[serde(with = "capsid_protocol::encoding")]
+        #[serde(with = "capsid_core::encoding")]
         data: Vec<u8>,
     },
     Stderr {
         offset: u64,
-        #[serde(with = "capsid_protocol::encoding")]
+        #[serde(with = "capsid_core::encoding")]
         data: Vec<u8>,
     },
     Gap {
@@ -172,23 +175,26 @@ impl Terminal {
         let input = if interactive {
             let file = File::from(stdin.as_fd().try_clone_to_owned()?);
             let metadata = file.metadata()?;
-            let null = metadata.file_type().is_char_device()
-                && metadata.rdev() == rustix::fs::makedev(1, 3);
+            let null =
+                metadata.file_type().is_char_device() && metadata.rdev() == fs::makedev(1, 3);
             if metadata.is_file() || null {
                 Some(Source::Regular(file))
             } else {
                 // dup() shares status flags with the caller and often stdout.
                 // Reopening our owned fd gives polling its own NONBLOCK flag.
                 let isolated = File::from(
-                    rustix::fs::open(
+                    fs::open(
                         format!("/proc/self/fd/{}", file.as_raw_fd()),
                         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
-                        rustix::fs::Mode::empty(),
+                        Mode::empty(),
                     )
                     .map_err(|error| {
-                        Error::from(error).context(
+                        let error = Error::from(error);
+                        Error::failure(
+                            error.category(),
                             "cannot open an independent stdin descriptor for streaming exec",
                         )
+                        .with_source(error)
                     })?,
                 );
                 let reopened = isolated.metadata()?;
@@ -234,9 +240,9 @@ impl Terminal {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut quit = signal(SignalKind::quit())?;
         let mut hangup = signal(SignalKind::hangup())?;
-        let (mut reader, mut writer) = tokio::io::split(stream);
+        let (mut reader, mut writer) = split(stream);
         if let Some(console) = &mut self.console {
-            send(
+            net::write_frame(
                 &mut writer,
                 &Input::Resize {
                     size: console.size()?,
@@ -248,21 +254,23 @@ impl Terminal {
             }
         }
 
-        let (events, mut incoming) = tokio::sync::mpsc::channel(2);
+        let (events, mut incoming) = mpsc::channel(2);
         let _reader = ReaderTask(tokio::spawn(async move {
             loop {
-                let event = receive(&mut reader).await;
+                let event = net::read_frame::<Event>(&mut reader)
+                    .await
+                    .map_err(Error::from);
                 let last = !matches!(&event, Ok(Event::Data { .. } | Event::Gap { .. }));
                 if events.send(event).await.is_err() || last {
                     break;
                 }
             }
         }));
-        let (outgoing, mut inputs) = tokio::sync::mpsc::channel::<Input>(1);
-        let (write_errors, mut failures) = tokio::sync::mpsc::channel(1);
+        let (outgoing, mut inputs) = mpsc::channel::<Input>(1);
+        let (write_errors, mut failures) = mpsc::channel(1);
         let _writer = ReaderTask(tokio::spawn(async move {
             while let Some(input) = inputs.recv().await {
-                if let Err(error) = send(&mut writer, &input).await {
+                if let Err(error) = net::write_frame(&mut writer, &input).await {
                     let _ = write_errors.send(error).await;
                     return;
                 }
@@ -373,9 +381,9 @@ impl Exchange {
         let event = event
             .ok_or_else(|| Error::internal("output reader stopped"))?
             .map_err(|error| {
-                error.context(format!(
+                Error::failure(error.category(), format!(
                     "exec connection lost at output offset {offset}; retry the original request ID to reattach, command was not rerun"
-                ))
+                )).with_source(error)
             })?;
         match event {
             Event::Data {
@@ -384,7 +392,7 @@ impl Exchange {
                 bytes,
             } if start == offset && bytes.len() <= CHUNK => {
                 self.offset = offset
-                    .checked_add(bytes.len() as u64)
+                    .checked_add(len_u64(bytes.len()))
                     .ok_or_else(|| Error::internal("output offset overflow"))?;
                 if self.events {
                     write_event(
@@ -435,29 +443,4 @@ async fn read_input(input: &mut Option<Source>, bytes: &mut [u8]) -> io::Result<
         Some(input) => input.read(bytes).await,
         None => future::pending().await,
     }
-}
-
-async fn send(writer: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(Error::invalid("input frame too large"));
-    }
-
-    writer
-        .write_all(&(bytes.len() as u32).to_be_bytes())
-        .await?;
-    writer.write_all(&bytes).await?;
-    writer.flush().await?;
-    Ok(())
-}
-
-async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> Result<Event> {
-    let size = reader.read_u32().await? as usize;
-    if size == 0 || size > MAX_FRAME_BYTES {
-        return Err(Error::invalid("invalid output frame size"));
-    }
-
-    let mut bytes = vec![0; size];
-    reader.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
 }

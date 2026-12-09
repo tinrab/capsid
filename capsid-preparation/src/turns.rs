@@ -1,6 +1,30 @@
 use std::collections::HashMap;
 
-use capsid_model::ProjectId;
+use capsid_core::len_u64;
+use capsid_error::{Error, Result};
+use capsid_model::{ProjectId, project::queue_refusal};
+
+// Admits one more queued item of `project` unless the queue named `queue`, or
+// the project's share of it, is full.
+pub(crate) fn admit<T>(
+    queue: &str,
+    capacity: u64,
+    project: ProjectId,
+    queued: &[T],
+    owner: impl Fn(&T) -> ProjectId,
+) -> Result<()> {
+    let held = queued.iter().filter(|item| owner(item) == project).count();
+    match queue_refusal(
+        queue,
+        capacity,
+        project,
+        len_u64(held),
+        len_u64(queued.len()),
+    ) {
+        Some(refusal) => Err(Error::busy(refusal)),
+        None => Ok(()),
+    }
+}
 
 // Orders queued work so that projects take turns: each project's first item,
 // then each one's second, and so on, in queue order within a turn. One

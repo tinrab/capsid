@@ -2,16 +2,17 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io,
-    path::{Path, PathBuf},
+    path::Path,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
 
 use capsid_artifact::{ArtifactCache, CacheLock, Roots, Usage, image};
 use capsid_attempt::SupervisorConfig;
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
+use capsid_host::{FileLock, StateRoot};
 use capsid_image_catalog::PruneJournal;
 use capsid_model::{
     AttemptId, PreparationId, RequestId,
@@ -61,13 +62,13 @@ struct Work {
 }
 
 pub struct Pruner {
-    root: PathBuf,
+    root: StateRoot,
     journal: PruneJournal,
     work: Option<Work>,
 }
 
 impl Pruner {
-    pub fn open(root: &Path) -> Result<Self> {
+    pub fn open(root: &StateRoot) -> Result<Self> {
         Ok(Self {
             root: root.to_owned(),
             journal: PruneJournal::open(root)?,
@@ -255,7 +256,12 @@ impl Pruner {
 
 // Everything a prune must keep: what the catalog, its pulls, the controller's
 // records, and pending acquisitions still use.
-fn roots(root: &Path, store: &ControllerStore, images: &Controller, all: bool) -> Result<Roots> {
+fn roots(
+    root: &StateRoot,
+    store: &ControllerStore,
+    images: &Controller,
+    all: bool,
+) -> Result<Roots> {
     let mut roots = Roots::default();
     images.protect(all, &mut roots)?;
     // Pools and durable classes start their sandboxes from images they never
@@ -298,7 +304,7 @@ fn cached(path: &Path) -> Result<Vec<ContentDigest>> {
 }
 
 fn prepare(
-    root: &Path,
+    root: &StateRoot,
     mut guard: CacheLock,
     mut roots: Roots,
     request_id: RequestId,
@@ -338,7 +344,7 @@ fn prepare(
 }
 
 // Configs also protect uncertain/orphan supervisors absent from normal listings.
-fn protect_supervisor_images(root: &Path, roots: &mut Roots) -> Result<()> {
+fn protect_supervisor_images(root: &StateRoot, roots: &mut Roots) -> Result<()> {
     for entry in entries(&root.attempts())? {
         let Some(attempt) = entry
             .file_name()
@@ -361,7 +367,7 @@ struct Claims {
     owned: Vec<Option<PreparedRecord>>,
 }
 
-fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
+fn claim_conversions(root: &StateRoot, roots: &mut Roots) -> Result<Claims> {
     let mut claims = Claims {
         locks: Vec::new(),
         owned: Vec::new(),
@@ -402,7 +408,7 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
 }
 
 fn protect_manifest_objects(
-    root: &Path,
+    root: &StateRoot,
     roots: &mut Roots,
     required: &HashSet<ContentDigest>,
 ) -> Result<()> {
@@ -437,7 +443,7 @@ fn remove_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn delete(root: &Path, prepared: Prepared) -> Result<State> {
+fn delete(root: &StateRoot, prepared: Prepared) -> Result<State> {
     for key in &prepared.plan.conversions {
         let directory = root.conversion(key);
         remove_file(&directory.join(READY_RECORD))?;

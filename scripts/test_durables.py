@@ -13,18 +13,13 @@ discards the checkpoint.
 """
 
 import concurrent.futures
-import shutil
 import sys
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
@@ -41,98 +36,105 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cdu", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid, image=args.image)
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
-
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
-    def definition(name, *, greeting=None, resume=False):
-        text = EXAMPLE.read_text()
-        text = text.replace("idle_ms = 30000", f"idle_ms = {IDLE_MS}")
-        text = text.replace(
-            'image = "docker.io/library/python:3.13-slim"', f'image = "{args.image}"'
+    with suite(args, "cdu", image=args.image) as report:
+        root = report.root
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
-        extra = "ready_timeout_ms = 180000\n"
-        if greeting:
-            extra += f'environment = {{ GREETING = "{greeting}" }}\n'
-        if resume:
-            text = text.replace('name = "counter"', 'name = "resume"')
-            extra += 'idle = "checkpoint"\n'
-        text = text.replace('egress = "none"\n', f'egress = "none"\n{extra}')
-        path = root / name
-        path.write_text(text)
-        return path
+        report.defer(session.stop_daemon)
 
-    def fetch(key, path="/count", *, class_name="counter"):
-        return session.command(
-            "durable", "fetch", f"{class_name}/{key}", path, timeout=240
-        ).strip()
+        # Supervisors outlive the daemon, so stop what the suite left running.
+        @report.defer
+        def stop_instances():
+            if session.daemon is None or session.daemon.poll() is not None:
+                return
+            for instance in session.json("--all-projects", "ps", expected=None) or []:
+                session.execute(
+                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
+                )
 
-    def inspect(key, *, class_name="counter"):
-        return session.json("durable", "inspect", f"{class_name}/{key}")
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        report.defer(pool.shutdown, wait=False, cancel_futures=True)
 
-    def state(key, *, class_name="counter"):
-        return inspect(key, class_name=class_name)["durable"]["state"]
+        def definition(name, *, greeting=None, resume=False):
+            text = EXAMPLE.read_text()
+            text = text.replace("idle_ms = 30000", f"idle_ms = {IDLE_MS}")
+            text = text.replace(
+                'image = "docker.io/library/python:3.13-slim"',
+                f'image = "{args.image}"',
+            )
+            extra = "ready_timeout_ms = 180000\n"
+            if greeting:
+                extra += f'environment = {{ GREETING = "{greeting}" }}\n'
+            if resume:
+                text = text.replace('name = "counter"', 'name = "resume"')
+                extra += 'idle = "checkpoint"\n'
+            text = text.replace('egress = "none"\n', f'egress = "none"\n{extra}')
+            path = root / name
+            path.write_text(text)
+            return path
 
-    def stopped(key, *, class_name="counter"):
-        return session.wait(
-            lambda: state(key, class_name=class_name) == "stopped", timeout=120
-        )
+        def fetch(key, path="/count", *, class_name="counter"):
+            return session.command(
+                "durable", "fetch", f"{class_name}/{key}", path, timeout=240
+            ).strip()
 
-    def checkpoint_state(identifier):
-        return kind(session.json("checkpoint", "inspect", identifier)["state"])
+        def inspect(key, *, class_name="counter"):
+            return session.json("durable", "inspect", f"{class_name}/{key}")
 
-    def volumes():
-        return {
-            volume["spec"]["name"]: kind(volume["state"])
-            for volume in session.json("volume", "ls")
-            if kind(volume["state"]) != "removed"
-        }
+        def state(key, *, class_name="counter"):
+            return inspect(key, class_name=class_name)["durable"]["state"]
 
-    try:
+        def stopped(key, *, class_name="counter"):
+            return session.wait(
+                lambda: state(key, class_name=class_name) == "stopped", timeout=120
+            )
+
+        def checkpoint_state(identifier):
+            return kind(session.json("checkpoint", "inspect", identifier)["state"])
+
+        def volumes():
+            return {
+                volume["spec"]["name"]: kind(volume["state"])
+                for volume in session.json("volume", "ls")
+                if kind(volume["state"]) != "removed"
+            }
+
         session.start()
         session.command("pull", args.image, timeout=900)
         session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
         created = session.json("durable", "class", "create", definition("counter.toml"))
-        check("a class is created from the example", created["revision"] == 1)
+        report.check("a class is created from the example", created["revision"] == 1)
 
-        check("the first request creates the sandbox", fetch("room-1") == "1")
+        report.check("the first request creates the sandbox", fetch("room-1") == "1")
         first = inspect("room-1")
-        check(
+        report.check(
             "the second request reaches the same sandbox with its state",
             fetch("room-1") == "2"
             and inspect("room-1")["instance"]["id"] == first["instance"]["id"],
         )
-        check("another key has its own state", fetch("room-2") == "1")
-        check(
+        report.check("another key has its own state", fetch("room-2") == "1")
+        report.check(
             "each key owns a volume named for its instance",
             {first["durable"]["instance_name"]} <= set(volumes()),
         )
 
         stopped("room-1")
-        check(
+        report.check(
             "an idle sandbox stops its instance",
             kind(session.inspect(first["durable"]["instance_name"])["observed"])
             == "stopped",
         )
-        check("the next request starts it with its state", fetch("room-1") == "3")
+        report.check(
+            "the next request starts it with its state", fetch("room-1") == "3"
+        )
         woken = inspect("room-1")
-        check(
+        report.check(
             "a restart from idle keeps the instance",
             woken["instance"]["id"] == first["instance"]["id"]
             and woken["durable"]["generation"] == 1
@@ -146,19 +148,19 @@ def main():
             "counter",
             definition("counter-v2.toml", greeting="v2"),
         )
-        check("an update makes a new revision", updated["revision"] == 2)
-        check(
+        report.check("an update makes a new revision", updated["revision"] == 2)
+        report.check(
             "a running sandbox keeps its revision until it stops",
             fetch("room-1", "/greeting") == ""
             and inspect("room-1")["durable"]["revision"] == 1,
         )
         stopped("room-1")
-        check(
+        report.check(
             "a stopped sandbox starts on the new revision",
             fetch("room-1", "/greeting") == "v2",
         )
         replaced = inspect("room-1")
-        check(
+        report.check(
             "the replacement keeps the volume and moves the generation",
             fetch("room-1") == "4"
             and replaced["durable"]["revision"] == 2
@@ -173,7 +175,7 @@ def main():
             for entry in session.json("durable", "ls", "counter")
             if entry["key"] == "room-3"
         ]
-        check(
+        report.check(
             "concurrent first requests to one key reach one sandbox",
             counts == [1, 2, 3, 4] and len(rooms) == 1,
         )
@@ -190,7 +192,7 @@ def main():
             ),
             timeout=120,
         )
-        check(
+        report.check(
             "removal takes the instance and the volume",
             removed_name not in volumes()
             and all(
@@ -198,7 +200,7 @@ def main():
                 for instance in session.json("ps")
             ),
         )
-        check("a removed key starts fresh", fetch("room-1") == "1")
+        report.check("a removed key starts fresh", fetch("room-1") == "1")
 
         for key in ["room-1", "room-2", "room-3"]:
             session.json("durable", "rm", f"counter/{key}")
@@ -206,7 +208,7 @@ def main():
             lambda: session.json("durable", "ls", "counter") == [], timeout=180
         )
         session.json("durable", "class", "rm", "counter")
-        check(
+        report.check(
             "a class without sandboxes is removed",
             session.json("durable", "class", "ls") == [],
         )
@@ -225,7 +227,7 @@ def main():
             key: inspect(key, class_name="resume")["durable"].get("checkpoint")
             for key in keys
         }
-        check(
+        report.check(
             "every idle sandbox of a checkpoint class is captured",
             all(checkpoints.values())
             and all(
@@ -238,13 +240,13 @@ def main():
                 for identifier in checkpoints.values()
             ),
         )
-        check(
+        report.check(
             "a checkpointed sandbox resumes with its memory and its volume",
             fetch("room-1", "/hits", class_name="resume") == "2"
             and fetch("room-1", class_name="resume") == "2",
         )
         resumed = inspect("room-1", class_name="resume")
-        check(
+        report.check(
             "a resume keeps the instance and discards the used checkpoint",
             resumed["instance"]["id"] == before["room-1"]["instance"]["id"]
             and session.wait(
@@ -254,7 +256,16 @@ def main():
             and "checkpoint_error" not in resumed["durable"],
         )
         stopped("room-1", class_name="resume")
-        check(
+
+        # A fetch during the idle capture is refused, so wait until it is done.
+        def recaptured():
+            identifier = inspect("room-1", class_name="resume")["durable"].get(
+                "checkpoint"
+            )
+            return identifier is not None and checkpoint_state(identifier) == "ready"
+
+        session.wait(recaptured, timeout=120, description="the idle checkpoint")
+        report.check(
             "a resumed sandbox is checkpointed again when idle",
             fetch("room-1", "/hits", class_name="resume") == "3",
         )
@@ -276,7 +287,7 @@ def main():
             ),
             timeout=180,
         )
-        check(
+        report.check(
             "removing a checkpointed sandbox discards its checkpoint",
             checkpoint_state(checkpoints["room-2"]) == "deleted"
             and removed_name not in volumes(),
@@ -286,16 +297,9 @@ def main():
         session.json("durable", "class", "rm", "resume")
         session.wait(lambda: session.json("ps") == [], timeout=120)
         session.wait(lambda: terminal(root), timeout=60)
-        check("no instance or volume outlives its sandbox", volumes() == {})
+        report.check("no instance or volume outlives its sandbox", volumes() == {})
         report.succeed()
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

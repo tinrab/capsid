@@ -1,5 +1,5 @@
 use std::{
-    fs, mem,
+    env, fs, mem,
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -7,14 +7,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::testing::Result;
 use capsid_database::{StoreError, schema};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::versions;
 use rusqlite::{Connection as Sqlite, backup::Backup};
 
 use crate::{
     Authority, ReplicatedConnection, check_recovery_projection, group::SNAPSHOT_ENTRIES, log_path,
-    testing::Result,
 };
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {
@@ -72,7 +72,7 @@ fn test_another_controllers_log_is_rejected() -> Result {
 #[test]
 fn test_snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let saved = root.path().join("old.db");
     let mut store = probe(&path)?;
     save_database(&store, &saved)?;
@@ -92,7 +92,7 @@ fn test_snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
 #[test]
 fn test_unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = probe(&path)?;
     assert!(
         store
@@ -115,7 +115,7 @@ fn test_unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() 
 #[test]
 fn test_offline_inspection_requires_every_committed_change_to_be_applied() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let saved = root.path().join("old.db");
     let mut store = probe(&path)?;
     save_database(&store, &saved)?;
@@ -134,11 +134,11 @@ fn test_offline_inspection_requires_every_committed_change_to_be_applied() -> Re
 
 #[test]
 fn test_crash_child() -> Result {
-    let Some(path) = std::env::var_os("CAPSID_AUTHORITY_TEST_PATH") else {
+    let Some(path) = env::var_os("CAPSID_AUTHORITY_TEST_PATH") else {
         return Ok(());
     };
     let path = PathBuf::from(path);
-    let boundary = std::env::var("CAPSID_AUTHORITY_TEST_BOUNDARY")?;
+    let boundary = env::var("CAPSID_AUTHORITY_TEST_BOUNDARY")?;
     let mut store = probe(&path)?;
     let tx = store.write()?;
     tx.execute("INSERT INTO probe VALUES (1, 'accepted')", [])?;
@@ -157,9 +157,9 @@ fn test_crash_child() -> Result {
 fn test_sigkill_at_acceptance_boundaries_keeps_only_accepted_changes() -> Result {
     for boundary in ["before_acceptance", "after_acceptance"] {
         let root = tempfile::tempdir()?;
-        let path = root.path().controller_db();
+        let path = StateRoot::new(root.path()).controller_db();
         drop(probe(&path)?);
-        let mut child = Command::new(std::env::current_exe()?)
+        let mut child = Command::new(env::current_exe()?)
             .args(["--exact", "tests::test_crash_child", "--nocapture"])
             .env("CAPSID_AUTHORITY_TEST_PATH", &path)
             .env("CAPSID_AUTHORITY_TEST_BOUNDARY", boundary)

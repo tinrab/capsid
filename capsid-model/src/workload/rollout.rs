@@ -1,9 +1,9 @@
+use capsid_core::{named_enum, one, range, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, NodeId, RequestId, RevisionId,
+    InstanceId, NodeId, RequestId, RevisionId, Validate,
     error::{Error, Result},
-    one,
     publication::{SPLIT_PERCENT, Split},
     time::{BootTime, UnixMillis},
     workload::MAX_REPLICAS,
@@ -11,7 +11,7 @@ use crate::{
 
 const MAX_MIN_HEALTHY_MS: u64 = 600_000;
 
-const MAX_PROGRESS_DEADLINE_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_PROGRESS_DEADLINE_MS: u64 = DAY_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Migration {
@@ -76,19 +76,20 @@ impl Default for UpdateSettings {
     }
 }
 
-impl UpdateSettings {
-    pub fn validate(&self) -> Result<()> {
-        if !(100..=600_000).contains(&self.ready_timeout_ms) || self.drain_timeout_ms > 300_000 {
-            return Err(Error::invalid(
-                "update readiness deadline must be 100..600000 ms and drain deadline 0..300000 ms",
-            ));
-        }
-
-        if !(1..=MAX_REPLICAS).contains(&self.max_parallel) || self.canary > MAX_REPLICAS {
-            return Err(Error::invalid(format!(
-                "update max_parallel must be 1..{MAX_REPLICAS} and canary 0..{MAX_REPLICAS}"
-            )));
-        }
+impl Validate for UpdateSettings {
+    fn validate(&self) -> Result<()> {
+        range::check(
+            "update ready_timeout_ms",
+            self.ready_timeout_ms,
+            100..=600_000,
+        )?;
+        range::check(
+            "update drain_timeout_ms",
+            self.drain_timeout_ms,
+            0..=300_000,
+        )?;
+        range::check("update max_parallel", self.max_parallel, 1..=MAX_REPLICAS)?;
+        range::check("update canary", self.canary, 0..=MAX_REPLICAS)?;
 
         if let Some(percent) = self.canary_traffic
             && (self.canary == 0 || !SPLIT_PERCENT.contains(&percent))
@@ -140,7 +141,7 @@ pub struct UpdateStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<UnixMillis>,
 
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub promoted: bool,
 
     // The percentage of traffic the canaries take until promotion.
@@ -204,14 +205,25 @@ pub enum UpdateState {
     },
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum UpdateStateKind {
+        Progressing = "progressing",
+        Paused = "paused",
+        Succeeded = "succeeded",
+        Failed = "failed",
+        Reverting = "reverting",
+    }
+}
+
 impl UpdateState {
-    pub fn as_str(&self) -> &'static str {
+    pub fn kind(&self) -> UpdateStateKind {
         match self {
-            Self::Progressing => "progressing",
-            Self::Paused => "paused",
-            Self::Succeeded => "succeeded",
-            Self::Failed { .. } => "failed",
-            Self::Reverting { .. } => "reverting",
+            Self::Progressing => UpdateStateKind::Progressing,
+            Self::Paused => UpdateStateKind::Paused,
+            Self::Succeeded => UpdateStateKind::Succeeded,
+            Self::Failed { .. } => UpdateStateKind::Failed,
+            Self::Reverting { .. } => UpdateStateKind::Reverting,
         }
     }
 

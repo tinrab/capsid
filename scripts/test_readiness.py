@@ -3,25 +3,17 @@
 
 import http.client
 import json
-import shutil
 import subprocess
-import sys
 import time
-import traceback
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import HELLO, suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process, remember, wait_until
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 from service_programs import PROGRAM
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
@@ -29,68 +21,89 @@ def main():
         __doc__, "capsid", "assets", "diagnostic-unjailed", prepared=HELLO
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-health-", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
-    )
-    identities, children = {}, []
-    clean, held = False, None
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
+    with suite(
+        args,
+        "capsid-health-",
         prepared=json.loads(args.prepared.read_bytes()),
         guest_assets=json.loads(args.assets.read_bytes()),
-    )
-    checks = report.checks
-    checked = report.checked
-
-    def state(name):
-        remember(root, identities, ("attempts",))
-        return session.inspect(name)
-
-    def ready(name, expected):
-        value = state(name)
-        return (
-            value
-            if value["observed"]["kind"] == "running"
-            and value["observed"]["application_ready"] == expected
-            else None
+    ) as report:
+        root = report.root
+        session = CliSession(
+            args.capsid, root, report.directory, args.diagnostic_unjailed, args.assets
         )
+        identities, children = {}, []
+        held = None
 
-    def run(name, port, *, probe="8080:/health", source=None, options=()):
-        return session.command(
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--memory-mib",
-            128,
-            "--writable-mib",
-            32,
-            "--readiness-http",
-            probe,
-            "-p",
-            f"{port}:8080",
-            *options,
-            "--prepared",
-            args.prepared if source is None else source,
-            "--",
-            "/bin/sh",
-            "-c",
-            PROGRAM,
-        )
+        @report.defer
+        def no_process_remains():
+            report["processes"] = list(identities.values())
+            assert not any(process(record) for record in identities.values()), (
+                "an owned process outlived the suite"
+            )
 
-    def shell(name, command):
-        return session.command("exec", name, "--", "/bin/sh", "-c", command)
+        report.defer(session.stop_daemon)
 
-    def remove(name):
-        session.command("stop", name)
-        session.command("rm", name)
+        @report.defer
+        def remove_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                remember(root, identities, ("attempts",))
+                for workload in session.json("workload", "ls"):
+                    session.command("workload", "rm", workload["id"])
+                for instance in session.json("ps"):
+                    remove(instance["id"])
 
-    try:
+        @report.defer
+        def stop_children():
+            if held is not None:
+                held.close()
+            for child in children:
+                if child.poll() is None:
+                    child.terminate()
+                child.communicate(timeout=10)
+
+        def state(name):
+            remember(root, identities, ("attempts",))
+            return session.inspect(name)
+
+        def ready(name, expected):
+            value = state(name)
+            return (
+                value
+                if value["observed"]["kind"] == "running"
+                and value["observed"]["application_ready"] == expected
+                else None
+            )
+
+        def run(name, port, *, probe="8080:/health", source=None, options=()):
+            return session.command(
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--memory-mib",
+                128,
+                "--writable-mib",
+                32,
+                "--readiness-http",
+                probe,
+                "-p",
+                f"{port}:8080",
+                *options,
+                "--prepared",
+                args.prepared if source is None else source,
+                "--",
+                "/bin/sh",
+                "-c",
+                PROGRAM,
+            )
+
+        def shell(name, command):
+            return session.command("exec", name, "--", "/bin/sh", "-c", command)
+
+        def remove(name):
+            session.command("stop", name)
+            session.command("rm", name)
+
         session.start()
         for value in ("0:/health", "8080:http://other/", "8080:/a\r\nX: value"):
             failed = session.execute(
@@ -104,7 +117,7 @@ def main():
             assert "readiness" in failed.stderr, failed.stderr
         assert session.json("ps") == []
         assert not list((root / "images").iterdir())
-        checked(
+        report.check(
             "invalid_probe_input_fails_before_artifact_transfer_or_instance_creation"
         )
 
@@ -121,14 +134,14 @@ def main():
         session.command("cp", marker, "web:/tmp/marker")
         assert shell("web", "cat /tmp/marker") == marker.read_text()
         assert session.command("logs", "web") == ""
-        checked(
+        report.check(
             "listening_application_stays_unpublished_until_probe_success_while_exec_copy_and_logs_work"
         )
         shell("web", "echo ok > /tmp/www/health")
         good = session.wait(lambda: ready("web", True))
         assert good["observed"]["readiness"]["last_result"] == {"kind": "success"}
         session.wait(lambda: fetch(port) == b"served\n")
-        checked(
+        report.check(
             "successful_http_check_opens_publication_and_reports_ready_separately_from_running"
         )
 
@@ -157,7 +170,7 @@ def main():
         shell("web", "echo recovered > /tmp/www/health")
         session.wait(lambda: ready("web", True))
         session.wait(lambda: fetch(port) == b"served\n")
-        checked(
+        report.check(
             "readiness_loss_withdraws_new_connections_preserves_existing_streams_and_recovers_in_the_same_vm"
         )
 
@@ -190,7 +203,7 @@ def main():
         session.start()
         assert state("web")["attempt"] == initial["attempt"]
         session.wait(lambda: ready("web", True))
-        checked(
+        report.check(
             "readiness_and_publication_continue_during_controller_loss_without_restarting_the_vm"
         )
         session.command("stop", "web")
@@ -202,7 +215,7 @@ def main():
             == initial["spec"]["process"]["readiness"]
         )
         remove("web")
-        checked(
+        report.check(
             "retained_start_preserves_the_probe_and_private_data_and_resets_monitor_state"
         )
         port = unused_port()
@@ -239,7 +252,7 @@ def main():
         session.wait(lambda: ready("file", False))
         assert fetch(port) is None
         remove("file")
-        checked(
+        report.check(
             "file_readiness_requires_a_regular_guest_file_and_controls_publication_without_blocking_copy"
         )
 
@@ -298,7 +311,7 @@ def main():
             shell(name, "/bin/busybox wget -qO- http://127.0.0.1:8080/data")
             == "served\n"
         )
-        checked(
+        report.check(
             "slow_http_checks_time_out_without_blocking_management_or_completing_synchronous_deploy"
         )
         shell(
@@ -320,50 +333,14 @@ def main():
         start = time.monotonic()
         session.command("workload", "rm", "slow")
         assert time.monotonic() - start < 8
-        checked(
+        report.check(
             "declarative_readiness_thresholds_reapply_and_stop_work_without_health_driven_restarts"
         )
 
         assert session.json("ps") == []
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        traceback.print_exc()
-    finally:
-        if held is not None:
-            held.close()
-        for child in children:
-            if child.poll() is None:
-                child.terminate()
-            child.communicate(timeout=10)
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                remember(root, identities, ("attempts",))
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"])
-                for instance in session.json("ps"):
-                    remove(instance["id"])
-        except Exception:
-            clean = False
-            traceback.print_exc()
-        finally:
-            session.stop_daemon()
-        if any(process(record) for record in identities.values()):
-            clean = False
-        report["processes"] = list(identities.values())
-        report["state_root"] = None if clean else str(root)
-        if clean:
-            report.succeed(diagnostic=args.diagnostic_unjailed)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(f"State retained at {root}", file=sys.stderr)
-    print(
-        f"{'PASS' if clean else 'FAIL'}: {len(checks)} readiness checks through real CLI and KVM"
-    )
-    return 0 if clean else 1
+        print(f"PASS: {len(report.checks)} readiness checks through real CLI and KVM")
+        report.succeed(diagnostic=args.diagnostic_unjailed)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

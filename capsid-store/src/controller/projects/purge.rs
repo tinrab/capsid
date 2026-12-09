@@ -75,7 +75,8 @@ struct Refusals(Option<String>);
 impl Refusals {
     fn note<T>(&mut self, what: impl Display, result: Result<T>) {
         match result {
-            Ok(_) | Err(StoreError::NotFound { .. }) => {}
+            Ok(_) => {}
+            Err(error) if error.is_not_found() => {}
             Err(error) => {
                 if self.0.is_none() {
                     self.0 = Some(format!("{what}: {error}"));
@@ -294,15 +295,15 @@ fn ids<T: FromSql>(connection: &Connection, sql: &str, project: ProjectId) -> Re
 }
 
 fn egress_policies(connection: &Connection, project: ProjectId) -> Result<Vec<PolicyReference>> {
-    let rows: Vec<(String, i64)> = connection
-        .prepare_cached(EGRESS)?
-        .query_map([project], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(String, u64)> = records::rows(connection, EGRESS, [project], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
     rows.into_iter()
         .map(|(id, revision)| {
-            let id = Uuid::parse_str(&id).map_err(|_| StoreError::corrupt("egress policy ID"))?;
-            let revision = NonZeroU64::new(records::unsigned(revision)?)
-                .ok_or_else(|| StoreError::corrupt("egress policy revision"))?;
+            let id = Uuid::parse_str(&id)
+                .map_err(|_| StoreError::corrupt("stored egress policy ID is corrupt"))?;
+            let revision = NonZeroU64::new(revision)
+                .ok_or_else(|| StoreError::corrupt("stored egress policy revision is corrupt"))?;
             Ok(PolicyReference { id, revision })
         })
         .collect()

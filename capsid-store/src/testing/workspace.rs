@@ -1,5 +1,6 @@
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     Instance, RequestId, Valid, VolumeMount,
     volume::{self, Filesystem},
@@ -10,7 +11,7 @@ use capsid_model::{
 
 use crate::{
     ControllerStore, GrantReport, NewInstance,
-    testing::{Result, spec, valid_name},
+    testing::{spec, valid_name},
 };
 
 pub struct Fixture {
@@ -24,7 +25,9 @@ pub struct Fixture {
 impl Fixture {
     pub fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+        let mut store = ControllerStore::open(&Authority::isolated(
+            &StateRoot::new(root.path()).controller_db(),
+        )?)?;
         let volume = store.create_volume(
             RequestId::new(),
             Valid::create(volume::Spec {

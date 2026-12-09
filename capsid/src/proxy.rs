@@ -1,18 +1,20 @@
-use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
+use std::{net::SocketAddr, process::ExitCode};
 
+use capsid_cluster_protocol::RelayConnectivity;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{PublishedPort, cluster::Role};
 use capsid_proxy::{self as proxy, relay};
 use clap::Subcommand;
 use serde::Serialize;
 
-use crate::{cli::StateDirArgs, membership, output};
+use crate::{cli::StateDirArgs, membership, output::Output};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     Relay {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(
             long,
@@ -35,7 +37,7 @@ pub(crate) enum Command {
 
     Serve {
         #[arg(long)]
-        state_dir: PathBuf,
+        state_dir: StateRoot,
 
         #[arg(long)]
         service: String,
@@ -55,7 +57,7 @@ struct Released {
     released: bool,
 }
 
-pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, output: Output) -> Result<ExitCode> {
     match command {
         Command::Relay {
             state_dir,
@@ -65,9 +67,9 @@ pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
         } => {
             let connectivity = match (listen, advertise, libp2p_ingress) {
                 (Some(listen), Some(advertise), false) => {
-                    capsid_cluster_protocol::RelayConnectivity::Tcp { listen, advertise }
+                    RelayConnectivity::Tcp { listen, advertise }
                 }
-                (None, None, true) => capsid_cluster_protocol::RelayConnectivity::Libp2p,
+                (None, None, true) => RelayConnectivity::Libp2p,
                 _ => {
                     return Err(Error::invalid(
                         "proxy data ingress must select TCP or libp2p",
@@ -76,18 +78,18 @@ pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
             };
             relay::serve(&state_dir, connectivity).await?;
         }
-        Command::RelayStatus(args) => output::describe(json, &relay::status(&args.state_dir)?)?,
+        Command::RelayStatus(args) => output.describe(&relay::status(&args.state_dir)?)?,
         Command::Release(args) => {
             proxy::release(&args.state_dir).await?;
-            output::describe(json, &Released { released: true })?;
+            output.describe(&Released { released: true })?;
         }
         Command::Serve {
             state_dir,
             service,
             ports,
         } => proxy::serve(&state_dir, service, ports).await?,
-        Command::Status(args) => output::describe(json, &proxy::status(&args.state_dir)?)?,
-        Command::Membership(command) => return membership::run(command, Role::Proxy, json).await,
+        Command::Status(args) => output.describe(&proxy::status(&args.state_dir)?)?,
+        Command::Membership(command) => return membership::run(command, Role::Proxy, output).await,
     }
     Ok(ExitCode::SUCCESS)
 }

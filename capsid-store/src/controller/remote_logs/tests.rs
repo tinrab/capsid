@@ -1,7 +1,8 @@
 use std::{fs, num::NonZeroU64};
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     NodeId, ObservedState, OperationKind, RequestId,
     execution::Observation,
@@ -12,7 +13,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::remote_logs::*,
-    testing::{self, Result, small_spec},
+    testing::{self, small_spec},
 };
 
 fn completion(text: &str) -> Result<Completion> {
@@ -28,7 +29,7 @@ fn completion(text: &str) -> Result<Completion> {
 fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_replace_new_output()
 -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let first = store
@@ -71,7 +72,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     assert!(store.remote_completion_ready(&first)?);
     store.worker_observation(node, &observed)?;
     let record: String = store.connection.query_row(
-        "SELECT record FROM execution_assignments WHERE instance=?1",
+        "SELECT record FROM execution_assignments WHERE instance = ?1",
         [first.id],
         |r| r.get(0),
     )?;
@@ -169,11 +170,11 @@ fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> R
             .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
             .is_none()
     );
-    let count: i64 =
+    let count: usize =
         store
             .connection
-            .query_row("SELECT count(*) FROM remote_attempt_logs", [], |r| r.get(0))?;
-    assert_eq!(count, COMPLETION_RETENTION as i64);
+            .query_row("SELECT COUNT(*) FROM remote_attempt_logs", [], |r| r.get(0))?;
+    assert_eq!(count, COMPLETION_RETENTION);
     let invalid = Completion {
         application: RetainedLog {
             start: 1,

@@ -1,28 +1,28 @@
 use std::{
-    fs::{self, File},
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
+    fs,
     str::FromStr,
     time::{Duration, Instant},
 };
 
 use capsid_attempt::ProcessState;
+use capsid_core::{
+    procfs::{self, Meminfo},
+    units::mib,
+};
 use capsid_error::{Error, Result};
-use capsid_host::{HostMemory, PreparationDir, StateLayout, systemd};
+use capsid_host::{PreparationDir, StateRoot, systemd};
 use capsid_model::{
     AttemptId, PreparationId, RuntimeMode,
     image::{Preparation, Stage, State},
-    mib,
     worker::CleanupState,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::{ContentDigest, image::FailureCategory};
-use capsid_task::{Invocation, Task};
+use capsid_task::{Invocation, Placement, Task, spawn_helper};
 
 use crate::{
     Controller,
-    executor::{self, Config, ExecutionState, FormatterState, Snapshot},
+    executor::{self, Config, ExecutionState, Snapshot},
     guard::{self, Observation, Outcome},
 };
 
@@ -151,7 +151,7 @@ impl Controller {
             }
 
             snapshot = final_snapshot;
-            job.resolution = snapshot.resolution.clone();
+            job.resolution.clone_from(&snapshot.resolution);
             if let Some(reason) = formatter_unconfirmed(&snapshot.formatter)? {
                 job.state = State::Unknown {
                     reason: reason.to_owned(),
@@ -160,7 +160,7 @@ impl Controller {
             }
         }
 
-        job.resolution = snapshot.resolution.clone();
+        job.resolution.clone_from(&snapshot.resolution);
         let interrupted = |reason: &str| State::Failed {
             category: FailureCategory::Interrupted,
             reason: reason.to_owned(),
@@ -179,8 +179,7 @@ impl Controller {
             job.state = interrupted("host reboot interrupted image preparation");
             job.cleanup = CleanupState::TerminationConfirmed;
         } else if let ProcessState::Running { process } = &snapshot.runtime {
-            capsid_host::terminate_process(process)?;
-            if !capsid_host::process_is_live(process)? {
+            if capsid_host::terminate_and_confirm(process, Duration::ZERO)? {
                 job.state =
                     interrupted("builder supervisor disappeared; its recorded VMM was terminated");
                 job.cleanup = CleanupState::TerminationConfirmed;
@@ -199,11 +198,7 @@ impl Controller {
         Ok(true)
     }
 
-    fn remove_resources(
-        &mut self,
-        job: &mut Preparation,
-        directory: &PreparationDir,
-    ) -> Result<()> {
+    fn remove_resources(&self, job: &mut Preparation, directory: &PreparationDir) -> Result<()> {
         let config: Config = capsid_host::read_json(&directory.config())?;
         if config.mode == RuntimeMode::Jailed && systemd::cgroup_directory(config.attempt).exists()
         {
@@ -262,43 +257,22 @@ impl Controller {
         }
 
         self.launches.insert(job.id, now);
-        let directory = self.root.preparation(job.id);
-        if !directory.launch_intent().exists() {
-            let mut file = File::options()
-                .write(true)
-                .create_new(true)
-                .open(directory.launch_intent())?;
-            file.write_all(
-                b"Supervisor must durably claim this image preparation before creating a VMM.\n",
-            )?;
-            file.sync_all()?;
-            capsid_host::sync_directory(&directory)?;
-        }
-
-        let mut command = if self.mode == RuntimeMode::Jailed {
-            systemd::run_command(
-                job.attempt,
-                BUILDER_MEMORY_MIB,
-                BUILDER_VCPUS,
-                &self.drivers.executable,
-            )
-        } else {
-            Command::new(&self.drivers.executable)
-        };
-        command
-            .args(Invocation::new(&self.root, Task::PrepareImage { id: job.id }).args())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if self.mode == RuntimeMode::Jailed {
-            if !command.status()?.success() {
-                return Err(Error::internal(
-                    "could not launch image preparation service",
-                ));
+        self.root.preparation(job.id).write_launch_intent()?;
+        let placement = if self.mode == RuntimeMode::Jailed {
+            Placement::Unit {
+                attempt: job.attempt,
+                memory_mib: BUILDER_MEMORY_MIB,
+                vcpus: BUILDER_VCPUS,
             }
         } else {
-            self.children.push(command.spawn()?);
-        }
+            Placement::Child
+        };
+        let invocation = Invocation::new(&self.root, Task::PrepareImage { id: job.id });
+        self.children.extend(spawn_helper(
+            &self.drivers.executable,
+            &invocation,
+            placement,
+        )?);
         Ok(())
     }
 }
@@ -323,7 +297,7 @@ fn terminal_state(snapshot: Option<&Snapshot>) -> State {
 // The images that finished builders recorded, which a prune must keep even
 // before the catalog has observed them.
 pub(crate) fn snapshot_images(
-    root: &Path,
+    root: &StateRoot,
     jobs: &[(PreparationId, AttemptId)],
 ) -> Result<Vec<ContentDigest>> {
     let mut images = Vec::new();
@@ -343,15 +317,15 @@ pub(crate) fn snapshot_images(
 }
 
 fn admitted(
-    root: &Path,
+    root: &StateRoot,
     shared: Reservations,
     builders: Reservations,
     config: &Config,
 ) -> Result<bool> {
-    let HostMemory {
+    let Meminfo {
         total_mib: total_memory,
         available_mib: available_memory,
-    } = capsid_host::host_memory()?;
+    } = procfs::meminfo()?;
     Ok(
         (shared + builders).fits_memory(total_memory, BUILDER_MEMORY_MIB)
             && builders.fits_memory(available_memory, BUILDER_MEMORY_MIB)
@@ -362,7 +336,7 @@ fn admitted(
     )
 }
 
-fn disk_reservation(root: &Path, config: &Config) -> Result<u64> {
+fn disk_reservation(root: &StateRoot, config: &Config) -> Result<u64> {
     let archive = root.artifact(&config.request.archive).metadata()?.len();
     let input_disk = mib(archive
         .div_ceil(mib(1))
@@ -411,16 +385,16 @@ fn observe_guard(job: &mut Preparation, observation: Observation) {
 
 // A formatter left behind by a lost supervisor must be confirmed dead before
 // the preparation can settle.
-fn formatter_unconfirmed(formatter: &FormatterState) -> Result<Option<&'static str>> {
+fn formatter_unconfirmed(formatter: &ProcessState) -> Result<Option<&'static str>> {
     match formatter {
-        FormatterState::Running { process } => {
-            capsid_host::terminate_process(process)?;
-            Ok(capsid_host::process_is_live(process)?
-                .then_some("builder formatter termination remains unconfirmed"))
-        }
-        FormatterState::Starting => Ok(Some(
+        ProcessState::Running { process } => Ok((!capsid_host::terminate_and_confirm(
+            process,
+            Duration::ZERO,
+        )?)
+        .then_some("builder formatter termination remains unconfirmed")),
+        ProcessState::Starting => Ok(Some(
             "builder supervisor disappeared without an authoritative formatter spawn result",
         )),
-        FormatterState::NotStarted | FormatterState::Exited { .. } => Ok(None),
+        ProcessState::NotStarted | ProcessState::Exited { .. } => Ok(None),
     }
 }

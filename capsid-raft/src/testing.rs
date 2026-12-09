@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    error::Error,
     io,
     ops::Range,
     path::{Path, PathBuf},
@@ -8,14 +7,15 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::sync::lock;
+pub(crate) use capsid_core::testing::Result;
 use rusqlite::{Connection, session::Session};
+use tokio::time;
 
 use crate::{
     BasicNode, Command, MemberId, Outcome, Raft, Request, Response, Timing, Transport, initialize,
-    lock, propose, serve, start,
+    propose, serve, start,
 };
-
-pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 pub(crate) const TIMING: Timing = Timing {
     heartbeat: Duration::from_millis(50),
@@ -253,7 +253,7 @@ pub(crate) async fn wait<T>(mut probe: impl FnMut() -> Option<T>) -> Result<T> {
         if let Some(value) = probe() {
             return Ok(value);
         }
-        tokio::time::sleep(POLL).await;
+        time::sleep(POLL).await;
     }
     Err("condition was not reached within 10 seconds".into())
 }

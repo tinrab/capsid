@@ -1,13 +1,15 @@
 use std::{
+    env, error, fs,
     io::{self, Read},
-    path::PathBuf,
+    num::NonZeroU64,
 };
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId,
-    execution::Delivery,
+    execution::{self, Delivery},
+    versions,
 };
 use capsid_runtime::Channel;
 use capsid_store::{ControllerStore, NewInstance};
@@ -35,7 +37,7 @@ struct Step {
 struct Ack {
     instance: InstanceId,
     attempt: AttemptId,
-    sequence: std::num::NonZeroU64,
+    sequence: NonZeroU64,
 }
 
 #[derive(Deserialize)]
@@ -46,22 +48,22 @@ struct Guest {
     action: capsid_protocol::GuestAction,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+fn main() -> Result<(), Box<dyn error::Error>> {
+    let args: Vec<_> = env::args().skip(1).collect();
     let [root, action] = args.as_slice() else {
         return Err("use ROOT version|source|step|apply|observations|ack|guest".into());
     };
-    let root = PathBuf::from(root);
+    let root = StateRoot::new(root);
     let mut input = Vec::new();
     io::stdin()
-        .take((capsid_model::execution::MAX_COMMAND_BYTES + 4096) as u64)
+        .take((execution::MAX_COMMAND_BYTES + 4096) as u64)
         .read_to_end(&mut input)?;
     let response = match action.as_str() {
         "version" => {
-            serde_json::json!({"cluster_protocol_version":capsid_model::versions::CLUSTER_PROTOCOL})
+            serde_json::json!({"cluster_protocol_version":versions::CLUSTER_PROTOCOL})
         }
         "source" | "step" => {
-            std::fs::create_dir_all(&root)?;
+            fs::create_dir_all(&root)?;
             let mut source = ControllerStore::open(&Authority::isolated(&root.controller_db())?)?;
             let instance = if action == "source" {
                 let request: Source = serde_json::from_slice(&input)?;

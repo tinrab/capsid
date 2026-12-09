@@ -1,28 +1,27 @@
 use std::{
     fs::{self, File},
     io::{self, ErrorKind},
+    num::NonZero,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    result,
     time::{Duration, SystemTime},
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_checkpoint::{compatibility, guest};
+use capsid_checkpoint::{self as checkpoint, compatibility, restore};
+use capsid_core::{
+    IgnoreNotFound, Scratch, files,
+    units::{MIB, mib},
+};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_model::{
-    AttemptId, MIB, RuntimeMode, checkpoint::Compatibility, mib, time::BootId, versions,
-};
-use capsid_protocol::{
-    CheckpointId, ContentDigest,
-    boot::Network,
-    checkpoint::{Action, Phase},
-};
+use capsid_host::{STAGING_GRACE, StateRoot};
+use capsid_model::{AttemptId, RuntimeMode, checkpoint::Compatibility, time::BootId, versions};
+use capsid_protocol::{CheckpointId, ContentDigest, boot::Network};
 use capsid_runtime::{
     BootFiles, DiskSource, Purpose, RuntimeConfig,
     firecracker::{
-        self, API_SOCKET, PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE,
-        SNAPSHOT_MEMORY, VmState,
+        PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
     },
 };
 use capsid_transfer::{MANIFEST, open_file};
@@ -36,10 +35,9 @@ const BUDGET_BYTES: u64 = 4 * 1024 * MIB;
 const MAX_SNAPSHOTS: usize = 16;
 
 // A snapshot that no attempt restored for this long is removed.
-const IDLE: Duration = Duration::from_secs(60 * 60);
+const IDLE: Duration = Duration::from_hours(1);
 
 // A capture that left its staging directory this long ago has died.
-const STAGING_GRACE: Duration = Duration::from_secs(10 * 60);
 
 const STAGE: &str = "snapshot-stage";
 
@@ -63,12 +61,12 @@ struct Key<'a> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    version: u32,
+    schema_version: u32,
     key: ContentDigest,
     checkpoint: CheckpointId,
     source_attempt: AttemptId,
     // Snapshots are a cache that is never synced to disk; a host boot ends them.
-    host_boot: BootId,
+    host_boot_id: BootId,
     compatibility: Compatibility,
     memory_bytes: u64,
     machine_bytes: u64,
@@ -120,7 +118,7 @@ struct Stored {
     bytes: u64,
 }
 
-fn directory(state: &Path, key: &ContentDigest) -> PathBuf {
+fn directory(state: &StateRoot, key: &ContentDigest) -> PathBuf {
     state.snapshots().join(key.hex())
 }
 
@@ -154,11 +152,7 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
         memory_mib: spec.resources.memory_mib,
         writable_mib: spec.resources.writable_mib,
         network: launch.network,
-        tcp_ports: spec
-            .tcp_ports()?
-            .into_iter()
-            .map(|port| port.get())
-            .collect(),
+        tcp_ports: spec.tcp_ports()?.into_iter().map(NonZero::get).collect(),
     };
     Ok(Some(Plan {
         key: ContentDigest::of(&serde_json::to_vec(&key)?),
@@ -166,17 +160,17 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
     }))
 }
 
-fn read_manifest(state: &Path, key: &ContentDigest) -> Result<Option<Manifest>> {
+fn read_manifest(state: &StateRoot, key: &ContentDigest) -> Result<Option<Manifest>> {
     let manifest: Option<Manifest> =
         capsid_host::read_json_optional(&directory(state, key).join(MANIFEST))?;
-    Ok(manifest.filter(|manifest| manifest.version == versions::STATE_RECORD))
+    Ok(manifest.filter(|manifest| manifest.schema_version == versions::STATE_RECORD))
 }
 
 // Links the snapshot's memory and machine state into the VM root and clones its
 // disk to the instance's private disk. None means the attempt boots instead,
 // and captures the snapshot once its guest is ready.
 pub(crate) fn claim(
-    state: &Path,
+    state: &StateRoot,
     config: &SupervisorConfig,
     plan: &mut Plan,
     vm: &Path,
@@ -188,7 +182,7 @@ pub(crate) fn claim(
     };
     let firecracker = &config.runtime.firecracker()?.firecracker;
     if manifest.key != plan.key
-        || manifest.host_boot != capsid_host::boot_id()?
+        || manifest.host_boot_id != capsid_host::boot_id()?
         || manifest.compatibility != compatibility(firecracker)?
     {
         discard(state, &plan.key)?;
@@ -210,21 +204,19 @@ pub(crate) fn claim(
             fs::hard_link(source.join(name), vm.join(target))?;
         }
 
-        let input = open_file(&source.join(PRIVATE_DISK))?;
-        if input.metadata()?.len() != manifest.disk_bytes {
-            return Err(Error::invalid("snapshot disk size does not match"));
-        }
-
-        let staging = disk.with_extension("snapshot.tmp");
-        fs::remove_file(&staging).ignore_not_found()?;
-        let output = capsid_host::create_private(&staging)?;
-        capsid_host::clone_file(&input, &output)?;
+        let staging = Scratch::new(disk.with_extension("snapshot.tmp"));
+        fs::remove_file(staging.path()).ignore_not_found()?;
+        let output = capsid_host::clone_private(
+            &source.join(PRIVATE_DISK),
+            staging.path(),
+            Some(manifest.disk_bytes),
+        )?;
         if config.mode == RuntimeMode::Jailed {
             capsid_host::fchown_nobody(&output)?;
         }
 
         output.sync_all()?;
-        capsid_host::rename_durable(&staging, disk)?;
+        capsid_host::rename_durable(staging.path(), disk)?;
         Ok(())
     })();
     if let Err(error) = result {
@@ -249,7 +241,7 @@ pub(crate) fn claim(
 }
 
 pub(crate) fn resume(config: &SupervisorConfig, vm: &Path, restore: &Restore) -> Result<()> {
-    capsid_checkpoint::restore::resume(
+    restore::resume(
         config,
         vm,
         restore.checkpoint,
@@ -263,14 +255,14 @@ pub(crate) fn resume(config: &SupervisorConfig, vm: &Path, restore: &Restore) ->
 // to its own launch. An error after the guest was released leaves the attempt
 // usable; Err(Fatal) means the guest could not be released.
 pub(crate) fn capture(
-    state: &Path,
+    state: &StateRoot,
     config: &SupervisorConfig,
     plan: &Plan,
     vm: &Path,
     disk: &Path,
-) -> std::result::Result<bool, Failure> {
+) -> result::Result<bool, Failure> {
     let snapshots = state.snapshots();
-    capsid_host::private_directory(&snapshots).map_err(|error| Failure::Skipped(error.into()))?;
+    files::private_directory(&snapshots).map_err(|error| Failure::Skipped(error.into()))?;
     let published = directory(state, &plan.key);
     let staging = snapshots.join(format!(".{}.capture", plan.key.hex()));
     match fs::create_dir(&staging) {
@@ -280,6 +272,7 @@ pub(crate) fn capture(
         Err(error) => return Err(Failure::Skipped(error.into())),
     }
 
+    let staging = Scratch::new(staging);
     let result = (|| {
         if published.try_exists()? {
             return Ok(false);
@@ -295,40 +288,37 @@ pub(crate) fn capture(
         let compatibility = compatibility(firecracker)?;
         let stage = vm.join(STAGE);
         fs::remove_dir_all(&stage).ignore_not_found()?;
-        capsid_host::private_directory(&stage).map_err(Error::from)?;
+        files::private_directory(&stage).map_err(Error::from)?;
         if config.mode == RuntimeMode::Jailed {
             capsid_host::chown_nobody(&stage)?;
         }
 
-        let mut manifest = freeze(config, vm, &stage, disk, &staging, compatibility)?;
+        let directory = staging.path();
+        let mut manifest = freeze(config, vm, &stage, disk, directory, compatibility)?;
         manifest.key = plan.key.clone();
         for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
-            fs::rename(stage.join(name), staging.join(name))?;
+            fs::rename(stage.join(name), directory.join(name))?;
         }
 
         fs::remove_dir(&stage)?;
         for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK] {
-            fs::set_permissions(staging.join(name), fs::Permissions::from_mode(0o400))?;
+            fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o400))?;
             if config.mode == RuntimeMode::Jailed {
-                capsid_host::chown_nobody(&staging.join(name))?;
+                capsid_host::chown_nobody(&directory.join(name))?;
             }
         }
 
-        capsid_host::atomic_json(&staging.join(MANIFEST), &manifest)?;
-        fs::rename(&staging, &published)?;
+        capsid_host::atomic_json(&directory.join(MANIFEST), &manifest)?;
         Ok(true)
     })();
     match result {
-        Ok(captured) => {
-            fs::remove_dir_all(&staging)
-                .ignore_not_found()
-                .map_err(Failure::skipped)?;
-            Ok(captured)
+        Ok(true) => {
+            staging.persist(&published)?;
+            Ok(true)
         }
+        Ok(false) => Ok(false),
         Err(failure) => {
-            // The capture failure is what the attempt reports; leftover
-            // staging is removed by the next capture or by the sweep.
-            let _ = fs::remove_dir_all(&staging);
+            // The capture failure is what the attempt reports.
             let _ = fs::remove_dir_all(vm.join(STAGE));
             Err(failure)
         }
@@ -341,12 +331,6 @@ pub(crate) enum Failure {
 
     // The guest may still be paused or stopped by its barrier.
     Fatal(Error),
-}
-
-impl Failure {
-    fn skipped(error: impl Into<Error>) -> Self {
-        Self::Skipped(error.into())
-    }
 }
 
 impl From<Error> for Failure {
@@ -368,57 +352,35 @@ fn freeze(
     disk: &Path,
     staging: &Path,
     compatibility: Compatibility,
-) -> std::result::Result<Manifest, Failure> {
+) -> result::Result<Manifest, Failure> {
     let checkpoint = CheckpointId::new();
-    let api = vm.join(API_SOCKET);
     let mut prepared = false;
     let snapshot = (|| {
-        let status = guest(config, vm, Action::Prepare { checkpoint })?;
+        let status = checkpoint::prepare(config, vm, checkpoint)?;
         prepared = true;
-        if status.phase != Phase::Quiesced || status.checkpoint != checkpoint {
-            return Err(Error::invalid("guest did not confirm its boot barrier"));
-        }
-
-        let path = |name: &str| {
-            if config.mode == RuntimeMode::Jailed {
-                format!("/{STAGE}/{name}")
-            } else {
-                format!("{STAGE}/{name}")
-            }
-        };
-        firecracker::set_state(&api, VmState::Paused)?;
-        firecracker::create_snapshot(&api, &path(SNAPSHOT_MACHINE), &path(SNAPSHOT_MEMORY))?;
+        checkpoint::confirm_quiesced(config, &status, checkpoint)?;
+        checkpoint::pause_and_snapshot(config, vm, STAGE)?;
         // The disk must be cloned while the VCPUs are paused so that it matches
         // the memory snapshot's page cache.
-        let input = open_file(disk)?;
-        let output = capsid_host::create_private(&staging.join(PRIVATE_DISK))?;
-        capsid_host::clone_file(&input, &output)?;
+        let output = capsid_host::clone_private(disk, &staging.join(PRIVATE_DISK), None)?;
         Ok(Manifest {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             key: ContentDigest::of(b""),
             checkpoint,
             source_attempt: config.attempt,
-            host_boot: capsid_host::boot_id()?,
+            host_boot_id: capsid_host::boot_id()?,
             compatibility,
             memory_bytes: open_file(&stage.join(SNAPSHOT_MEMORY))?.metadata()?.len(),
             machine_bytes: open_file(&stage.join(SNAPSHOT_MACHINE))?.metadata()?.len(),
-            disk_bytes: input.metadata()?.len(),
+            disk_bytes: output.metadata()?.len(),
         })
     })();
     // A failed Prepare may still have left a barrier that refuses the launch.
-    let release = (|| {
-        if firecracker::state(&api)? == Some(VmState::Paused) {
-            firecracker::set_state(&api, VmState::Resumed)?;
-        }
-
-        match guest(config, vm, Action::Cancel { checkpoint }) {
-            Ok(status) if status.phase == Phase::Running => Ok(()),
-            Ok(_) => Err(Error::invalid("guest did not release its boot barrier")),
-            // A Prepare the guest refused left no barrier to cancel.
-            Err(_) if !prepared => Ok(()),
-            Err(error) => Err(error),
-        }
-    })();
+    let release = match checkpoint::release(config, vm, checkpoint) {
+        // A Prepare the guest refused left no barrier to cancel.
+        Err(_) if !prepared => Ok(()),
+        released => released,
+    };
     if let Err(error) = release {
         return Err(Failure::Fatal(error));
     }
@@ -426,7 +388,7 @@ fn freeze(
 }
 
 // Removes the least recently restored snapshots until one more of this size fits.
-fn make_room(state: &Path, memory_bytes: u64) -> Result<()> {
+fn make_room(state: &StateRoot, memory_bytes: u64) -> Result<()> {
     let mut snapshots = list(state)?;
     snapshots.sort_by_key(|stored| stored.used);
     let mut total: u64 = snapshots.iter().map(|stored| stored.bytes).sum();
@@ -442,14 +404,14 @@ fn make_room(state: &Path, memory_bytes: u64) -> Result<()> {
     }
 
     if total.saturating_add(needed) > BUDGET_BYTES {
-        return Err(Error::quota(
+        return Err(Error::quota_exceeded(
             "the snapshot budget cannot hold this guest's memory",
         ));
     }
     Ok(())
 }
 
-fn list(state: &Path) -> Result<Vec<Stored>> {
+fn list(state: &StateRoot) -> Result<Vec<Stored>> {
     let mut snapshots = Vec::new();
     let Some(entries) = fs::read_dir(state.snapshots()).ignore_not_found()? else {
         return Ok(snapshots);
@@ -477,7 +439,7 @@ fn list(state: &Path) -> Result<Vec<Stored>> {
 }
 
 // The number of snapshots this host keeps and the bytes they hold.
-pub fn usage(state: &Path) -> Result<(usize, u64)> {
+pub fn usage(state: &StateRoot) -> Result<(usize, u64)> {
     let snapshots = list(state)?;
     Ok((
         snapshots.len(),
@@ -485,19 +447,19 @@ pub fn usage(state: &Path) -> Result<(usize, u64)> {
     ))
 }
 
-fn discard(state: &Path, key: &ContentDigest) -> Result<()> {
+fn discard(state: &StateRoot, key: &ContentDigest) -> Result<()> {
     fs::remove_dir_all(directory(state, key)).ignore_not_found()?;
     Ok(())
 }
 
-pub(crate) fn discard_plan(state: &Path, plan: &Plan) -> Result<()> {
+pub(crate) fn discard_plan(state: &StateRoot, plan: &Plan) -> Result<()> {
     discard(state, &plan.key)
 }
 
 // Removes snapshots that no attempt restored within IDLE and staging that a
 // dead capture left behind. A clone links what it uses, so removal never
 // pulls files from under a running VM.
-pub fn sweep(state: &Path) -> Result<usize> {
+pub fn sweep(state: &StateRoot) -> Result<usize> {
     let now = SystemTime::now();
     let mut removed = 0;
     for stored in list(state)? {
@@ -513,10 +475,7 @@ pub fn sweep(state: &Path) -> Result<usize> {
     for entry in entries {
         let entry = entry?;
         if entry.file_name().to_string_lossy().starts_with('.')
-            && now
-                .duration_since(entry.metadata()?.modified()?)
-                .unwrap_or_default()
-                >= STAGING_GRACE
+            && capsid_host::older_than(&entry.path(), STAGING_GRACE)?
         {
             fs::remove_dir_all(entry.path()).ignore_not_found()?;
         }
@@ -528,31 +487,29 @@ pub fn sweep(state: &Path) -> Result<usize> {
 mod tests {
     use std::{
         fs::{self, File},
-        path::{Path, PathBuf},
+        path::PathBuf,
         time::{Duration, SystemTime},
     };
 
-    use capsid_host::StateLayout;
+    use capsid_core::{testing::Result, units::MIB};
+    use capsid_host::{STAGING_GRACE, StateRoot};
     use capsid_model::{
-        AttemptId, MIB,
+        AttemptId,
         checkpoint::{Artifact, Compatibility},
         versions,
     };
     use capsid_protocol::{CheckpointId, ContentDigest};
     use capsid_transfer::MANIFEST;
 
-    use crate::{
-        snapshot::{IDLE, Manifest, STAGING_GRACE, make_room, sweep},
-        testing::Result,
-    };
+    use crate::snapshot::{IDLE, Manifest, make_room, sweep};
 
     fn manifest(bytes: u64) -> Result<Manifest> {
         Ok(Manifest {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             key: ContentDigest::of(b"key"),
             checkpoint: CheckpointId::new(),
             source_attempt: AttemptId::new(),
-            host_boot: capsid_host::boot_id()?,
+            host_boot_id: capsid_host::boot_id()?,
             compatibility: Compatibility {
                 uid: 0,
                 architecture: String::new(),
@@ -569,7 +526,7 @@ mod tests {
         })
     }
 
-    fn publish(state: &Path, name: &str, bytes: u64, used: SystemTime) -> Result<PathBuf> {
+    fn publish(state: &StateRoot, name: &str, bytes: u64, used: SystemTime) -> Result<PathBuf> {
         let path = state.snapshots().join(name);
         fs::create_dir_all(&path)?;
         capsid_host::atomic_json(&path.join(MANIFEST), &manifest(bytes)?)?;
@@ -580,29 +537,31 @@ mod tests {
     #[test]
     fn test_room_for_a_capture_removes_the_least_recently_restored_snapshots() -> Result {
         let state = tempfile::tempdir()?;
+        let state_root = StateRoot::new(state.path());
         let now = SystemTime::now();
         let gib = 1024 * MIB;
-        let old = publish(state.path(), "old", 3 * gib, now - Duration::from_secs(60))?;
-        let new = publish(state.path(), "new", gib, now)?;
-        make_room(state.path(), gib / 2)?;
+        let old = publish(&state_root, "old", 3 * gib, now - Duration::from_secs(60))?;
+        let new = publish(&state_root, "new", gib, now)?;
+        make_room(&state_root, gib / 2)?;
         assert!(!old.exists());
         assert!(new.exists());
-        assert!(make_room(state.path(), 4 * gib).is_err());
+        assert!(make_room(&state_root, 4 * gib).is_err());
         Ok(())
     }
 
     #[test]
     fn test_a_sweep_removes_idle_snapshots_and_dead_staging() -> Result {
         let state = tempfile::tempdir()?;
+        let state_root = StateRoot::new(state.path());
         let now = SystemTime::now();
-        let idle = publish(state.path(), "idle", 1, now - IDLE - Duration::from_secs(1))?;
-        let used = publish(state.path(), "used", 1, now)?;
-        let staging = state.path().snapshots().join(".dead.capture");
+        let idle = publish(&state_root, "idle", 1, now - IDLE - Duration::from_secs(1))?;
+        let used = publish(&state_root, "used", 1, now)?;
+        let staging = state_root.snapshots().join(".dead.capture");
         fs::create_dir_all(&staging)?;
         File::open(&staging)?.set_modified(now - STAGING_GRACE - Duration::from_secs(1))?;
-        let live = state.path().snapshots().join(".live.capture");
+        let live = state_root.snapshots().join(".live.capture");
         fs::create_dir_all(&live)?;
-        assert_eq!(sweep(state.path())?, 1);
+        assert_eq!(sweep(&state_root)?, 1);
         assert!(!idle.exists());
         assert!(used.exists());
         assert!(!staging.exists());

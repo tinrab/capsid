@@ -10,12 +10,15 @@ use rusqlite::Connection;
 use crate::controller::{
     ControllerStore,
     workloads::{
-        created, find_by_id, revision,
+        created, find, revision,
         rollout::renew_revision,
         scaling::{add_replica, retire},
         update_workload,
     },
 };
+
+const WORKLOAD_LAUNCH_EXISTS_BY_REQUEST: &str =
+    "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)";
 
 // Whether a service's replica can move with its volumes: a stateful
 // service's, or a single-replica service's with named volumes, placed on the
@@ -114,7 +117,7 @@ impl ControllerStore {
             return Ok(());
         }
 
-        let mut workload = find_by_id(&tx, id)?;
+        let mut workload = find(&tx, id)?;
         if workload.state != Lifecycle::Active {
             return Err(StoreError::conflict("the service is being removed"));
         }
@@ -158,7 +161,7 @@ impl ControllerStore {
 fn records_launch(connection: &Connection, record: &Relocation) -> Result<bool> {
     records::exists(
         connection,
-        "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)",
+        WORKLOAD_LAUNCH_EXISTS_BY_REQUEST,
         [record.replacement_request],
     )
 }

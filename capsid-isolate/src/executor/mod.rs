@@ -16,18 +16,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::{ErrorReport, diagnostic, len_u64};
 use capsid_model::script::LoadedVersion;
-use capsid_protocol::{ContentDigest, ErrorReport};
+use capsid_protocol::ContentDigest;
 pub(crate) use failure::LoadError;
 pub(crate) use heap::{Heap, host_budget_mib};
 pub(crate) use limits::Breach;
 pub(crate) use state::{Invocation, LogLine};
 use tokio::{
+    runtime,
     sync::{mpsc, oneshot},
     task::LocalSet,
+    time,
 };
+use v8::V8;
 
 use crate::{
+    conversion::to_usize,
     error::{Error, Result},
     executor::{
         clients::Clients,
@@ -79,8 +84,8 @@ impl Pool {
         static PLATFORM: Once = Once::new();
         PLATFORM.call_once(|| {
             let platform = v8::new_default_platform(0, false).make_shared();
-            v8::V8::initialize_platform(platform);
-            v8::V8::initialize();
+            V8::initialize_platform(platform);
+            V8::initialize();
         });
         let watchdog = Watchdog::start(executors)?;
         let heap = Arc::new(heap);
@@ -104,9 +109,16 @@ impl Pool {
     pub(crate) fn submit(&self, version: &ContentDigest, job: Job) -> Result<()> {
         let mut hasher = DefaultHasher::new();
         version.hash(&mut hasher);
-        let slot = usize::try_from(hasher.finish()).unwrap_or_default() % self.senders.len();
-        self.senders[slot].send(job).map_err(|_| Error::Stopped)
+        let slot = to_usize(
+            hasher.finish() % len_u64(self.senders.len()),
+            "executor slot",
+        )?;
+        self.senders[slot].send(job).map_err(|_| stopped())
     }
+}
+
+pub(crate) fn stopped() -> Error {
+    Error::internal("the script executor stopped")
 }
 
 // What every executor thread shares.
@@ -119,7 +131,8 @@ struct Shared {
 }
 
 fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
-    let started = tokio::runtime::Builder::new_current_thread()
+    // no-slop-allow: no-runtime-builder -- each executor thread owns the runtime its V8 isolates run on
+    let started = runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(Error::from)
@@ -127,7 +140,7 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
     let (runtime, clients) = match started {
         Ok(started) => started,
         Err(error) => {
-            eprintln!(
+            diagnostic::error!(
                 "capsid-isolate: executor {slot} failed to start: {}",
                 error.report()
             );
@@ -174,7 +187,7 @@ impl Executor {
         mut jobs: mpsc::UnboundedReceiver<Job>,
         mut finished: mpsc::UnboundedReceiver<Completion>,
     ) {
-        let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
+        let mut sweep = time::interval(SWEEP_INTERVAL);
         loop {
             tokio::select! {
                 job = jobs.recv() => match job {
@@ -371,7 +384,7 @@ impl Executor {
     }
 
     // Answers and drops invocations whose time ran out.
-    fn sweep(&mut self) {
+    fn sweep(&self) {
         let now = Instant::now();
         for isolate in self.isolates.values() {
             isolate.with_state(|state| expire(state, now));

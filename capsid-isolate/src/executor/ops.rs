@@ -1,12 +1,16 @@
 use std::time::Duration;
 
+use capsid_core::units::DAY_MS;
 use capsid_protocol::ContentDigest;
 use reqwest::StatusCode;
+use rustix::rand::{self, GetRandomFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384, Sha512};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task, time};
+use url::quirks;
 
 use crate::{
+    conversion::{to_u16, to_usize},
     executor::{
         failure::{FetchError, NotBytes},
         state::{Completion, MAX_TIMERS, Settled, Signal, State},
@@ -18,7 +22,7 @@ use crate::{
 pub(crate) const MAX_FETCH_BYTES: usize = 32 * 1024 * 1024;
 
 // The longest single timer.
-const MAX_SLEEP_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_SLEEP_MS: i64 = DAY_MS.cast_signed();
 
 const MAX_RANDOM_BYTES: usize = 65_536;
 
@@ -100,14 +104,14 @@ fn set(
     Some(())
 }
 
-fn throw(scope: &mut v8::PinScope<'_, '_>, message: &str) {
+fn throw(scope: &v8::PinScope<'_, '_>, message: &str) {
     if let Some(message) = v8::String::new(scope, message) {
         let error = v8::Exception::type_error(scope, message);
         scope.throw_exception(error);
     }
 }
 
-fn text(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<v8::Value>) -> String {
+fn text(scope: &v8::PinScope<'_, '_>, value: v8::Local<v8::Value>) -> String {
     value.to_rust_string_lossy(scope)
 }
 
@@ -124,7 +128,7 @@ fn bytes(value: v8::Local<v8::Value>) -> Result<Option<Vec<u8>>, NotBytes> {
 }
 
 pub(crate) fn uint8_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
+    scope: &v8::PinScope<'s, '_>,
     data: Vec<u8>,
 ) -> Option<v8::Local<'s, v8::Uint8Array>> {
     let length = data.len();
@@ -135,7 +139,7 @@ pub(crate) fn uint8_array<'s>(
 
 // The invocation whose code is running: the runtime sets it before each event
 // and promise continuations carry it.
-fn current(scope: &mut v8::PinScope<'_, '_>) -> Option<u32> {
+fn current(scope: &v8::PinScope<'_, '_>) -> Option<u32> {
     let marker = scope.get_continuation_preserved_embedder_data();
     marker
         .is_uint32()
@@ -163,7 +167,7 @@ fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8:
     let status = args
         .get(1)
         .uint32_value(scope)
-        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| to_u16(status, "response status").ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR.as_u16());
     let headers = text(scope, args.get(2));
     let Ok(headers) = serde_json::from_str::<Vec<(String, String)>>(&headers) else {
@@ -260,8 +264,8 @@ fn sleep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
         state.timers += 1;
     }
 
-    tokio::task::spawn_local(async move {
-        tokio::time::sleep(Duration::from_millis(milliseconds.unsigned_abs())).await;
+    task::spawn_local(async move {
+        time::sleep(Duration::from_millis(milliseconds.unsigned_abs())).await;
         reporter.complete(Ok(Settled::Slept));
     });
     rv.set(promise.into());
@@ -294,7 +298,7 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     let Some((promise, reporter)) = pending(scope) else {
         return;
     };
-    tokio::task::spawn_local(async move {
+    task::spawn_local(async move {
         reporter.complete(perform(client, outbound, body).await);
     });
     rv.set(promise.into());
@@ -385,19 +389,18 @@ fn decode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
 }
 
 fn random(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let length = args
-        .get(0)
-        .uint32_value(scope)
-        .and_then(|length| usize::try_from(length).ok())
-        .unwrap_or_default();
-    if length > MAX_RANDOM_BYTES {
+    let length = args.get(0).uint32_value(scope).unwrap_or_default();
+    let Some(length) = to_usize(length, "random length")
+        .ok()
+        .filter(|length| *length <= MAX_RANDOM_BYTES)
+    else {
         return throw(scope, "too many random bytes");
-    }
+    };
 
     let mut data = vec![0; length];
     let mut filled = 0;
     while filled < length {
-        match rustix::rand::getrandom(&mut data[filled..], rustix::rand::GetRandomFlags::empty()) {
+        match rand::getrandom(&mut data[filled..], GetRandomFlags::empty()) {
             Ok(count) => filled += count,
             Err(_) => return throw(scope, "no random bytes are available"),
         }
@@ -443,22 +446,22 @@ fn url(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8
     if let Some(component) = component {
         // The setters ignore values the standard ignores, as browsers do.
         let _ = match component.as_str() {
-            "protocol" => url::quirks::set_protocol(&mut parsed, &value),
-            "username" => url::quirks::set_username(&mut parsed, &value),
-            "password" => url::quirks::set_password(&mut parsed, &value),
-            "host" => url::quirks::set_host(&mut parsed, &value),
-            "hostname" => url::quirks::set_hostname(&mut parsed, &value),
-            "port" => url::quirks::set_port(&mut parsed, &value),
+            "protocol" => quirks::set_protocol(&mut parsed, &value),
+            "username" => quirks::set_username(&mut parsed, &value),
+            "password" => quirks::set_password(&mut parsed, &value),
+            "host" => quirks::set_host(&mut parsed, &value),
+            "hostname" => quirks::set_hostname(&mut parsed, &value),
+            "port" => quirks::set_port(&mut parsed, &value),
             "pathname" => {
-                url::quirks::set_pathname(&mut parsed, &value);
+                quirks::set_pathname(&mut parsed, &value);
                 Ok(())
             }
             "search" => {
-                url::quirks::set_search(&mut parsed, &value);
+                quirks::set_search(&mut parsed, &value);
                 Ok(())
             }
             "hash" => {
-                url::quirks::set_hash(&mut parsed, &value);
+                quirks::set_hash(&mut parsed, &value);
                 Ok(())
             }
             _ => return throw(scope, "unknown URL component"),
@@ -466,17 +469,17 @@ fn url(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8
     }
 
     let parts = UrlParts {
-        href: url::quirks::href(&parsed).to_owned(),
-        origin: url::quirks::origin(&parsed),
-        protocol: url::quirks::protocol(&parsed).to_owned(),
-        username: url::quirks::username(&parsed).to_owned(),
-        password: url::quirks::password(&parsed).to_owned(),
-        host: url::quirks::host(&parsed).to_owned(),
-        hostname: url::quirks::hostname(&parsed).to_owned(),
-        port: url::quirks::port(&parsed).to_owned(),
-        pathname: url::quirks::pathname(&parsed).to_owned(),
-        search: url::quirks::search(&parsed).to_owned(),
-        hash: url::quirks::hash(&parsed).to_owned(),
+        href: quirks::href(&parsed).to_owned(),
+        origin: quirks::origin(&parsed),
+        protocol: quirks::protocol(&parsed).to_owned(),
+        username: quirks::username(&parsed).to_owned(),
+        password: quirks::password(&parsed).to_owned(),
+        host: quirks::host(&parsed).to_owned(),
+        hostname: quirks::hostname(&parsed).to_owned(),
+        port: quirks::port(&parsed).to_owned(),
+        pathname: quirks::pathname(&parsed).to_owned(),
+        search: quirks::search(&parsed).to_owned(),
+        hash: quirks::hash(&parsed).to_owned(),
     };
     let Ok(json) = serde_json::to_string(&parts) else {
         return;

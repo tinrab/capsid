@@ -3,12 +3,12 @@ use std::{
     fmt::Display,
     fs,
     num::NonZeroU16,
-    path::Path,
     time::Duration,
 };
 
+use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateRoot;
 use capsid_identity::{GRANT_CLOCK_SKEW, Identity, Info, ScopedGrant, private_read};
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
@@ -53,7 +53,7 @@ impl ScopedGrant for IngressGrant {
 
     fn from_fields(cluster: ClusterId, fields: &[&str]) -> capsid_identity::Result<Self> {
         let [node, workload, revision, instance, attempt, port] = fields else {
-            return Err(capsid_identity::Error::Invalid(
+            return Err(capsid_identity::Error::denied(
                 "certificate does not authorize service ingress",
             ));
         };
@@ -82,12 +82,12 @@ pub struct Configuration {
 }
 
 impl Configuration {
-    pub fn install(&self, root: &Path) -> Result<()> {
+    pub fn install(&self, root: &StateRoot) -> Result<()> {
         self.validate()?;
         let file = root
             .publisher(self.workload)
             .ingress_route(self.target.attempt);
-        capsid_host::private_directory(
+        files::private_directory(
             file.parent()
                 .ok_or_else(|| Error::internal("ingress route has no parent"))?,
         )?;
@@ -132,7 +132,7 @@ impl Configuration {
 }
 
 pub fn export(
-    root: &Path,
+    root: &StateRoot,
     workload: WorkloadId,
     target: &PublicationTarget,
     ports: &[PublishedPort],
@@ -163,7 +163,7 @@ pub fn export(
     Ok(config)
 }
 
-pub fn retain(root: &Path, workload: WorkloadId, targets: &[PublicationTarget]) -> Result<()> {
+pub fn retain(root: &StateRoot, workload: WorkloadId, targets: &[PublicationTarget]) -> Result<()> {
     let directory = root.publisher(workload).ingress();
     let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
         return Ok(());
@@ -174,7 +174,7 @@ pub fn retain(root: &Path, workload: WorkloadId, targets: &[PublicationTarget]) 
         let abandoned = file
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(capsid_host::is_atomic_temporary);
+            .is_some_and(files::is_atomic_temporary);
         if abandoned && entry.file_type()?.is_file() {
             // This directory has one writer. A completed prepare has no live atomic-json temp.
             fs::remove_file(file)?;
@@ -199,7 +199,7 @@ pub fn retain(root: &Path, workload: WorkloadId, targets: &[PublicationTarget]) 
 }
 
 pub fn prepare(
-    root: &Path,
+    root: &StateRoot,
     workload: WorkloadId,
     target: &PublicationTarget,
     node: NodeId,
@@ -245,7 +245,7 @@ pub fn prepare(
         );
     }
 
-    capsid_host::private_directory(
+    files::private_directory(
         path.parent()
             .ok_or_else(|| Error::internal("ingress credential has no parent"))?,
     )?;

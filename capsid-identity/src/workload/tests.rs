@@ -1,17 +1,17 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
+use capsid_core::testing::Result;
 use capsid_model::{
     AttemptId, InstanceId, ProjectId,
     identity::{AttemptClaims, Claims, Jwks},
     time::UnixMillis,
 };
-use rustls::{pki_types::UnixTime, server::WebPkiClientVerifier};
+use rustls::{crypto::aws_lc_rs, pki_types::UnixTime, server::WebPkiClientVerifier};
 
 use super::*;
 use crate::{
     inspection::{SubjectName, inspect},
     pem::certificates,
-    testing,
 };
 
 const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
@@ -38,14 +38,14 @@ fn claims() -> Claims {
     }
 }
 
-fn published(kid: &str, key: &NewKey) -> testing::Result<Jwks> {
+fn published(kid: &str, key: &NewKey) -> Result<Jwks> {
     Ok(Jwks {
         keys: vec![jwk(kid, &key.public)?],
     })
 }
 
 #[test]
-fn test_token_verifies_under_its_key() -> testing::Result {
+fn test_token_verifies_under_its_key() -> Result {
     let key = generate_token_key()?;
     let claims = claims();
     assert_eq!(
@@ -65,7 +65,7 @@ fn test_token_verifies_under_its_key() -> testing::Result {
         ..expected.clone()
     };
     assert!(verify_token(&token, &keys, &wrong_audience, NOW).is_err());
-    let later = NOW + std::time::Duration::from_secs(600 + TOKEN_LEEWAY_SECONDS);
+    let later = NOW + Duration::from_secs(600 + TOKEN_LEEWAY_SECONDS);
     assert!(verify_token(&token, &keys, &expected, later).is_err());
 
     let other = generate_token_key()?;
@@ -75,7 +75,7 @@ fn test_token_verifies_under_its_key() -> testing::Result {
 }
 
 #[test]
-fn test_token_fails_with_any_byte_changed() -> testing::Result {
+fn test_token_fails_with_any_byte_changed() -> Result {
     let key = generate_token_key()?;
     let token = sign_token(&key.private, "k1", &claims())?;
     let keys = published("k1", &key)?;
@@ -94,7 +94,7 @@ fn test_token_fails_with_any_byte_changed() -> testing::Result {
 }
 
 #[test]
-fn test_jwk_carries_the_public_point() -> testing::Result {
+fn test_jwk_carries_the_public_point() -> Result {
     let key = generate_token_key()?;
     let jwk = jwk("k1", &key.public)?;
     assert_eq!((jwk.kty.as_str(), jwk.crv.as_str()), ("EC", "P-256"));
@@ -106,7 +106,7 @@ fn test_jwk_carries_the_public_point() -> testing::Result {
 }
 
 #[test]
-fn test_workload_certificate_chains_to_its_authority() -> testing::Result {
+fn test_workload_certificate_chains_to_its_authority() -> Result {
     let authority = generate_authority(NOW)?;
     let authority_pem = String::from_utf8(authority.public.clone())?;
     let now = UnixMillis::now();
@@ -126,7 +126,7 @@ fn test_workload_certificate_chains_to_its_authority() -> testing::Result {
     roots.add(certificates(&authority_pem)?[0].clone())?;
     let verifier = WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots),
-        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        Arc::new(aws_lc_rs::default_provider()),
     )
     .build()?;
     verifier.verify_client_cert(&der[0], &[], UnixTime::now())?;

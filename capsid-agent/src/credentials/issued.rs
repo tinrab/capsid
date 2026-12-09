@@ -5,10 +5,14 @@ use std::{
     thread,
 };
 
+use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Error, Result, transport::Transport};
-use capsid_protocol::secrets::{
-    CredentialBinding, CredentialValues, CredentialsRequest, Part,
-    credentials::{DIRECTORY, PATH},
+use capsid_protocol::{
+    reason,
+    secrets::{
+        CredentialBinding, CredentialValues, CredentialsRequest, Part,
+        credentials::{DIRECTORY, PATH},
+    },
 };
 
 use crate::{
@@ -51,7 +55,7 @@ impl Issued {
     // Why the application cannot start yet, or `None` once every credential
     // is in place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = capsid_guest::lock(&self.progress);
+        let progress = lock(&self.progress);
         progress.environment.is_none().then(|| {
             progress
                 .waiting
@@ -61,10 +65,7 @@ impl Issued {
     }
 
     pub(crate) fn environment(&self) -> BTreeMap<String, String> {
-        capsid_guest::lock(&self.progress)
-            .environment
-            .clone()
-            .unwrap_or_default()
+        lock(&self.progress).environment.clone().unwrap_or_default()
     }
 }
 
@@ -81,17 +82,19 @@ fn deliver(
             .and_then(|reply: CredentialValues| apply(bindings, &reply, directory, owner));
         match reply {
             Ok(Outcome::Written(environment)) => {
-                let mut progress = capsid_guest::lock(progress);
+                let mut progress = lock(progress);
                 progress.waiting = None;
                 progress.environment = Some(environment);
                 return;
             }
             // The host held the call as long as it would; ask again.
-            Ok(Outcome::Waiting(waiting)) => capsid_guest::lock(progress).waiting = Some(waiting),
+            Ok(Outcome::Waiting(waiting)) => {
+                lock(progress).waiting = Some(waiting);
+            }
             Err(failure) => {
-                let message = format!("credentials: {}", capsid_guest::diagnostic(&failure));
-                eprintln!("{message}");
-                capsid_guest::lock(progress).waiting = Some(message);
+                let message = format!("credentials: {}", reason::of(&failure));
+                diagnostic::warning!("{message}");
+                lock(progress).waiting = Some(message);
                 thread::sleep(RETRY);
             }
         }
@@ -119,18 +122,13 @@ fn apply(
     let mut environment = BTreeMap::new();
     for (name, binding) in bindings {
         let value = reply.values.get(name).ok_or_else(|| {
-            Error::Rejected(format!("the host did not deliver credential {name}"))
+            Error::internal(format!("the host did not deliver credential {name}"))
         })?;
         let path = directory.join(name);
         prepare(&path, owner)?;
         let handle = open_directory(&path)?;
-        for part in Part::ALL {
-            replace(
-                &handle,
-                part.file_name(),
-                value.part(part).as_bytes(),
-                owner,
-            )?;
+        for &part in Part::ALL {
+            replace(&handle, part.as_str(), value.part(part).as_bytes(), owner)?;
         }
 
         for (variable, part) in &binding.environment {

@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
+use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, PublisherDir, StateLayout};
+use capsid_host::{Entries, PublisherDir, StateRoot};
 use capsid_model::{
     PublishedPort, WorkloadId,
     publication::{Http, Publication, Route},
@@ -14,16 +15,18 @@ use crate::{http::Policy, record::Snapshot};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
-    pub version: u32,
+    pub schema_version: u32,
     pub workload: WorkloadId,
     pub ports: Vec<PublishedPort>,
     #[serde(default)]
     pub http: Option<Http>,
 }
 
+capsid_host::versioned!(Config => versions::STATE_RECORD, Policy => versions::STATE_RECORD);
+
 #[derive(Serialize)]
 struct Stop {
-    version: u32,
+    schema_version: u32,
     workload: WorkloadId,
 }
 
@@ -43,7 +46,7 @@ pub fn save_route(path: &Path, route: &Route) -> Result<()> {
     Ok(capsid_host::atomic_json(path, route)?)
 }
 
-pub(crate) fn read_snapshot(root: &Path, id: WorkloadId) -> Result<Option<Snapshot>> {
+pub(crate) fn read_snapshot(root: &StateRoot, id: WorkloadId) -> Result<Option<Snapshot>> {
     Snapshot::read(&root.publisher(id).status(), id).ignore_not_found()
 }
 
@@ -52,20 +55,12 @@ pub(crate) fn alive(snapshot: &Snapshot) -> Result<bool> {
         && capsid_host::process_is_live(&snapshot.process)?)
 }
 
-pub fn create_root(root: &Path) -> Result<()> {
-    Ok(capsid_host::private_directory(&root.publishers())?)
+pub fn create_root(root: &StateRoot) -> Result<()> {
+    Ok(files::private_directory(&root.publishers())?)
 }
 
-pub fn withdraw_all(root: &Path) -> Result<()> {
-    for entry in fs::read_dir(root.publishers())? {
-        let entry = entry?;
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<WorkloadId>().ok())
-        else {
-            continue;
-        };
+pub fn withdraw_all(root: &StateRoot) -> Result<()> {
+    for (id, _) in capsid_host::named_entries::<WorkloadId>(&root.publishers(), Entries::Skip)? {
         let state = PublisherState::new(root, id);
         if !state.stopped()? {
             state.request_stop()?;
@@ -77,13 +72,13 @@ pub fn withdraw_all(root: &Path) -> Result<()> {
 // The controller's side of one workload's publisher: its declaration, route,
 // stop request, and the status the publisher reports back.
 pub struct PublisherState<'a> {
-    root: &'a Path,
+    root: &'a StateRoot,
     id: WorkloadId,
     directory: PublisherDir,
 }
 
 impl<'a> PublisherState<'a> {
-    pub fn new(root: &'a Path, id: WorkloadId) -> Self {
+    pub fn new(root: &'a StateRoot, id: WorkloadId) -> Self {
         Self {
             root,
             id,
@@ -92,7 +87,7 @@ impl<'a> PublisherState<'a> {
     }
 
     pub fn create_directory(&self) -> Result<()> {
-        Ok(capsid_host::private_directory(&self.directory)?)
+        Ok(files::private_directory(&self.directory)?)
     }
 
     pub fn inspect(&self) -> Result<Publication> {
@@ -159,14 +154,14 @@ impl<'a> PublisherState<'a> {
 
     pub fn configure(&self, ports: &[PublishedPort], http: Option<&Http>) -> Result<()> {
         let config = Config {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             workload: self.id,
             ports: ports.to_vec(),
             http: http.cloned(),
         };
         match capsid_host::read_json_optional::<Config>(&self.directory.config())? {
             Some(old)
-                if old.version == versions::STATE_RECORD
+                if old.schema_version == versions::STATE_RECORD
                     && old.workload == self.id
                     && old.http == config.http
                     && PublishedPort::same_bindings(&old.ports, &config.ports) =>
@@ -182,7 +177,7 @@ impl<'a> PublisherState<'a> {
 
     pub fn write_http_policy(&self, generation: u64, accepting: bool) -> Result<()> {
         let policy = Policy {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             generation,
             accepting,
         };
@@ -200,7 +195,7 @@ impl<'a> PublisherState<'a> {
             capsid_host::atomic_json(
                 &path,
                 &Stop {
-                    version: versions::STATE_RECORD,
+                    schema_version: versions::STATE_RECORD,
                     workload: self.id,
                 },
             )?;

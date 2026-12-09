@@ -1,14 +1,11 @@
-use std::str::FromStr;
-
-use capsid_protocol::named_enum;
+use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    AttemptId, InstanceId, NodeId, ProjectId,
+    AttemptId, InstanceId, NodeId, ProjectId, Validate,
     api::route::IDENTITY_JWKS,
     error::{Error, Result},
-    is_default,
     time::UnixMillis,
 };
 
@@ -32,31 +29,8 @@ named_enum! {
     }
 }
 
-impl FromStr for KeyKind {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("identity key kind must be token or certificate"))
-    }
-}
-
 #[cfg(feature = "sql")]
-impl rusqlite::ToSql for KeyKind {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for KeyKind {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-    }
-}
+capsid_core::sql_text!(KeyKind);
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,31 +43,8 @@ named_enum! {
     }
 }
 
-impl FromStr for KeyState {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("identity key state must be next, active, or retired"))
-    }
-}
-
 #[cfg(feature = "sql")]
-impl rusqlite::ToSql for KeyState {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for KeyState {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-    }
-}
+capsid_core::sql_text!(KeyState);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,8 +89,10 @@ impl Settings {
         }
         Ok(lifetime)
     }
+}
 
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Settings {
+    fn validate(&self) -> Result<()> {
         validate_trust_domain(&self.trust_domain)?;
         if let Some(issuer) = &self.issuer {
             validate_issuer(issuer)?;

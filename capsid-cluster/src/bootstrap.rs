@@ -1,14 +1,15 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use capsid_authority::Authority;
 use capsid_cluster_registry as registry;
+use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, present, try_lock_file};
+use capsid_host::{StateRoot, present, try_lock_file};
 use capsid_identity::{ControlTransport, Identity, private_read};
 use capsid_membership::p2p;
 use capsid_model::{NodeId, cluster::Endpoint, time::UnixMillis};
 
-pub fn check_standalone(root: &Path) -> Result<()> {
+pub fn check_standalone(root: &StateRoot) -> Result<()> {
     if capsid_worker_journal::cluster_worker(root)?
         || present(&root.membership())?
         || present(&root.enrollment_pending())?
@@ -21,7 +22,7 @@ pub fn check_standalone(root: &Path) -> Result<()> {
 }
 
 pub(crate) fn initialize(
-    root: &Path,
+    root: &StateRoot,
     authority: &Authority,
     node: NodeId,
     endpoint: Endpoint,
@@ -32,12 +33,12 @@ pub(crate) fn initialize(
     }
 
     let directory = root.cluster();
-    capsid_host::private_directory(&directory)?;
-    let _lock = try_lock_file(&root.cluster_bootstrap_lock())?.ok_or_else(|| {
+    files::private_directory(&directory)?;
+    let _lock = try_lock_file(&root.cluster().bootstrap_lock())?.ok_or_else(|| {
         Error::busy("cluster bootstrap is already in progress; retry its original endpoint")
     })?;
-    let committed = root.cluster_identity();
-    let pending = root.cluster_bootstrap();
+    let committed = root.cluster().identity();
+    let pending = root.cluster().bootstrap();
     if present(&committed)? {
         let identity = Identity::load(root)?;
         if !same_identity(&identity, node, &endpoint, control_transport) {

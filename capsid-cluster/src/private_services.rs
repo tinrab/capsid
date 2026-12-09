@@ -1,16 +1,11 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, os::unix::net::UnixStream as StdUnixStream, time::Duration};
 
 use capsid_attempt::private_network;
 use capsid_client::Stream;
 use capsid_cluster_protocol::{PRIVATE_SERVICE_ALPN, sessions::Node};
 use capsid_error::{Error, Result};
 use capsid_host::{
-    ServiceTask, StateLayout,
+    ServiceTask, StateRoot,
     net::{self, Policy, read_frame, write_frame},
 };
 use capsid_identity::Membership;
@@ -27,8 +22,8 @@ use capsid_proxy::backend::Backend;
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
-use tokio::net::UnixStream;
-use uuid::Uuid;
+use tokio::{net::UnixStream, task};
+use tokio_rustls::server;
 
 // How long one backend's worker may take to accept a connection before the
 // caller's worker tries the next; all of them share `CONNECT_TIMEOUT`.
@@ -80,15 +75,15 @@ impl RouteTable {
         Ok(ContentDigest::of(&serde_json::to_vec(self)?))
     }
 
-    pub(crate) fn load(root: &Path) -> Result<Option<Self>> {
+    pub(crate) fn load(root: &StateRoot) -> Result<Option<Self>> {
         Ok(capsid_host::read_json_optional(&root.private_routes())?)
     }
 
-    pub(crate) fn store(&self, root: &Path) -> Result<()> {
+    pub(crate) fn store(&self, root: &StateRoot) -> Result<()> {
         Ok(capsid_host::atomic_json(&root.private_routes(), self)?)
     }
 
-    fn require(root: &Path) -> Result<Self> {
+    fn require(root: &StateRoot) -> Result<Self> {
         Self::load(root)?.ok_or_else(|| {
             Error::denied("this worker has no private routes yet; it gets them from its controller")
         })
@@ -110,7 +105,7 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn start(root: PathBuf) -> Result<Self> {
+    pub fn start(root: StateRoot) -> Result<Self> {
         let path = root.private_socket();
         let listener = net::bind_owned_socket(&path)?;
         let task = ServiceTask::spawn("private worker gateway", move |stop| async move {
@@ -140,7 +135,7 @@ impl Gateway {
     }
 }
 
-async fn outgoing(root: &Path, mut stream: UnixStream) -> Result<()> {
+async fn outgoing(root: &StateRoot, mut stream: UnixStream) -> Result<()> {
     let source: ConnectRequest = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "private connection request",
@@ -179,7 +174,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream) -> Result<()> {
 // over the replicas, weighted by a canary split, and moves on when a
 // backend's worker refuses or does not answer.
 async fn connect(
-    root: &Path,
+    root: &StateRoot,
     member: &Membership,
     table: &RouteTable,
     route: &CallRoute,
@@ -188,7 +183,7 @@ async fn connect(
     let canary = route.canary.as_ref();
     let backends = publication::ordered(
         route.backends.clone(),
-        Uuid::new_v4().as_u128() as usize,
+        publication::random_turn(),
         canary.map(|canary| canary.percent),
         |backend| canary.is_some_and(|canary| canary.backends.contains(&backend.instance)),
     );
@@ -222,7 +217,7 @@ async fn connect(
 }
 
 async fn dial(
-    root: &Path,
+    root: &StateRoot,
     member: &Membership,
     backend: Endpoint,
     ingress: Ingress,
@@ -245,10 +240,7 @@ async fn dial(
     Ok(remote)
 }
 
-pub async fn incoming<T>(
-    root: PathBuf,
-    mut stream: tokio_rustls::server::TlsStream<T>,
-) -> Result<()>
+pub async fn incoming<T>(root: StateRoot, mut stream: server::TlsStream<T>) -> Result<()>
 where
     T: Stream + 'static,
 {
@@ -300,7 +292,7 @@ where
     };
     let node = member.certificate.member.node;
     let attempt = call.attempt;
-    let guest = tokio::task::spawn_blocking(move || guest(&root, node, &call)).await??;
+    let guest = task::spawn_blocking(move || guest(&root, node, &call)).await??;
     let mut guest = UnixStream::from_std(guest)?;
     write_frame(&mut stream, &forwarding::Response::new(attempt, true)).await?;
     match policy {
@@ -309,7 +301,7 @@ where
     }
 }
 
-fn guest(root: &Path, node: NodeId, call: &Call) -> Result<std::os::unix::net::UnixStream> {
+fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<StdUnixStream> {
     let backend = Backend {
         node,
         instance: call.backend,

@@ -7,17 +7,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::{IgnoreNotFound, files, len_u64, sync::lock};
 use capsid_file::{Durability, Owner, Root, Snapshot, send_failure};
-use capsid_guest::{
-    Error, Result, Server, diagnostic,
-    files::{self as guest_files, IgnoreNotFound, TEMPORARY_PREFIX},
-    transport::Transport,
-};
+use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
     AttemptId, ContentDigest, HashingWriter, MAX_FRAME_BYTES, RequestId,
     boot::Platform,
     copy::{self, Ack, Action, Layer, Receipt, Request, Response},
-    ports, read_bounded, read_frame, write_frame,
+    ports, read_bounded, read_frame, reason, write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
@@ -78,11 +75,10 @@ impl Disk {
                     .iter()
                     .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
             {
-                return Err(Error::Corrupt("unrecognized private copy scratch entry"));
+                return Err(Error::corrupt("unrecognized private copy scratch entry"));
             }
 
-            let directory =
-                Root::open(&guest_files::fd_path(&scratch).join(&*name.to_string_lossy()))?;
+            let directory = Root::open(&fd_path(&scratch).join(&*name.to_string_lossy()))?;
             let mut files = Vec::new();
             for child in fs::Dir::read_from(&directory)? {
                 let child = child?;
@@ -95,7 +91,7 @@ impl Disk {
                 if !name.to_bytes().iter().all(u8::is_ascii_digit)
                     || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
                 {
-                    return Err(Error::Corrupt(
+                    return Err(Error::corrupt(
                         "unrecognized copy scratch payload; collection refused",
                     ));
                 }
@@ -123,23 +119,23 @@ impl Disk {
 
             let stat = fs::statat(&self.journal, name, AtFlags::SYMLINK_NOFOLLOW)?;
             if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
-                return Err(Error::Corrupt(
+                return Err(Error::corrupt(
                     "invalid copy journal ownership or entry type",
                 ));
             }
 
-            if name.to_bytes().starts_with(TEMPORARY_PREFIX.as_bytes()) {
+            if name.to_str().is_ok_and(files::is_atomic_temporary) {
                 fs::unlinkat(&self.journal, name, AtFlags::empty())?;
                 continue;
             }
 
             if !name.to_bytes().ends_with(b".json") {
-                return Err(Error::Invalid("invalid copy journal name"));
+                return Err(Error::invalid("invalid copy journal name"));
             }
 
             count += 1;
             if count > copy::MAX_HISTORY {
-                return Err(Error::Conflict("copy journal exceeds its history limit"));
+                return Err(Error::conflict("copy journal exceeds its history limit"));
             }
         }
         Ok(count)
@@ -158,13 +154,13 @@ impl Disk {
         };
         let stat = fs::fstat(&fd)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
-            return Err(Error::Corrupt("invalid copy journal record"));
+            return Err(Error::corrupt("invalid copy journal record"));
         }
 
-        let bytes = read_bounded(File::from(fd), MAX_FRAME_BYTES as u64)?;
+        let bytes = read_bounded(File::from(fd), len_u64(MAX_FRAME_BYTES))?;
         let record: Record = serde_json::from_slice(&bytes)?;
         if record.version != capsid_protocol::VERSION {
-            return Err(Error::Corrupt("unsupported copy journal version"));
+            return Err(Error::corrupt("unsupported copy journal version"));
         }
         Ok(Some(record))
     }
@@ -172,17 +168,22 @@ impl Disk {
     fn save(&self, id: RequestId, record: &Record) -> Result<()> {
         let bytes = serde_json::to_vec(record)?;
         if bytes.len() > MAX_FRAME_BYTES {
-            return Err(Error::Corrupt("copy journal record exceeds its limit"));
+            return Err(Error::corrupt("copy journal record exceeds its limit"));
         }
 
-        guest_files::write_atomic(&self.journal, &format!("{id}.json"), &bytes, 0o600)
+        Ok(files::atomic_write_at(
+            &self.journal,
+            &format!("{id}.json"),
+            0o600,
+            |file| file.write_all(&bytes),
+        )?)
     }
 }
 
 fn private_directory(parent: &Root, name: &str) -> Result<Root> {
-    guest_files::ensure_directory_at(parent, name, 0o700)?;
-    let directory = Root::open(&guest_files::fd_path(parent).join(name))?;
-    guest_files::require_private(&directory)?;
+    files::ensure_directory_at(parent, name, 0o700)?;
+    let directory = Root::open(&fd_path(parent).join(name))?;
+    files::require_private(&directory)?;
     Ok(directory)
 }
 
@@ -199,7 +200,7 @@ struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        capsid_guest::lock(&self.live).active.remove(&self.id);
+        lock(&self.live).active.remove(&self.id);
     }
 }
 
@@ -230,10 +231,7 @@ impl Read for Wire {
                         io::ErrorKind::WouldBlock
                             | io::ErrorKind::TimedOut
                             | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
+                    ) => {}
                 result => return result,
             }
         }
@@ -251,10 +249,7 @@ impl Write for Wire {
                         io::ErrorKind::WouldBlock
                             | io::ErrorKind::TimedOut
                             | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
+                    ) => {}
                 result => return result,
             }
         }
@@ -270,7 +265,7 @@ fn complete(wire: &mut Wire, receipt: Receipt) -> Result<()> {
     write_frame(wire, &Response::Complete { receipt })?;
     let ack: Ack = read_frame(wire)?;
     if ack.request_id != id {
-        return Err(Error::Invalid("copy receipt acknowledgement mismatch"));
+        return Err(Error::invalid("copy receipt acknowledgement mismatch"));
     }
     Ok(())
 }
@@ -315,7 +310,7 @@ fn transfer(
     stop: StopFlag,
 ) -> Result<()> {
     let request: Request = read_frame(&mut handshake)?;
-    let owner = *capsid_guest::lock(owner);
+    let owner = *lock(owner);
     if !valid_request(&request, attempt, owner) {
         return respond(
             &mut handshake,
@@ -324,7 +319,7 @@ fn transfer(
     }
 
     {
-        let mut live = capsid_guest::lock(&live);
+        let mut live = lock(&live);
         if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id) {
             return respond(
                 &mut handshake,
@@ -343,7 +338,7 @@ fn transfer(
         stop,
     };
     let root = Root::open(platform::application_root())?;
-    let scratch = guest_files::fd_path(&disk.scratch);
+    let scratch = fd_path(&disk.scratch);
     match &request.action {
         Action::Layer => send_layer(&mut wire, request.request_id),
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
@@ -381,7 +376,7 @@ fn download(
     respond(wire, &Response::Ready)?;
     let snapshot = match Snapshot::capture(root, path, scratch) {
         Ok(snapshot) => snapshot,
-        Err(error) => return Ok(send_failure(wire, &diagnostic(&error))?),
+        Err(error) => return Ok(send_failure(wire, &reason::of(&error))?),
     };
     let receipt = Receipt {
         request_id,
@@ -390,7 +385,7 @@ fn download(
         bytes: snapshot.size_bytes(),
     };
     if let Err(error) = snapshot.send(wire) {
-        return Ok(send_failure(wire, &diagnostic(&error))?);
+        return Ok(send_failure(wire, &reason::of(&error))?);
     }
     complete(wire, receipt)
 }
@@ -424,7 +419,7 @@ fn stream_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
         write_frame(
             &mut *wire,
             &Layer::Rejected {
-                message: diagnostic(&error),
+                message: reason::of(&error),
             },
         )?;
         return Ok(());
@@ -442,7 +437,7 @@ fn stream_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
     let entries = layer::write(upper, &mut sent, bytes)?;
     sent.flush()?;
     if sent.length() != bytes || sent.digest() != digest {
-        return Err(Error::Conflict(
+        return Err(Error::conflict(
             "the sandbox's files changed while they were committed",
         ));
     }
@@ -477,7 +472,7 @@ fn admit_upload(
         }
         Some(record) => record,
         None => {
-            let mut live = capsid_guest::lock(live);
+            let mut live = lock(live);
             if live.history >= copy::MAX_HISTORY {
                 respond(
                     wire,
@@ -535,7 +530,7 @@ impl Upload<'_> {
         respond(wire, &Response::Ready)?;
         let snapshot = match Snapshot::receive(wire, self.scratch) {
             Ok(snapshot) => snapshot,
-            Err(error) => return reject(wire, &rejected(&diagnostic(&error))),
+            Err(error) => return reject(wire, &rejected(&reason::of(&error))),
         };
         if snapshot.tree().identity()? != *self.identity {
             return reject(
@@ -549,7 +544,7 @@ impl Upload<'_> {
         let publication = match snapshot.publish(root, path, owner, self.durability) {
             Ok(publication) => publication,
             Err(error) => {
-                let message = diagnostic(&error);
+                let message = reason::of(&error);
                 record.state = State::Uncertain {
                     message: message.clone(),
                 };
@@ -596,7 +591,7 @@ impl Service {
     }
 
     pub(crate) fn set_owner(&self, owner: Option<Owner>) {
-        *capsid_guest::lock(&self.owner) = owner;
+        *lock(&self.owner) = owner;
     }
 
     pub(crate) fn check(&mut self) -> Result<()> {

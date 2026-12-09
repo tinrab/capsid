@@ -1,14 +1,12 @@
 mod client;
+mod conversion;
 mod credential;
 mod error;
 mod exchange;
 mod files;
-mod framed;
 mod https;
 mod peer_data;
 pub mod ssh;
-#[cfg(test)]
-mod testing;
 
 use std::{future::Future, num::NonZeroU16, pin::Pin};
 
@@ -19,7 +17,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub use crate::{
     client::{Client, LeaderNotice},
     error::{Error, Result},
-    framed::Framed,
     https::{Credentials, Server},
 };
 

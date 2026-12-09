@@ -1,15 +1,16 @@
 use std::{
     collections::BTreeMap,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process, thread,
     time::{Duration, Instant},
 };
 
 use capsid_attempt::SupervisorConfig;
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{PublisherDir, StateLayout};
+use capsid_host::{PublisherDir, StateRoot};
 use capsid_model::{
     AttemptId, Instance, PublishedPort, WorkloadId,
     publication::{HttpInspection, PublicationTarget, Route},
@@ -35,19 +36,21 @@ const PUBLISHER_REFRESH: Duration = Duration::from_secs(1);
 
 // Serves one workload's published ports until `stop.json` appears. `remotes`
 // opens the routes to attempts on other workers.
-pub fn serve_publisher(root: &Path, id: WorkloadId, remotes: &dyn RemoteConnector) -> Result<()> {
-    let root = fs::canonicalize(root)?;
+pub fn serve_publisher(
+    root: &StateRoot,
+    id: WorkloadId,
+    remotes: &dyn RemoteConnector,
+) -> Result<()> {
+    let root = StateRoot::new(fs::canonicalize(root)?);
     let dir = root.publisher(id);
-    capsid_host::private_directory(&dir)?;
+    files::private_directory(&dir)?;
     let Some(lock) = capsid_host::try_lock_file(&dir.lock())? else {
         return Ok(());
     };
 
-    let config: Config = capsid_host::read_json(&dir.config())?;
-    if config.version != versions::STATE_RECORD || config.workload != id {
-        return Err(Error::internal(
-            "publisher config identity or version mismatch",
-        ));
+    let config: Config = capsid_host::read_record(&dir.config())?;
+    if config.workload != id {
+        return Err(Error::corrupt("publisher config names another workload"));
     }
 
     PublishedPort::validate_all(&config.ports)?;
@@ -56,7 +59,7 @@ pub fn serve_publisher(root: &Path, id: WorkloadId, remotes: &dyn RemoteConnecto
     let snapshot = Snapshot {
         http: None,
         metrics: None,
-        version: versions::STATE_RECORD,
+        schema_version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: capsid_host::boot_id()?,
         process: capsid_host::process_identity(process::id())?,
@@ -120,10 +123,7 @@ impl Ports {
             }
             Self::Http(ports) => {
                 ports.check()?;
-                let policy: Policy = capsid_host::read_json(policy_path)?;
-                if policy.version != versions::STATE_RECORD {
-                    return Err(Error::internal("unsupported HTTP policy version"));
-                }
+                let policy: Policy = capsid_host::read_record(policy_path)?;
 
                 ports.policy(&policy);
                 let sample = ports.snapshot();
@@ -134,7 +134,7 @@ impl Ports {
 }
 
 struct Publisher<'a> {
-    root: PathBuf,
+    root: StateRoot,
     dir: PublisherDir,
     config: Config,
     remotes: &'a dyn RemoteConnector,
@@ -289,7 +289,7 @@ impl Publisher<'_> {
             self.snapshot.http = http;
             self.snapshot.connections = connections;
             self.snapshot.metrics = Some(ConnectionMetrics {
-                version: versions::STATE_RECORD,
+                schema_version: versions::STATE_RECORD,
                 collected_at: capsid_host::boot_time()?,
             });
             self.last_sample = Instant::now();
@@ -312,7 +312,7 @@ impl Publisher<'_> {
 
 // Reads the instance launched for `target` straight from the controller
 // database, so the publisher keeps routing while the controller is down.
-fn owned_launch(root: &Path, id: WorkloadId, target: &PublicationTarget) -> Result<Instance> {
+fn owned_launch(root: &StateRoot, id: WorkloadId, target: &PublicationTarget) -> Result<Instance> {
     let database = OfflineDatabase::open(&root.controller_db())?;
     database.connection().busy_timeout(READ_BUSY_TIMEOUT)?;
     database.owned_launch(id, target)?.ok_or_else(|| {

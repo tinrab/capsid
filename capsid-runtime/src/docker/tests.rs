@@ -1,15 +1,17 @@
 use std::path::Path;
 
 use bollard::models::MountType;
+use capsid_core::{Category, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, Category, InstanceId, InstanceSpec, Isolation, Resources, Runtime, RuntimeMode,
+    AttemptId, InstanceId, InstanceSpec, Isolation, Resources, Runtime, RuntimeMode,
 };
 use capsid_protocol::boot::Network;
 
 use super::{Docker, HOLDER_LABEL, INSTANCE_LABEL, ROOT_LABEL, driver_version, holder_spec, spec};
 use crate::{
     DiskSource, LaunchSpec, Purpose, RuntimeConfig,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn instance_spec() -> InstanceSpec {
@@ -81,7 +83,7 @@ fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_m
     let purpose = Purpose::Application;
     let config = launch(&instance, &runtime, &purpose);
     let body = spec(
-        Path::new("/state"),
+        &StateRoot::new("/state"),
         &config,
         &docker,
         "sha256:abc",
@@ -154,7 +156,7 @@ fn test_networked_containers_join_a_runc_holder_that_has_no_capabilities() -> Re
     for network in [Network::Egress, Network::Private] {
         let mut config = launch(&instance, &runtime, &purpose);
         config.network = network;
-        let state = Path::new("/state");
+        let state = &StateRoot::new("/state");
         let body = spec(
             state,
             &config,
@@ -167,7 +169,7 @@ fn test_networked_containers_join_a_runc_holder_that_has_no_capabilities() -> Re
         assert_eq!(host.network_mode, Some(format!("container:{holder}")));
         assert_eq!(host.runtime.as_deref(), Some("runsc"));
 
-        let body = holder_spec(state, &config, &docker, "sha256:abc");
+        let body = holder_spec(state, &config, &docker, "sha256:abc")?;
         assert_eq!(body.cmd, Some(vec!["hold".to_owned()]));
         let labels = body.labels.ok_or("missing labels")?;
         assert_eq!(labels.get(HOLDER_LABEL), Some(&config.instance.to_string()));
@@ -199,7 +201,7 @@ fn test_gvisor_instances_use_the_probed_runtime_and_are_refused_without_one() ->
     let config = launch(&instance, &runtime, &purpose);
     let create = |docker: &Docker, config: &LaunchSpec<'_>| {
         spec(
-            Path::new("/state"),
+            &StateRoot::new("/state"),
             config,
             docker,
             "sha256:abc",

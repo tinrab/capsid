@@ -7,7 +7,7 @@ use capsid_model::{
 use capsid_store::ClassSource;
 
 // Resolves the image a class names into the instance spec its sandboxes run.
-fn source(context: &mut Context<'_>, spec: &ClassSpec) -> Result<ClassSource> {
+fn source(context: &Context<'_>, spec: &ClassSpec) -> Result<ClassSource> {
     let run = spec.run(spec.name.clone(), None);
     let (manifest, sandbox) = context.resolve_prepared(&run)?;
     context.worker.validate(&sandbox)?;
@@ -25,7 +25,7 @@ impl Request for CreateClass {
         Some(self.request.request_id)
     }
 
-    fn run(self, mut context: Context<'_>) -> Result<DurableClass> {
+    fn run(self, context: Context<'_>) -> Result<DurableClass> {
         let request = self.request;
         if let Some(class) =
             context
@@ -36,7 +36,7 @@ impl Request for CreateClass {
         }
 
         let spec = Valid::create(request.spec)?;
-        let source = source(&mut context, &spec)?;
+        let source = source(&context, &spec)?;
         Ok(context
             .store
             .create_durable_class(request.request_id, spec, source, context.wall)?)
@@ -56,7 +56,7 @@ impl Request for UpdateClass {
         Some(self.request.request_id)
     }
 
-    fn run(self, mut context: Context<'_>) -> Result<DurableClass> {
+    fn run(self, context: Context<'_>) -> Result<DurableClass> {
         let request = self.request;
         if let Some(class) = context.store.replay_durable_class(
             request.request_id,
@@ -67,7 +67,7 @@ impl Request for UpdateClass {
         }
 
         let spec = Valid::create(request.spec)?;
-        let source = source(&mut context, &spec)?;
+        let source = source(&context, &spec)?;
         Ok(context
             .store
             .update_durable_class(&self.target, request.request_id, spec, source)?)

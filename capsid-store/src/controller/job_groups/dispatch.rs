@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, JobRunId, ObservedState,
@@ -9,7 +8,7 @@ use capsid_model::{
     time::BootTime,
     workload::{Lifecycle, State as ReplicaState},
 };
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use crate::controller::{
     ControllerStore,
@@ -59,7 +58,7 @@ struct Eligible {
 }
 
 fn observe_member(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     observation: &Observation,
     boot: &BootTime,
 ) -> Result<Option<Eligible>> {
@@ -72,7 +71,7 @@ fn observe_member(
         return Ok(None);
     }
 
-    let workload = workloads::find_by_id(tx, member.workload)?;
+    let workload = workloads::find(tx, member.workload)?;
     if workload.job != Some(observation.run.id)
         || jobs::find(tx, observation.run.id)? != observation.run
     {
@@ -125,20 +124,20 @@ fn observe_member(
     )
 }
 
-fn release(tx: &Transaction<'_>, member: &mut Membership, run: &Run) -> Result<()> {
+fn release(tx: &Connection, member: &mut Membership, run: &Run) -> Result<()> {
     if matches!(run.state, JobState::Retrying { .. }) {
         let order = next_order(tx)?;
-        tx.execute(REQUEUE, params![order, member.workload])?;
-        member.queue_order = records::unsigned(order)?;
+        records::execute(tx, REQUEUE, params![order, member.workload])?;
+        member.queue_order = order;
     }
 
-    tx.execute(RELEASE, [member.workload])?;
+    records::execute(tx, RELEASE, [member.workload])?;
     member.slot = None;
     member.slot_order = None;
     Ok(())
 }
 
-fn dispatch(tx: &Transaction<'_>, groups: &mut [Group], mut eligible: Vec<Eligible>) -> Result<()> {
+fn dispatch(tx: &Connection, groups: &mut [Group], mut eligible: Vec<Eligible>) -> Result<()> {
     eligible.sort_by_key(|candidate| candidate.member.queue_order);
     let mut last: u64 = groups
         .iter()
@@ -171,19 +170,18 @@ fn dispatch(tx: &Transaction<'_>, groups: &mut [Group], mut eligible: Vec<Eligib
         };
         let Eligible { member, run } = eligible.remove(candidate);
         last = records::next_sequence(last, "group dispatch order")?;
-        let order = records::signed(last)?;
-        tx.execute(ADMIT, params![run, order, member.workload])?;
+        records::execute(tx, ADMIT, params![run, last, member.workload])?;
         groups[group].last_dispatch = last;
         update_group(tx, &groups[group])?;
     }
     Ok(())
 }
 
-fn settle(tx: &Transaction<'_>, group: &mut Group) -> Result<()> {
+fn settle(tx: &Connection, group: &mut Group) -> Result<()> {
     let mut all_finished = true;
     let mut all_removed = true;
     for member in &members(tx, Some(group.id))? {
-        let workload = workloads::find_by_id(tx, member.workload)?;
+        let workload = workloads::find(tx, member.workload)?;
         let run = jobs::find(
             tx,
             workload

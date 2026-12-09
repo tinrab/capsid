@@ -1,95 +1,71 @@
-use std::{borrow::Cow, io};
+use std::{io, result};
 
-use capsid_host::Categorized;
-use capsid_model::Category;
+use capsid_core::{Categorized, Category, Failure, io_category};
+use rustls::{
+    pki_types::{InvalidDnsNameError, pem},
+    server::VerifierBuilderError,
+};
+use time::error::ComponentRange;
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{message}")]
-    Rejected {
-        category: Category,
-        message: Cow<'static, str>,
-    },
+    #[error(transparent)]
+    Failure(Failure),
 
     #[error(transparent)]
-    Io(io::Error),
+    Io(#[from] io::Error),
+
+    // Identity encodes tokens and reads its own credential files, so JSON
+    // that fails here is never the caller's input.
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
 
     #[error(transparent)]
-    Host(#[from] capsid_host::Error),
+    Host(capsid_host::Error),
 
-    #[error("invalid credential file")]
-    Credential(#[source] serde_json::Error),
-
-    #[error("a peer certificate digest has 64 lowercase hexadecimal digits")]
+    #[error("a peer certificate digest must have 64 lowercase hexadecimal digits")]
     Digest(#[source] capsid_protocol::DigestError),
 
-    #[error("certificate")]
+    #[error("issuing a certificate failed")]
     Issue(#[from] rcgen::Error),
 
-    #[error("TLS configuration")]
+    #[error("the TLS configuration was refused")]
     Tls(#[from] rustls::Error),
 
-    #[error("PEM")]
-    Pem(#[from] rustls::pki_types::pem::Error),
+    #[error("PEM data does not parse")]
+    Pem(#[from] pem::Error),
 
-    #[error("client verifier")]
-    Verifier(#[from] rustls::server::VerifierBuilderError),
+    #[error("building the client certificate verifier failed")]
+    Verifier(#[from] VerifierBuilderError),
 
-    #[error("certificate validity")]
-    Validity(#[from] time::error::ComponentRange),
+    #[error("the certificate validity period is out of range")]
+    Validity(#[from] ComponentRange),
 
     #[error("invalid certificate request or proof of private key possession")]
     Request,
 
-    #[error("server name")]
-    ServerName(#[from] rustls::pki_types::InvalidDnsNameError),
-
-    #[error("{0}")]
-    Invalid(&'static str),
-
-    #[error("{0}")]
-    Signing(&'static str),
-
-    #[error("token encoding")]
-    Encoding(#[source] serde_json::Error),
-
-    #[error("noncanonical {0} grant")]
-    Noncanonical(&'static str),
+    #[error("the server name is not a valid DNS name")]
+    ServerName(#[from] InvalidDnsNameError),
 }
 
 impl Error {
-    pub fn new(category: Category, message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Rejected {
-            category,
-            message: message.into(),
-        }
-    }
-
-    pub fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::InvalidInput, message)
-    }
-
-    pub fn denied(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::PermissionDenied, message)
-    }
+    capsid_core::failure_constructors!();
 
     pub fn category(&self) -> Category {
         match self {
-            Self::Rejected { category, .. } => *category,
-            Self::Io(error) => Category::from_io_kind(error.kind()),
+            Self::Failure(failure) => failure.category(),
+            Self::Io(error) => io_category(error),
             Self::Host(error) => error.category(),
-            Self::Credential(_) | Self::Digest(_) | Self::Request => Category::InvalidInput,
-            Self::Invalid(_) | Self::Noncanonical(_) => Category::PermissionDenied,
-            Self::Issue(_)
+            Self::Digest(_) | Self::Request => Category::InvalidInput,
+            Self::Json(_)
+            | Self::Issue(_)
             | Self::Tls(_)
             | Self::Pem(_)
             | Self::Verifier(_)
             | Self::Validity(_)
-            | Self::ServerName(_)
-            | Self::Signing(_)
-            | Self::Encoding(_) => Category::Internal,
+            | Self::ServerName(_) => Category::Internal,
         }
     }
 }
@@ -100,14 +76,13 @@ impl Categorized for Error {
     }
 }
 
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
+impl From<capsid_host::Error> for Error {
+    fn from(error: capsid_host::Error) -> Self {
+        match error {
+            capsid_host::Error::Io(error) => Self::Io(error),
+            error => Self::Host(error),
+        }
     }
 }
 
-impl From<rustix::io::Errno> for Error {
-    fn from(error: rustix::io::Errno) -> Self {
-        Self::Io(error.into())
-    }
-}
+capsid_core::errno_conversion!(Error);

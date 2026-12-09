@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 
 use crate::{WorkerJournal, agent, node};
 
-const UPSERT_WORKER_VOLUME: &str = "
+const PUT_WORKER_VOLUME: &str = "
     INSERT INTO worker_volumes (id, record) VALUES (?1, ?2)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
@@ -54,7 +54,7 @@ pub(crate) fn check(connection: &Connection) -> Result<()> {
             ));
         }
     } else if !rows.is_empty() {
-        return Err(StoreError::conflict(
+        return Err(StoreError::corrupt(
             "worker volume catalogue has no accepted head",
         ));
     }
@@ -89,7 +89,7 @@ fn worker_volumes(connection: &Connection) -> Result<Vec<Volume>> {
 }
 
 fn head(connection: &Connection) -> Result<Option<Snapshot>> {
-    let head: Option<String> = connection.query_row(HEAD, [], |row| row.get(0))?;
+    let head: Option<String> = records::one(connection, HEAD, [])?;
     head.map(|head| records::decode(&head)).transpose()
 }
 
@@ -157,7 +157,7 @@ impl WorkerJournal {
                     ));
                 }
 
-                tx.execute(DELETE_WORKER_VOLUME, [intent.id])?;
+                records::execute(&tx, DELETE_WORKER_VOLUME, [intent.id])?;
             }
         }
 
@@ -194,13 +194,14 @@ impl WorkerJournal {
                 }
                 intent.clone()
             };
-            tx.execute(
-                UPSERT_WORKER_VOLUME,
+            records::execute(
+                &tx,
+                PUT_WORKER_VOLUME,
                 params![value.id, records::encode(&value)?],
             )?;
         }
 
-        tx.execute(SET_HEAD, [records::encode(snapshot)?])?;
+        records::execute(&tx, SET_HEAD, [records::encode(snapshot)?])?;
         Ok(tx.commit()?)
     }
 
@@ -278,7 +279,11 @@ impl WorkerJournal {
         }
 
         value.state = state;
-        tx.execute(UPDATE_WORKER_VOLUME, params![records::encode(&value)?, id])?;
+        records::execute(
+            &tx,
+            UPDATE_WORKER_VOLUME,
+            params![records::encode(&value)?, id],
+        )?;
         tx.commit()?;
         Ok(true)
     }

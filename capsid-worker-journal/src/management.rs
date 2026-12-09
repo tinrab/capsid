@@ -29,14 +29,14 @@ const INVALID_LAUNCH_OWNERSHIP: &str = "
         OR json_type(record, '$.started') NOT IN ('true', 'false')
     )";
 
-const LOCALS: &str = "
+const LIST_LOCALS: &str = "
     SELECT record FROM execution_management WHERE ?1 IS NULL OR instance = ?1 ORDER BY rowid";
 
-const LOCAL: &str = "SELECT record FROM execution_management WHERE id = ?1";
+const LOCAL_BY_ID: &str = "SELECT record FROM execution_management WHERE id = ?1";
 
 const DROP_LOCAL: &str = "DELETE FROM execution_management WHERE id = ?1";
 
-const SAVE_LOCAL: &str = "
+const PUT_LOCAL: &str = "
     INSERT INTO execution_management VALUES (?1, ?2, ?3)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
@@ -48,13 +48,13 @@ const ATTEMPT_COLLISION: &str = "
 
 pub(crate) fn check_worker_tables(connection: &Connection) -> Result<()> {
     if !records::exists(connection, WORKER_TABLES, [])? {
-        return Err(StoreError::conflict(
+        return Err(StoreError::corrupt(
             "worker management projection is missing",
         ));
     }
 
     if records::exists(connection, INVALID_LAUNCH_OWNERSHIP, [])? {
-        return Err(StoreError::conflict(
+        return Err(StoreError::corrupt(
             "worker management launch ownership is missing or invalid",
         ));
     }
@@ -71,21 +71,22 @@ struct Local {
 }
 
 fn locals(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<Local>> {
-    records::list(connection, LOCALS, [instance])
+    records::list(connection, LIST_LOCALS, [instance])
 }
 
 fn get_local(connection: &Connection, id: AttemptId) -> Result<Option<Local>> {
-    records::get(connection, LOCAL, [id])
+    records::get(connection, LOCAL_BY_ID, [id])
 }
 
 fn find_local(connection: &Connection, id: AttemptId) -> Result<Local> {
     get_local(connection, id)?
-        .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))
+        .ok_or_else(|| StoreError::missing(Resource::ManagementIntent, id.to_string()))
 }
 
 fn save_local(connection: &Connection, value: &Local) -> Result<()> {
-    connection.execute(
-        SAVE_LOCAL,
+    records::execute(
+        connection,
+        PUT_LOCAL,
         params![
             value.intent.id,
             value.intent.instance,
@@ -245,7 +246,7 @@ fn retire(connection: &Connection, old: &Local, parent: InstanceId) -> Result<()
     }
 
     retire_attempt(connection, old.intent.id, parent)?;
-    connection.execute(DROP_LOCAL, [old.intent.id])?;
+    records::execute(connection, DROP_LOCAL, [old.intent.id])?;
     Ok(())
 }
 

@@ -1,12 +1,13 @@
-use std::{fs, path::Path, sync::Arc};
+use std::{fs, sync::Arc};
 
 use capsid_attachment::{
     Broker, Operation, Target, request_local,
     selection::{Purpose, Selection, select},
 };
 use capsid_attempt::logs::local;
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, boot_time};
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, RequestId,
     job::State,
@@ -43,15 +44,17 @@ pub enum Attachment {
 }
 
 pub fn execute(
-    root: &Path,
+    root: &StateRoot,
     store: &mut ControllerStore,
     parent: &Instance,
     operation: &ChildOperation,
+    now: UnixMillis,
+    boot: &BootTime,
 ) -> Result<GuestReply> {
     match operation {
         ChildOperation::Spawn { request, spec } => {
             let child = ChildDefinition::create(parent, (**spec).clone())?;
-            let child = store.spawn_child(parent, *request, child, UnixMillis::now())?;
+            let child = store.spawn_child(parent, *request, child, now)?;
             describe(root, store, &child.name, child.workload)
         }
         ChildOperation::List => Ok(GuestReply::Children(
@@ -73,7 +76,7 @@ pub fn execute(
             offset,
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
-            child_logs(root, store, &instance, *attempt, *offset, *stream)
+            child_logs(root, store, &instance, *attempt, *offset, *stream, boot)
         }
         ChildOperation::Exec {
             name,
@@ -83,7 +86,15 @@ pub fn execute(
             argv,
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
-            child_exec(root, store, &instance, *attempt, *request, argv.as_deref())
+            child_exec(
+                root,
+                store,
+                &instance,
+                *attempt,
+                *request,
+                argv.as_deref(),
+                boot,
+            )
         }
         ChildOperation::Result {
             name,
@@ -92,32 +103,27 @@ pub fn execute(
             offset,
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
-            child_result(root, store, &instance, *attempt, *offset)
+            child_result(root, store, &instance, *attempt, *offset, boot)
         }
         ChildOperation::Remove { request, name } => {
             let workload = store.find_child(parent.id, name)?;
-            let workload = store.remove_workload(
-                workload.id,
-                *request,
-                false,
-                UnixMillis::now(),
-                &boot_time()?,
-            )?;
+            let workload = store.remove_workload(workload.id, *request, false, now, boot)?;
             describe(root, store, name, workload)
         }
     }
 }
 
 fn child_logs(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: Option<AttemptId>,
     offset: u64,
     stream: LogStream,
+    boot: &BootTime,
 ) -> Result<GuestReply> {
     let purpose = Purpose::Logs { offset, stream };
-    match select(store, root, instance.id, attempt, purpose, &boot_time()?)? {
+    match select(root, store, instance.id, attempt, purpose, boot)? {
         Selection::Complete { result } => logs(result, attempt.unwrap_or(instance.attempt)),
         Selection::Remote { target } => Ok(GuestReply::Attach(Box::new(Attachment::Logs {
             target,
@@ -129,20 +135,14 @@ fn child_logs(
 }
 
 fn child_result(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: Option<AttemptId>,
     offset: u64,
+    boot: &BootTime,
 ) -> Result<GuestReply> {
-    match select(
-        store,
-        root,
-        instance.id,
-        attempt,
-        Purpose::Result,
-        &boot_time()?,
-    )? {
+    match select(root, store, instance.id, attempt, Purpose::Result, boot)? {
         Selection::Local { attempt, .. } => {
             let chunk = match fs::read(root.attempt(attempt).result()).ignore_not_found()? {
                 Some(result) => GuestResult::result_chunk(&result, offset),
@@ -159,21 +159,22 @@ fn child_result(
 }
 
 fn child_exec(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: Option<AttemptId>,
     request: RequestId,
     argv: Option<&[String]>,
+    boot: &BootTime,
 ) -> Result<GuestReply> {
     let expected = attempt.unwrap_or(instance.attempt);
     let selection = select(
-        store,
         root,
+        store,
         instance.id,
         Some(expected),
         Purpose::Command,
-        &boot_time()?,
+        boot,
     )?;
     if !matches!(
         selection,
@@ -310,7 +311,7 @@ fn logs(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
             truncated,
             text: String::from_utf8_lossy(&bytes).into_owned(),
         },
-        GuestResult::Error { message } => return Err(Error::internal(message)),
+        GuestResult::Error { category, message } => return Err(Error::failure(category, message)),
         _ => return Err(Error::internal("unexpected child log reply")),
     };
     Ok(GuestReply::Logs(logs))
@@ -341,8 +342,8 @@ fn exec(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
         } => {
             return Err(Error::not_found("the child has no record of this command"));
         }
-        GuestResult::Error { message } => {
-            return Err(Error::invalid(message));
+        GuestResult::Error { category, message } => {
+            return Err(Error::failure(category, message));
         }
         _ => return Err(Error::internal("unexpected child command reply")),
     };
@@ -369,7 +370,7 @@ fn replica_instance(
 }
 
 fn describe(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     name: &str,
     workload: Workload,
@@ -378,14 +379,14 @@ fn describe(
 }
 
 fn describe_child(
-    root: &Path,
+    root: &StateRoot,
     store: &ControllerStore,
     name: &str,
     workload: Workload,
 ) -> Result<Child> {
     Ok(Child {
         name: name.to_owned(),
-        inspection: inspect(store, root, workload)?,
+        inspection: inspect(root, store, workload)?,
     })
 }
 

@@ -7,15 +7,6 @@ use syn::{
 use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
-    // Example programs are fixtures that report failures to their driver as text.
-    if context
-        .path
-        .components()
-        .any(|component| component.as_os_str() == "examples")
-    {
-        return Vec::new();
-    }
-
     struct Check<'a> {
         context: &'a Context<'a>,
         findings: Vec<Diagnostic>,
@@ -36,6 +27,15 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
 
             visit::visit_expr_call(self, call);
         }
+    }
+
+    // Example programs are fixtures that report failures to their driver as text.
+    if context
+        .path
+        .components()
+        .any(|component| component.as_os_str() == "examples")
+    {
+        return Vec::new();
     }
 
     let mut check = Check {
@@ -131,7 +131,7 @@ mod tests {
     Err(Error::new(Code::Invalid, "bad request"))
 }
 "#;
-        assert!(findings(check, code).is_empty());
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 
     #[test]
@@ -145,6 +145,6 @@ mod tests {
     fn fake() -> std::io::Error { io::Error::other("injected") }
 }
 "#;
-        assert!(findings(check, code).is_empty());
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 }

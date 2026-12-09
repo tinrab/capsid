@@ -1,13 +1,12 @@
-use std::path::Path;
-
 use capsid_artifact::{
     ArtifactCache, ManifestSpec, WriterKind,
     image::{self, PreparedImage},
 };
+use capsid_core::{ErrorReport, diagnostic, len_u64};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateRoot;
 use capsid_model::TransferId;
-use capsid_protocol::{ContentDigest, ErrorReport};
+use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::ManagementRuntime;
 
 pub struct Prepared {
@@ -25,7 +24,7 @@ impl Drop for Prepared {
                     diagnostic::error!(
                         "management artifact pin remains until expiry: {}",
                         error.report()
-                    )
+                    );
                 }
             }
         }
@@ -33,14 +32,14 @@ impl Drop for Prepared {
 }
 
 pub fn prepare(
-    root: &Path,
+    root: &StateRoot,
     original: &ContentDigest,
     runtime: Option<ManagementRuntime>,
 ) -> Result<Prepared> {
     let Some(runtime) = runtime else {
         return Ok(Prepared {
             image: None,
-            temporary_bytes: capsid_protocol::copy::MAX_BYTES,
+            temporary_bytes: copy::MAX_BYTES,
             pin: None,
         });
     };
@@ -55,7 +54,7 @@ pub fn prepare(
         objects.clone(),
         Some(ManifestSpec {
             digest: id.clone(),
-            bytes: manifest.len() as u64,
+            bytes: len_u64(manifest.len()),
         }),
         WriterKind::Transfer,
     )?;
@@ -77,7 +76,7 @@ pub fn prepare(
 
     image::import_manifest(root, &id, &manifest, &writer)?;
     writer.finish()?;
-    let temporary_bytes = capsid_protocol::copy::MAX_BYTES
+    let temporary_bytes = copy::MAX_BYTES
         .checked_add(runtime.kernel.size_bytes)
         .and_then(|bytes| bytes.checked_add(runtime.runtime.size_bytes))
         .ok_or_else(|| Error::internal("management staging reservation overflow"))?;

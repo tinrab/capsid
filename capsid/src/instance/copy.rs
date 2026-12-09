@@ -1,11 +1,11 @@
-use std::{ffi::OsString, os::unix::ffi::OsStrExt, path::PathBuf, str};
+use std::{ffi::OsString, os::unix::ffi::OsStrExt, path::PathBuf, process::ExitCode, str};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_model::{AttemptId, Instance, api::route};
+use capsid_model::{AttemptId, Instance, Selector, api::route};
 use clap::Args;
 
-use crate::{cli::RequestArgs, instance::path, output};
+use crate::{cli::RequestArgs, output::Output};
 
 const MAX_GUEST_PATH_BYTES: usize = 4096;
 
@@ -27,7 +27,7 @@ pub(crate) struct CopyArgs {
 enum Endpoint {
     Local(PathBuf),
 
-    Guest { target: String, path: Vec<u8> },
+    Guest { target: Selector, path: Vec<u8> },
 }
 
 impl Endpoint {
@@ -42,8 +42,7 @@ impl Endpoint {
         };
         let target = str::from_utf8(&bytes[..colon])
             .map_err(|_| Error::invalid("instance selectors are UTF-8"))?
-            .to_owned();
-        path(&target)?;
+            .parse()?;
         let path = bytes[colon + 1..].to_vec();
         if !path.starts_with(b"/")
             || path.len() > MAX_GUEST_PATH_BYTES
@@ -58,20 +57,20 @@ impl Endpoint {
     }
 }
 
-pub(crate) async fn run(args: CopyArgs, client: &Client, json: bool) -> Result<()> {
+pub(crate) async fn run(args: CopyArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let source = Endpoint::parse(args.source)?;
     let destination = Endpoint::parse(args.destination)?;
-    let target = match (&source, &destination) {
-        (Endpoint::Guest { target, .. }, Endpoint::Local(_))
-        | (Endpoint::Local(_), Endpoint::Guest { target, .. }) => target,
-        _ => return Err(Error::invalid(ONE_GUEST_ENDPOINT)),
+    let ((Endpoint::Guest { target, .. }, Endpoint::Local(_))
+    | (Endpoint::Local(_), Endpoint::Guest { target, .. })) = (&source, &destination)
+    else {
+        return Err(Error::invalid(ONE_GUEST_ENDPOINT));
     };
-    let instance: Instance = client.get(&path(target)?).await?;
+    let instance: Instance = client.get(&route::instance(target)).await?;
     let attempt = args.attempt.unwrap_or(instance.attempt);
     let request_id = args.request.announce_with(
         "copy",
         &format!("instance {} attempt {attempt}", instance.id),
-        json,
+        output,
     );
     let resource = route::instance_files(instance.id);
 
@@ -88,13 +87,13 @@ pub(crate) async fn run(args: CopyArgs, client: &Client, json: bool) -> Result<(
         }
         _ => return Err(Error::invalid(ONE_GUEST_ENDPOINT)),
     };
-    if json {
-        output::describe(json, &receipt)?;
+    if output.json {
+        output.describe(&receipt)?;
     } else {
         eprintln!(
             "copied {} entries ({} bytes)",
             receipt.entries, receipt.bytes
         );
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

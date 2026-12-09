@@ -12,22 +12,17 @@ on them through job groups; with `--packages` too, a worker builds the image.
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_network import stop
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import start_cluster
 from committed_image import commit
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE, PYTHON  # noqa: E402
@@ -258,7 +253,7 @@ if __name__ == "__main__":
 """
 
 
-def cluster_commit(session, root, output, image, check, report):
+def cluster_commit(session, root, output, image, report):
     """Run job group members from an image committed on the controller."""
     session.command(
         "run",
@@ -318,18 +313,20 @@ def cluster_commit(session, root, output, image, check, report):
         session.command("logs", finished[name]["instance"], timeout=60).strip()
         for name in names
     ]
-    check(
+    report.check(
         "workers run members from an image committed on the controller",
         outputs == ["prepared"] * len(names),
     )
     fetched = list(root.glob(f"worker*/images/{prepared}/prepared.json"))
-    check("a worker that ran a member fetched the committed image", len(fetched) >= 1)
+    report.check(
+        "a worker that ran a member fetched the committed image", len(fetched) >= 1
+    )
     restored = [
         json.loads(path.read_text()).get("snapshot", {}).get("kind")
         for path in root.glob("worker*/attempts/*/startup.json")
     ]
     report["worker_snapshots"] = restored
-    check(
+    report.check(
         "a worker restores the committed image's boot snapshot", "restored" in restored
     )
     session.json("job-group", "rm", "committed")
@@ -357,7 +354,7 @@ def cluster_commit(session, root, output, image, check, report):
     session.wait(
         lambda: session.inspect("targeted")["observed"]["kind"] == "stopped", 300
     )
-    check(
+    report.check(
         "a run of a committed image starts on the node it targets",
         session.command("logs", "targeted", timeout=60).strip() == "prepared"
         and session.inspect("targeted")["worker"] == worker,
@@ -370,49 +367,46 @@ def main():
     parser.add_argument("--packages", action="store_true")
     parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cfn", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid, image=args.image)
-    workers = []
-
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
-    def project(packages):
-        environment = {
-            **os.environ,
-            "CAPSID": str(session.capsid),
-            "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CAPSID_SOCKET": str(session.socket_path),
-            "TEST_IMAGE": args.image,
-        }
-        if packages:
-            environment["TEST_PACKAGES"] = "1"
-        result = subprocess.run(
-            [sys.executable, "main.py"],
-            cwd=root / "project",
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=1200,
-            check=False,
+    with suite(args, "cfn", image=args.image) as report:
+        root, output = report.root, report.directory
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
-        (output / "project.log").write_text(result.stdout + result.stderr)
-        assert result.returncode == 0, result.stderr[-4000:]
-        return json.loads(result.stdout.strip().splitlines()[-1]), result.stdout
+        report.defer(session.stop_daemon)
+        workers = []
 
-    try:
+        @report.defer
+        def stop_workers():
+            for worker in workers:
+                stop(worker)
+
+        def project(packages):
+            environment = {
+                **os.environ,
+                "CAPSID": str(session.capsid),
+                "PYTHONPATH": str(REPO / "sdk/python"),
+                "TEST_CAPSID_SOCKET": str(session.socket_path),
+                "TEST_IMAGE": args.image,
+            }
+            if packages:
+                environment["TEST_PACKAGES"] = "1"
+            result = subprocess.run(
+                [sys.executable, "main.py"],
+                cwd=root / "project",
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=1200,
+                check=False,
+            )
+            (output / "project.log").write_text(result.stdout + result.stderr)
+            assert result.returncode == 0, result.stderr[-4000:]
+            return json.loads(result.stdout.strip().splitlines()[-1]), result.stdout
+
         session.start()
         session.command("pull", args.image, timeout=900)
         if args.cluster:
@@ -422,57 +416,59 @@ def main():
             if args.packages:
                 seen, _ = project(True)
                 report["seen"] = seen
-                check(
+                report.check(
                     "a cluster app installs pip packages into an image committed on a worker",
                     seen["packaged"]["version"] == "1.17.0",
                 )
                 images = session.json("image", "ls")
-                check(
+                report.check(
                     "the package image is kept on the controller",
                     any(entry["name"].startswith("py-") for entry in images),
                 )
                 report.succeed()
-                return 0
+                return
             seen, printed = project(False)
             report["seen"] = seen
-            check("a cluster call returns its value", seen["where"]["n"] == 0)
-            check(
+            report.check("a cluster call returns its value", seen["where"]["n"] == 0)
+            report.check(
                 "a cluster call's output streams to the caller",
                 f"where 0 on {seen['where']['instance']}" in printed,
             )
-            check(
+            report.check(
                 "a cluster call runs from the code bundle on a worker",
                 seen["where"]["cwd"] == "/srv/capsid" and len(seen["workers"]) >= 1,
             )
-            check(
+            report.check(
                 "a remote exception crosses the cluster", seen["fail"] == "broken input"
             )
             flaky = [
                 count for name, count in seen["attempts"].items() if "flaky" in name
             ]
-            check(
+            report.check(
                 "a cluster call that raised is rerun once with retries=1",
                 seen.get("flaky") == "still broken" and flaky and max(flaky) == 2,
             )
-            check(
+            report.check(
                 "large arguments reach a worker as a bundle",
                 seen["size"] == 256 * 1024,
             )
-            check("a spawned cluster call is collected", seen["spawn"] == 1)
-            check("a cluster map yields in input order", seen["map"] == list(range(8)))
-            check(
+            report.check("a spawned cluster call is collected", seen["spawn"] == 1)
+            report.check(
+                "a cluster map yields in input order", seen["map"] == list(range(8))
+            )
+            report.check(
                 "an unordered cluster map yields every result",
                 seen["unordered"] == list(range(4)),
             )
-            check(
+            report.check(
                 "the calls ran on both workers",
                 sorted(seen["workers"]) == sorted(nodes),
             )
             session.wait(lambda: session.json("job-group", "ls") == [], 120)
-            check("no job group outlives app.run()")
-            cluster_commit(session, root, output, args.image, check, report)
+            report.check("no job group outlives app.run()")
+            cluster_commit(session, root, output, args.image, report)
             report.succeed()
-            return 0
+            return
         (root / "project").mkdir()
         (root / "project/tasks.py").write_text(TASKS)
         (root / "project/main.py").write_text(MAIN)
@@ -480,7 +476,7 @@ def main():
         if args.packages:
             seen, _ = project(True)
             report["seen"] = seen
-            check(
+            report.check(
                 "pip packages are installed into a reusable committed image",
                 seen["packaged"] == "1.17.0",
             )
@@ -489,68 +485,66 @@ def main():
             key = json.dumps([args.image, PYTHON, ["six==1.17.0"]])
             packaged = "py-" + hashlib.sha256(key.encode()).hexdigest()[:16]
             images = [entry["name"] for entry in session.json("image", "ls")]
-            check("the package image is kept", packaged in images)
+            report.check("the package image is kept", packaged in images)
         else:
             seen, stdout = project(False)
             report["seen"] = seen
-            check("a remote call returns its value", seen["add"] == 5)
-            check("the call's output reaches the caller", "adding 2 and 3" in stdout)
-            check(
+            report.check("a remote call returns its value", seen["add"] == 5)
+            report.check(
+                "the call's output reaches the caller", "adding 2 and 3" in stdout
+            )
+            report.check(
                 "a remote exception is raised with its type and remote traceback",
                 seen["fail"][0] == "broken input"
                 and "raise ValueError" in seen["fail"][1],
             )
-            check("large arguments arrive intact", seen["size"] == 256 * 1024)
-            check(
+            report.check("large arguments arrive intact", seen["size"] == 256 * 1024)
+            report.check(
                 "the call runs in its own sandbox from the code bundle",
                 seen["where"]["cwd"] == "/srv/capsid"
                 and seen["where"]["instance"].startswith("accept-where-"),
             )
-            check(
+            report.check(
                 "classes from the caller's script cross both ways",
                 seen["swap"] == ["Pair", 2, 1],
             )
-            check("a spawned call is collected later", seen["spawn"] == 9)
-            check("map returns results in input order", seen["map"] == [1, 2, 3, 4])
-            check(
+            report.check("a spawned call is collected later", seen["spawn"] == 9)
+            report.check(
+                "map returns results in input order", seen["map"] == [1, 2, 3, 4]
+            )
+            report.check(
                 "a call past its timeout is stopped",
                 "longer than 15" in seen["timeout"],
             )
-            check("unchanged code keeps its bundle", seen["code"] == seen["code_again"])
-            check(
+            report.check(
+                "unchanged code keeps its bundle", seen["code"] == seen["code_again"]
+            )
+            report.check(
                 "a changed file gets a new bundle that the next call reads",
                 seen["code_changed"] != seen["code"]
                 and (seen["data"], seen["data_changed"]) == ("one", "two"),
             )
-            check(
+            report.check(
                 "a crashed call is retried in a new sandbox, then reported",
                 seen["crash"] == ["capsid.NoResult", 2],
             )
-            check("map runs 100 calls in input order", seen["map100"])
+            report.check("map runs 100 calls in input order", seen["map100"])
             warm = seen["warm"]
-            check(
+            report.check(
                 "warm calls return their values from distinct sandboxes",
                 [value["sum"] for value, _ in warm] == [0, 2, 4, 6]
                 and len({value["instance"] for value, _ in warm}) == 4,
             )
             pools = session.json("pool", "ls")
-            check(
+            report.check(
                 "the warm pool is removed when app.run() ends",
                 all(pool["state"] != "active" for pool in pools),
             )
             session.wait(lambda: session.json("ps") == [], 120)
-            check("no sandbox outlives its call")
+            report.check("no sandbox outlives its call")
         session.wait(lambda: terminal(root), 60)
         report.succeed()
-    finally:
-        for worker in workers:
-            stop(worker)
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -5,9 +5,10 @@ mod sync;
 
 pub use catalog::VolumeReferences;
 
-use capsid_database::{Resource, Result, StoreError, records, target::Target};
+use capsid_core::units::mib;
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    NodeId, ProjectId, VolumeId, VolumeMount, VolumeMountRequest, mib,
+    NodeId, ProjectId, VolumeId, VolumeMount, VolumeMountRequest,
     time::UnixMillis,
     volume::{State, Volume},
 };
@@ -17,13 +18,14 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::events,
     named::{self, Named},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const PENDING_RECORDS_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
 
-const INSERT_VOLUME: &str = "INSERT INTO volumes (id, name, worker, state, record, project)
+const INSERT_VOLUME: &str = "
+    INSERT INTO volumes (id, name, worker, state, record, project)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
 
 const UPDATE_VOLUME: &str = "UPDATE volumes SET name = ?2, state = json_extract(?3, '$.state.kind'), record = ?3 WHERE id = ?1";
@@ -33,23 +35,27 @@ impl Named for Volume {
 
     const RESOURCE: Resource = Resource::Volume;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM volumes
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM volumes
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
-pub(crate) fn find_volume(
-    connection: &Connection,
-    scope: Scope,
-    target: impl Into<Target<VolumeId>>,
-) -> Result<Volume> {
-    named::find_named(connection, scope, target)
+pub(crate) fn find(connection: &Connection, id: VolumeId) -> Result<Volume> {
+    named::find_id::<Volume>(connection, &id)
 }
 
 pub(crate) fn resolve_mounts(
@@ -60,7 +66,8 @@ pub(crate) fn resolve_mounts(
     VolumeMountRequest::validate_all(mounts)?;
     let mut selected = Vec::<VolumeMount>::new();
     for mount in mounts {
-        let volume = find_volume(connection, Scope::Project(project), &mount.volume)?;
+        let volume =
+            named::find_named::<Volume>(connection, Scope::Project(project), &mount.volume)?;
         if volume.state != State::Ready {
             return Err(StoreError::conflict(format!(
                 "volume {} is not ready",
@@ -99,7 +106,8 @@ pub(crate) fn validate_placed_mounts(
         .collect();
     resolve_mounts(connection, project, &requests)?;
     for mount in mounts {
-        let volume = find_volume(connection, Scope::Project(project), mount.volume)?;
+        let volume =
+            named::find_named::<Volume>(connection, Scope::Project(project), mount.volume)?;
         if volume.worker != worker {
             return Err(StoreError::conflict(
                 "volume storage belongs to a different node than the selected execution target",
@@ -110,7 +118,8 @@ pub(crate) fn validate_placed_mounts(
 }
 
 fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
-    connection.execute(
+    records::execute(
+        connection,
         INSERT_VOLUME,
         params![
             volume.id,
@@ -119,7 +128,7 @@ fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
             records::encode(volume)?
         ],
     )?;
-    events::volume(connection, None, volume, UnixMillis::now())
+    events::record(connection, None, volume, UnixMillis::now())
 }
 
 pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<()> {
@@ -137,7 +146,7 @@ pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<
         Resource::Volume,
         volume.id,
     )?;
-    events::volume(connection, before.as_ref(), volume, UnixMillis::now())
+    events::record(connection, before.as_ref(), volume, UnixMillis::now())
 }
 
 pub(crate) fn reservations(connection: &Connection, node: NodeId) -> Result<Reservations> {

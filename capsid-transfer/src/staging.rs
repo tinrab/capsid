@@ -1,5 +1,5 @@
 use std::{
-    fmt::Display,
+    ffi::OsString,
     fs::{self, OpenOptions},
     future::Future,
     io::Write,
@@ -7,59 +7,56 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::{IgnoreNotFound, files, named_enum};
 use capsid_error::{Error, Result};
-use capsid_host::IgnoreNotFound;
 use capsid_model::checkpoint::Artifact;
+use serde::{Deserialize, Serialize};
+use tokio::task;
 
 use crate::{
     extent::{Part, advance},
     files::verify_artifact,
 };
 
-// Why a staging directory exists; a sweep removes the ones a failed transfer
-// left behind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    // A controller receives an upload.
-    Receive,
-
-    // A host fetches a copy from another.
-    Fetch,
-
-    // A host copies its own data before uploading it.
-    Capture,
-}
-
-impl Purpose {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Receive => "receive",
-            Self::Fetch => "fetch",
-            Self::Capture => "capture",
-        }
+named_enum! {
+    // Why a staging directory exists; a sweep removes the ones a failed
+    // transfer left behind.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StagingPurpose {
+        // A controller receives an upload.
+        Receive = "receive",
+        // A host fetches a copy from another.
+        Fetch = "fetch",
+        // A host copies its own data before uploading it.
+        Capture = "capture",
+        // A host copies a volume it is given into a new one.
+        Import = "import",
     }
 }
 
-// The hidden staging directory beside the published copy of id in parent.
-pub fn staging_path(parent: &Path, id: impl Display, purpose: Purpose) -> PathBuf {
-    parent.join(format!(".{id}.{}", purpose.as_str()))
+// The hidden staging directory beside the published folder `target`.
+pub fn staging_path(target: &Path, purpose: StagingPurpose) -> PathBuf {
+    let mut name = OsString::from(".");
+    name.push(target.file_name().unwrap_or_default());
+    name.push(format!(".{purpose}"));
+    target.with_file_name(name)
 }
 
 // Files received into a staging directory, published under their final name
 // only once each matches its expected size and digest.
-pub struct Staging {
+pub(crate) struct Staging {
     directory: PathBuf,
     files: Vec<(String, Artifact)>,
 }
 
 impl Staging {
-    pub fn create(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
+    pub(crate) fn create(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
         if let Some(parent) = directory.parent() {
-            capsid_host::private_directory(parent)?;
+            files::private_directory(parent)?;
         }
 
         fs::remove_dir_all(&directory).ignore_not_found()?;
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         for (name, artifact) in &files {
             let file = OpenOptions::new()
                 .write(true)
@@ -72,7 +69,7 @@ impl Staging {
     }
 
     // Continues a transfer whose steps arrive as separate requests.
-    pub fn open(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
+    pub(crate) fn open(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
         if !directory.is_dir() {
             return Err(Error::conflict(
                 "transfer staging is missing; begin the transfer again",
@@ -81,12 +78,12 @@ impl Staging {
         Ok(Self { directory, files })
     }
 
-    pub fn files(&self) -> &[(String, Artifact)] {
+    pub(crate) fn files(&self) -> &[(String, Artifact)] {
         &self.files
     }
 
     // Applies one reply from read_extent and returns the next offset.
-    pub fn write(&self, name: &str, offset: u64, reply: &[u8]) -> Result<u64> {
+    pub(crate) fn write(&self, name: &str, offset: u64, reply: &[u8]) -> Result<u64> {
         let size = self
             .files
             .iter()
@@ -103,7 +100,7 @@ impl Staging {
         Ok(next)
     }
 
-    pub fn publish(self, target: &Path, extras: &[(&str, &[u8])]) -> Result<()> {
+    pub(crate) fn publish(self, target: &Path, extras: &[(&str, &[u8])]) -> Result<()> {
         for (name, artifact) in &self.files {
             let path = self.directory.join(name);
             OpenOptions::new().write(true).open(&path)?.sync_all()?;
@@ -112,7 +109,7 @@ impl Staging {
         }
 
         for (name, bytes) in extras {
-            capsid_host::atomic_write(&self.directory.join(name), |file| file.write_all(bytes))?;
+            files::atomic_write(&self.directory.join(name), |file| file.write_all(bytes))?;
         }
 
         capsid_host::sync_directory(&self.directory)?;
@@ -128,7 +125,7 @@ impl Staging {
 }
 
 // Fetches every file of the staging in order, one extent per request.
-pub async fn pull<F, Fut>(staging: &Staging, mut fetch: F) -> Result<()>
+pub(crate) async fn pull<F, Fut>(staging: &Staging, mut fetch: F) -> Result<()>
 where
     F: FnMut(Part, u64) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,
@@ -137,7 +134,7 @@ where
         let mut offset = 0;
         while offset < artifact.size_bytes {
             let reply = fetch(Part::File { name: name.clone() }, offset).await?;
-            offset = tokio::task::block_in_place(|| staging.write(&name, offset, &reply))?;
+            offset = task::block_in_place(|| staging.write(&name, offset, &reply))?;
         }
     }
     Ok(())

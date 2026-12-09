@@ -1,15 +1,13 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     ProjectId, TokenId,
     access::Principal,
     activity::{Entry, MAX_ENTRIES, RETENTION_MS},
+    project,
     time::UnixMillis,
 };
 
-use crate::{
-    controller::activity::Filter,
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{controller::activity::Filter, scope::Scope, testing};
 
 fn entry(at: u64, principal: Principal, project: Option<ProjectId>) -> Entry {
     Entry {
@@ -43,7 +41,7 @@ fn test_activity_filters_by_project_token_principal_and_time() -> Result {
     };
     let other = store
         .create_project(
-            &capsid_model::project::CreateRequest {
+            &project::CreateRequest {
                 request_id: capsid_model::RequestId::new(),
                 path: "team-a".into(),
                 kind: None,
@@ -107,8 +105,8 @@ fn test_activity_drops_entries_past_retention_and_the_row_limit() -> Result {
     store.connection.execute_unreplicated(
         "INSERT INTO activity (sequence, at, principal, record) VALUES (?1, ?2, '{}', ?3)",
         rusqlite::params![
-            i64::try_from(MAX_ENTRIES + 1)?,
-            i64::try_from(RETENTION_MS)?,
+            MAX_ENTRIES + 1,
+            RETENTION_MS,
             serde_json::to_string(&entry(RETENTION_MS, Principal::Root, None))?,
         ],
     )?;

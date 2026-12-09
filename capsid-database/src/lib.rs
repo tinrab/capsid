@@ -4,27 +4,26 @@ pub mod schema;
 pub mod sql;
 pub mod target;
 
-use std::{borrow::Cow, error::Error as StdError, fmt, io};
+use std::{borrow::Cow, fmt, io, result};
 
-use capsid_model::{Category, api::NOT_LEADER, placement::Refusal};
+use capsid_core::{Categorized, Category, Failure, io_category, named_enum, range};
+use capsid_model::{api::NOT_LEADER, placement::Refusal};
+use serde::{Deserialize, Serialize};
 
 pub use epoch::AuthorityEpoch;
 
-pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+pub type Result<T, E = StoreError> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("{resource} not found: {name}")]
-    NotFound { resource: Resource, name: String },
+    #[error(transparent)]
+    Failure(Failure),
 
     #[error("state filesystem")]
     Io(#[from] io::Error),
 
     #[error("controller recovery authority: {0}")]
     Authority(Cow<'static, str>),
-
-    #[error("invalid controller authority epoch")]
-    Epoch(#[source] uuid::Error),
 
     #[error("state database")]
     Sqlite(#[from] rusqlite::Error),
@@ -36,34 +35,19 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
 
     #[error("{0}")]
-    Busy(Cow<'static, str>),
-
-    #[error("{0}")]
     Unplaced(Box<Refusal>),
 
-    #[error("{0}")]
-    QuotaExceeded(Cow<'static, str>),
-
-    #[error("{0}")]
-    Conflict(Cow<'static, str>),
-
-    #[error("{0}")]
-    Denied(Cow<'static, str>),
-
-    #[error("{0}")]
-    Invalid(Cow<'static, str>),
+    #[error("{NOT_LEADER}")]
+    NotLeader,
 
     #[error(transparent)]
     Model(#[from] capsid_model::Error),
 
     #[error(transparent)]
+    Protocol(#[from] capsid_protocol::Error),
+
+    #[error(transparent)]
     Host(capsid_host::Error),
-
-    #[error("corrupt state record: {0}")]
-    Corrupt(Cow<'static, str>),
-
-    #[error("{NOT_LEADER}")]
-    NotLeader,
 
     #[error(transparent)]
     Egress(capsid_egress::Error),
@@ -76,7 +60,6 @@ impl From<capsid_identity::Error> for StoreError {
     fn from(error: capsid_identity::Error) -> Self {
         match error {
             capsid_identity::Error::Io(error) => Self::Io(error),
-            capsid_identity::Error::Host(error) => error.into(),
             error => Self::Identity(error),
         }
     }
@@ -86,8 +69,6 @@ impl From<capsid_egress::Error> for StoreError {
     fn from(error: capsid_egress::Error) -> Self {
         match error {
             capsid_egress::Error::Io(error) => Self::Io(error),
-            capsid_egress::Error::Model(error) => Self::Model(error),
-            capsid_egress::Error::Host(error) => error.into(),
             error => Self::Egress(error),
         }
     }
@@ -97,47 +78,32 @@ impl From<capsid_host::Error> for StoreError {
     fn from(error: capsid_host::Error) -> Self {
         match error {
             capsid_host::Error::Io(error) => Self::Io(error),
-            capsid_host::Error::Model(error) => Self::Model(error),
             error => Self::Host(error),
         }
     }
 }
 
-impl From<capsid_protocol::Error> for StoreError {
-    fn from(error: capsid_protocol::Error) -> Self {
-        Self::Model(error.into())
-    }
-}
-
 impl StoreError {
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Io(error) => error,
-            error => io::Error::new(error.category().io_kind(), error),
-        }
-    }
+    capsid_core::failure_constructors!();
 
-    pub fn not_found(resource: Resource, name: impl Into<String>) -> Self {
-        Self::NotFound {
-            resource,
-            name: name.into(),
-        }
-    }
-
-    pub fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Invalid(message.into())
-    }
-
-    pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Conflict(message.into())
-    }
-
-    pub fn busy(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Busy(message.into())
+    pub fn missing(resource: Resource, name: impl fmt::Display) -> Self {
+        Self::not_found(format!("{resource} not found: {name}"))
     }
 
     pub fn unplaced(refusal: Refusal) -> Self {
         Self::Unplaced(Box::new(refusal))
+    }
+
+    pub fn authority(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Authority(message.into())
+    }
+
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::Io(error) => error,
+            Self::Failure(failure) => failure.into_io(),
+            error => Failure::wrap(error).into_io(),
+        }
     }
 
     pub fn refusal(&self) -> Option<&Refusal> {
@@ -147,191 +113,126 @@ impl StoreError {
         }
     }
 
-    pub fn quota_exceeded(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::QuotaExceeded(message.into())
+    // Placement found no room, or the target was busy or over its quota; a
+    // later attempt may succeed where retrying now would not.
+    pub fn is_temporary_refusal(&self) -> bool {
+        match self {
+            Self::Unplaced(_) => true,
+            Self::Failure(failure) => {
+                matches!(failure.category(), Category::Busy | Category::QuotaExceeded)
+            }
+            _ => false,
+        }
     }
 
-    pub fn denied(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Denied(message.into())
-    }
-
-    pub fn corrupt(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Corrupt(message.into())
-    }
-
-    pub fn authority(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::Authority(message.into())
+    // A follower's refusal, with the leader's address when it is known.
+    pub fn leader(&self) -> Option<Option<&str>> {
+        match self {
+            Self::NotLeader => Some(None),
+            Self::Raft(capsid_raft::Error::NotLeader { leader }) => Some(leader.as_deref()),
+            _ => None,
+        }
     }
 
     pub fn is_infrastructure(&self) -> bool {
-        matches!(
-            self,
-            Self::Io(_) | Self::Sqlite(_) | Self::Json(_) | Self::Authority(_)
-        )
+        match self {
+            // A stored value that does not fit its type is damaged state,
+            // which retrying cannot fix.
+            Self::Sqlite(
+                rusqlite::Error::ToSqlConversionFailure(_)
+                | rusqlite::Error::IntegralValueOutOfRange(..)
+                | rusqlite::Error::FromSqlConversionFailure(..),
+            ) => false,
+            Self::Io(_) | Self::Sqlite(_) | Self::Json(_) | Self::Authority(_) => true,
+            _ => false,
+        }
     }
 
     pub fn category(&self) -> Category {
         match self {
-            Self::NotFound { .. } => Category::NotFound,
-            Self::Busy(_) | Self::Unplaced(_) | Self::NotLeader => Category::Busy,
-            Self::QuotaExceeded(_) => Category::QuotaExceeded,
-            Self::Conflict(_) => Category::Conflict,
-            Self::Denied(_) => Category::PermissionDenied,
+            Self::Failure(failure) => failure.category(),
+            Self::Unplaced(_)
+            | Self::NotLeader
+            | Self::Raft(
+                capsid_raft::Error::NotLeader { .. }
+                | capsid_raft::Error::NoLeader
+                | capsid_raft::Error::NoQuorum
+                | capsid_raft::Error::Io(_),
+            ) => Category::Busy,
             Self::Io(error) => io_category(error),
             Self::Sqlite(error)
                 if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
             {
                 Category::StorageFull
             }
-            Self::Raft(
-                capsid_raft::Error::NotLeader { .. }
-                | capsid_raft::Error::NoLeader
-                | capsid_raft::Error::NoQuorum
-                | capsid_raft::Error::Io(_),
-            ) => Category::Busy,
-            Self::Invalid(_) => Category::InvalidInput,
+            // Only an integer above `i64::MAX` fails to bind, and what the
+            // store binds beyond its own counters comes from the caller. A
+            // stored value that does not fit fails on read and stays internal.
+            Self::Sqlite(rusqlite::Error::ToSqlConversionFailure(_)) => Category::InvalidInput,
             Self::Model(error) => error.category(),
+            Self::Protocol(error) => error.category(),
             Self::Host(error) => error.category(),
             Self::Egress(error) => error.category(),
             Self::Identity(error) => error.category(),
-            Self::Authority(_)
-            | Self::Epoch(_)
-            | Self::Corrupt(_)
-            | Self::Sqlite(_)
-            | Self::Raft(_)
-            | Self::Json(_) => Category::Internal,
+            Self::Authority(_) | Self::Sqlite(_) | Self::Raft(_) | Self::Json(_) => {
+                Category::Internal
+            }
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Resource {
-    Instance,
-
-    Attempt,
-
-    Bundle,
-
-    Volume,
-
-    Backup,
-
-    Checkpoint,
-
-    Relocation,
-
-    Workspace,
-
-    Run,
-
-    Workload,
-
-    Action,
-
-    Ledger,
-
-    Operation,
-
-    Revision,
-
-    JobRun,
-
-    JobGroup,
-
-    Pool,
-
-    Durable,
-
-    Script,
-
-    PrivateNetwork,
-
-    PrivateService,
-
-    Hook,
-
-    EgressGrant,
-
-    EgressRevision,
-
-    ManagementIntent,
-
-    Project,
-
-    Token,
-
-    Secret,
-
-    Issuer,
-
-    Role,
-
-    Profile,
-
-    Relationship,
-}
-
-impl fmt::Display for Resource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Instance => "instance",
-            Self::Attempt => "attempt",
-            Self::Bundle => "bundle",
-            Self::Volume => "volume",
-            Self::Backup => "volume backup",
-            Self::Checkpoint => "checkpoint",
-            Self::Relocation => "relocation",
-            Self::Workspace => "workspace",
-            Self::Run => "run request",
-            Self::Workload => "workload",
-            Self::Action => "workload action",
-            Self::Ledger => "ledger",
-            Self::Operation => "operation",
-            Self::Revision => "workload revision",
-            Self::JobRun => "job run",
-            Self::JobGroup => "job group",
-            Self::Pool => "pool or claim",
-            Self::Durable => "durable class or sandbox",
-            Self::Script => "script",
-            Self::PrivateNetwork => "private network",
-            Self::PrivateService => "private service",
-            Self::Hook => "hook",
-            Self::EgressGrant => "network grant",
-            Self::EgressRevision => "network policy revision",
-            Self::ManagementIntent => "management intent",
-            Self::Project => "project",
-            Self::Token => "token",
-            Self::Secret => "secret",
-            Self::Issuer => "issuer",
-            Self::Role => "role",
-            Self::Profile => "profile",
-            Self::Relationship => "relationship",
-        })
+impl Categorized for StoreError {
+    fn category(&self) -> Category {
+        Self::category(self)
     }
 }
 
-const MAX_CHAIN_DEPTH: usize = 16;
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Resource {
+        Instance = "instance",
+        Attempt = "attempt",
+        Bundle = "bundle",
+        Volume = "volume",
+        Backup = "volume backup",
+        Checkpoint = "checkpoint",
+        Relocation = "relocation",
+        Workspace = "workspace",
+        Run = "run request",
+        Workload = "workload",
+        Action = "workload action",
+        Ledger = "ledger",
+        Operation = "operation",
+        Revision = "workload revision",
+        JobRun = "job run",
+        JobGroup = "job group",
+        Pool = "pool or claim",
+        Durable = "durable class or sandbox",
+        Script = "script",
+        PrivateNetwork = "private network",
+        PrivateService = "private service",
+        Hook = "hook",
+        EgressGrant = "network grant",
+        EgressRevision = "network policy revision",
+        ManagementIntent = "management intent",
+        Project = "project",
+        Token = "token",
+        Secret = "secret",
+        Issuer = "issuer",
+        Role = "role",
+        Profile = "profile",
+        Relationship = "relationship",
+    }
+}
 
-// The category an I/O error carries when it wraps a typed error from below.
-fn io_category(error: &io::Error) -> Category {
-    let wrapped = error
-        .get_ref()
-        .map(|inner| inner as &(dyn StdError + 'static));
-    std::iter::successors(wrapped, |&inner| inner.source())
-        .take(MAX_CHAIN_DEPTH)
-        .find_map(|inner| {
-            if let Some(store) = inner.downcast_ref::<StoreError>() {
-                return Some(store.category());
-            }
+impl From<capsid_core::UnknownName> for StoreError {
+    fn from(error: capsid_core::UnknownName) -> Self {
+        Self::Model(error.into())
+    }
+}
 
-            if let Some(model) = inner.downcast_ref::<capsid_model::Error>() {
-                return Some(model.category());
-            }
-
-            match inner.downcast_ref::<capsid_host::Error>()? {
-                capsid_host::Error::Io(_) => None,
-                host => Some(host.category()),
-            }
-        })
-        .unwrap_or_else(|| Category::from_io_kind(error.kind()))
+impl From<range::OutOfRange> for StoreError {
+    fn from(error: range::OutOfRange) -> Self {
+        Self::invalid(error.to_string())
+    }
 }

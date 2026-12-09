@@ -52,7 +52,9 @@ impl Request for List {
 
 #[cfg(test)]
 mod tests {
-    use capsid_controller::{Core, execute};
+    use capsid_controller::{Core, execute, testing};
+    use capsid_core::testing::Result;
+    use capsid_host::StateRoot;
     use capsid_model::{
         ProjectId, RequestId,
         access::{ADMIN, MEMBER, Principal},
@@ -64,7 +66,7 @@ mod tests {
 
     use super::List;
     use crate::{
-        testing::{self, Result, caller},
+        testing::{caller, root},
         tokens::Caller,
     };
 
@@ -84,14 +86,14 @@ mod tests {
         }
     }
 
-    fn root(core: &Core, selected: Option<ProjectId>) -> Result<Caller> {
+    fn scoped_root(core: &Core, selected: Option<ProjectId>) -> Result<Caller> {
         Ok(Caller {
             scope: selected.map_or(Scope::All, Scope::Project),
             project: selected.map(|id| core.store.find_project(id)).transpose()?,
             terms: selected
                 .map(|id| core.store.project_terms(id))
                 .transpose()?,
-            ..testing::root()
+            ..root()
         })
     }
 
@@ -103,7 +105,7 @@ mod tests {
     #[test]
     fn test_activity_shows_readers_everything_and_others_their_own() -> Result {
         let root_directory = tempfile::tempdir()?;
-        let mut core = capsid_controller::testing::core(&root_directory.path().join("node"))?;
+        let mut core = testing::core(&StateRoot::new(root_directory.path().join("node")))?;
         let team = core
             .store
             .create_project(
@@ -125,9 +127,9 @@ mod tests {
             .record_activity(&entry(&member.principal, team))?;
         core.store.record_activity(&entry(&admin.principal, team))?;
 
-        let every = root(&core, None)?;
+        let every = scoped_root(&core, None)?;
         assert_eq!(list(&mut core, every)?, 3);
-        let selected = root(&core, Some(team))?;
+        let selected = scoped_root(&core, Some(team))?;
         assert_eq!(list(&mut core, selected)?, 2);
         assert_eq!(list(&mut core, admin)?, 2);
         assert_eq!(list(&mut core, member)?, 1);

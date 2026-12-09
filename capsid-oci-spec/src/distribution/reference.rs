@@ -1,63 +1,75 @@
-use std::{fmt, str::FromStr};
+use std::{fmt, net::Ipv6Addr, str::FromStr};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use capsid_core::string_newtype;
+use serde::{Deserialize, Serialize};
 
-use crate::{Digest, Validate, ValidationError, validation::invalid};
+use crate::{Digest, Validate, ValidationError};
 
-macro_rules! checked_string {
-    ($name:ident, $validate:ident) => {
-        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-        pub struct $name(String);
-        impl $name {
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-        impl FromStr for $name {
-            type Err = ValidationError;
-            fn from_str(value: &str) -> Result<Self, Self::Err> {
-                $validate(value)?;
-                Ok(Self(value.to_owned()))
-            }
-        }
-        impl fmt::Display for $name {
-            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-                out.write_str(self.as_str())
-            }
-        }
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                self.as_str()
-            }
-        }
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(self.as_str())
-            }
-        }
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-                String::deserialize(decoder)?
-                    .parse()
-                    .map_err(serde::de::Error::custom)
-            }
-        }
-        impl Validate for $name {
-            fn validate(&self) -> Result<(), ValidationError> {
-                Ok(())
-            }
-        }
-    };
+string_newtype! {
+    // A lowercase repository path, without a registry or selector.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct RepositoryName(String);
+    error = ValidationError;
 }
 
-// A lowercase repository path, without a registry or selector.
-checked_string!(RepositoryName, repository_valid);
+impl RepositoryName {
+    pub fn create(value: impl Into<String>) -> Result<Self, ValidationError> {
+        let value = value.into();
+        repository_valid(&value)?;
+        Ok(Self(value))
+    }
+}
 
-// An ASCII distribution tag of at most 128 bytes.
-checked_string!(Tag, tag_valid);
+// Valid by construction.
+impl Validate for RepositoryName {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
 
-// An explicit registry domain, address with port, or localhost.
-checked_string!(Registry, registry_valid);
+string_newtype! {
+    // An ASCII distribution tag of at most 128 bytes.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct Tag(String);
+    error = ValidationError;
+}
+
+impl Tag {
+    pub fn create(value: impl Into<String>) -> Result<Self, ValidationError> {
+        let value = value.into();
+        tag_valid(&value)?;
+        Ok(Self(value))
+    }
+}
+
+// Valid by construction.
+impl Validate for Tag {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
+
+string_newtype! {
+    // An explicit registry domain, address with port, or localhost.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct Registry(String);
+    error = ValidationError;
+}
+
+impl Registry {
+    pub fn create(value: impl Into<String>) -> Result<Self, ValidationError> {
+        let value = value.into();
+        registry_valid(&value)?;
+        Ok(Self(value))
+    }
+}
+
+// Valid by construction.
+impl Validate for Registry {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
 
 fn tag_valid(value: &str) -> Result<(), ValidationError> {
     let first = value.as_bytes().first().copied();
@@ -67,14 +79,16 @@ fn tag_valid(value: &str) -> Result<(), ValidationError> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
     {
-        return Err(invalid("invalid ASCII distribution tag"));
+        return Err(ValidationError::invalid("invalid ASCII distribution tag"));
     }
     Ok(())
 }
 
 fn repository_valid(value: &str) -> Result<(), ValidationError> {
     if value.is_empty() || value.len() > 255 {
-        return Err(invalid("repository path must contain 1 through 255 bytes"));
+        return Err(ValidationError::invalid(
+            "repository path must contain 1 through 255 bytes",
+        ));
     }
 
     for part in value.split('/') {
@@ -82,7 +96,9 @@ fn repository_valid(value: &str) -> Result<(), ValidationError> {
         let mut index = 0;
         let atom = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
         if bytes.first().is_none_or(|c| !atom(*c)) {
-            return Err(invalid("invalid lowercase repository component"));
+            return Err(ValidationError::invalid(
+                "invalid lowercase repository component",
+            ));
         }
         while index < bytes.len() {
             if atom(bytes[index]) {
@@ -103,10 +119,12 @@ fn repository_valid(value: &str) -> Result<(), ValidationError> {
                         index += 1;
                     }
                 }
-                _ => return Err(invalid("invalid repository separator")),
+                _ => return Err(ValidationError::invalid("invalid repository separator")),
             }
             if bytes.get(index).is_none_or(|c| !atom(*c)) {
-                return Err(invalid("repository separator must precede a name"));
+                return Err(ValidationError::invalid(
+                    "repository separator must precede a name",
+                ));
             }
         }
     }
@@ -119,16 +137,18 @@ fn explicit_registry(value: &str) -> bool {
 
 fn registry_valid(value: &str) -> Result<(), ValidationError> {
     if !explicit_registry(value) || !value.is_ascii() {
-        return Err(invalid("registry requires a domain, port, or localhost"));
+        return Err(ValidationError::invalid(
+            "registry requires a domain, port, or localhost",
+        ));
     }
 
     let (host, port) = if value.starts_with('[') {
         let end = value
             .find(']')
-            .ok_or_else(|| invalid("invalid bracketed registry address"))?;
+            .ok_or_else(|| ValidationError::invalid("invalid bracketed registry address"))?;
         value[1..end]
-            .parse::<std::net::Ipv6Addr>()
-            .map_err(|_| invalid("invalid IPv6 registry address"))?;
+            .parse::<Ipv6Addr>()
+            .map_err(|_| ValidationError::invalid("invalid IPv6 registry address"))?;
         let suffix = &value[end + 1..];
         (
             &value[..=end],
@@ -138,7 +158,7 @@ fn registry_valid(value: &str) -> Result<(), ValidationError> {
                 Some(
                     suffix
                         .strip_prefix(':')
-                        .ok_or_else(|| invalid("invalid registry port"))?,
+                        .ok_or_else(|| ValidationError::invalid("invalid registry port"))?,
                 )
             },
         )
@@ -149,7 +169,7 @@ fn registry_valid(value: &str) -> Result<(), ValidationError> {
         }
     };
     if port.is_some_and(|port| port.is_empty() || !port.bytes().all(|c| c.is_ascii_digit())) {
-        return Err(invalid("invalid registry port"));
+        return Err(ValidationError::invalid("invalid registry port"));
     }
 
     if !host.starts_with('[')
@@ -168,7 +188,7 @@ fn registry_valid(value: &str) -> Result<(), ValidationError> {
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-')
         })
     {
-        return Err(invalid("invalid registry domain"));
+        return Err(ValidationError::invalid("invalid registry domain"));
     }
     Ok(())
 }
@@ -184,7 +204,8 @@ pub enum Selector {
     TagAndDigest { tag: Tag, digest: Digest },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Reference {
     registry: Option<Registry>,
     repository: RepositoryName,
@@ -264,34 +285,34 @@ impl FromStr for Reference {
 }
 
 impl fmt::Display for Reference {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(registry) = &self.registry {
-            write!(out, "{registry}/")?;
+            write!(formatter, "{registry}/")?;
         }
 
-        self.repository.fmt(out)?;
+        self.repository.fmt(formatter)?;
         if let Some(tag) = self.tag() {
-            write!(out, ":{tag}")?;
+            write!(formatter, ":{tag}")?;
         }
 
         if let Some(digest) = self.digest() {
-            write!(out, "@{digest}")?;
+            write!(formatter, "@{digest}")?;
         }
         Ok(())
     }
 }
 
-impl Serialize for Reference {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+impl TryFrom<String> for Reference {
+    type Error = ValidationError;
+
+    fn try_from(value: String) -> Result<Self, ValidationError> {
+        value.parse()
     }
 }
 
-impl<'de> Deserialize<'de> for Reference {
-    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        String::deserialize(decoder)?
-            .parse()
-            .map_err(serde::de::Error::custom)
+impl From<Reference> for String {
+    fn from(reference: Reference) -> Self {
+        reference.to_string()
     }
 }
 

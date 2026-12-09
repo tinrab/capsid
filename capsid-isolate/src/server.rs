@@ -1,7 +1,7 @@
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
+use capsid_core::ErrorReport;
 use capsid_model::script::SCRIPT_HEADER;
-use capsid_protocol::ErrorReport;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Response, StatusCode,
@@ -11,7 +11,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use tokio::{net::TcpListener, sync::oneshot};
+use tokio::{net::TcpListener, sync::oneshot, time};
 
 use crate::{
     catalog::{Catalog, Target},
@@ -130,7 +130,7 @@ async fn respond(
             },
         )
         .map_err(|error| failure(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
-    let answer = match tokio::time::timeout(wall, answer).await {
+    let answer = match time::timeout(wall, answer).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(_)) => {
             return Err(failure(

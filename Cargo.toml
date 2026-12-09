@@ -17,6 +17,7 @@ members = [
     "capsid-cluster-protocol",
     "capsid-cluster-registry",
     "capsid-controller",
+    "capsid-core",
     "capsid-daemon",
     "capsid-database",
     "capsid-disk",
@@ -79,6 +80,7 @@ default-members = [
     "capsid-cluster-protocol",
     "capsid-cluster-registry",
     "capsid-controller",
+    "capsid-core",
     "capsid-daemon",
     "capsid-database",
     "capsid-disk",
@@ -172,6 +174,7 @@ capsid-client = { version = "0.1.0-alpha.2", path = "capsid-client" }
 capsid-egress = { version = "0.1.0-alpha.2", path = "capsid-egress" }
 capsid-file = { version = "0.1.0-alpha.2", path = "capsid-file" }
 capsid-guest = { version = "0.1.0-alpha.2", path = "capsid-guest" }
+capsid-core = { version = "0.1.0-alpha.2", path = "capsid-core" }
 capsid-host = { version = "0.1.0-alpha.2", path = "capsid-host" }
 capsid-identity = { version = "0.1.0-alpha.2", path = "capsid-identity" }
 capsid-image = { version = "0.1.0-alpha.2", path = "capsid-image" }
@@ -217,7 +220,13 @@ postgres-protocol = "0.6"
 quickcheck = { version = "1", default-features = false }
 rcgen = { version = "0.14", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false }
-rusqlite = "0.40"
+rusqlite = { version = "0.40", features = [
+    "bundled",
+    "session",
+    "backup",
+    "hooks",
+    "fallible_uint",
+] }
 rustix = "1"
 rustls = { version = "0.23", default-features = false }
 rustls-native-certs = "0.8"
@@ -255,9 +264,63 @@ unused_import_braces = "warn"
 unused_qualifications = "warn"
 
 [workspace.lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
+pedantic = { level = "warn", priority = -1 }
+absolute_paths = "warn"
 clone_on_ref_ptr = "warn"
+expect_used = "warn"
+unwrap_used = "warn"
+# Integer conversions go through the checked `to_*` helpers, `len_u64`, and `millis`; pedantic
+# includes these, and naming them keeps them on if the group's level changes.
+cast_lossless = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"
+# Nursery lints that find defects or needless work with few false positives.
+branches_sharing_code = "warn"
+clear_with_drain = "warn"
+coerce_container_to_any = "warn"
+collection_is_never_read = "warn"
+debug_assert_with_mut_call = "warn"
+derive_partial_eq_without_eq = "warn"
+equatable_if_let = "warn"
+fallible_impl_from = "warn"
+iter_on_empty_collections = "warn"
+iter_on_single_items = "warn"
+iter_with_drain = "warn"
+needless_collect = "warn"
+needless_pass_by_ref_mut = "warn"
+or_fun_call = "warn"
+path_buf_push_overwrite = "warn"
+read_zero_byte_vec = "warn"
+set_contains_or_insert = "warn"
+significant_drop_in_scrutinee = "warn"
+string_lit_as_bytes = "warn"
+trait_duplication_in_bounds = "warn"
+type_repetition_in_bounds = "warn"
+unnecessary_struct_initialization = "warn"
+unused_peekable = "warn"
+unused_rounding = "warn"
+use_self = "warn"
+useless_let_if_seq = "warn"
+# Pedantic lints the workspace allows.
+default_trait_access = "allow" # A struct field initializer already names the field, so `Default::default()` reads without the type.
+large_futures = "allow" # Boxing large futures is a performance change, and the project does no performance work.
+needless_pass_by_value = "allow" # Axum extractors and values moved into spawned tasks are taken by value on purpose.
+cast_precision_loss = "allow" # `u64` has no lossless conversion to `f64`; the ratios and estimates that convert accept rounding above 2^53.
+implicit_hasher = "allow" # No crate is a library for outside callers, so a hasher type parameter would never be supplied.
+missing_errors_doc = "allow" # The workspace writes no documentation comments.
+missing_panics_doc = "allow" # The workspace writes no documentation comments.
+must_use_candidate = "allow" # The style guide reserves `#[must_use]` for values whose loss is a likely mistake, not every pure function.
+return_self_not_must_use = "allow" # The style guide reserves `#[must_use]` for values whose loss is a likely mistake, not every builder method.
+similar_names = "allow" # Pairs such as `request` and `requests`, or `stdin` and `stdout`, are the clearest names.
+struct_excessive_bools = "allow" # Specs and records mirror independent boolean settings of the API and stored formats.
+struct_field_names = "allow" # Record fields share the `_ms` and `_bytes` unit suffixes the conventions require.
+too_many_lines = "allow" # Functions split where they mix steps; tests and dispatch matches run long without doing so.
 
 [workspace.metadata.no-slop.rules]
+no-discarded-error = "warn"
 no-inline-crate-paths = "error"
+no-runtime-builder = "error"
+no-saturating-try-from = "error"
+no-shared-helper-copies = "error"
+no-unit-literal-math = "error"

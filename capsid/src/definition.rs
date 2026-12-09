@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use capsid_error::Result;
-use capsid_model::{Error as ModelError, Validate};
+use capsid_model::Validate;
 use serde::de::DeserializeOwned;
 
 pub(crate) const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
@@ -9,7 +9,7 @@ pub(crate) const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 // Reads a workload, job-group, or pool definition from a TOML file.
 pub(crate) fn read_definition<T>(path: &Path) -> Result<T>
 where
-    T: DeserializeOwned + Validate<Error = ModelError>,
+    T: DeserializeOwned + Validate,
 {
     let spec: T = capsid_host::read_toml(path, MAX_DEFINITION_BYTES)?;
     spec.validate()?;
@@ -20,6 +20,7 @@ where
 mod tests {
     use std::fs;
 
+    use capsid_core::testing::Result;
     use capsid_model::{
         durable::ClassSpec,
         pool,
@@ -27,7 +28,6 @@ mod tests {
     };
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_pool_definition_reads_from_toml_with_defaults() -> Result {

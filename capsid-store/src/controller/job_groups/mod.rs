@@ -5,24 +5,46 @@ mod submit;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
-    job::group::{self, Group, State},
+    job::{
+        self,
+        group::{self, Group, State},
+    },
     time::UnixMillis,
     workload::{Spec, Workload},
 };
-use rusqlite::{
-    Connection, Error::FromSqlConversionFailure, OptionalExtension, Params, Row, params,
-    types::Type,
-};
+use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{ControllerStore, dispatch::terminated, events, jobs, workloads},
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 pub use self::dispatch::Observation;
+
+const MEMBERSHIP_BY_WORKLOAD: &str =
+    "SELECT group_id, slot_run FROM job_group_members WHERE workload = ?1";
+
+const COUNT_JOB_RUNS_BY_WORKLOAD: &str = "SELECT COUNT(*) FROM job_runs WHERE workload = ?1";
+
+const UPDATE_JOB_GROUP_MEMBER_SLOT_RUN: &str =
+    "UPDATE job_group_members SET slot_run = ?1 WHERE workload = ?2";
+
+const UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER: &str =
+    "UPDATE job_group_members SET queue_order = ?1 WHERE workload = ?2";
+
+const LAST_QUEUE_ORDER: &str = "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members";
+
+const LIST_JOB_GROUPS: &str = concat!(
+    "SELECT record FROM job_groups
+            WHERE name IS NOT NULL
+                AND (",
+    in_scope!("?1"),
+    ")
+            ORDER BY rowid"
+);
 
 #[derive(Debug, Clone)]
 pub struct Membership {
@@ -125,15 +147,23 @@ impl Named for Group {
 
     const RESOURCE: Resource = Resource::JobGroup;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM job_groups
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM job_groups
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn insert_receipt(
@@ -152,20 +182,12 @@ fn insert_receipt(
         RequestKind::JobGroup,
         scope,
         reserved,
-        group::MAX_REQUESTS as u64,
+        group::MAX_REQUESTS,
     )?;
     receipts::insert(connection, scope, RequestKind::JobGroup, id, receipt)
 }
 
-pub(crate) fn find(
-    connection: &Connection,
-    scope: Scope,
-    target: impl Into<Target<JobGroupId>>,
-) -> Result<Group> {
-    named::find_named(connection, scope, target)
-}
-
-fn find_by_id(connection: &Connection, id: JobGroupId) -> Result<Group> {
+fn find(connection: &Connection, id: JobGroupId) -> Result<Group> {
     named::find_id::<Group>(connection, &id)
 }
 
@@ -188,25 +210,17 @@ pub(crate) fn update_group(connection: &Connection, group: &Group) -> Result<()>
         Resource::JobGroup,
         group.id,
     )?;
-    events::job_group(connection, before.as_ref(), group, UnixMillis::now())
+    events::record(connection, before.as_ref(), group, UnixMillis::now())
 }
 
 fn member(row: &Row<'_>) -> rusqlite::Result<Membership> {
-    let ordinal = |index: usize| -> rusqlite::Result<u64> {
-        let value: i64 = row.get(index)?;
-        u64::try_from(value)
-            .map_err(|error| FromSqlConversionFailure(index, Type::Integer, Box::new(error)))
-    };
     Ok(Membership {
         group: row.get(0)?,
         workload: row.get(1)?,
         submission: row.get(2)?,
-        queue_order: ordinal(3)?,
+        queue_order: row.get(3)?,
         slot: row.get(4)?,
-        slot_order: row
-            .get::<_, Option<i64>>(5)?
-            .map(|_| ordinal(5))
-            .transpose()?,
+        slot_order: row.get(5)?,
         cancel: row.get(6)?,
         remove: row.get(7)?,
     })
@@ -217,10 +231,12 @@ fn read_members(
     filter: &str,
     parameters: impl Params,
 ) -> Result<Vec<Membership>> {
-    Ok(connection
-        .prepare_cached(&format!("{MEMBERS} {filter} ORDER BY queue_order"))?
-        .query_map(parameters, member)?
-        .collect::<Result<_, _>>()?)
+    records::rows(
+        connection,
+        &format!("{MEMBERS} {filter} ORDER BY queue_order"),
+        parameters,
+        member,
+    )
 }
 
 pub(crate) fn members(
@@ -247,28 +263,22 @@ pub(crate) fn membership(
 }
 
 pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<bool> {
-    let row: Option<(JobGroupId, Option<JobRunId>)> = connection
-        .query_row(
-            "SELECT group_id, slot_run FROM job_group_members WHERE workload = ?1",
-            [workload],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
+    let row: Option<(JobGroupId, Option<JobRunId>)> =
+        records::row(connection, MEMBERSHIP_BY_WORKLOAD, [workload], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     let Some((group, slot)) = row else {
         return Ok(true);
     };
-    let workload = workloads::find_by_id(connection, workload)?;
-    Ok(find_by_id(connection, group)?.state == State::Active
+    let workload = workloads::find(connection, workload)?;
+    Ok(find(connection, group)?.state == State::Active
         && slot.is_some_and(|slot| workload.job == Some(slot))
         && workload
             .job
             .map(|run| jobs::find(connection, run))
             .transpose()?
             .is_some_and(|run| {
-                matches!(
-                    run.state,
-                    capsid_model::job::State::Pending | capsid_model::job::State::Retrying { .. }
-                )
+                matches!(run.state, job::State::Pending | job::State::Retrying { .. })
             }))
 }
 
@@ -308,7 +318,7 @@ pub(crate) fn retry_member(
     let Some(member) = membership(connection, workload)? else {
         return Ok(());
     };
-    if find_by_id(connection, member.group)?.state != State::Active {
+    if find(connection, member.group)?.state != State::Active {
         return Err(StoreError::conflict(
             "cancelled or removing groups cannot retry members",
         ));
@@ -316,26 +326,24 @@ pub(crate) fn retry_member(
 
     // The caller has inserted the new run in this transaction. Rejecting here
     // rolls it back together with the selection and retry receipt.
-    let retained = records::count(
-        connection,
-        "SELECT COUNT(*) FROM job_runs WHERE workload = ?1",
-        [workload],
-    )?;
-    if retained > group::MAX_RETAINED_RUNS as u64 {
+    let retained = records::count(connection, COUNT_JOB_RUNS_BY_WORKLOAD, [workload])?;
+    if retained > group::MAX_RETAINED_RUNS {
         return Err(StoreError::quota_exceeded(
             "group member retained-run limit reached; submit a new member",
         ));
     }
 
     if member.slot.is_some() {
-        connection.execute(
-            "UPDATE job_group_members SET slot_run = ?1 WHERE workload = ?2",
+        records::execute(
+            connection,
+            UPDATE_JOB_GROUP_MEMBER_SLOT_RUN,
             params![run, workload],
         )?;
     } else {
         let order = next_order(connection)?;
-        connection.execute(
-            "UPDATE job_group_members SET queue_order = ?1 WHERE workload = ?2",
+        records::execute(
+            connection,
+            UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER,
             params![order, workload],
         )?;
     }
@@ -351,21 +359,18 @@ pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId
         connection,
         MEMBER_RECEIPTS,
         params![RequestKind::Workload, workload, receipts::horizon()],
-        group::MAX_MEMBER_REQUESTS as u64,
-        StoreError::quota_exceeded(
-            "group member receipt history is full; replay the original removal request",
-        ),
+        group::MAX_MEMBER_REQUESTS,
+        || {
+            StoreError::quota_exceeded(
+                "group member receipt history is full; replay the original removal request",
+            )
+        },
     )
 }
 
-fn next_order(connection: &Connection) -> Result<i64> {
-    let last: i64 = connection.query_row(
-        "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members",
-        [],
-        |row| row.get(0),
-    )?;
-    let next = records::next_sequence(records::unsigned(last)?, "job-group queue order")?;
-    records::signed(next)
+fn next_order(connection: &Connection) -> Result<u64> {
+    let last: u64 = records::one(connection, LAST_QUEUE_ORDER, [])?;
+    records::next_sequence(last, "job-group queue order")
 }
 
 impl ControllerStore {
@@ -382,18 +387,11 @@ impl ControllerStore {
     }
 
     pub fn find_job_group(&self, target: impl Into<Target<JobGroupId>>) -> Result<Group> {
-        find(&self.connection, self.scope, target)
+        named::find_named::<Group>(&self.connection, self.scope, target)
     }
 
     pub fn list_job_groups(&self) -> Result<Vec<Group>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM job_groups
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-            ORDER BY rowid",
-            [self.scope.glob()],
-        )
+        records::list(&self.connection, LIST_JOB_GROUPS, [self.scope.glob()])
     }
 }
 

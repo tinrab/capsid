@@ -1,26 +1,29 @@
-use std::fs;
+use std::{fs, path::PathBuf};
 
+use capsid_core::{files, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{RequestId, image::PreparedRecord, project::queue_share};
 use capsid_protocol::image::ImageDefaults;
+use capsid_runtime::testing;
 use tempfile::TempDir;
 
 use super::*;
-use crate::testing::{Result, guest_assets};
+use crate::testing::guest_assets;
 
 // A catalog root with its artifact directory, and the guest asset bundle.
-fn catalog_root(temporary: &TempDir) -> Result<(PathBuf, PathBuf)> {
-    let root = temporary.path().join("owned");
-    capsid_host::private_directory(&root)?;
-    capsid_host::private_directory(&root.artifacts())?;
+fn catalog_root(temporary: &TempDir) -> Result<(StateRoot, PathBuf)> {
+    let root = StateRoot::new(temporary.path().join("owned"));
+    files::private_directory(&root)?;
+    files::private_directory(&root.artifacts())?;
     let assets = guest_assets(&root.join("bundle"))?;
     Ok((root, assets))
 }
 
-fn open(root: &Path, assets: &Path) -> Result<Controller> {
+fn open(root: &StateRoot, assets: &Path) -> Result<Controller> {
     Ok(Controller::open(
         root,
         RuntimeMode::DiagnosticUnjailed,
-        capsid_runtime::testing::drivers(),
+        testing::drivers(),
         Some(assets),
         BuilderConcurrency::default(),
     )?)

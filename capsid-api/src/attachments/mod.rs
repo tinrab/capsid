@@ -17,13 +17,14 @@ use capsid_attachment::{
 use capsid_client::Stream;
 use capsid_cluster_protocol::relay::Plan;
 use capsid_error::{Error, Result};
-use capsid_host::net::hop;
+use capsid_host::{net, net::hop};
 use capsid_model::{AttemptId, NodeId, api::DELEGATION_HEADER};
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::{GuestAction, GuestResult};
-use hyper::upgrade::OnUpgrade;
+use hyper::upgrade::{self, OnUpgrade};
+use tokio::time;
 
-use crate::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
+use crate::{ApiState, PeerSocket, control::instances::Select, proxy_session};
 
 pub(crate) use crate::attachments::{copy::open_copy, session::attach_session};
 
@@ -163,7 +164,7 @@ impl Client {
 
         Ok(Self {
             proxy: accepts_proxy(request.headers()),
-            upgrade: hyper::upgrade::on(request),
+            upgrade: upgrade::on(request),
             peer,
         })
     }
@@ -180,19 +181,19 @@ impl Client {
         let Self { upgrade, peer, .. } = self;
         tokio::spawn(async move {
             let _held = held;
-            let Ok(Ok(upgraded)) = tokio::time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
+            let Ok(Ok(upgraded)) = time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
                 return;
             };
             let relay = proxy_session(upgraded, guest, peer);
             match limit {
                 Some(limit) => {
-                    let _ = tokio::time::timeout(limit, relay).await;
+                    let _ = time::timeout(limit, relay).await;
                 }
                 None => {
                     let _ = relay.await;
                 }
             }
         });
-        switching_protocols(protocol)
+        net::switching_protocols(protocol)
     }
 }

@@ -7,12 +7,13 @@ use std::{
 };
 
 use capsid_cluster_protocol::Route;
+use capsid_core::sync;
 use capsid_egress::{
     gateway,
     grants::{Handle, Scope},
 };
-use capsid_error::{Error, Result, retained_category};
-use capsid_host::StateLayout;
+use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_membership::load_membership;
 use capsid_model::{
     AttemptId, Instance, InstanceId, PendingReason,
@@ -20,7 +21,10 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time,
+};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -103,7 +107,7 @@ pub(crate) struct Job {
 
 #[derive(Clone)]
 pub struct Source {
-    pub(crate) root: PathBuf,
+    pub(crate) root: StateRoot,
     shared: Arc<Mutex<State>>,
     sender: mpsc::Sender<Job>,
 }
@@ -113,7 +117,7 @@ pub(crate) fn unavailable() -> Error {
 }
 
 impl Source {
-    pub(crate) fn new(root: PathBuf, sender: mpsc::Sender<Job>) -> Self {
+    pub(crate) fn new(root: StateRoot, sender: mpsc::Sender<Job>) -> Self {
         Self {
             root,
             shared: Arc::new(Mutex::new(State {
@@ -127,7 +131,7 @@ impl Source {
     }
 
     pub(crate) fn session(&self) -> Option<WorkerSession> {
-        capsid_host::lock(&self.shared).session
+        sync::lock(&self.shared).session
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -135,7 +139,7 @@ impl Source {
     }
 
     pub fn update(&self, session: Option<WorkerSession>) {
-        let mut state = capsid_host::lock(&self.shared);
+        let mut state = sync::lock(&self.shared);
         if state.session != session {
             state.pending.clear();
             state.cleaned.clear();
@@ -170,7 +174,7 @@ impl Source {
         }
 
         {
-            let mut state = capsid_host::lock(&self.shared);
+            let mut state = sync::lock(&self.shared);
             let launch = |key: &Key| {
                 key.instance == owner.instance
                     && key.attempt == owner.attempt
@@ -195,7 +199,7 @@ impl Source {
     }
 
     fn poll(&self, work: Work) -> Result<Vec<u8>> {
-        let mut state = capsid_host::lock(&self.shared);
+        let mut state = sync::lock(&self.shared);
         let session = state.session.ok_or_else(unavailable)?;
         let key = work.key();
         if key.command.is_none() && state.cleaned.contains(&key) {
@@ -225,10 +229,10 @@ impl Source {
                     // Only an explicit controller rejection can end preparation.
                     // Cleanup keeps retrying until the original owner acknowledges it.
                     if key.command.is_some()
-                        && let Some(code) = retained_category(&error)
+                        && let Some(code) = error.typed_category()
                         && code.is_terminal_startup_rejection()
                     {
-                        return Err(Error::new(
+                        return Err(Error::failure(
                             code,
                             format!("restricted network authority rejected launch ({code:?})"),
                         ));
@@ -276,7 +280,7 @@ impl Source {
         mut action: Action,
     ) -> Result<Vec<u8>> {
         let membership = load_membership(&self.root, Role::Worker)?;
-        if capsid_host::lock(&self.shared).session != Some(session) {
+        if sync::lock(&self.shared).session != Some(session) {
             return Err(unavailable());
         }
 
@@ -303,7 +307,7 @@ impl Source {
         } else {
             Route::Egress
         };
-        let bytes = tokio::time::timeout(
+        let bytes = time::timeout(
             FORWARD_TIMEOUT,
             capsid_cluster_protocol::request_bytes(
                 &self.root,
@@ -320,7 +324,7 @@ impl Source {
         .await
         .map_err(|_| unavailable())?
         .map_err(|error| Error::from(gateway::authority_error(error.into())))?;
-        if capsid_host::lock(&self.shared).session != Some(session) {
+        if sync::lock(&self.shared).session != Some(session) {
             let _erased = Zeroizing::new(bytes);
             return Err(unavailable());
         }

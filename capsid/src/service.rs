@@ -2,7 +2,7 @@ use std::{
     io::{self, Write},
     num::NonZeroU32,
     path::{Path, PathBuf},
-    process::{ExitCode, Output, Stdio},
+    process::{self, ExitCode, Stdio},
     str,
     time::Duration,
 };
@@ -14,7 +14,7 @@ use clap::Args;
 use serde::Serialize;
 use tokio::{process::Command, time::timeout};
 
-use crate::{output, wait};
+use crate::{output::Output, wait};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -33,15 +33,14 @@ struct Ready<'a> {
 
 #[derive(Args)]
 pub(crate) struct UpArgs {
-    // The user's service manager instead of the system's.
-    #[arg(long)]
+    #[arg(long, help = "The user's service manager instead of the system's")]
     user: bool,
 
     #[arg(long)]
     unit: Option<String>,
 }
 
-pub(crate) async fn up(args: UpArgs, socket: Option<&Path>, json: bool) -> Result<ExitCode> {
+pub(crate) async fn up(args: UpArgs, socket: Option<&Path>, output: Output) -> Result<ExitCode> {
     let UpArgs { user, unit } = args;
     let unit = unit.unwrap_or_else(|| "capsid.service".to_owned());
     validate_unit(&unit)?;
@@ -66,7 +65,10 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>, json: bool) -> Resul
         for action in ["reset-failed", "start"] {
             systemctl(user, &[action, "--", &unit])
                 .await
-                .map_err(|error| error.context(format!("inspect {journal}")))?;
+                .map_err(|error| {
+                    Error::failure(error.category(), format!("inspect {journal}"))
+                        .with_source(error)
+                })?;
         }
     }
 
@@ -86,7 +88,7 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>, json: bool) -> Resul
         manager,
         unit: &unit,
     };
-    output::show(json, &ready, |out| {
+    output.show(&ready, |out| {
         writeln!(
             out,
             "Capsid is ready at unix://{} ({manager} service {unit})",
@@ -139,10 +141,12 @@ async fn readiness(user: bool, unit: &str, socket: &Path) -> Result<bool> {
             Ok(health) => health,
             Err(capsid_client::Error::Io(error)) if not_listening(&error) => return Ok(false),
             Err(error) => {
-                return Err(Error::from(error).context(format!(
-                    "health probe of the Capsid service at {}",
-                    socket.display()
-                )));
+                let error = Error::from(error);
+                return Err(Error::failure(
+                    error.category(),
+                    format!("health probe of the Capsid service at {}", socket.display()),
+                )
+                .with_source(error));
             }
         };
         if health.api_version != api::VERSION {
@@ -192,28 +196,31 @@ fn validate_unit(unit: &str) -> Result<()> {
     Ok(())
 }
 
-async fn systemctl(user: bool, arguments: &[&str]) -> Result<Output> {
+async fn systemctl(user: bool, arguments: &[&str]) -> Result<process::Output> {
     let mut command = Command::new("systemctl");
     command
         .args(user.then_some("--user"))
         .args(arguments)
         .kill_on_drop(true)
         .stdin(Stdio::null());
-    let output = timeout(SYSTEMCTL_TIMEOUT, command.output())
+    let finished = timeout(SYSTEMCTL_TIMEOUT, command.output())
         .await
         .map_err(|_| Error::timed_out("systemctl timed out; check the selected systemd manager"))?
         .map_err(|error| {
-            Error::from(error).context(
+            let error = Error::from(error);
+            Error::failure(
+                error.category(),
                 "cannot run systemctl; install systemd and start the selected service manager",
             )
+            .with_source(error)
         })?;
-    if !output.status.success() {
+    if !finished.status.success() {
         return Err(Error::internal(format!(
             "systemctl {} failed: {}; ensure the {} service manager is available",
             arguments.first().copied().unwrap_or(""),
-            String::from_utf8_lossy(&output.stderr).trim(),
+            String::from_utf8_lossy(&finished.stderr).trim(),
             if user { "user" } else { "system" }
         )));
     }
-    Ok(output)
+    Ok(finished)
 }

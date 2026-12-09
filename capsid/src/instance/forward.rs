@@ -1,25 +1,28 @@
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
+    process::ExitCode,
+    result,
     str::FromStr,
 };
 
 use capsid_client::Client;
+use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
-use capsid_model::{Instance, InstanceId};
-use capsid_protocol::ErrorReport;
+use capsid_model::{Instance, InstanceId, Selector, api::route};
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use tokio::net::{TcpListener, TcpStream};
-
-use crate::instance::path;
+use tokio::{
+    io,
+    net::{TcpListener, TcpStream},
+};
 
 const MAX_CONNECTIONS: usize = 16;
 
 #[derive(Args)]
 pub(crate) struct ForwardArgs {
-    target: String,
+    target: Selector,
 
     ports: Ports,
 }
@@ -33,7 +36,7 @@ pub(crate) struct Ports {
 impl FromStr for Ports {
     type Err = String;
 
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(value: &str) -> result::Result<Self, Self::Err> {
         let (local, guest) = value
             .split_once(':')
             .ok_or("forward expects LOCAL_PORT:GUEST_PORT")?;
@@ -44,13 +47,14 @@ impl FromStr for Ports {
     }
 }
 
-pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<()> {
+pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<ExitCode> {
     let instance = resolve(client, &args.target, args.ports.guest).await?;
-    listen(client, instance, args.ports).await
+    listen(client, instance, args.ports).await?;
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn resolve(client: &Client, target: &str, guest: NonZeroU16) -> Result<Instance> {
-    let instance: Instance = client.get(&path(target)?).await?;
+async fn resolve(client: &Client, target: &Selector, guest: NonZeroU16) -> Result<Instance> {
+    let instance: Instance = client.get(&route::instance(target)).await?;
     if !instance.serves_traffic() {
         return Err(Error::conflict(
             "forward requires a running, ready instance",
@@ -90,7 +94,7 @@ async fn listen(client: &Client, instance: Instance, ports: Ports) -> Result<()>
 async fn relay(client: &Client, instance: InstanceId, port: NonZeroU16, mut socket: TcpStream) {
     let result = async {
         let mut remote = client.attach_tcp(instance, port).await?;
-        tokio::io::copy_bidirectional(&mut socket, &mut remote).await?;
+        io::copy_bidirectional(&mut socket, &mut remote).await?;
         Ok::<_, Error>(())
     }
     .await;

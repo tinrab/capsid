@@ -56,7 +56,7 @@ def recovery_and_cancel(lab):
         for member in current["members"]
         if member["admitted"]
     }
-    lab.checked("worker_daemon_restart_preserves_live_vms_attempts_and_group_slots")
+    lab.check("worker_daemon_restart_preserves_live_vms_attempts_and_group_slots")
 
     with lab.network.worker_partition(0):
         lab.wait(lambda: lab.inspect(group)["progress"] == "unknown", timeout=60)
@@ -64,7 +64,7 @@ def recovery_and_cancel(lab):
         assert uncertain["occupied"] == 4 and uncertain["queued"] == 8
         assert all(process(lab.monitor.seen[member["attempt"]]) for member in lost)
         lab.session.execute(
-            "--json", "job-group", "wait", group, "--timeout-seconds", 1, expected=125
+            "--json", "job-group", "wait", group, "--timeout", "1s", expected=125
         )
         for member in healthy:
             lab.session.command(
@@ -103,7 +103,7 @@ def recovery_and_cancel(lab):
             assert current["admitted"] and current["attempt"] == member["attempt"]
             assert current["run"]["attempts"] == 1
             assert process(lab.monitor.seen[member["attempt"]])
-        lab.checked(
+        lab.check(
             "partition_retains_unknown_live_attempts_while_healthy_worker_dispatches_queued_work"
         )
         never_started = {
@@ -154,7 +154,7 @@ def recovery_and_cancel(lab):
     )
     assert all(not process(lab.monitor.seen[member["attempt"]]) for member in lost)
     lab.session.execute("--json", "job-group", "wait", group, expected=130)
-    lab.checked(
+    lab.check(
         "cancellation_survives_controller_restart_and_waits_for_partitioned_live_vms"
     )
     target = lab.output / "cancelled-result"
@@ -187,7 +187,7 @@ def recovery_and_cancel(lab):
         "queued_cancelled_without_instance": sorted(never_started),
         "result": cancelled,
     }
-    lab.checked(
+    lab.check(
         "retained_cancelled_files_and_old_receipts_survive_removal_and_name_reuse"
     )
 
@@ -254,7 +254,7 @@ def retries_and_timeouts(lab):
     lab.session.execute("--json", "job-group", "wait", group, expected=1)
     lab.report["retry"] = timed
     remove(lab, group)
-    lab.checked(
+    lab.check(
         "known_failure_retry_explicit_rerun_and_timeout_obey_one_slot_and_original_receipts"
     )
 
@@ -311,7 +311,7 @@ def restore_unknown(lab):
     assert sum(record["group"] == group for record in lab.monitor.seen.values()) == 2
     lab.report["unknown_recovery"] = result
     remove(lab, group)
-    lab.checked(
+    lab.check(
         "reconnected_unknown_attempt_is_not_retried_and_its_known_exit_releases_the_next_job"
     )
 
@@ -404,7 +404,7 @@ def repeated_batches(lab):
             == 5
         )
     lab.report["resource_deltas"] = deltas
-    lab.checked(
+    lab.check(
         "competing_groups_complete_repeated_batches_and_release_all_owned_application_processes"
     )
 
@@ -480,6 +480,6 @@ def receipt_limits(lab):
         "workload": member["workload"],
         "retained_receipts": count,
     }
-    lab.checked(
+    lab.check(
         "ordinary_member_receipts_remain_bounded_and_saturation_cannot_block_group_cleanup"
     )

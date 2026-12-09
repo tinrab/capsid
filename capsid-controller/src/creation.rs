@@ -1,9 +1,8 @@
 use capsid_cluster_registry::placement::placement_candidates;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
-use capsid_host::diagnostic;
 use capsid_model::{Instance, NodeId, api::Creation};
-use capsid_placement::{Candidate, reservation::Footprint};
-use capsid_protocol::ErrorReport;
+use capsid_placement::{Candidate, Demand, reservation::Footprint};
 use capsid_store::NewInstance;
 
 use crate::Context;
@@ -33,7 +32,7 @@ impl Context<'_> {
             Destination::Local => {
                 self.worker.validate(&instance.spec)?;
                 self.worker.admit_replacement(
-                    Footprint::from(&instance.spec),
+                    Footprint::from(&Demand::from(&instance.spec)),
                     &self.store.all_instances()?,
                 )?;
                 let creation = self.store.create_instance(instance)?;
@@ -72,6 +71,6 @@ impl Context<'_> {
     // A worker fetches the image itself, so only the image is checked here.
     fn candidates(&self, instance: &NewInstance<'_>) -> Result<Vec<Candidate>> {
         self.worker.validate_image(&instance.spec)?;
-        placement_candidates(self.store, self.root)
+        placement_candidates(self.root, self.store)
     }
 }

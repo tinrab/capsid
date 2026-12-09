@@ -1,10 +1,13 @@
 use std::{
     fmt::Debug,
+    future,
     ops::{Bound, RangeBounds},
     path::Path,
+    result,
     sync::{Arc, Mutex},
 };
 
+use capsid_core::sync::lock;
 use openraft::{
     Entry, LogId, LogState, OptionalSend, RaftLogReader, StorageError, Vote,
     storage::{LogFlushed, RaftLogStorage},
@@ -12,7 +15,7 @@ use openraft::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{MemberId, Result, TypeConfig, error::storage, lock};
+use crate::{MemberId, Result, TypeConfig, error::storage};
 
 pub(crate) const PURGED: &str = "purged";
 
@@ -34,9 +37,9 @@ pub(crate) fn connect(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
-fn position(index: u64) -> i64 {
-    i64::try_from(index).unwrap_or(i64::MAX)
-}
+// The last position SQLite can hold. A read range's bound saturates at it,
+// since an unbounded end is `u64::MAX`, past every position.
+const MAX_POSITION: u64 = i64::MAX.unsigned_abs();
 
 pub(crate) fn read_meta<T: DeserializeOwned>(
     connection: &Connection,
@@ -66,15 +69,11 @@ pub(crate) fn write_meta<T: Serialize>(
 }
 
 pub(crate) fn first_index(connection: &Connection) -> Result<Option<u64>> {
-    let first: Option<i64> =
-        connection.query_row("SELECT MIN(position) FROM raft_log", [], |row| row.get(0))?;
-    Ok(first.and_then(|first| u64::try_from(first).ok()))
+    Ok(connection.query_row("SELECT MIN(position) FROM raft_log", [], |row| row.get(0))?)
 }
 
 pub(crate) fn last_index(connection: &Connection) -> Result<Option<u64>> {
-    let last: Option<i64> =
-        connection.query_row("SELECT MAX(position) FROM raft_log", [], |row| row.get(0))?;
-    Ok(last.and_then(|last| u64::try_from(last).ok()))
+    Ok(connection.query_row("SELECT MAX(position) FROM raft_log", [], |row| row.get(0))?)
 }
 
 pub(crate) fn entries(
@@ -86,9 +85,10 @@ pub(crate) fn entries(
         "SELECT record FROM raft_log WHERE position>=?1 AND position<?2 ORDER BY position",
     )?;
     let records = statement
-        .query_map(params![position(start), position(end)], |row| {
-            row.get::<_, String>(0)
-        })?
+        .query_map(
+            params![start.min(MAX_POSITION), end.min(MAX_POSITION)],
+            |row| row.get::<_, String>(0),
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(records
         .iter()
@@ -126,7 +126,7 @@ impl LogStore {
         for entry in entries {
             transaction.execute(
                 "INSERT OR REPLACE INTO raft_log(position,record) VALUES(?1,?2)",
-                params![position(entry.log_id.index), serde_json::to_string(&entry)?],
+                params![entry.log_id.index, serde_json::to_string(&entry)?],
             )?;
         }
 
@@ -138,10 +138,7 @@ impl LogStore {
         let mut connection = lock(&self.connection);
         let transaction = connection.transaction()?;
         write_meta(&transaction, PURGED, &log_id)?;
-        transaction.execute(
-            "DELETE FROM raft_log WHERE position<=?1",
-            [position(log_id.index)],
-        )?;
+        transaction.execute("DELETE FROM raft_log WHERE position<=?1", [log_id.index])?;
         transaction.commit()?;
         Ok(())
     }
@@ -161,10 +158,11 @@ impl LogStore {
 }
 
 impl RaftLogReader<TypeConfig> for LogStore {
-    async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
+    fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: RB,
-    ) -> std::result::Result<Vec<Entry<TypeConfig>>, StorageError<MemberId>> {
+    ) -> impl Future<Output = result::Result<Vec<Entry<TypeConfig>>, StorageError<MemberId>>> + Send
+    {
         let start = match range.start_bound() {
             Bound::Included(index) => *index,
             Bound::Excluded(index) => index + 1,
@@ -175,68 +173,71 @@ impl RaftLogReader<TypeConfig> for LogStore {
             Bound::Excluded(index) => *index,
             Bound::Unbounded => u64::MAX,
         };
-        entries(&lock(&self.connection), start, end).map_err(storage)
+        future::ready(entries(&lock(&self.connection), start, end).map_err(storage))
     }
 }
 
 impl RaftLogStorage<TypeConfig> for LogStore {
     type LogReader = Self;
 
-    async fn get_log_state(
+    fn get_log_state(
         &mut self,
-    ) -> std::result::Result<LogState<TypeConfig>, StorageError<MemberId>> {
-        self.state().map_err(storage)
+    ) -> impl Future<Output = result::Result<LogState<TypeConfig>, StorageError<MemberId>>> + Send
+    {
+        future::ready(self.state().map_err(storage))
     }
 
-    async fn get_log_reader(&mut self) -> Self::LogReader {
-        self.clone()
+    fn get_log_reader(&mut self) -> impl Future<Output = Self::LogReader> + Send {
+        future::ready(self.clone())
     }
 
-    async fn save_vote(
+    fn save_vote(
         &mut self,
         vote: &Vote<MemberId>,
-    ) -> std::result::Result<(), StorageError<MemberId>> {
-        write_meta(&lock(&self.connection), VOTE, vote).map_err(storage)
+    ) -> impl Future<Output = result::Result<(), StorageError<MemberId>>> + Send {
+        future::ready(write_meta(&lock(&self.connection), VOTE, vote).map_err(storage))
     }
 
-    async fn read_vote(
+    fn read_vote(
         &mut self,
-    ) -> std::result::Result<Option<Vote<MemberId>>, StorageError<MemberId>> {
-        read_meta(&lock(&self.connection), VOTE).map_err(storage)
+    ) -> impl Future<Output = result::Result<Option<Vote<MemberId>>, StorageError<MemberId>>> + Send
+    {
+        future::ready(read_meta(&lock(&self.connection), VOTE).map_err(storage))
     }
 
-    async fn append<I>(
+    fn append<I>(
         &mut self,
         entries: I,
         callback: LogFlushed<TypeConfig>,
-    ) -> std::result::Result<(), StorageError<MemberId>>
+    ) -> impl Future<Output = result::Result<(), StorageError<MemberId>>> + Send
     where
         I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        self.append_entries(entries).map_err(storage)?;
-        // The transaction committed with `synchronous=FULL`, so it is durable.
-        callback.log_io_completed(Ok(()));
-        Ok(())
+        let appended = self.append_entries(entries).map_err(storage);
+        if appended.is_ok() {
+            // The transaction committed with `synchronous=FULL`, so it is durable.
+            callback.log_io_completed(Ok(()));
+        }
+        future::ready(appended)
     }
 
-    async fn truncate(
+    fn truncate(
         &mut self,
         log_id: LogId<MemberId>,
-    ) -> std::result::Result<(), StorageError<MemberId>> {
-        lock(&self.connection)
-            .execute(
-                "DELETE FROM raft_log WHERE position>=?1",
-                [position(log_id.index)],
-            )
-            .map_err(storage)?;
-        Ok(())
+    ) -> impl Future<Output = result::Result<(), StorageError<MemberId>>> + Send {
+        future::ready(
+            lock(&self.connection)
+                .execute("DELETE FROM raft_log WHERE position>=?1", [log_id.index])
+                .map(|_| ())
+                .map_err(storage),
+        )
     }
 
-    async fn purge(
+    fn purge(
         &mut self,
         log_id: LogId<MemberId>,
-    ) -> std::result::Result<(), StorageError<MemberId>> {
-        self.purge_through(log_id).map_err(storage)
+    ) -> impl Future<Output = result::Result<(), StorageError<MemberId>>> + Send {
+        future::ready(self.purge_through(log_id).map_err(storage))
     }
 }

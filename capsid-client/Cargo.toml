@@ -13,6 +13,7 @@ categories = ["web-programming::http-client"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-file.workspace = true
 capsid-host.workspace = true
 capsid-identity.workspace = true

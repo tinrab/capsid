@@ -13,12 +13,28 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{
         ControllerStore, placement,
-        volumes::{find_volume, insert_volume, resolve_mounts, update_volume},
+        volumes::{self, insert_volume, resolve_mounts, update_volume},
         workloads::claims,
     },
+    named,
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
+
+const VOLUME_NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1 AND project = ?2)";
+
+const LIST_VOLUMES: &str = concat!(
+    "SELECT record FROM volumes
+            WHERE name IS NOT NULL
+                AND (",
+    in_scope!("?1"),
+    ")
+            ORDER BY name"
+);
+
+const UNPLACED_VOLUMES: &str =
+    "SELECT record FROM volumes WHERE worker IS NULL AND state != 'removed' ORDER BY rowid";
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -76,7 +92,7 @@ pub(crate) fn created(
             _ => None,
         },
     )?
-    .map(|volume| find_volume(connection, Scope::All, volume))
+    .map(|volume| volumes::find(connection, volume))
     .transpose()
 }
 
@@ -90,32 +106,20 @@ pub(crate) fn insert_new(
     source: Option<Source>,
     created_by: Option<Principal>,
 ) -> Result<Volume> {
-    if records::exists(
-        tx,
-        "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1 AND project = ?2)",
-        params![&spec.name, project],
-    )? {
+    if records::exists(tx, VOLUME_NAME_TAKEN, params![&spec.name, project])? {
         return Err(StoreError::conflict("volume name is already in use"));
     }
 
-    records::ensure_capacity(
-        tx,
-        PROVISIONING,
-        [worker],
-        MAX_PROVISIONING_JOBS as u64,
-        StoreError::busy("volume provisioning capacity is busy"),
-    )?;
+    records::ensure_capacity(tx, PROVISIONING, [worker], MAX_PROVISIONING_JOBS, || {
+        StoreError::busy("volume provisioning capacity is busy")
+    })?;
     if let Some(node) = worker {
         placement::admit_node(tx, node)?;
-        records::ensure_capacity(
-            tx,
-            RETAINED_ON_WORKER,
-            [node],
-            CAPACITY as u64,
+        records::ensure_capacity(tx, RETAINED_ON_WORKER, [node], CAPACITY, || {
             StoreError::quota_exceeded(
                 "worker volume catalogue is full, including retained removal records",
-            ),
-        )?;
+            )
+        })?;
     }
 
     let volume = Volume {
@@ -160,28 +164,17 @@ pub struct VolumeReferences {
 
 impl ControllerStore {
     pub fn find_volume(&self, target: impl Into<Target<VolumeId>>) -> Result<Volume> {
-        find_volume(&self.connection, self.scope, target)
+        named::find_named::<Volume>(&self.connection, self.scope, target)
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM volumes
-            WHERE name IS NOT NULL
-                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-            ORDER BY name",
-            [self.scope.glob()],
-        )
+        records::list(&self.connection, LIST_VOLUMES, [self.scope.glob()])
     }
 
     // Allocations on the controller's own host, including unnamed old ones
     // that a move or restore deletes.
     pub fn list_local_volumes(&self) -> Result<Vec<Volume>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM volumes WHERE worker IS NULL AND state != 'removed' ORDER BY rowid",
-            [],
-        )
+        records::list(&self.connection, UNPLACED_VOLUMES, [])
     }
 
     pub fn replay_create_volume(

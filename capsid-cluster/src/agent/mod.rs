@@ -1,18 +1,11 @@
-use std::{
-    fs,
-    num::NonZeroU64,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, num::NonZeroU64, process, time::Duration};
 
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
-use capsid_cluster_protocol::{
-    Route,
-    sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
-};
+use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
+use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway as guest;
-use capsid_host::{ServiceTask, StateLayout, diagnostic};
+use capsid_guest_gateway::gateway as guest;
+use capsid_host::{ServiceTask, StateRoot};
 use capsid_identity::{Connectivity, Membership, PeerDigest, private_read};
 use capsid_membership::{
     self as membership, Renewer,
@@ -20,21 +13,22 @@ use capsid_membership::{
     renew_locked,
 };
 use capsid_model::{
-    AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
+    AgentTag, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
     cluster::{Labels, Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
 };
 use capsid_network::protection;
 use capsid_placement::node::{Capability, Ingress, Report};
-use capsid_protocol::{ErrorReport, reason};
+use capsid_protocol::reason;
 use capsid_recovery as recovery;
 use capsid_runtime::Drivers;
 use capsid_worker::{Host, PrivateGateway, Worker, WorkerConfig};
 use capsid_worker_journal::WorkerJournal;
-use capsid_workspace_host as workspace;
+use capsid_workspace_host::gateway as workspace;
 use peer_ingress::PeerIngress;
 use serde::{Deserialize, Serialize};
+use tokio::time;
 
 use crate::{
     attachments::worker::Attachments,
@@ -102,7 +96,7 @@ pub struct AgentStatus {
     pub connectivity: Connectivity,
 }
 
-pub fn status(root: &Path) -> Result<AgentStatus> {
+pub fn status(root: &StateRoot) -> Result<AgentStatus> {
     let record: Record = private_read(&root.agent_status())?;
     let process_live = record.host_boot_id == capsid_host::boot_id()?
         && capsid_host::process_is_live(&record.process)?;
@@ -121,7 +115,7 @@ struct ClientState {
 }
 
 impl ClientState {
-    fn open(root: &Path) -> Result<Self> {
+    fn open(root: &StateRoot) -> Result<Self> {
         Ok(Self {
             renewer: Renewer::load(root, Role::Worker)?,
             heartbeats: Heartbeats::open(root)?,
@@ -139,13 +133,13 @@ impl ClientState {
         Ok(ack)
     }
 
-    async fn disconnect(&mut self) {
+    async fn disconnect(&self) {
         self.heartbeats.disconnect(self.renewer.membership()).await;
     }
 }
 
 struct Heartbeats {
-    root: PathBuf,
+    root: StateRoot,
     journal: WorkerJournal,
     tag: AgentTag,
     last_epoch: u64,
@@ -155,7 +149,7 @@ struct Heartbeats {
 }
 
 impl Heartbeats {
-    fn open(root: &Path) -> Result<Self> {
+    fn open(root: &StateRoot) -> Result<Self> {
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_agent()?;
         Ok(Self {
@@ -175,7 +169,7 @@ impl Heartbeats {
             let sequence = self
                 .sequence
                 .checked_add(1)
-                .filter(|v| *v <= i64::MAX as u64)
+                .filter(|v| i64::try_from(*v).is_ok())
                 .and_then(NonZeroU64::new)
                 .ok_or_else(|| Error::internal("worker observation sequence exhausted"))?;
             self.pending = Some(Heartbeat {
@@ -190,11 +184,10 @@ impl Heartbeats {
             .pending
             .as_ref()
             .ok_or_else(|| Error::internal("worker report was not prepared"))?;
-        let ack: Ack = match capsid_cluster_protocol::request(
+        let ack: Ack = match capsid_cluster_protocol::call(
             &self.root,
             &membership.cluster,
             Some(membership.credentials()),
-            Route::Heartbeat,
             pending,
         )
         .await
@@ -230,11 +223,10 @@ impl Heartbeats {
             boot_id: report.boot_id.clone(),
             last_controller_epoch: self.last_epoch,
         };
-        let connected: Connected = capsid_cluster_protocol::request(
+        let connected: Connected = capsid_cluster_protocol::call(
             &self.root,
             &membership.cluster,
             Some(membership.credentials()),
-            Route::Connect,
             &request,
         )
         .await?;
@@ -265,7 +257,7 @@ impl Heartbeats {
         Ok(connected.session)
     }
 
-    async fn disconnect(&mut self, membership: &Membership) {
+    async fn disconnect(&self, membership: &Membership) {
         let Some(session) = self.session else { return };
         let Some(sequence) = self
             .pending
@@ -281,13 +273,12 @@ impl Heartbeats {
             session,
             sequence,
         };
-        let _ = tokio::time::timeout(
+        let _ = time::timeout(
             DISCONNECT_TIMEOUT,
-            capsid_cluster_protocol::request::<Ack>(
+            capsid_cluster_protocol::call(
                 &self.root,
                 &membership.cluster,
                 Some(membership.credentials()),
-                Route::Disconnect,
                 &request,
             ),
         )
@@ -327,7 +318,7 @@ pub async fn serve(
     } = host;
     network_options.validate()?;
     let _lock = membership::lock_node(&root)?;
-    let root = fs::canonicalize(root)?;
+    let root = StateRoot::new(fs::canonicalize(root)?);
     recovery::check(&root)?;
     capsid_host::atomic_json(&root.worker_connectivity(), &connectivity)?;
     protection::publish(
@@ -368,7 +359,7 @@ pub async fn serve(
 }
 
 struct Agent {
-    root: PathBuf,
+    root: StateRoot,
     connectivity: Connectivity,
     labels: Labels,
     taints: Labels,
@@ -378,7 +369,7 @@ struct Agent {
 
 impl Agent {
     fn start(
-        root: &Path,
+        root: &StateRoot,
         connectivity: Connectivity,
         labels: Labels,
         taints: Labels,
@@ -390,7 +381,7 @@ impl Agent {
             node: membership.certificate.member.node,
             agent: client.heartbeats.tag,
             host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
             state: State::Starting,
             certificate_sha256: membership.certificate.member.certificate_sha256.clone(),
             certificate_expires_at: membership.certificate.member.expires_at,
@@ -443,7 +434,7 @@ impl Agent {
             self.save()?;
             tokio::select! {
                 () = shutdown.requested() => break,
-                () = tokio::time::sleep(HEARTBEAT_INTERVAL) => {}
+                () = time::sleep(HEARTBEAT_INTERVAL) => {}
             }
         }
 
@@ -517,8 +508,8 @@ impl Agent {
 struct Services {
     worker: Enrolled,
     egress: capsid_egress_authority::Authority,
-    workspace_gateway: workspace::gateway::Service,
-    guest_gateway: guest::gateway::Service,
+    workspace_gateway: workspace::Service,
+    guest_gateway: guest::Service,
     delivery: Delivery,
     attachments: Attachments,
     private: Option<private_services::Gateway>,
@@ -528,7 +519,7 @@ struct Services {
 
 impl Services {
     async fn start(
-        root: &Path,
+        root: &StateRoot,
         mode: RuntimeMode,
         drivers: Drivers,
         network_options: NetworkOptions,
@@ -536,13 +527,12 @@ impl Services {
         connectivity: Connectivity,
     ) -> Result<Self> {
         let egress = capsid_egress_authority::Authority::start(root.to_owned())?;
-        let workspace_gateway = workspace::gateway::Service::start(
+        let workspace_gateway = workspace::Service::start(
             root.to_owned(),
             mode,
-            workspace::gateway::Endpoint::Worker(workspaces::connector(root.to_owned())),
+            workspace::Endpoint::Worker(workspaces::connector(root.to_owned())),
         );
-        let guest_gateway =
-            guest::gateway::Service::start(root.to_owned(), mode, guest::gateway::Endpoint::Worker);
+        let guest_gateway = guest::Service::start(root.to_owned(), mode, guest::Endpoint::Worker);
         let kvm = kvm_ioctls::Kvm::new().map_err(kvm_unavailable)?;
         drop(kvm.create_vm().map_err(kvm_unavailable)?);
         let worker = Worker::open(WorkerConfig {

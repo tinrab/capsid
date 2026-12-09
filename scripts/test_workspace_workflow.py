@@ -9,17 +9,14 @@ import socket
 import struct
 import subprocess
 import threading
-import traceback
 import uuid
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import WORKSPACE, suite_parser
 from acceptance_process import process, resources, terminate_owned, wait_until
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
 from guest_images import digest
-from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 from workspace_guest import VERSION, constant
 
@@ -126,8 +123,6 @@ def main():
     args = parser.parse_args()
     if not args.diagnostic_unjailed:
         parser.error("requires explicit --diagnostic-unjailed")
-    if reason := prerequisites(True):
-        return block(reason)
     guest_assets = args.prepared.parent / "workspace-builder.json"
     job_layout = args.prepared.parent / "application.oci.tar"
     if not guest_assets.is_file() or not job_layout.is_file():
@@ -135,16 +130,9 @@ def main():
             "rebuild workspace fixtures with --agent-mounts --builder-assets to qualify initial jobs"
         )
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
-    args.report_dir.mkdir(parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-ws-cli-", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid, root, args.report_dir, True, guest_assets=guest_assets
-    )
-    observer = NodeObserver(session)
-    budget = Budget([observer], root, args.report_dir)
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
+    with suite(
+        args,
+        "capsid-ws-cli-",
         scope="CLI/controller-owned grants, authenticated VMM data routes, and guest-agent mounts; three VMs on one Linux host",
         prepared_sha256=digest(args.prepared),
         guest_assets_sha256=digest(guest_assets),
@@ -154,70 +142,124 @@ def main():
         vm_limit=3,
         configured_guest_memory_mib=1024,
         fault_cases=args.fault_cases,
-    )
-    checked = report.checked
+    ) as report:
+        root = report.root
+        report.defer(lambda: print(json.dumps(report, indent=2)))
+        session = CliSession(
+            args.capsid, root, report.directory, True, guest_assets=guest_assets
+        )
+        observer = NodeObserver(session)
+        budget = Budget([observer], root, report.directory)
 
-    def execute(name, *argv, success=True):
-        return session.command("exec", name, "--", *argv, expected=0 if success else 1)
+        @report.defer
+        def stop_processes():
+            if session.daemon is not None and session.daemon.poll() is None:
+                try:
+                    for value in session.json("ps"):
+                        stop(value["id"])
+                except BaseException as error:
+                    report["cleanup_errors"].append(repr(error))
+            try:
+                session.stop_daemon()
+            except BaseException as error:
+                report["cleanup_errors"].append(repr(error))
+            # Give owned processes a bounded chance to exit before forced cleanup.
+            with contextlib.suppress(TimeoutError):
+                wait_until(
+                    lambda: (
+                        not any(
+                            process(item) for item in list(observer.identities.values())
+                        )
+                    ),
+                    15,
+                )
+            try:
+                report["process_identities"] = observer.stop()
+            except BaseException as error:
+                report["cleanup_errors"].append(repr(error))
+                report["process_identities"] = list(observer.identities.values())
+            try:
+                report["forced_cleanup"], report["live_processes"] = terminate_owned(
+                    report["process_identities"]
+                )
+            except BaseException as error:
+                report["cleanup_errors"].append(repr(error))
+                report["live_processes"] = [
+                    item for item in report["process_identities"] if process(item)
+                ]
+            report["resources"] = budget.close()
+            report["daemon_startups"] = session.daemon_startups
+            if (
+                report["cleanup_errors"]
+                or report["forced_cleanup"]
+                or report.get("live_processes")
+                or report["resources"]["errors"]
+            ):
+                report.fail()
 
-    def attachment(value):
-        return session.json("workspace", "attachment", value["id"])
+        def execute(name, *argv, success=True):
+            return session.command(
+                "exec", name, "--", *argv, expected=0 if success else 1
+            )
 
-    def wait_mount(value, *, state="mounted", fresh=None):
-        return session.wait(
-            lambda: (
-                result
-                if (result := attachment(value))["execution"]["mount"]["kind"] == state
-                and (fresh is None or result["execution"]["id"] != fresh)
+        def attachment(value):
+            return session.json("workspace", "attachment", value["id"])
+
+        def wait_mount(value, *, state="mounted", fresh=None):
+            return session.wait(
+                lambda: (
+                    result
+                    if (result := attachment(value))["execution"]["mount"]["kind"]
+                    == state
+                    and (fresh is None or result["execution"]["id"] != fresh)
+                    else None
+                ),
+                timeout=30,
+            )
+
+        def attach(name, *, write=False, target="/workspaces/alpha"):
+            client = session.inspect(name)
+            value = session.json(
+                "workspace",
+                "attach",
+                "shared",
+                "--instance",
+                name,
+                "--attempt",
+                client["attempt"],
+                "--target",
+                target,
+                *(["--write"] if write else []),
+            )
+            return wait_mount(value)
+
+        def detach(value, *, revoke=False):
+            session.command(
+                "workspace", "detach", value["id"], *(["--revoke"] if revoke else [])
+            )
+            result = wait_mount(value, state="detached")
+            return session.wait(
+                lambda: (
+                    current
+                    if (current := attachment(result))["execution"]["grant"]["kind"]
+                    == "revoked"
+                    else None
+                ),
+                timeout=20,
+            )
+
+        def stop(name):
+            value = session.inspect(name)
+            path = root / "attempts" / value["attempt"] / "status.json"
+            owned = (
+                json.loads(path.read_text())["runtime"].get("process")
+                if path.exists()
                 else None
-            ),
-            timeout=30,
-        )
+            )
+            session.command("stop", name)
+            if owned:
+                session.wait(lambda: not process(owned), timeout=15)
 
-    def attach(name, *, write=False, target="/workspaces/alpha"):
-        client = session.inspect(name)
-        value = session.json(
-            "workspace",
-            "attach",
-            "shared",
-            "--instance",
-            name,
-            "--attempt",
-            client["attempt"],
-            "--target",
-            target,
-            *(["--write"] if write else []),
-        )
-        return wait_mount(value)
-
-    def detach(value, *, revoke=False):
-        session.command(
-            "workspace", "detach", value["id"], *(["--revoke"] if revoke else [])
-        )
-        result = wait_mount(value, state="detached")
-        return session.wait(
-            lambda: (
-                current
-                if (current := attachment(result))["execution"]["grant"]["kind"]
-                == "revoked"
-                else None
-            ),
-            timeout=20,
-        )
-
-    def stop(name):
-        value = session.inspect(name)
-        path = root / "attempts" / value["attempt"] / "status.json"
-        owned = (
-            json.loads(path.read_text())["runtime"].get("process")
-            if path.exists()
-            else None
-        )
-        session.command("stop", name)
-        if owned:
-            session.wait(lambda: not process(owned), timeout=15)
-
-    try:
         if args.fault_cases:
             from workspace_fault_cases import WorkspaceFaults
 
@@ -339,7 +381,7 @@ def main():
         )
         reader = attach("parent")
         assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        checked(
+        report.check(
             "initial CLI workspace declaration is mounted before the child's first application write"
         )
         execute(
@@ -349,7 +391,7 @@ def main():
             "echo forbidden > /workspaces/alpha/denied",
             success=False,
         )
-        checked(
+        report.check(
             "CLI attachments install live reader and writer mounts without manual routes, grants, or mount commands"
         )
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
@@ -396,13 +438,11 @@ def main():
             expected=1,
         )
         session.execute("workspace", "rm", workspace["id"], expected=1)
-        checked(
+        report.check(
             "guest-selected foreign grants, a second writer, and deletion of protected files are rejected"
         )
         if args.fault_cases:
-            reader, writer = WorkspaceFaults(session, root, report, checked).run(
-                reader, writer
-            )
+            reader, writer = WorkspaceFaults(session, root, report).run(reader, writer)
             # The load case explicitly stops and restarts the parent while the
             # child's producer stays live. Later controller recovery preserves
             # the resulting parent attempt.
@@ -413,7 +453,7 @@ def main():
         writer = wait_mount(writer, fresh=writer["execution"]["id"])
         assert session.inspect("parent")["attempt"] == parent_attempt
         assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        checked(
+        report.check(
             "controller restart restores mounts with fresh fenced grants while client VMs remain running"
         )
         execute(
@@ -446,7 +486,7 @@ def main():
         reader = attach("parent")
         assert session.inspect("parent")["attempt"] == parent_attempt
         assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        checked(
+        report.check(
             "busy graceful detach retains ownership and a running parent can reattach retained data"
         )
         execute("parent", "/bin/sh", "-c", "touch /state/require-workspace")
@@ -455,7 +495,7 @@ def main():
         reader = wait_mount(reader, fresh=reader["execution"]["id"])
         assert session.inspect("parent")["attempt"] != parent_attempt
         assert execute("parent", "cat", "/state/boot-read") == "first"
-        checked(
+        report.check(
             "client restart restores required mounts before the application's first file read"
         )
         detach(writer, revoke=True)
@@ -476,7 +516,7 @@ def main():
             "replacement",
         )
         assert execute("parent", "cat", "/workspaces/alpha/result") == "replacement"
-        checked(
+        report.check(
             "public revocation fences a still-live writer before replacement admission"
         )
         stop("storage")
@@ -492,7 +532,7 @@ def main():
             "retained",
         )
         assert execute("parent", "cat", "/workspaces/alpha/result") == "retained"
-        checked(
+        report.check(
             "storage VM restart retains files and restores client mounts against its new execution"
         )
         stop("parent")
@@ -511,7 +551,7 @@ def main():
         session.command("start", "parent")
         reader = wait_mount(reader, fresh=reader["execution"]["id"])
         assert execute("parent", "cat", "/state/boot-read") == "retained"
-        checked(
+        report.check(
             "unavailable storage prevents application launch and fails within the startup deadline; restart restores required files"
         )
         stop("child")
@@ -535,9 +575,7 @@ def main():
             "[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n"
         )
         session.command("job-group", "submit", group, job)
-        session.command(
-            "job-group", "wait", group, "--timeout-seconds", 120, timeout=140
-        )
+        session.command("job-group", "wait", group, "--timeout", "120s", timeout=140)
         assert (
             execute("parent", "cat", "/workspaces/alpha/job-result")
             == "job-first-write"
@@ -561,7 +599,7 @@ def main():
             ),
             timeout=30,
         )
-        checked(
+        report.check(
             "ordinary grouped job uses its declared workspace on first execution and leaves files after group removal"
         )
         stop("storage")
@@ -608,7 +646,7 @@ def main():
             execute("parent", "cat", "/workspaces/alpha/job-result")
             == "job-first-write"
         )
-        checked(
+        report.check(
             "cancelling required-mount startup prevents launch and a lost creation reply cannot resurrect the removed client"
         )
         detach(reader)
@@ -626,65 +664,11 @@ def main():
         stop("storage")
         session.command("rm", "storage")
         session.command("volume", "rm", "data")
-        checked(
+        report.check(
             "child removal retains files until explicit workspace deletion releases storage references"
         )
         report.succeed()
-    except BaseException as error:
-        report["error"] = repr(error)
-        report["traceback"] = traceback.format_exc()
-    finally:
-        if session.daemon is not None and session.daemon.poll() is None:
-            try:
-                for value in session.json("ps"):
-                    stop(value["id"])
-            except BaseException as error:
-                report["cleanup_errors"].append(repr(error))
-        try:
-            session.stop_daemon()
-        except BaseException as error:
-            report["cleanup_errors"].append(repr(error))
-        # Give owned processes a bounded chance to exit before forced cleanup.
-        with contextlib.suppress(TimeoutError):
-            wait_until(
-                lambda: (
-                    not any(
-                        process(item) for item in list(observer.identities.values())
-                    )
-                ),
-                15,
-            )
-        try:
-            report["process_identities"] = observer.stop()
-        except BaseException as error:
-            report["cleanup_errors"].append(repr(error))
-            report["process_identities"] = list(observer.identities.values())
-        try:
-            report["forced_cleanup"], report["live_processes"] = terminate_owned(
-                report["process_identities"]
-            )
-        except BaseException as error:
-            report["cleanup_errors"].append(repr(error))
-            report["live_processes"] = [
-                item for item in report["process_identities"] if process(item)
-            ]
-        report["resources"] = budget.close()
-        report["daemon_startups"] = session.daemon_startups
-        if (
-            report["cleanup_errors"]
-            or report["forced_cleanup"]
-            or report.get("live_processes")
-            or report["resources"]["errors"]
-        ):
-            report.fail()
-        report["state_root"] = str(root)
-        if report.passed:
-            shutil.rmtree(root)
-            report["state_root"] = None
-        report.save()
-    print(json.dumps(report, indent=2))
-    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

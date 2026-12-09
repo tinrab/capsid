@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::len_u64;
 use capsid_oci_spec::{
     DescriptorSize, Validate,
     image::{
@@ -20,7 +21,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     Error, INDEX_FILE, ImageLimits, LAYOUT_FILE, MAX_DOCUMENT_BYTES, Result, archive, blob_path,
     defaults::image_defaults,
-    error::{Limit, input_error, invalid},
+    error::Limit,
     metadata,
     root::LayerFile,
     selection::{self, Documents, LayerEncoding},
@@ -61,7 +62,7 @@ impl Layout {
     fn open_regular(&self, path: &Path) -> Result<File> {
         let canonical = fs::canonicalize(path)?;
         if !canonical.starts_with(&self.root) || !fs::symlink_metadata(path)?.is_file() {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "layout entries must be regular files within the OCI layout",
             ));
         }
@@ -79,7 +80,9 @@ impl Layout {
         if file.metadata()?.len() != descriptor.size.get()
             || ContentDigest::read(&mut file)? != digest
         {
-            return Err(invalid(format!("blob size or digest mismatch: {digest}")));
+            return Err(Error::invalid(format!(
+                "blob size or digest mismatch: {digest}"
+            )));
         }
 
         file.rewind()?;
@@ -102,7 +105,7 @@ impl Layout {
             })
             .collect();
         if roots.is_empty() {
-            return Err(invalid("no matching image reference"));
+            return Err(Error::invalid("no matching image reference"));
         }
         Ok(roots)
     }
@@ -128,7 +131,7 @@ impl Layout {
             let decoder: Box<dyn Read> = match LayerEncoding::of(&layer.media_type) {
                 Some(LayerEncoding::Tar) => Box::new(file),
                 Some(LayerEncoding::Gzip) => Box::new(MultiGzDecoder::new(file)),
-                None => return Err(invalid("unsupported layer media type")),
+                None => return Err(Error::invalid("unsupported layer media type")),
             };
             verify_layer(
                 decoder,
@@ -172,7 +175,7 @@ impl VerifiedImage {
             .iter()
             .map(|layer| {
                 let encoding = LayerEncoding::of(&layer.media_type)
-                    .ok_or_else(|| invalid("unsupported layer media type"))?;
+                    .ok_or_else(|| Error::invalid("unsupported layer media type"))?;
                 Ok(LayerFile {
                     file: layout.blob(layer, limits.source_bytes)?,
                     encoding,
@@ -221,7 +224,7 @@ fn adapt_docker_manifest(root: &Path, descriptor: &Descriptor) -> Result<Descrip
             .to_string()
             .parse()
             .map_err(capsid_oci_spec::Error::from)?,
-        DescriptorSize::try_from(bytes.len() as u64).map_err(capsid_oci_spec::Error::from)?,
+        DescriptorSize::try_from(len_u64(bytes.len())).map_err(capsid_oci_spec::Error::from)?,
     ))
 }
 
@@ -249,14 +252,14 @@ fn verify_layer(
         }
         Ok(())
     })?;
-    io::copy(&mut source, &mut io::sink()).map_err(input_error)?;
+    io::copy(&mut source, &mut io::sink()).map_err(Error::input)?;
     if source.length() > available {
         return Err(Error::Limit(Limit::ExpandedBytes));
     }
 
     budget.expanded += source.length();
     if source.digest() != *expected {
-        return Err(invalid("uncompressed layer DiffID mismatch"));
+        return Err(Error::invalid("uncompressed layer DiffID mismatch"));
     }
     Ok(())
 }

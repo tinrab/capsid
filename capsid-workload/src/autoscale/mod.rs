@@ -1,15 +1,13 @@
 mod http;
 mod queue;
 
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use capsid_controller::Context;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_database::StoreError;
 use capsid_error::{Error, Result};
-use capsid_host::diagnostic;
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, ObserverId,
     autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
@@ -17,9 +15,11 @@ use capsid_model::{
     time::{BootTime, UnixMillis},
     workload::{State, Workload},
 };
-use capsid_protocol::{ErrorReport, reason};
+use capsid_protocol::reason;
 use capsid_publication as publication;
 use capsid_store::ControllerStore;
+
+use crate::conversion::to_u16;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -80,8 +80,8 @@ impl Controller {
         context.store.reconcile_queue_retirements(&context.boot)?;
         for control in context.store.list_autoscale_controls()? {
             if let Err(error) = self.scale(
-                context.store,
                 context.root,
+                context.store,
                 control,
                 context.wall,
                 &context.boot,
@@ -94,8 +94,8 @@ impl Controller {
 
     fn scale(
         &self,
+        root: &StateRoot,
         store: &mut ControllerStore,
-        root: &Path,
         mut control: Control,
         wall: UnixMillis,
         boot: &BootTime,
@@ -131,10 +131,10 @@ impl Controller {
             let result = match control.policy.source {
                 Source::Queue { .. } => queue::observe(store, &workload, &mut control, boot),
                 Source::Http { .. } => {
-                    http::observe(store, root, &workload, &mut control, floor, boot)
+                    http::observe(root, store, &workload, &mut control, floor, boot)
                 }
                 Source::Connections { .. } => {
-                    connection_demand(store, root, &workload, &floor, boot).map(|sample| {
+                    connection_demand(root, store, &workload, &floor, boot).map(|sample| {
                         evaluate(&mut control, workload.desired_replicas, sample, boot)
                     })
                 }
@@ -163,8 +163,8 @@ impl Default for Controller {
 }
 
 fn connection_demand(
+    root: &StateRoot,
     store: &ControllerStore,
-    root: &Path,
     workload: &Workload,
     floor: &BootTime,
     boot: &BootTime,
@@ -200,7 +200,7 @@ fn connection_demand(
         collected_at: sample.collected_at,
         serving_connections: serving,
         draining_connections: draining,
-        ready_replicas: targets.len().try_into().map_err(Error::from)?,
+        ready_replicas: to_u16(targets.len(), "ready replicas")?,
         targets,
     })
 }

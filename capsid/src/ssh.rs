@@ -3,10 +3,12 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use capsid_client::{DEFAULT_SOCKET, Framed, ssh::Endpoint};
+use capsid_client::{DEFAULT_SOCKET, ssh::Endpoint};
 use capsid_error::{Error, Result};
+use capsid_host::net::Framed;
 use capsid_model::api;
 use clap::Args;
+use tokio::{io, net::UnixStream};
 
 use crate::{context, exit};
 
@@ -77,16 +79,19 @@ pub(crate) async fn transport(args: TransportArgs, socket: Option<&Path>) -> Res
         ));
     }
 
-    let socket = socket.unwrap_or(Path::new(DEFAULT_SOCKET));
-    let mut stream = tokio::net::UnixStream::connect(socket)
-        .await
-        .map_err(|error| {
-            Error::from(error).context(format!(
+    let socket = socket.unwrap_or_else(|| Path::new(DEFAULT_SOCKET));
+    let mut stream = UnixStream::connect(socket).await.map_err(|error| {
+        let error = Error::from(error);
+        Error::failure(
+            error.category(),
+            format!(
                 "remote daemon socket {}; the SSH login must have socket access",
                 socket.display()
-            ))
-        })?;
-    let mut framed = Framed::new(tokio::io::stdin(), tokio::io::stdout());
-    tokio::io::copy_bidirectional(&mut stream, &mut framed).await?;
+            ),
+        )
+        .with_source(error)
+    })?;
+    let mut framed = Framed::new(io::stdin(), io::stdout());
+    io::copy_bidirectional(&mut stream, &mut framed).await?;
     Ok(ExitCode::SUCCESS)
 }

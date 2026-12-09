@@ -7,13 +7,10 @@ mod policy;
 mod preflight;
 pub mod protection;
 mod slots;
-#[cfg(test)]
-mod testing;
 mod uplink;
 
-use std::path::Path;
-
 use capsid_error::Result;
+use capsid_host::StateRoot;
 use capsid_model::AttemptId;
 
 pub use cleanup::cleanup;
@@ -25,7 +22,7 @@ pub use preflight::{preflight, preflight_private};
 // A fault-injection point on the way through network setup or teardown.
 #[derive(Clone, Copy)]
 struct FaultPoint<'a> {
-    root: &'a Path,
+    root: &'a StateRoot,
     attempt: AttemptId,
 }
 

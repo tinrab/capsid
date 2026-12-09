@@ -53,18 +53,16 @@ impl Server {
     }
 
     pub fn check(&mut self) -> Result<()> {
-        if self.stop.is_stopped()
-            || !self
-                .worker
-                .as_ref()
-                .is_some_and(|worker| worker.is_finished())
-        {
+        if self.stop.is_stopped() || !self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return Ok(());
         }
 
         match self.worker.take().map(JoinHandle::join) {
             Some(Ok(Err(error))) => Err(error.into()),
-            _ => Err(Error::Stopped(self.name)),
+            _ => Err(Error::internal(format!(
+                "{} service stopped unexpectedly",
+                self.name
+            ))),
         }
     }
 }

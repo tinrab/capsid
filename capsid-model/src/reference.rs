@@ -1,6 +1,6 @@
 use std::{fmt, str::FromStr};
 
-use capsid_oci_spec::distribution::{Reference, Selector};
+use capsid_oci_spec::distribution::{Reference, Registry, Selector, Tag};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -18,10 +18,7 @@ pub struct RegistryReference(Reference);
 
 impl RegistryReference {
     pub fn registry(&self) -> &str {
-        self.0
-            .registry()
-            .map(|registry| registry.as_str())
-            .unwrap_or(DOCKER_HUB)
+        self.0.registry().map_or(DOCKER_HUB, Registry::as_str)
     }
 
     pub fn repository(&self) -> &str {
@@ -29,7 +26,7 @@ impl RegistryReference {
     }
 
     pub fn digest(&self) -> Option<&str> {
-        self.0.digest().map(|digest| digest.as_str())
+        self.0.digest().map(capsid_oci_spec::Digest::as_str)
     }
 
     pub fn host(&self) -> &str {
@@ -41,18 +38,23 @@ impl RegistryReference {
 
     pub fn selector(&self) -> &str {
         self.digest()
-            .or_else(|| self.0.tag().map(|tag| tag.as_str()))
+            .or_else(|| self.0.tag().map(Tag::as_str))
             .unwrap_or(DEFAULT_TAG)
     }
 }
 
 impl fmt::Display for RegistryReference {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(digest) = self.digest() {
-            write!(output, "{}/{}@{digest}", self.registry(), self.repository())
+            write!(
+                formatter,
+                "{}/{}@{digest}",
+                self.registry(),
+                self.repository()
+            )
         } else {
             write!(
-                output,
+                formatter,
                 "{}/{}:{}",
                 self.registry(),
                 self.repository(),
@@ -84,8 +86,7 @@ impl FromStr for RegistryReference {
 
         let registry = reference
             .registry()
-            .map(|registry| registry.as_str())
-            .unwrap_or(DOCKER_HUB)
+            .map_or(DOCKER_HUB, Registry::as_str)
             .to_ascii_lowercase();
         let registry = match registry.as_str() {
             "index.docker.io" | "registry-1.docker.io" => DOCKER_HUB.to_owned(),
@@ -132,12 +133,15 @@ impl From<RegistryReference> for String {
 
 #[cfg(test)]
 mod tests {
+    use std::array;
+
+    use capsid_core::testing;
+
     use super::*;
-    use crate::testing;
 
     #[test]
     fn test_normalized_reference_limit_preserves_persisted_round_trips() -> testing::Result {
-        let labels: [String; 4] = std::array::from_fn(|_| "a".repeat(63));
+        let labels: [String; 4] = array::from_fn(|_| "a".repeat(63));
         let registry = labels.join(".");
         let maximum = format!("{registry}/{}", "b".repeat(249)).parse::<RegistryReference>()?;
         assert_eq!(maximum.to_string().len(), 512);

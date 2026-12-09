@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
+use capsid_core::{len_u64, units::mib};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    ClusterId, NodeId, ObservedState, mib, versions,
+    ClusterId, NodeId, ObservedState, versions,
     volume::{
         MAX_PROVISIONING_JOBS,
         remote::{self as protocol, Snapshot},
@@ -23,16 +24,17 @@ const ON_WORKER: &str = "SELECT record FROM volumes WHERE worker = ?1 ORDER BY i
 
 impl ControllerStore {
     pub fn admit_remote_volume(&self, node: NodeId, report: &Report, size_mib: u64) -> Result<()> {
+        let tx = self.connection.snapshot()?;
         records::ensure_capacity(
-            &self.connection,
+            &tx,
             PENDING_ON_WORKER,
             [node],
-            MAX_PROVISIONING_JOBS as u64,
-            StoreError::busy("owning worker volume provisioning or deletion capacity is busy"),
+            MAX_PROVISIONING_JOBS,
+            || StoreError::busy("owning worker volume provisioning or deletion capacity is busy"),
         )?;
 
-        let mut resources = reservations(&self.connection, node)?;
-        let management = management::reservations(&self.connection, node, report)?;
+        let mut resources = reservations(&tx, node)?;
+        let management = management::reservations(&tx, node, report)?;
         resources.memory_mib = resources.memory_mib.saturating_add(management.memory_mib);
         resources.disk_bytes = resources.disk_bytes.saturating_add(management.disk_bytes);
         let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
@@ -89,7 +91,7 @@ impl ControllerStore {
         report: &protocol::Report,
     ) -> Result<()> {
         if report.protocol != versions::CLUSTER_PROTOCOL
-            || report.volumes.len() > protocol::CAPACITY
+            || len_u64(report.volumes.len()) > protocol::CAPACITY
         {
             return Err(StoreError::invalid("invalid worker volume report"));
         }

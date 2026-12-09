@@ -50,7 +50,7 @@ fn test_the_first_reply_sets_the_environment_and_every_file() -> Result<()> {
     assert_eq!(first.environment["TOKEN"], "new");
     assert_eq!(first.environment["PINNED"], "old");
     assert_eq!(first.files, vec![("config.json", b"{}".as_slice())]);
-    assert!(first.signals.is_empty());
+    assert_eq!(first.signals, [] as [Signal; 0]);
 
     let partial = values(&[("api-token", 2, b"new")]);
     assert!(changes(&delivery, &partial, true).is_err());

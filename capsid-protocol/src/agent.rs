@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, fmt};
 
+use capsid_core::{Category, encoding, len_u64};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, ExecOverrides, ProcessSettings, Result, WorkspaceGrantId, check, checkpoint,
-    encoding,
     identity::Delivery,
     lifecycle::{Phase, SidecarStatus},
     secrets, session, volume, workspace,
@@ -144,11 +144,11 @@ pub enum ExitOutcome {
 }
 
 impl fmt::Display for ExitOutcome {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Code(code) => write!(f, "exit status {code}"),
-            Self::Signal(signal) => write!(f, "signal {signal}"),
-            Self::Unhealthy => f.write_str("a failed liveness check"),
+            Self::Code(code) => write!(formatter, "exit status {code}"),
+            Self::Signal(signal) => write!(formatter, "signal {signal}"),
+            Self::Unhealthy => formatter.write_str("a failed liveness check"),
         }
     }
 }
@@ -285,18 +285,20 @@ pub enum GuestResult {
     Accepted,
 
     Error {
+        category: Category,
+
         message: String,
     },
 }
 
 impl GuestResult {
     pub fn result_chunk(result: &[u8], requested: u64) -> Self {
-        let offset = requested.min(result.len() as u64);
-        let start = offset as usize;
+        let start = usize::try_from(requested)
+            .map_or(result.len(), |requested| requested.min(result.len()));
         let end = result.len().min(start + MAX_RESULT_CHUNK);
         Self::Result {
-            offset,
-            size: result.len() as u64,
+            offset: len_u64(start),
+            size: len_u64(result.len()),
             bytes: result[start..end].to_vec(),
         }
     }
@@ -309,10 +311,10 @@ impl GuestResult {
                 bytes,
             } if bytes.len() > MAX_RESULT_CHUNK
                 || offset
-                    .checked_add(bytes.len() as u64)
+                    .checked_add(len_u64(bytes.len()))
                     .is_none_or(|end| end > *size) =>
             {
-                Err(Error::Invalid("invalid result chunk bounds"))
+                Err(Error::invalid("invalid result chunk bounds"))
             }
             Self::Logs {
                 offset,
@@ -320,14 +322,14 @@ impl GuestResult {
                 bytes,
                 ..
             } if bytes.len() > MAX_LOG_CHUNK
-                || offset.checked_add(bytes.len() as u64) != Some(*next_offset) =>
+                || offset.checked_add(len_u64(bytes.len())) != Some(*next_offset) =>
             {
-                Err(Error::Invalid("invalid guest log bounds"))
+                Err(Error::invalid("invalid guest log bounds"))
             }
             Self::Exec {
                 state: ExecState::Exited { stdout, stderr, .. },
             } if stdout.len() > MAX_EXEC_OUTPUT || stderr.len() > MAX_EXEC_OUTPUT => {
-                Err(Error::Invalid("guest exec output exceeds retention bound"))
+                Err(Error::invalid("guest exec output exceeds retention bound"))
             }
             _ => Ok(()),
         }
@@ -340,15 +342,21 @@ mod tests {
 
     #[test]
     fn test_result_chunks_cover_the_result_in_order_and_reject_overruns() {
-        let result: Vec<u8> = (0..MAX_RESULT_CHUNK * 2 + 7).map(|i| i as u8).collect();
+        let result: Vec<u8> = (0..=u8::MAX)
+            .cycle()
+            .take(MAX_RESULT_CHUNK * 2 + 7)
+            .collect();
         let mut joined = Vec::new();
         while let GuestResult::Result {
             offset,
             size,
             bytes,
-        } = GuestResult::result_chunk(&result, joined.len() as u64)
+        } = GuestResult::result_chunk(&result, len_u64(joined.len()))
         {
-            assert_eq!((offset, size), (joined.len() as u64, result.len() as u64));
+            assert_eq!(
+                (offset, size),
+                (len_u64(joined.len()), len_u64(result.len()))
+            );
             if bytes.is_empty() {
                 break;
             }
@@ -379,7 +387,7 @@ mod tests {
         for (offset, next_offset, bytes) in [
             (u64::MAX, 0, vec![1]),
             (0, 2, vec![1]),
-            (0, (MAX_LOG_CHUNK + 1) as u64, vec![1; MAX_LOG_CHUNK + 1]),
+            (0, len_u64(MAX_LOG_CHUNK + 1), vec![1; MAX_LOG_CHUNK + 1]),
         ] {
             assert!(
                 GuestResult::Logs {

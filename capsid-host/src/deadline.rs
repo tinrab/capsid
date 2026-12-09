@@ -1,32 +1,11 @@
-use std::{
-    io, thread,
-    time::{Duration, Instant},
-};
+use std::time::Duration;
 
-use crate::error::Error;
+use tokio::time::{self, Instant};
+
+use crate::error::{Error, Result};
 
 pub fn timed_out(what: &str) -> Error {
     Error::timed_out(format!("{what} timed out"))
-}
-
-pub fn poll_until<T, E>(
-    timeout: Duration,
-    interval: Duration,
-    mut probe: impl FnMut() -> Result<Option<T>, E>,
-) -> Result<Option<T>, E> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(value) = probe()? {
-            return Ok(Some(value));
-        }
-
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-
-        thread::sleep(interval.min(remaining));
-    }
 }
 
 pub async fn poll_until_async<T, E, F>(
@@ -37,18 +16,18 @@ pub async fn poll_until_async<T, E, F>(
 where
     F: Future<Output = Result<Option<T>, E>>,
 {
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(value) = probe().await? {
             return Ok(Some(value));
         }
 
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Ok(None);
         }
 
-        tokio::time::sleep(interval.min(remaining)).await;
+        time::sleep(interval.min(remaining)).await;
     }
 }
 
@@ -56,8 +35,8 @@ pub async fn with_deadline<T>(
     timeout: Duration,
     what: &str,
     future: impl Future<Output = T>,
-) -> io::Result<T> {
-    tokio::time::timeout(timeout, future)
+) -> Result<T> {
+    time::timeout(timeout, future)
         .await
-        .map_err(|_| timed_out(what).into_io())
+        .map_err(|_| timed_out(what))
 }

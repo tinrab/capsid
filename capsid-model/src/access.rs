@@ -1,20 +1,19 @@
 use std::{fmt, str::FromStr};
 
-use capsid_protocol::named_enum;
+use capsid_core::{is_default, named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId, Validate,
     error::{Error, Result},
-    is_default,
     time::UnixMillis,
 };
 
 const TOKEN_PREFIX: &str = "capsid_";
 
-pub const DEFAULT_TOKEN_TTL_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+pub const DEFAULT_TOKEN_TTL_MS: u64 = 90 * DAY_MS;
 
-const MAX_TOKEN_TTL_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+const MAX_TOKEN_TTL_MS: u64 = 365 * DAY_MS;
 
 pub const MAX_TOKENS: u64 = 4096;
 
@@ -60,37 +59,6 @@ named_enum! {
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 28] = [
-        Self::Cluster,
-        Self::Project,
-        Self::Instance,
-        Self::Workload,
-        Self::JobGroup,
-        Self::Pool,
-        Self::Durable,
-        Self::Script,
-        Self::Hook,
-        Self::Volume,
-        Self::Backup,
-        Self::Checkpoint,
-        Self::Image,
-        Self::Artifact,
-        Self::Bundle,
-        Self::Network,
-        Self::Ledger,
-        Self::Workspace,
-        Self::Secret,
-        Self::Egress,
-        Self::Token,
-        Self::Access,
-        Self::Role,
-        Self::Activity,
-        Self::Usage,
-        Self::Metrics,
-        Self::Profile,
-        Self::Restriction,
-    ];
-
     // Kinds a role can be granted on one object of, besides the cluster and
     // a project: each has routes that name one record.
     pub fn grantable(self) -> bool {
@@ -112,15 +80,6 @@ impl ObjectKind {
                 | Self::Workspace
                 | Self::Secret
         )
-    }
-}
-
-impl FromStr for ObjectKind {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid(format!("unknown object kind: {value}")))
     }
 }
 
@@ -174,7 +133,8 @@ impl FromStr for Action {
 }
 
 // Actions a role grants: `kind.verb`, `kind.*`, `*.verb`, or `*`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ActionPattern {
     pub kind: Option<ObjectKind>,
 
@@ -250,21 +210,17 @@ impl FromStr for ActionPattern {
     }
 }
 
-impl Serialize for ActionPattern {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+impl TryFrom<String> for ActionPattern {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
     }
 }
 
-impl<'de> Deserialize<'de> for ActionPattern {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        value.parse().map_err(serde::de::Error::custom)
+impl From<ActionPattern> for String {
+    fn from(pattern: ActionPattern) -> Self {
+        pattern.to_string()
     }
 }
 
@@ -405,8 +361,6 @@ pub struct PutRoleRequest {
 }
 
 impl Validate for PutRoleRequest {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         NAME.validate(&self.name)?;
         if self.actions.is_empty() || self.actions.len() > MAX_ROLE_ACTIONS {
@@ -506,7 +460,8 @@ impl FromStr for ObjectTarget {
         let kind: ObjectKind = kind.parse()?;
         if !kind.grantable() {
             let grantable: Vec<&str> = ObjectKind::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|kind| kind.grantable())
                 .map(ObjectKind::as_str)
                 .collect();
@@ -646,8 +601,6 @@ pub struct GrantRequest {
 }
 
 impl Validate for GrantRequest {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         NAME.validate(&self.role)?;
         if self
@@ -783,8 +736,6 @@ pub struct CreateTokenRequest {
 }
 
 impl Validate for CreateTokenRequest {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         NAME.validate(&self.name)?;
         if self.ttl_ms == 0 || self.ttl_ms > MAX_TOKEN_TTL_MS {

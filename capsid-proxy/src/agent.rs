@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::process;
 
+use capsid_core::Category;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_membership::Renewer;
-use capsid_model::{AgentTag, Category, ProcessIdentity, cluster::Role, time::BootId};
+use capsid_model::{AgentTag, ProcessIdentity, cluster::Role, time::BootId};
 use capsid_worker_journal::WorkerJournal;
 
 // One run of a service proxy or relay process, which owns the node's journal
@@ -23,7 +24,7 @@ pub(crate) struct Agent {
 }
 
 impl Agent {
-    pub(crate) fn begin(root: &Path) -> Result<Self> {
+    pub(crate) fn begin(root: &StateRoot) -> Result<Self> {
         let renewer = Renewer::load(root, Role::Proxy)?;
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_proxy()?;
@@ -33,7 +34,7 @@ impl Agent {
             tag: started.tag,
             controller_epoch: started.controller_epoch,
             host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
         })
     }
 }

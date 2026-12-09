@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use capsid_core::Category;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -47,6 +48,17 @@ const KINDS: [FailureKind; 9] = [
 impl FailureKind {
     pub(crate) fn from_error(error: &Error) -> Self {
         match error {
+            Error::Failure(failure) => match failure.category() {
+                Category::PermissionDenied => Self::Authorization,
+                Category::Busy | Category::QuotaExceeded | Category::StorageFull => Self::Capacity,
+                Category::TimedOut => Self::Timeout,
+                Category::Unauthenticated => Self::Validation,
+                Category::Internal => Self::Task,
+                Category::InvalidInput
+                | Category::Unsupported
+                | Category::Conflict
+                | Category::NotFound => Self::Protocol,
+            },
             Error::Unauthorized | Error::GossipRejected => Self::Authorization,
             Error::Overloaded | Error::GossipRateExhausted | Error::StreamBudget => Self::Capacity,
             Error::Timeout | Error::RelayIdle => Self::Timeout,
@@ -66,16 +78,14 @@ impl FailureKind {
             | Error::StreamCancelled
             | Error::StreamClosed
             | Error::StreamFailed => Self::Connection,
-            Error::Invalid(_)
+            Error::OutOfRange(_)
             | Error::Unsupported
-            | Error::Protocol(_)
             | Error::Noise(_)
             | Error::Gossip(_)
-            | Error::Message(_)
-            | Error::FrameSize => Self::Protocol,
-            Error::Identity(_) | Error::Key(_) | Error::Signing(_) => Self::Validation,
+            | Error::Message(_) => Self::Protocol,
+            Error::Key(_) | Error::Signing(_) => Self::Validation,
             Error::Uncertain(_) => Self::Uncertain,
-            Error::Task(_) | Error::Accounting(_) => Self::Task,
+            Error::Task(_) => Self::Task,
         }
     }
 }

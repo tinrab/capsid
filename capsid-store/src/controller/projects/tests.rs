@@ -1,4 +1,5 @@
-use capsid_database::{StoreError, records};
+use capsid_core::{Category, testing::Result};
+use capsid_database::records;
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
     RunSpec, Valid, VolumeMount, checkpoint, ledger, pool, private_network,
@@ -13,8 +14,8 @@ use crate::{
     ControllerStore, NewInstance,
     controller::projects::quota,
     receipts::{self, RequestKind},
-    scope::Scope,
-    testing::{self, Result},
+    scope::{Scope, in_scope},
+    testing,
 };
 
 fn request(name: &str) -> CreateRequest {
@@ -38,7 +39,7 @@ fn test_projects_are_created_once_and_default_is_fixed() -> Result {
     );
     assert!(matches!(
         store.create_project(&request("team-a"), UnixMillis::from_ms(3)),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(
         store
@@ -98,7 +99,7 @@ fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
     assert_eq!(terms.limit(Limit::Vcpus), Some(8));
     assert!(matches!(
         store.remove_profile(None, "pro"),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(store.remove_profile(None, "default").is_err());
     assert!(store.put_profile(None, "unrestricted", &pro).is_err());
@@ -170,7 +171,7 @@ fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
     let owned = store.create_volume(RequestId::new(), Valid::create(spec.clone())?)?;
     assert!(matches!(
         store.create_volume(RequestId::new(), Valid::create(spec)?),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_volume("data")?.id, owned.id);
     assert!(store.find_volume(default.id).is_err());
@@ -179,7 +180,7 @@ fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
     store.set_scope(Scope::All);
     assert!(matches!(
         store.find_volume("data"),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_volume(default.id)?.project, ProjectId::DEFAULT);
     assert_eq!(store.list_volumes()?.len(), 2);
@@ -209,18 +210,20 @@ fn test_a_request_id_replayed_from_another_project_conflicts_without_detail() ->
     );
     let mut other = spec.clone();
     other.name = testing::valid_name("other");
-    let Err(StoreError::Conflict(different)) = store.create_volume(reused, Valid::create(other)?)
-    else {
+    let Err(different) = store.create_volume(reused, Valid::create(other)?) else {
         return Err("a different request under a used ID was accepted".into());
     };
+    assert_eq!(different.category(), Category::Conflict);
+    let different = different.to_string();
 
     store.set_scope(Scope::Project(team.id));
-    let Err(StoreError::Conflict(foreign)) = store.create_volume(reused, Valid::create(spec)?)
-    else {
+    let Err(foreign) = store.create_volume(reused, Valid::create(spec)?) else {
         return Err("another project's request ID was replayed".into());
     };
+    assert_eq!(foreign.category(), Category::Conflict);
+    let foreign = foreign.to_string();
     assert_eq!(foreign, different);
-    assert!(store.list_volumes()?.is_empty());
+    assert_eq!(store.list_volumes()?, []);
     Ok(())
 }
 
@@ -271,10 +274,10 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
     for spec in [mounted, attached] {
         assert!(matches!(
             store.create_instance(NewInstance::new(RequestId::new(), spec)),
-            Err(StoreError::NotFound { .. })
+            Err(ref error) if error.is_not_found()
         ));
     }
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -305,7 +308,7 @@ fn set_limits(
 
 fn refused<T>(result: capsid_database::Result<T>) -> Result<String> {
     match result {
-        Err(StoreError::QuotaExceeded(message)) => Ok(message.into_owned()),
+        Err(error) if error.category() == Category::QuotaExceeded => Ok(error.to_string()),
         Err(error) => Err(error.into()),
         Ok(_) => Err("the quota admitted a change past its limit".into()),
     }
@@ -450,9 +453,9 @@ fn test_a_receipt_written_without_a_scope_belongs_to_default() -> Result {
     store.set_scope(Scope::Project(team.id));
     assert!(matches!(
         store.create_ledger(reused, Valid::create(spec())?),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
-    assert!(store.list_ledgers()?.is_empty());
+    assert_eq!(store.list_ledgers()?, []);
     Ok(())
 }
 
@@ -472,11 +475,11 @@ fn test_an_instance_creation_is_not_replayed_for_another_project() -> Result {
     );
 
     store.set_scope(Scope::Project(team.id));
-    let Err(StoreError::Conflict(message)) =
-        store.create_instance(NewInstance::new(reused, testing::spec("app")))
-    else {
+    let Err(message) = store.create_instance(NewInstance::new(reused, testing::spec("app"))) else {
         return Err("another project's creation was replayed".into());
     };
+    assert_eq!(message.category(), Category::Conflict);
+    let message = message.to_string();
     assert!(!message.contains(&created.instance.id.to_string()));
     assert!(
         store
@@ -484,7 +487,7 @@ fn test_an_instance_creation_is_not_replayed_for_another_project() -> Result {
             .is_err()
     );
     assert!(store.get_creation(reused)?.is_none());
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -536,11 +539,11 @@ fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
     for index in 0..share {
         store.create_ledger(RequestId::new(), ledger(&format!("ledger-{index}"))?)?;
     }
-    let Err(StoreError::QuotaExceeded(message)) =
-        store.create_ledger(RequestId::new(), ledger("one-more")?)
-    else {
+    let Err(message) = store.create_ledger(RequestId::new(), ledger("one-more")?) else {
         return Err("a ledger past the default share was created".into());
     };
+    assert_eq!(message.category(), Category::QuotaExceeded);
+    let message = message.to_string();
     assert!(message.contains("--ledgers"), "{message}");
     assert_eq!(store.project_usage(team.id)?.ledgers, share);
 
@@ -572,11 +575,11 @@ fn test_default_shares_only_the_cluster_limit() -> Result {
         store.create_ledger(RequestId::new(), ledger(&format!("ledger-{index}"))?)?;
     }
     store.set_scope(Scope::Project(team.id));
-    let Err(StoreError::QuotaExceeded(message)) =
-        store.create_ledger(RequestId::new(), ledger("first")?)
-    else {
+    let Err(message) = store.create_ledger(RequestId::new(), ledger("first")?) else {
         return Err("a ledger past the cluster cap was created".into());
     };
+    assert_eq!(message.category(), Category::QuotaExceeded);
+    let message = message.to_string();
     assert!(message.contains("the cluster holds"), "{message}");
     Ok(())
 }
@@ -587,17 +590,21 @@ fn test_a_shared_queue_keeps_room_for_other_projects() -> Result {
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
     let other = store.create_project(&request("team-b"), UnixMillis::from_ms(1))?;
     // A queue of four ledgers, so each project other than `default` holds one.
-    let queued = "
+    let queued = concat!(
+        "
         SELECT COUNT(*) FROM ledgers
         WHERE name IS NOT NULL
-            AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
+            AND (",
+        in_scope!("?1"),
+        ")"
+    );
     let admit = |store: &ControllerStore, project| {
         quota::admit_queued(&store.connection, project, queued, 4, "test queue")
     };
     store.set_scope(Scope::Project(team.id));
     admit(&store, team.id)?;
     store.create_ledger(RequestId::new(), ledger("queued")?)?;
-    assert!(matches!(admit(&store, team.id), Err(StoreError::Busy(_))));
+    assert!(matches!(admit(&store, team.id), Err(ref error) if error.is_busy()));
     admit(&store, other.id)?;
 
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
@@ -607,9 +614,9 @@ fn test_a_shared_queue_keeps_room_for_other_projects() -> Result {
     }
     assert!(matches!(
         admit(&store, ProjectId::DEFAULT),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
-    assert!(matches!(admit(&store, other.id), Err(StoreError::Busy(_))));
+    assert!(matches!(admit(&store, other.id), Err(ref error) if error.is_busy()));
     Ok(())
 }
 
@@ -667,7 +674,7 @@ fn test_a_suspended_project_admits_no_compute_until_resumed() -> Result {
     store.set_scope(Scope::Project(team.id));
     let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("app")));
     assert!(
-        matches!(&refused, Err(StoreError::Conflict(message)) if message.contains("suspended")),
+        matches!(&refused, Err(error) if error.category() == Category::Conflict && error.to_string().contains("suspended")),
         "{refused:?}"
     );
     store.set_suspension(team.id, None)?;
@@ -701,7 +708,7 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
     // The unnamed checkpoint is listed by its ID.
     let refused = store.remove_project(team.id);
     assert!(
-        matches!(&refused, Err(StoreError::Conflict(message)) if message.contains(&checkpoint.id.to_string())),
+        matches!(&refused, Err(error) if error.category() == Category::Conflict && error.to_string().contains(&checkpoint.id.to_string())),
         "{refused:?}"
     );
     Ok(())
@@ -759,14 +766,14 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
     store.set_scope(Scope::Project(team.id));
     let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("new")));
     assert!(
-        matches!(&refused, Err(StoreError::Conflict(message)) if message.contains("purged")),
+        matches!(&refused, Err(error) if error.category() == Category::Conflict && error.to_string().contains("purged")),
         "{refused:?}"
     );
     store.set_scope(Scope::All);
 
     // The first pass asks the running instance to stop; the ledger and the
     // network go at once.
-    assert!(purge_pass(&mut store, 10)?.is_empty());
+    assert_eq!(purge_pass(&mut store, 10)?, []);
     let stopping = store.find_instance(app.id)?;
     assert_eq!(stopping.desired, DesiredState::Stopped);
     assert!(store.find_ledger(ledger.id).is_err());
@@ -776,15 +783,15 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
         ObservedState::Stopped { outcome: None },
     )?;
     // A second pass by a new leader repeats the same requests.
-    assert!(purge_pass(&mut store, 20)?.is_empty());
-    assert!(purge_pass(&mut store, 21)?.is_empty());
+    assert_eq!(purge_pass(&mut store, 20)?, []);
+    assert_eq!(purge_pass(&mut store, 21)?, []);
     assert_eq!(store.find_instance(app.id)?.desired, DesiredState::Absent);
     store.observe_instance(app.id, app.attempt, ObservedState::Removed)?;
     let removed = purge_pass(&mut store, 30)?;
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].id, team.id);
     assert!(store.find_project(team.id).is_err());
-    assert!(store.list_removing_projects()?.is_empty());
+    assert_eq!(store.list_removing_projects()?, []);
     Ok(())
 }
 
@@ -954,7 +961,7 @@ fn test_a_project_sells_profiles_to_its_children_within_its_own_terms() -> Resul
     assert_eq!(store.project_terms(blog.id)?.limit(Limit::Vcpus), Some(8));
     assert!(matches!(
         store.remove_profile(Some(x.id), "small"),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let names: Vec<_> = store
         .list_profiles(Some(x.id))?
@@ -982,7 +989,7 @@ fn test_suspending_a_project_suspends_its_subtree() -> Result {
     store.set_scope(Scope::Project(acme.id));
     let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("other")));
     assert!(
-        matches!(&refused, Err(StoreError::Conflict(message)) if message.contains("suspended")),
+        matches!(&refused, Err(error) if error.category() == Category::Conflict && error.to_string().contains("suspended")),
         "{refused:?}"
     );
     Ok(())

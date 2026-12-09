@@ -47,7 +47,7 @@ pub(crate) fn find_named<T: Named>(
 ) -> Result<T> {
     let target = target.into();
     get_named(connection, scope, &target)?
-        .ok_or_else(|| StoreError::not_found(T::RESOURCE, target.to_string()))
+        .ok_or_else(|| StoreError::missing(T::RESOURCE, target.to_string()))
 }
 
 // By ID in every project, for the controller's own loops.
@@ -56,5 +56,5 @@ pub(crate) fn get_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<Op
 }
 
 pub(crate) fn find_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<T> {
-    get_id(connection, id)?.ok_or_else(|| StoreError::not_found(T::RESOURCE, id.to_string()))
+    get_id(connection, id)?.ok_or_else(|| StoreError::missing(T::RESOURCE, id.to_string()))
 }

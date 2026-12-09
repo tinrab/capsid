@@ -1,4 +1,8 @@
-use std::{error, future::Future, io};
+use std::{
+    error,
+    future::{self, Future},
+    io,
+};
 
 use openraft::{
     SnapshotMeta, Vote,
@@ -33,7 +37,7 @@ pub struct Chunk {
     vote: Vote<MemberId>,
     meta: SnapshotMeta<MemberId, BasicNode>,
     offset: u64,
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     data: Vec<u8>,
     done: bool,
 }
@@ -121,17 +125,23 @@ pub(crate) struct Connection<T> {
 impl<T: Transport> RaftNetworkFactory<TypeConfig> for Network<T> {
     type Network = Connection<T>;
 
-    async fn new_client(&mut self, target: MemberId, node: &BasicNode) -> Self::Network {
-        Connection {
+    fn new_client(
+        &mut self,
+        target: MemberId,
+        node: &BasicNode,
+    ) -> impl Future<Output = Self::Network> + Send {
+        future::ready(Connection {
             transport: self.transport.clone(),
             target,
             node: node.clone(),
-        }
+        })
     }
 }
 
 fn unexpected<E: error::Error>() -> RPCError<MemberId, BasicNode, E> {
-    RPCError::Unreachable(Unreachable::new(&Error::MismatchedResponse))
+    RPCError::Unreachable(Unreachable::new(&Error::internal(
+        "raft peer returned a mismatched response",
+    )))
 }
 
 impl<T: Transport> Connection<T> {

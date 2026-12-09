@@ -1,3 +1,4 @@
+use capsid_core::Category;
 use serde_json::{Value, json};
 
 use super::*;
@@ -57,7 +58,7 @@ fn test_unsupported_only_and_ambiguous_indexes_fail() -> Result<()> {
     let unsupported = candidate(&mut entries, json!({"variant":"v3"}))?;
     assert!(matches!(
         select(&unsupported, &entries),
-        Err(Error::Image(capsid_image::Error::UnsupportedPlatform(_)))
+        Err(error) if error.category() == Category::Unsupported
     ));
     let supported = candidate(&mut entries, json!({"variant":"v1"}))?;
     assert_eq!(select(&supported, &entries)?, supported);
@@ -84,7 +85,7 @@ fn test_index_platform_features_exclude_the_entry() -> Result<()> {
     )?;
     assert!(matches!(
         select(&root, &entries),
-        Err(Error::Image(capsid_image::Error::UnsupportedPlatform(_)))
+        Err(error) if error.category() == Category::Unsupported
     ));
     Ok(())
 }
@@ -96,7 +97,7 @@ fn test_saved_resolutions_round_trip_and_reject_tampering() -> Result<()> {
     let wire = ResolutionWire {
         reference: "localhost/example:latest"
             .parse()
-            .map_err(|_| Error::Invalid("test registry reference"))?,
+            .map_err(|_| Error::invalid("test registry reference"))?,
         root: manifest.clone(),
         manifest: manifest.clone(),
         metadata: entries,

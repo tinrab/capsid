@@ -1,6 +1,7 @@
 mod keyring;
 mod launch;
 mod private;
+mod random;
 mod shamir;
 mod value;
 
@@ -13,8 +14,15 @@ use std::{
     path::Path,
 };
 
-use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
-use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
+use aws_lc_rs::{
+    aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey},
+    rand,
+};
+use capsid_core::len_u64;
+use rustix::{
+    fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat},
+    process,
+};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -22,6 +30,7 @@ pub use capsid_protocol::secrets::MAX_SECRET_BYTES;
 pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
 pub use private::{read_private, read_private_at};
+pub use random::random_hex;
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::Value;
 
@@ -209,16 +218,16 @@ fn identity(id: Uuid) -> Result<()> {
 pub struct SealingKey(Zeroizing<[u8; KEY_BYTES]>);
 
 impl fmt::Debug for SealingKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SealingKey([redacted])")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SealingKey([redacted])")
     }
 }
 
 impl SealingKey {
     pub fn random() -> Result<Self> {
         let mut bytes = Zeroizing::new([0; KEY_BYTES]);
-        aws_lc_rs::rand::fill(bytes.as_mut())
-            .map_err(|_| Error::internal("key generation failed"))?;
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
+        rand::fill(bytes.as_mut()).map_err(|_| Error::internal("key generation failed"))?;
         Ok(Self(bytes))
     }
 
@@ -254,11 +263,12 @@ impl SealingKey {
 
     pub fn load(path: &Path) -> Result<Self> {
         let (directory, name) = key_parent(path)?;
-        let bytes = read_private_at(&directory, Path::new(&name), KEY_BYTES as u64)?;
+        let bytes = read_private_at(&directory, Path::new(&name), len_u64(KEY_BYTES))?;
         Self::from_bytes(&bytes)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        // no-slop-allow: no-discarded-error -- the slice error says only that the length differs, which the message states
         let bytes: [u8; KEY_BYTES] = bytes
             .try_into()
             .map_err(|_| Error::invalid("a sealing key must be 32 bytes"))?;
@@ -272,6 +282,7 @@ impl SealingKey {
     }
 
     fn aead(&self) -> Result<RandomizedNonceKey> {
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         RandomizedNonceKey::new(&AES_256_GCM, self.0.as_ref())
             .map_err(|_| Error::invalid("invalid sealing key"))
     }
@@ -282,6 +293,7 @@ impl SealingKey {
         }
 
         let mut ciphertext = Zeroizing::new(plaintext.to_vec());
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let nonce = self
             .aead()?
             .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)
@@ -301,10 +313,12 @@ impl SealingKey {
             return Err(Error::invalid("invalid secret envelope"));
         }
 
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let nonce =
             Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])
                 .map_err(|_| Error::invalid("invalid secret envelope"))?;
         let mut plaintext = Zeroizing::new(envelope[HEADER.len() + NONCE_BYTES..].to_vec());
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let length = self
             .aead()?
             .open_in_place(nonce, Aad::from(context.aad()), &mut plaintext)
@@ -315,11 +329,11 @@ impl SealingKey {
     }
 
     // Seals another key under this one.
-    pub fn seal_key(&self, context: Context, key: &SealingKey) -> Result<Vec<u8>> {
+    pub fn seal_key(&self, context: Context, key: &Self) -> Result<Vec<u8>> {
         self.seal(context, key.expose())
     }
 
-    pub fn open_key(&self, context: Context, envelope: &[u8]) -> Result<SealingKey> {
+    pub fn open_key(&self, context: Context, envelope: &[u8]) -> Result<Self> {
         Self::from_bytes(self.open(context, envelope)?.expose())
     }
 }
@@ -339,7 +353,7 @@ fn key_parent(path: &Path) -> Result<(OwnedFd, OsString)> {
         Mode::empty(),
     )?;
     let metadata = File::from(directory.try_clone()?).metadata()?;
-    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+    if metadata.uid() != process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
         return Err(Error::invalid("the seal file's directory is not protected"));
     }
     Ok((directory, name))

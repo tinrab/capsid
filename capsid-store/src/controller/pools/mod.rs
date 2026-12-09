@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 pub use self::claims::PoolAccess;
@@ -39,18 +39,26 @@ impl Named for Pool {
 
     const RESOURCE: Resource = Resource::Pool;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM sandbox_pools
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM sandbox_pools
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
-fn find_by_id(connection: &Connection, id: PoolId) -> Result<Pool> {
+fn find(connection: &Connection, id: PoolId) -> Result<Pool> {
     named::find_id::<Pool>(connection, &id)
 }
 
@@ -95,7 +103,7 @@ fn previous(
         |old: Receipt| (old.input == input).then_some(old.pool),
     )?;
     if let Some(pool) = replayed {
-        return find_by_id(connection, pool).map(Some);
+        return find(connection, pool).map(Some);
     }
 
     if records::exists(connection, CLAIM_EXISTS, [request])? {

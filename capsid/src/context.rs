@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     env,
     fs::{self, File},
-    io::{self, Write},
+    io::Write,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -11,13 +11,15 @@ use std::{
 
 use capsid_attachment::direct::delegated::Delegator;
 use capsid_client::{Client, Credentials, DEFAULT_SOCKET, ssh};
+use capsid_core::{IgnoreNotFound, files::atomic_write, len_u64, units::KIB};
 use capsid_error::{Error, Result};
-use capsid_host::{atomic_write, lock_file};
+use capsid_host::lock_file;
+use capsid_model::NAME;
 use capsid_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
-use crate::output;
+use crate::output::{Output, Table};
 
 const CONFIG_VERSION: u32 = 1;
 
@@ -83,9 +85,10 @@ pub(crate) enum Command {
             conflicts_with = "credentials"
         )]
         endpoint: Option<String>,
-        // A credentials file from `capsid token create --credentials`; the
-        // context keeps a private copy.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "A credentials file from `capsid token create --credentials`; the context keeps a private copy"
+        )]
         credentials: Option<PathBuf>,
         #[arg(long, default_value = DEFAULT_SOCKET)]
         remote_socket: PathBuf,
@@ -93,9 +96,11 @@ pub(crate) enum Command {
         remote_capsid: String,
         #[arg(long)]
         ssh_config: Option<PathBuf>,
-        // The project requests through this context use unless `--project`
-        // names another; a credentials file already fixes its own.
-        #[arg(long, conflicts_with = "credentials")]
+        #[arg(
+            long,
+            conflicts_with = "credentials",
+            help = "The project requests through this context use unless `--project` names another; a credentials file already fixes its own"
+        )]
         project: Option<String>,
     },
 
@@ -151,17 +156,7 @@ struct Listing<'a> {
 }
 
 fn name(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > 63
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-    {
-        return Err(Error::invalid(
-            "context name requires 1..63 letters, digits, '-' or '_'",
-        ));
-    }
-    Ok(())
+    Ok(NAME.validate(value)?)
 }
 
 fn directory() -> Result<PathBuf> {
@@ -186,10 +181,8 @@ fn directory() -> Result<PathBuf> {
 }
 
 fn read(directory: &Path) -> Result<Config> {
-    let file = match File::open(directory.join("contexts.json")) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
-        Err(error) => return Err(error.into()),
+    let Some(file) = File::open(directory.join("contexts.json")).ignore_not_found()? else {
+        return Ok(Config::default());
     };
     let bytes = read_bounded(file, MAX_CONFIG_BYTES)?;
     let config: Config = serde_json::from_slice(&bytes)
@@ -224,10 +217,10 @@ fn change(directory: &Path, update: impl FnOnce(&mut Config) -> Result<()>) -> R
     let mut config = read(directory)?;
     update(&mut config)?;
     let bytes = serde_json::to_vec_pretty(&config)?;
-    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+    if len_u64(bytes.len()) > MAX_CONFIG_BYTES {
         return Err(Error::invalid(format!(
             "context configuration exceeds {} KiB",
-            MAX_CONFIG_BYTES / 1024
+            MAX_CONFIG_BYTES / KIB
         )));
     }
 
@@ -307,7 +300,7 @@ pub(crate) fn kept_credentials(explicit: Option<&str>, socket: Option<&Path>) ->
     }
 }
 
-pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
     let directory = directory()?;
     match command {
         Command::Add {
@@ -357,15 +350,12 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
         Command::Inspect { name } => {
             let config = read(&directory)?;
             let selected = name.as_deref().unwrap_or(&config.active);
-            output::describe(
-                json,
-                &Inspection {
-                    name: selected,
-                    active: selected == config.active,
-                    endpoint: lookup(&config, selected)?,
-                    project: config.projects.get(selected).map(String::as_str),
-                },
-            )?;
+            output.describe(&Inspection {
+                name: selected,
+                active: selected == config.active,
+                endpoint: lookup(&config, selected)?,
+                project: config.projects.get(selected).map(String::as_str),
+            })?;
         }
         Command::Ls => {
             let config = read(&directory)?;
@@ -380,18 +370,16 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
                 active: &config.active,
                 contexts: &contexts,
             };
-            output::show(json, &listing, |out| {
-                writeln!(out, "NAME\tACTIVE\tENDPOINT")?;
-                for (key, endpoint) in &contexts {
-                    writeln!(
-                        out,
-                        "{key}\t{}\t{}",
-                        *key == config.active,
-                        endpoint.description()
-                    )?;
-                }
-                Ok(())
-            })?;
+            let mut table = Table::new("NAME\tACTIVE\tENDPOINT");
+            for (key, endpoint) in &contexts {
+                table.row(format_args!(
+                    "{key}\t{}\t{}",
+                    *key == config.active,
+                    endpoint.description()
+                ));
+            }
+
+            output.table(&listing, table)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -481,13 +469,16 @@ fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
+    use capsid_core::{testing::Result, thread::JoinExt as _};
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_concurrent_context_writers_preserve_each_others_updates() -> Result {
         let root = tempfile::tempdir()?;
-        std::thread::scope(|scope| -> Result<()> {
+        thread::scope(|scope| -> Result<()> {
             let mut handles = Vec::new();
             for n in 0..12 {
                 let directory = root.path();
@@ -504,9 +495,7 @@ mod tests {
                 }));
             }
             for handle in handles {
-                handle
-                    .join()
-                    .map_err(|_| Error::internal("context writer panicked"))??;
+                handle.join_named("context writer")??;
             }
             Ok(())
         })?;

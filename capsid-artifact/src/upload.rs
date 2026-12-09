@@ -1,16 +1,18 @@
 use std::{
     fs::{self, File},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Duration,
 };
 
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::Hasher;
 use futures_util::{Stream, StreamExt};
 use hyper::body::Bytes;
-use tokio::io::AsyncWriteExt;
+use tokio::{fs::File as AsyncFile, io::AsyncWriteExt, task};
 
 use crate::{ArtifactCache, TransferReceipt, Writer, WriterKind};
 
@@ -20,10 +22,7 @@ enum UploadTarget {
     // The cache already holds the object; the upload is only verified.
     Cached,
 
-    Staged {
-        file: tokio::fs::File,
-        temporary: PathBuf,
-    },
+    Staged { file: AsyncFile, temporary: PathBuf },
 }
 
 // One artifact upload, from its cache writer to a published object.
@@ -48,7 +47,7 @@ impl Upload {
 
     pub fn stage(
         cache: &ArtifactCache,
-        root: &Path,
+        root: &StateRoot,
         transfer: TransferId,
         object: &ObjectSpec,
         preallocate: impl FnOnce(&File) -> Result<()>,
@@ -65,7 +64,7 @@ impl Upload {
             writer,
             object: object.clone(),
             destination: UploadTarget::Staged {
-                file: tokio::fs::File::from_std(file),
+                file: AsyncFile::from_std(file),
                 temporary,
             },
         })
@@ -87,7 +86,7 @@ impl Upload {
             capsid_host::with_deadline(STALL_TIMEOUT, "artifact upload chunk", body.next()).await?
         {
             let chunk = chunk?;
-            count += chunk.len() as u64;
+            count += len_u64(chunk.len());
             if count > length {
                 return Err(Error::invalid("artifact exceeds declared length"));
             }
@@ -111,7 +110,7 @@ impl Upload {
             }
         };
         let Self { writer, object, .. } = self;
-        tokio::task::spawn_blocking(move || {
+        task::spawn_blocking(move || {
             let _held = held;
             if let Some(temporary) = temporary {
                 writer.publish(&object, &temporary)?;

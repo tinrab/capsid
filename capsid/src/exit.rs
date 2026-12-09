@@ -22,7 +22,13 @@ pub(crate) fn outcome(outcome: ExitOutcome) -> ExitCode {
         ExitOutcome::Signal(signal) => SIGNAL_BASE + signal,
         ExitOutcome::Unhealthy => SIGNAL_BASE + SIGTERM,
     };
-    ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(u8::MAX))
+    // A status outside 0..=255 clamps to the nearest one, rather than wrapping
+    // to a code that would read as success or as another signal.
+    match u8::try_from(code) {
+        Ok(code) => ExitCode::from(code),
+        Err(_) if code < 0 => ExitCode::from(0),
+        Err(_) => ExitCode::from(u8::MAX),
+    }
 }
 
 pub(crate) fn status(status: ExitStatus) -> ExitCode {

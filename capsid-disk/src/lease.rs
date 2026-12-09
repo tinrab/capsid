@@ -1,11 +1,13 @@
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{self, Child, Command},
 };
 
+use capsid_attempt::{ProcessState, spawn_recorded};
+use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, StateLayout};
-use capsid_model::{AttemptId, ProcessIdentity, volume::Ownership};
+use capsid_host::{FileLock, StateRoot};
+use capsid_model::{AttemptId, volume::Ownership};
 
 use crate::record::{
     Disk, GroupPhase, Holder, Owner, Record, State, lock_path, read_group, read_record, record_path,
@@ -19,7 +21,7 @@ pub struct DiskLease {
 }
 
 impl DiskLease {
-    pub fn ownership(root: &Path, disk: Disk) -> Result<Ownership> {
+    pub fn ownership(root: &StateRoot, disk: Disk) -> Result<Ownership> {
         let Some(record) = read_record(root, disk)? else {
             return Ok(Ownership::Available);
         };
@@ -49,24 +51,17 @@ impl DiskLease {
         if available {
             return Ok(Ownership::Available);
         }
+
+        let supervisor_live = owner.live(&boot)?;
         Ok(match phase {
-            GroupPhase::Reserved if capsid_host::process_is_live(&owner.supervisor)? => {
+            GroupPhase::Reserved | GroupPhase::Formatting { .. } if supervisor_live => {
                 Ownership::Reserved { attempt }
             }
-            GroupPhase::Starting => {
-                if capsid_host::process_is_live(&owner.supervisor)? {
-                    Ownership::Starting { attempt }
-                } else {
-                    Ownership::Uncertain { attempt }
-                }
-            }
-            GroupPhase::FormattingStarting if capsid_host::process_is_live(&owner.supervisor)? => {
+            GroupPhase::Starting | GroupPhase::FormattingStarting if supervisor_live => {
                 Ownership::Starting { attempt }
             }
-            GroupPhase::Formatting { .. } if capsid_host::process_is_live(&owner.supervisor)? => {
-                Ownership::Reserved { attempt }
-            }
-            GroupPhase::Reserved
+            GroupPhase::Starting
+            | GroupPhase::Reserved
             | GroupPhase::FormattingStarting
             | GroupPhase::Formatting { .. } => Ownership::Uncertain { attempt },
             GroupPhase::Running { process } if capsid_host::process_is_live(&process)? => {
@@ -76,7 +71,7 @@ impl DiskLease {
         })
     }
 
-    pub fn owner_terminated(root: &Path, disk: Disk, attempt: AttemptId) -> Result<bool> {
+    pub fn owner_terminated(root: &StateRoot, disk: Disk, attempt: AttemptId) -> Result<bool> {
         let Some(record) = read_record(root, disk)? else {
             return Ok(false);
         };
@@ -95,13 +90,13 @@ impl DiskLease {
     }
 
     // Who holds the disk while this lease's lock is held.
-    pub fn holder(&self, root: &Path) -> Result<Holder> {
+    pub fn holder(&self, root: &StateRoot) -> Result<Holder> {
         self.record.holder(root)
     }
 
     // The holder of a disk whose lock another process has, such as the
     // supervisor of a running VM, read from its record.
-    pub fn observe(root: &Path, disk: Disk) -> Result<Holder> {
+    pub fn observe(root: &StateRoot, disk: Disk) -> Result<Holder> {
         let Some(record) = read_record(root, disk)? else {
             return Ok(Holder::Changing);
         };
@@ -112,8 +107,8 @@ impl DiskLease {
         })
     }
 
-    pub fn locked(root: &Path, disk: Disk) -> Result<Self> {
-        capsid_host::private_directory(&root.disk_leases())?;
+    pub fn locked(root: &StateRoot, disk: Disk) -> Result<Self> {
+        files::private_directory(&root.disk_leases())?;
         let lock = capsid_host::try_lock_file(&lock_path(root, disk))?.ok_or_else(|| {
             Error::busy(format!(
                 "writable disk {} has an active ownership lock",
@@ -129,7 +124,7 @@ impl DiskLease {
         })
     }
 
-    pub fn acquire(root: &Path, disk: Disk, attempt: AttemptId) -> Result<Self> {
+    pub fn acquire(root: &StateRoot, disk: Disk, attempt: AttemptId) -> Result<Self> {
         let mut lease = Self::locked(root, disk)?;
         if matches!(lease.record.state, State::Removed) {
             return Err(Error::not_found(
@@ -168,17 +163,17 @@ impl DiskLease {
         let owner = owner.clone();
         spawn_recorded(command, |launch| {
             self.save(match launch {
-                Launch::Starting => State::Starting {
+                ProcessState::Starting => State::Starting {
                     owner: owner.clone(),
                 },
-                Launch::NotStarted => State::Reserved {
+                ProcessState::NotStarted => State::Reserved {
                     owner: owner.clone(),
                 },
-                Launch::Running(process) => State::Running {
+                ProcessState::Running { process } => State::Running {
                     owner: owner.clone(),
                     process,
                 },
-                Launch::Ended => State::Available,
+                ProcessState::Exited { .. } => State::Available,
             })
         })
     }
@@ -194,7 +189,7 @@ impl DiskLease {
         self.save(State::Available)
     }
 
-    pub fn begin_removal(root: &Path, disk: Disk) -> Result<Self> {
+    pub fn begin_removal(root: &StateRoot, disk: Disk) -> Result<Self> {
         let mut lease = Self::locked(root, disk)?;
         if !matches!(lease.record.state, State::Removed) {
             if !lease
@@ -216,46 +211,4 @@ pub(crate) fn busy(disk: Disk) -> Error {
         "writable disk {} is owned by another VM or an uncertain launch",
         disk.stem()
     ))
-}
-
-// The phases a recorded launch passes through; a lease and a disk group each
-// record them in their own form.
-pub(crate) enum Launch {
-    Starting,
-    NotStarted,
-    Running(ProcessIdentity),
-    Ended,
-}
-
-// Records `Starting` before the spawn and the child's identity after it, so a
-// crash at any point leaves a record that still fences the disks.
-pub(crate) fn spawn_recorded(
-    command: &mut Command,
-    mut save: impl FnMut(Launch) -> Result<()>,
-) -> Result<Child> {
-    save(Launch::Starting)?;
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            save(Launch::NotStarted)?;
-            return Err(error.into());
-        }
-    };
-    let result = capsid_host::process_identity(child.id())
-        .map_err(Error::from)
-        .and_then(|process| save(Launch::Running(process)));
-    if let Err(error) = result {
-        // A dead short-lived child can disappear before /proc inspection.
-        // Waiting, rather than an inspection failure, proves termination.
-        if child.try_wait()?.is_some() {
-            save(Launch::Ended)?;
-            return Ok(child);
-        }
-
-        child.kill()?;
-        child.wait()?;
-        save(Launch::Ended)?;
-        return Err(error);
-    }
-    Ok(child)
 }

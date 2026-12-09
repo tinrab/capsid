@@ -4,8 +4,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use capsid_model::Category;
+use capsid_core::{Category, io_category};
 use capsid_protocol::ContentDigest;
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -29,7 +30,7 @@ pub enum ArtifactError {
 impl ArtifactError {
     pub fn category(&self) -> Category {
         match self {
-            Self::Io { source, .. } => Category::from_io_kind(source.kind()),
+            Self::Io { source, .. } => io_category(source),
             _ => Category::InvalidInput,
         }
     }
@@ -119,7 +120,7 @@ impl Artifact {
     pub fn install(&self, target: &Path) -> Result<(), ArtifactError> {
         match fs::hard_link(&self.path, target) {
             Ok(()) => Ok(()),
-            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::XDEV.raw_os_error()) => {
+            Err(error) if error.raw_os_error() == Some(Errno::XDEV.raw_os_error()) => {
                 fs::copy(&self.path, target).map_err(io_error(target))?;
                 let installed = Self {
                     path: target.to_owned(),

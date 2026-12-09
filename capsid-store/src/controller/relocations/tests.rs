@@ -1,7 +1,9 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     DesiredState, InstanceSpec, NodeId, OperationKind, VolumeMount,
     checkpoint::{self, Checkpoint},
-    drain::DrainRequest,
+    drain::{self, DrainRequest},
+    project,
     restart::Policy,
     time::UnixMillis,
     volume,
@@ -11,7 +13,7 @@ use crate::{
     NewInstance, Placement,
     controller::relocations::*,
     scope::Scope,
-    testing::{self, Result, spec},
+    testing::{self, spec},
 };
 
 fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<Instance> {
@@ -168,7 +170,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
     let mut store = testing::store()?;
     let node = NodeId::new();
     let source = running_on(&mut store, node, "session")?;
-    assert!(store.drain_moves()?.is_empty());
+    assert_eq!(store.drain_moves()?, []);
     let drain = RequestId::new();
     store.drain_node(
         node,
@@ -192,20 +194,20 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
         },
         Some(drain),
     )?;
-    assert!(store.drain_moves()?.is_empty());
+    assert_eq!(store.drain_moves()?, []);
     let checkpoint = captured(&mut store, &record)?;
     replacement(&mut store, &record, &checkpoint, NodeId::new())?;
     let inspection = store.node_drain(node, UnixMillis::now())?;
     assert!(matches!(
         inspection.blockers[..],
-        [capsid_model::drain::Blocker::Moving { instance }] if instance == source.id
+        [drain::Blocker::Moving { instance }] if instance == source.id
     ));
     let mut failed = record.clone();
     failed.state = State::Failed {
         reason: "no worker".into(),
     };
     assert!(store.advance_relocation(&record, &failed)?);
-    assert!(store.drain_moves()?.is_empty());
+    assert_eq!(store.drain_moves()?, []);
     Ok(())
 }
 
@@ -334,7 +336,7 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move()
             ..NewInstance::new(RequestId::new(), spec)
         })?
         .instance;
-    assert!(store.recovery_moves()?.is_empty());
+    assert_eq!(store.recovery_moves()?, []);
 
     store.forget_worker(node, RequestId::new(), UnixMillis::from_ms(1))?;
     let found = store.recovery_moves()?;
@@ -352,7 +354,7 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move()
     assert_eq!(record.state, State::Stopping);
     assert_eq!(record.checkpoint, None);
     assert_eq!(record.volumes.len(), 1);
-    assert!(store.recovery_moves()?.is_empty());
+    assert_eq!(store.recovery_moves()?, []);
     Ok(())
 }
 
@@ -363,8 +365,8 @@ fn test_a_move_passes_at_the_project_quota() -> Result {
         &mut store,
         "team-a",
         vec![
-            (capsid_model::project::Limit::Instances, Some(1)),
-            (capsid_model::project::Limit::SnapshotMib, Some(1)),
+            (project::Limit::Instances, Some(1)),
+            (project::Limit::SnapshotMib, Some(1)),
         ],
     )?;
     store.set_scope(Scope::Project(team.id));

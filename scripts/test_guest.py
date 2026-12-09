@@ -8,26 +8,61 @@ import signal
 import socket
 import struct
 import sys
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import HELLO, suite_parser
-from acceptance_report import Report
+from acceptance_suite import suite
 from guest_images import FIXTURE_PROCESS, digest
 from guest_vm import Guest, exact, finish, launch
-from host_prerequisites import block, prerequisites
 
 
 def main():
     parser = suite_parser(__doc__, "diagnostic-unjailed", prepared=HELLO)
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(parents=True, exist_ok=False)
-    work = Path(scratch.mkdtemp(prefix="capsid-guest-test-", default_dir="/var/tmp"))
-    guests = []
-    success = False
-    try:
+    with suite(
+        args,
+        "capsid-guest-test-",
+        host_kernel=os.uname().release,
+        assertions=[
+            "readiness",
+            "exec_exit_status",
+            "stdout_stderr",
+            "lost_response_deduplication",
+            "private_overlays",
+            "orphan_reaping",
+            "logs",
+            "malformed_frame",
+            "graceful_stop",
+            "known_exit",
+            "forced_stop",
+            "launch_failure",
+            "immutable_artifacts",
+        ],
+    ) as report:
+        work = report.root
+        report["manifest_sha256"] = digest(args.prepared)
+        guests = []
+
+        @report.defer
+        def close_guests():
+            errors = []
+            for guest in guests:
+                try:
+                    guest.close()
+                except Exception as error:
+                    errors.append(error)
+            for log in work.glob("*.log"):
+                shutil.copyfile(log, report.directory / log.name)
+            report["guest_count"] = len(guests)
+            report["observed_processes"] = [
+                guest.identity for guest in guests if guest.identity is not None
+            ]
+            if errors:
+                raise errors[0]
+            if not all(guest.confirmed_stopped for guest in guests):
+                raise RuntimeError(
+                    f"termination uncertain; resources preserved at {work}"
+                )
+
         for marker in ("first", "second"):
             guest = Guest(work, args.prepared, args.diagnostic_unjailed, guests)
             launch(guest, marker)
@@ -123,60 +158,12 @@ def main():
         assert failure["state"]["kind"] == "launch_failed", failure
         assert missing.request({"kind": "ack_exit"})["kind"] == "accepted"
         assert missing.process.wait(timeout=10) == 0
-        success = True
-    finally:
-        errors = []
-        for guest in guests:
-            try:
-                guest.close()
-            except Exception as error:
-                errors.append(error)
-        for log in work.glob("*.log"):
-            shutil.copyfile(log, args.report_dir / log.name)
-        report = Report(
-            args.report_dir,
-            guest_count=len(guests),
-            host_kernel=os.uname().release,
-            manifest_sha256=digest(args.prepared),
-            observed_processes=[
-                guest.identity for guest in guests if guest.identity is not None
-            ],
-            state_root=None
-            if all(guest.confirmed_stopped for guest in guests)
-            else str(work),
-            assertions=[
-                "readiness",
-                "exec_exit_status",
-                "stdout_stderr",
-                "lost_response_deduplication",
-                "private_overlays",
-                "orphan_reaping",
-                "logs",
-                "malformed_frame",
-                "graceful_stop",
-                "known_exit",
-                "forced_stop",
-                "launch_failure",
-                "immutable_artifacts",
-            ],
+        report.succeed(diagnostic=args.diagnostic_unjailed)
+        print(
+            "PASS "
+            + ("DIAGNOSTIC ONLY (unjailed)" if args.diagnostic_unjailed else "JAILED")
+            + ": application and guest-protocol checks"
         )
-        if success and not errors:
-            report.succeed(diagnostic=args.diagnostic_unjailed)
-        report.save()
-        if all(guest.confirmed_stopped for guest in guests):
-            shutil.rmtree(work)
-        else:
-            print(
-                f"termination uncertain; resources preserved at {work}", file=sys.stderr
-            )
-        if errors:
-            raise errors[0]
-    print(
-        "PASS "
-        + ("DIAGNOSTIC ONLY (unjailed)" if args.diagnostic_unjailed else "JAILED")
-        + ": application and guest-protocol checks"
-    )
-    return 0
 
 
 if __name__ == "__main__":
@@ -186,7 +173,7 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        raise SystemExit(main())
-    except (Exception, KeyboardInterrupt) as error:
+        main()
+    except KeyboardInterrupt as error:
         print(f"FAIL: {error}", file=sys.stderr)
         raise SystemExit(1) from error

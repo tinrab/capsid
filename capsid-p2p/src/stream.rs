@@ -7,17 +7,22 @@ use std::{
     time::Duration,
 };
 
-use capsid_protocol::{FRAME_HEADER_BYTES, frame_length};
+use capsid_core::len_u64;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
-    time::{Instant, Sleep},
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    time::{self, Instant, Sleep},
 };
 use tokio_util::{
     compat::{Compat, FuturesAsyncReadCompatExt},
     sync::CancellationToken,
 };
 
-use crate::{Error, Limits, admission::Permits, traffic::Traffic};
+use crate::{
+    Error, Limits,
+    admission::Permits,
+    frame,
+    traffic::{Traffic, grant},
+};
 
 pub struct Stream {
     inner: Compat<libp2p::Stream>,
@@ -50,24 +55,13 @@ impl Stream {
     }
 
     pub async fn write_frame(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if bytes.is_empty() || bytes.len() > self.frame_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                Error::FrameSize,
-            ));
-        }
-
-        self.write_u32(bytes.len() as u32).await?;
-        self.write_all(bytes).await?;
-        self.flush().await
+        let max = self.frame_bytes;
+        frame::write_prefixed(self, bytes, max).await
     }
 
     pub async fn read_frame(&mut self) -> io::Result<Vec<u8>> {
-        let mut header = [0; FRAME_HEADER_BYTES];
-        self.read_exact(&mut header).await?;
-        let mut bytes = vec![0; frame_length(header, self.frame_bytes)?];
-        self.read_exact(&mut bytes).await?;
-        Ok(bytes)
+        let max = self.frame_bytes;
+        frame::read_prefixed(self, max).await
     }
 
     fn refund(&self, bytes: usize) {
@@ -92,9 +86,9 @@ struct Guard {
 impl Guard {
     fn new(deadline: Instant, cancellation: CancellationToken) -> Self {
         Self {
-            deadline: Box::pin(tokio::time::sleep_until(deadline)),
+            deadline: Box::pin(time::sleep_until(deadline)),
             cancelled: Box::pin(cancellation.cancelled_owned()),
-            ready: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            ready: Box::pin(time::sleep(Duration::ZERO)),
         }
     }
 
@@ -150,16 +144,14 @@ impl AsyncRead for Stream {
             return Poll::Ready(Err(exhausted()));
         }
 
-        let maximum = usize::try_from(this.remaining)
-            .unwrap_or(usize::MAX)
-            .min(buffer.remaining());
+        let maximum = grant(this.remaining, buffer.remaining());
         let maximum = task::ready!(this.read.allowance(this.traffic.as_deref(), maximum, cx))?;
         let mut limited = ReadBuf::new(buffer.initialize_unfilled_to(maximum));
         let result = Pin::new(&mut this.inner).poll_read(cx, &mut limited);
         let read = limited.filled().len();
         this.refund(maximum - read);
         buffer.advance(read);
-        this.remaining -= read as u64;
+        this.remaining -= len_u64(read);
         result
     }
 }
@@ -180,14 +172,12 @@ impl AsyncWrite for Stream {
             return Poll::Ready(Err(exhausted()));
         }
 
-        let maximum = usize::try_from(this.remaining)
-            .unwrap_or(usize::MAX)
-            .min(bytes.len());
+        let maximum = grant(this.remaining, bytes.len());
         let maximum = task::ready!(this.write.allowance(this.traffic.as_deref(), maximum, cx))?;
         match Pin::new(&mut this.inner).poll_write(cx, &bytes[..maximum]) {
             Poll::Ready(Ok(written)) => {
                 this.refund(maximum - written);
-                this.remaining -= written as u64;
+                this.remaining -= len_u64(written);
                 Poll::Ready(Ok(written))
             }
             other => {

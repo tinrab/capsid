@@ -1,0 +1,150 @@
+use std::{
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
+};
+
+use capsid_artifact::{
+    ArtifactCache, ManifestSpec, WriterKind,
+    image::{file_digest, import_manifest, transfer_objects},
+};
+use capsid_bundle as bundle;
+use capsid_cluster_protocol::CHUNK_BYTES;
+use capsid_core::len_u64;
+use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
+use capsid_model::TransferId;
+use capsid_protocol::ContentDigest;
+use tokio::task;
+
+// One chunk of an object of a prepared image this host holds.
+pub(crate) fn read_object_chunk(
+    root: &StateRoot,
+    image: &ContentDigest,
+    object: &ContentDigest,
+    offset: u64,
+) -> Result<Vec<u8>> {
+    let directory = root.image(image);
+    let manifest = fs::read(directory.manifest())?;
+    let objects = transfer_objects(image, &manifest)?;
+    let spec = objects
+        .iter()
+        .find(|spec| &spec.digest == object)
+        .ok_or_else(|| Error::denied("artifact is outside the requested image"))?;
+    if offset >= spec.bytes {
+        return Err(Error::invalid("artifact offset exceeds content"));
+    }
+
+    let mut file = File::open(directory.join(object.hex()))?;
+    if file.metadata()?.len() != spec.bytes {
+        return Err(Error::internal(
+            "cached artifact length differs from its manifest",
+        ));
+    }
+
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::with_capacity(CHUNK_BYTES);
+    file.take(len_u64(CHUNK_BYTES)).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+// Copies a prepared image into this host's cache, reading each object it
+// lacks a chunk at a time with `chunk(object, offset)`. Callers run it on a
+// multi-thread runtime, since the cache work blocks in place.
+pub(crate) async fn fetch_image<F, R>(
+    root: &StateRoot,
+    image: &ContentDigest,
+    manifest: &[u8],
+    mut chunk: F,
+) -> Result<()>
+where
+    F: FnMut(&ContentDigest, u64) -> R,
+    R: Future<Output = Result<Vec<u8>>>,
+{
+    // Checks that the manifest is the one its identity names.
+    let objects = transfer_objects(image, manifest)?;
+    let cache = ArtifactCache::open(root);
+    let transfer = TransferId::new();
+    // Blocking work stays inside this task, so cancellation joins the cache
+    // lease owner after publication ends.
+    let writer = task::block_in_place(|| {
+        cache.reserve(
+            transfer,
+            objects.clone(),
+            Some(ManifestSpec {
+                digest: image.clone(),
+                bytes: len_u64(manifest.len()),
+            }),
+            WriterKind::Transfer,
+        )
+    })?;
+    for object in &objects {
+        let existing = root.artifact(&object.digest);
+        let cached = task::block_in_place(|| -> Result<bool> {
+            Ok(existing.is_file()
+                && existing.metadata()?.len() == object.bytes
+                && file_digest(&existing)? == object.digest)
+        })?;
+        if cached {
+            continue;
+        }
+
+        let mut staging = task::block_in_place(|| -> Result<_> {
+            Ok(tempfile::NamedTempFile::new_in(writer.staging()?)?)
+        })?;
+        let mut offset = 0;
+        while offset < object.bytes {
+            let bytes = chunk(&object.digest, offset).await?;
+            let expected = (object.bytes - offset).min(len_u64(CHUNK_BYTES));
+            if len_u64(bytes.len()) != expected {
+                return Err(Error::invalid(
+                    "artifact chunk length differs from its manifest",
+                ));
+            }
+
+            task::block_in_place(|| staging.write_all(&bytes))?;
+            offset += expected;
+        }
+
+        task::block_in_place(|| -> Result<()> {
+            staging.as_file().sync_all()?;
+            // Publication verifies the object's digest.
+            writer.publish(object, staging.path())
+        })?;
+    }
+    task::block_in_place(|| -> Result<()> {
+        import_manifest(root, image, manifest, &writer)?;
+        writer.finish()?;
+        cache.lock()?.consume(transfer)?;
+        Ok(())
+    })
+}
+
+// Copies a code bundle into this host's store, reading its stream a chunk at
+// a time with `chunk(offset)`.
+pub(crate) async fn fetch_bundle<F, R>(
+    root: &StateRoot,
+    id: &ContentDigest,
+    mut chunk: F,
+) -> Result<()>
+where
+    F: FnMut(u64) -> R,
+    R: Future<Output = Result<Vec<u8>>>,
+{
+    let mut stream = Vec::new();
+    loop {
+        let bytes = chunk(len_u64(stream.len())).await?;
+        let last = bytes.len() < CHUNK_BYTES;
+        stream.extend_from_slice(&bytes);
+        if len_u64(stream.len()) > bundle::MAX_STREAM_BYTES {
+            return Err(Error::quota_exceeded("bundle stream exceeds its bound"));
+        }
+
+        if last {
+            break;
+        }
+    }
+
+    // Storing checks the stream against its identity.
+    task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
+    Ok(())
+}

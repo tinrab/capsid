@@ -1,20 +1,20 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
     sync::{Arc, Weak, mpsc},
     time::Duration,
 };
 
 use capsid_artifact::image;
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, diagnostic};
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId,
     management::{self as protocol, Intent, Observation, State},
     time::UnixMillis,
 };
-use capsid_protocol::{ContentDigest, ErrorReport, reason};
+use capsid_protocol::{ContentDigest, copy, reason};
 use capsid_runtime::{Channel, ManagementRuntime};
 use capsid_worker::{
     Worker,
@@ -37,12 +37,12 @@ pub struct Message {
 
 enum Operation {
     Begin {
-        request: capsid_protocol::copy::Request,
+        request: copy::Request,
         owner: Owner,
     },
     Status,
     Close {
-        receipt: Option<capsid_protocol::copy::Receipt>,
+        receipt: Option<copy::Receipt>,
     },
 }
 
@@ -105,7 +105,7 @@ impl Handle {
     pub fn acquire(
         &self,
         id: AttemptId,
-        request: capsid_protocol::copy::Request,
+        request: copy::Request,
         cancel: CancellationToken,
     ) -> Result<Session> {
         let lifetime = Arc::new(());
@@ -137,17 +137,17 @@ pub struct Session {
 
 impl management::transfer::Control for Session {
     fn ready(&self) -> Result<Channel> {
-        Session::ready(self)
+        Self::ready(self)
     }
 
-    fn finish(&self, receipt: Option<&capsid_protocol::copy::Receipt>) -> Result<()> {
-        Session::finish(self, receipt)
+    fn finish(&self, receipt: Option<&copy::Receipt>) -> Result<()> {
+        Self::finish(self, receipt)
     }
 }
 
 impl Session {
     pub fn ready(&self) -> Result<Channel> {
-        capsid_host::poll_until(STARTUP_TIMEOUT, POLL_INTERVAL, || {
+        capsid_core::poll_until(STARTUP_TIMEOUT, POLL_INTERVAL, || {
             if self.cancel.is_cancelled() {
                 return Err(Error::internal("worker management transfer was cancelled"));
             }
@@ -165,14 +165,14 @@ impl Session {
         .ok_or_else(|| Error::timed_out("worker management startup timed out"))
     }
 
-    pub fn finish(&self, receipt: Option<&capsid_protocol::copy::Receipt>) -> Result<()> {
+    pub fn finish(&self, receipt: Option<&copy::Receipt>) -> Result<()> {
         self.handle.call(
             self.id,
             Operation::Close {
                 receipt: receipt.cloned(),
             },
         )?;
-        capsid_host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
+        capsid_core::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
             let status = self.handle.call(self.id, Operation::Status)?;
             match status.guest {
                 management::State::Terminated { error: Some(error) } => Err(Error::internal(error)),
@@ -206,7 +206,7 @@ impl Coordinator {
         }
 
         let stopped =
-            capsid_host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || -> Result<Option<()>> {
+            capsid_core::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || -> Result<Option<()>> {
                 if let Err(error) = self.poll(worker, journal) {
                     diagnostic::error!("worker management shutdown: {}", error.report());
                 }
@@ -433,7 +433,7 @@ impl Coordinator {
         Ok(())
     }
 
-    fn observe(&mut self, intent: &Intent, journal: &mut WorkerJournal) -> Result<()> {
+    fn observe(&self, intent: &Intent, journal: &mut WorkerJournal) -> Result<()> {
         let fact = Self::fact(journal, intent)?;
         if self.jobs.ids().contains(&intent.id) {
             let next = match self.jobs.state(intent.id)? {
@@ -465,7 +465,7 @@ impl Coordinator {
     }
 }
 
-fn load_runtime(root: &Path, intent: &Intent) -> Result<Option<ManagementRuntime>> {
+fn load_runtime(root: &StateRoot, intent: &Intent) -> Result<Option<ManagementRuntime>> {
     let Some(id) = &intent.runtime_image else {
         return Ok(None);
     };

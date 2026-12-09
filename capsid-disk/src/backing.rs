@@ -5,8 +5,8 @@ use std::{
     process::Command,
 };
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::IgnoreNotFound;
 use capsid_model::volume::Filesystem;
 use rustix::fs::{FallocateFlags, fallocate};
 use uuid::Uuid;

@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::io_category;
 use capsid_host::{secret::read_private, with_deadline};
 use capsid_model::NodeId;
 use serde::{Deserialize, Serialize};
@@ -95,8 +96,9 @@ impl Credentials {
     }
 
     pub fn read(path: &Path) -> Result<Self> {
-        let bytes = read_private(path, MAX_CREDENTIALS_BYTES)
-            .map_err(|error| Error::from(error).context(format!("read {}", path.display())))?;
+        let bytes = read_private(path, MAX_CREDENTIALS_BYTES).map_err(|error| {
+            Error::failure(error.category(), format!("read {}", path.display())).with_source(error)
+        })?;
         let credentials: Self = serde_json::from_slice(&bytes)?;
         credentials.validate()?;
         Ok(credentials)
@@ -110,7 +112,10 @@ impl Credentials {
             .create_new(true)
             .mode(0o600)
             .open(path)
-            .map_err(|error| Error::from(error).context(format!("create {}", path.display())))?;
+            .map_err(|error| {
+                Error::failure(io_category(&error), format!("create {}", path.display()))
+                    .with_source(error)
+            })?;
         file.write_all(&bytes)?;
         file.sync_all()?;
         Ok(())
@@ -183,7 +188,13 @@ impl Https {
             TcpStream::connect(&server.address),
         )
         .await?
-        .map_err(|error| Error::from(error).context(format!("connect to {}", server.address)))?;
+        .map_err(|error| {
+            Error::failure(
+                io_category(&error),
+                format!("connect to {}", server.address),
+            )
+            .with_source(error)
+        })?;
         let stream = with_deadline(
             CONNECT_TIMEOUT,
             &format!("TLS with {}", server.address),

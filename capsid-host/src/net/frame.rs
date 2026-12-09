@@ -1,17 +1,16 @@
 use std::io;
 
-use capsid_protocol::{
-    FRAME_HEADER_BYTES, MAX_FRAME_BYTES, decode_frame, encode_frame, frame_length,
-};
+use capsid_core::frame;
+use capsid_protocol::{MAX_FRAME_BYTES, decode_frame, encode_frame};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 pub async fn read_frame<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> io::Result<T> {
-    let mut header = [0; FRAME_HEADER_BYTES];
+    let mut header = [0; frame::HEADER_BYTES];
     stream.read_exact(&mut header).await?;
-    let mut body = vec![0; frame_length(header, MAX_FRAME_BYTES)?];
+    let mut body = vec![0; frame::length(header, MAX_FRAME_BYTES)?];
     stream.read_exact(&mut body).await?;
     decode_frame(&body)
 }

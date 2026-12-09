@@ -8,10 +8,14 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Result, transport::Transport};
-use capsid_protocol::identity::{
-    BUNDLE_FILE, CERTIFICATE_FILE, CERTIFICATE_PATH, Certificate, CertificateRequest, DIRECTORY,
-    Delivery, KEY_FILE, TOKEN_EXTENSION, TOKEN_PATH, Token, TokenFile, TokenRequest,
+use capsid_protocol::{
+    identity::{
+        BUNDLE_FILE, CERTIFICATE_FILE, CERTIFICATE_PATH, Certificate, CertificateRequest,
+        DIRECTORY, Delivery, KEY_FILE, TOKEN_EXTENSION, TOKEN_PATH, Token, TokenFile, TokenRequest,
+    },
+    reason,
 };
 
 use crate::{
@@ -62,7 +66,7 @@ impl Renewal {
     // Why the application cannot start yet, or `None` once every credential
     // is in place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = capsid_guest::lock(&self.progress);
+        let progress = lock(&self.progress);
         (!progress.written).then(|| {
             progress
                 .error
@@ -117,9 +121,8 @@ fn renew(
                     schedule.due = Some(now + renew_after(wall_ms(), expires_at_ms));
                 }
                 Err(failure) => {
-                    let message =
-                        format!("workload identity: {}", capsid_guest::diagnostic(&failure));
-                    eprintln!("{message}");
+                    let message = format!("workload identity: {}", reason::of(&failure));
+                    diagnostic::warning!("{message}");
                     error = Some(message);
                     schedule.due = Some(now + RETRY);
                 }
@@ -127,7 +130,7 @@ fn renew(
         }
 
         {
-            let mut progress = capsid_guest::lock(progress);
+            let mut progress = lock(progress);
             progress.written = schedules.iter().all(|schedule| schedule.written);
             // The last failure explains a launch that still waits; a success
             // clears it only once nothing waits.
@@ -156,9 +159,7 @@ fn renew(
 fn wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
+        .map_or(0, capsid_core::millis)
 }
 
 // Half the time a credential has left, so a missed renewal still leaves the

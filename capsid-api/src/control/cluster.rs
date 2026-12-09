@@ -1,11 +1,11 @@
-use std::net::SocketAddr;
+use std::{fs, net::SocketAddr};
 
 use capsid_authority::{Backup, ControllerStatus, ReplicatedConnection, snapshot_id};
 use capsid_cluster::controllers;
 use capsid_cluster_registry::{self as registry, Registry};
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, secret::SealingKey};
+use capsid_host::secret::SealingKey;
 use capsid_identity::Identity;
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
@@ -51,7 +51,7 @@ impl Request for RecordApi {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
-        Registry::load(context.store, context.root)?.record_api(self.node, self.api)
+        Registry::load(context.root, context.store)?.record_api(self.node, self.api)
     }
 }
 
@@ -221,7 +221,7 @@ impl Request for Snapshot {
                 "a snapshot is of a cluster's controllers; run capsid cluster init first",
             )
         })?;
-        let bytes = std::fs::read(context.root.cluster_identity())?;
+        let bytes = fs::read(context.root.cluster().identity())?;
         let backup = context.store.authority().backup()?;
         let header = SnapshotHeader {
             format: SNAPSHOT_FORMAT,

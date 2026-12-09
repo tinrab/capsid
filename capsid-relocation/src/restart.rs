@@ -1,12 +1,13 @@
-use std::path::Path;
+use std::time::Duration;
 
 use capsid_cluster_registry::placement::{placement_candidates, require_worker};
 use capsid_controller::Context;
-use capsid_database::StoreError;
+use capsid_core::{Category, millis};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{
-    Category, DesiredState, Instance, ObservedState, RequestId,
+    DesiredState, Instance, ObservedState, RequestId,
     restart::{Control, Decision, Phase, Plan, RESET_AFTER_MS, Waiting, decision, delay_ms},
     time::BootTime,
 };
@@ -40,10 +41,10 @@ fn admit(context: &Context<'_>, instance: &Instance) -> Result<Vec<Candidate>> {
     match instance.worker {
         // Placement picks another worker for an instance whose worker was
         // lost.
-        Some(node) if store.worker_lost(node)? => Ok(placement_candidates(store, root)?),
+        Some(node) if store.worker_lost(node)? => Ok(placement_candidates(root, store)?),
         Some(node) => {
-            require_worker(store, root, node, &[Capability::Execution])?;
-            let candidates = placement_candidates(store, root)?;
+            require_worker(root, store, node, &[Capability::Execution])?;
+            let candidates = placement_candidates(root, store)?;
             if !candidates.iter().any(|candidate| candidate.node == node) {
                 return Err(Error::busy("the instance's worker is not available"));
             }
@@ -100,7 +101,7 @@ fn advance(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
 const UNKNOWN_OUTCOME: &str = "application outcome is unknown; on-failure does not retry uncertain side effects; explicitly stop and start, or remove this instance";
 
 fn watch(
-    root: &Path,
+    root: &StateRoot,
     instance: &Instance,
     running_since: Option<&BootTime>,
     boot: &BootTime,
@@ -109,7 +110,8 @@ fn watch(
     match decision(instance.spec.restart, &instance.observed) {
         Decision::Retry => {
             control.consecutive = control.consecutive.saturating_add(1);
-            let delay_ms = fault::restart_delay(root, delay_ms(control.consecutive));
+            let normal = Duration::from_millis(delay_ms(control.consecutive));
+            let delay_ms = millis(fault::restart_delay(root, normal));
             let plan = Plan {
                 attempt: instance.attempt,
                 previous: instance.observed.clone(),
@@ -155,12 +157,13 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
         return Ok(());
     }
 
-    if plan.not_before.boot_id != context.boot.boot_id {
+    if let Some(not_before) = plan.not_before.rebased(&context.boot, plan.delay_ms) {
         let mut control = instance.restart.clone();
-        let mut rebased = Box::new(plan.clone());
-        rebased.not_before = context.boot.after(plan.delay_ms);
         control.phase = Phase::Backoff {
-            plan: rebased,
+            plan: Box::new(Plan {
+                not_before,
+                ..plan.clone()
+            }),
             waiting: None,
         };
         return save(context.store, instance, control);
@@ -198,7 +201,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
     match ready {
         Ok(true) => {}
         Ok(false) => return Ok(()),
-        Err(error) if error.category() == Category::Busy => return Ok(()),
+        Err(error) if error.is_busy() => return Ok(()),
         Err(error) => {
             let mut control = instance.restart.clone();
             control.phase = Phase::Blocked {
@@ -218,12 +221,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
     let started = match placed {
         Ok(started) => started,
         // Placement on the instance's worker can be full, or the worker draining.
-        Err(
-            error @ (StoreError::Busy(_)
-            | StoreError::Unplaced(_)
-            | StoreError::QuotaExceeded(_)
-            | StoreError::Conflict(_)),
-        ) => {
+        Err(error) if error.is_temporary_refusal() || error.category() == Category::Conflict => {
             let reason = reason::of(&error);
             return wait(context.store, instance, plan, Waiting::Capacity { reason });
         }

@@ -8,9 +8,10 @@ use std::{
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent};
 use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent};
+use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout, secret::LaunchEnvironment};
+use capsid_host::secret::LaunchEnvironment;
 use capsid_model::{
     ObservedState, StartupStage,
     logs::{LogStream, RetainedLog},
@@ -20,7 +21,7 @@ use capsid_model::{
 };
 use capsid_network::NetworkLease;
 use capsid_protocol::{
-    ErrorReport, GuestAction, GuestResult, GuestState,
+    GuestAction, GuestResult, GuestState,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     reason,
 };
@@ -243,7 +244,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             let grace = deadline
                 .saturating_duration_since(Instant::now())
                 .saturating_sub(STOP_MARGIN);
-            let grace_ms = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX);
+            let grace_ms = capsid_core::millis(grace);
             self.stop_sent = self
                 .request(limit, label::STOP, GuestAction::Stop { grace_ms })
                 .is_ok();
@@ -367,7 +368,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         capsid_host::atomic_json(
             &directory.checkpoint_failure(),
             &CaptureFailure {
-                version: versions::STATE_RECORD,
+                schema_version: versions::STATE_RECORD,
                 checkpoint: intent.id,
                 source_resumed: resumed,
                 error: reason::of(&error),
@@ -487,7 +488,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 });
                 self.deadlines
                     .terminal
-                    .get_or_insert(Instant::now() + TERMINAL_GRACE);
+                    .get_or_insert_with(|| Instant::now() + TERMINAL_GRACE);
             }
             GuestState::LaunchFailed { message } => {
                 return self.kill(ObservedState::Failed {
@@ -696,7 +697,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     next_offset,
                     bytes,
                     ..
-                }) if offset.checked_add(bytes.len() as u64) == Some(next_offset) => {
+                }) if offset.checked_add(capsid_core::len_u64(bytes.len()))
+                    == Some(next_offset) =>
+                {
                     if bytes.is_empty() {
                         return Ok(true);
                     }

@@ -6,23 +6,8 @@ mod rollout;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use capsid_core::{is_default, named_enum, one};
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId, RevisionId,
-    RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
-    access::Principal,
-    autoscale,
-    error::{Error, Result},
-    failure::Retirement,
-    is_default,
-    job::{Settings, schedule},
-    one,
-    placement::{Blocked, Rules},
-    publication::Http,
-    time::BootTime,
-    volume::{Claim, Owner},
-};
 
 pub use self::{
     action::{ActionRequest, ActionSpec, ActionStarted, ActionStatusQuery, MAX_ACTIONS},
@@ -36,8 +21,21 @@ pub use self::{
         UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, UpdateStrategy,
     },
 };
+use crate::{
+    InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId, RevisionId,
+    RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    access::Principal,
+    autoscale,
+    error::{Error, Result},
+    failure::Retirement,
+    job::{Settings, schedule},
+    placement::{Blocked, Rules},
+    publication::Http,
+    time::BootTime,
+    volume::{Claim, Owner},
+};
 
-pub const MAX_WORKLOADS: usize = 128;
+pub const MAX_WORKLOADS: u64 = 128;
 
 pub const MAX_REPLICAS: u16 = 16;
 
@@ -157,8 +155,6 @@ pub enum Ordering {
 }
 
 impl Validate for Spec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.failover == FailoverPolicy::ReplaceUnreachable
             && (self.template.kind != Kind::Service
@@ -380,8 +376,6 @@ impl Template {
 }
 
 impl Validate for Template {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         let launch = &self.launch;
         if let Some(http) = &self.http {
@@ -514,6 +508,31 @@ pub enum State {
     Removed,
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Pending = "pending",
+        Bound = "bound",
+        Failed = "failed",
+        Retiring = "retiring",
+        Deleting = "deleting",
+        Removed = "removed",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Pending => StateKind::Pending,
+            Self::Bound { .. } => StateKind::Bound,
+            Self::Failed { .. } => StateKind::Failed,
+            Self::Retiring { .. } => StateKind::Retiring,
+            Self::Deleting { .. } => StateKind::Deleting,
+            Self::Removed => StateKind::Removed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RetirementPhase {
@@ -579,14 +598,14 @@ pub struct Workload {
     pub remove_volumes: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Lifecycle {
-    Active,
-
-    Deleting,
-
-    Removed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "kind")]
+    pub enum Lifecycle {
+        Active = "active",
+        Deleting = "deleting",
+        Removed = "removed",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -629,11 +648,9 @@ impl Replica {
     }
 
     pub fn retirement_launches(&self) -> Vec<(RequestId, RequestId, RequestId)> {
-        let (stop, remove) = match self.state {
-            State::Retiring { stop, remove, .. } | State::Deleting { stop, remove } => {
-                (stop, remove)
-            }
-            _ => return Vec::new(),
+        let (State::Retiring { stop, remove, .. } | State::Deleting { stop, remove }) = self.state
+        else {
+            return Vec::new();
         };
         let mut result = vec![(self.run_request, stop, remove)];
         if let Some(rollout) = &self.rollout {
@@ -696,8 +713,9 @@ pub const MAX_OWNED_REPLICAS: usize = 128;
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::{Category, testing::Result};
+
     use super::*;
-    use crate::{Category, testing::Result};
 
     #[test]
     fn test_system_workloads_need_cluster_placement_and_no_count() -> Result {

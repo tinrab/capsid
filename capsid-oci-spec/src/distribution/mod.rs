@@ -4,24 +4,39 @@ mod reference;
 pub use models::{ErrorInfo, ErrorResponse, TagList};
 pub use reference::{Reference, Registry, RepositoryName, Selector, Tag};
 
-use crate::{
-    ValidationError,
-    validation::{identifier, invalid, missing},
-};
+#[cfg(feature = "image")]
+use crate::image::ImageIndex;
+use crate::{Validate, ValidationError, validation::identifier};
 
 pub const SPEC_VERSION: &str = "1.1.1";
 
-crate::string_enum! {
-
-    ErrorCode {
-        BlobUnknown => "BLOB_UNKNOWN", BlobUploadInvalid => "BLOB_UPLOAD_INVALID",
-        BlobUploadUnknown => "BLOB_UPLOAD_UNKNOWN", DigestInvalid => "DIGEST_INVALID",
-        ManifestBlobUnknown => "MANIFEST_BLOB_UNKNOWN", ManifestInvalid => "MANIFEST_INVALID",
-        ManifestUnknown => "MANIFEST_UNKNOWN", NameInvalid => "NAME_INVALID", NameUnknown => "NAME_UNKNOWN",
-        SizeInvalid => "SIZE_INVALID", Unauthorized => "UNAUTHORIZED", Denied => "DENIED",
-        Unsupported => "UNSUPPORTED", TooManyRequests => "TOOMANYREQUESTS",
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub enum ErrorCode {
+        BlobUnknown = "BLOB_UNKNOWN",
+        BlobUploadInvalid = "BLOB_UPLOAD_INVALID",
+        BlobUploadUnknown = "BLOB_UPLOAD_UNKNOWN",
+        DigestInvalid = "DIGEST_INVALID",
+        ManifestBlobUnknown = "MANIFEST_BLOB_UNKNOWN",
+        ManifestInvalid = "MANIFEST_INVALID",
+        ManifestUnknown = "MANIFEST_UNKNOWN",
+        NameInvalid = "NAME_INVALID",
+        NameUnknown = "NAME_UNKNOWN",
+        SizeInvalid = "SIZE_INVALID",
+        Unauthorized = "UNAUTHORIZED",
+        Denied = "DENIED",
+        Unsupported = "UNSUPPORTED",
+        TooManyRequests = "TOOMANYREQUESTS",
+        _ => Other(String),
     }
     check = code_valid;
+    error = ValidationError;
+}
+
+impl Validate for ErrorCode {
+    fn validate(&self) -> Result<(), ValidationError> {
+        code_valid(self.as_str())
+    }
 }
 
 fn code_valid(value: &str) -> Result<(), ValidationError> {
@@ -30,7 +45,7 @@ fn code_valid(value: &str) -> Result<(), ValidationError> {
         .bytes()
         .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
     {
-        return Err(invalid(
+        return Err(ValidationError::invalid(
             "registry error codes require uppercase letters or underscores",
         ));
     }
@@ -38,7 +53,7 @@ fn code_valid(value: &str) -> Result<(), ValidationError> {
 }
 
 #[cfg(feature = "image")]
-pub type ReferrersResponse = crate::image::ImageIndex;
+pub type ReferrersResponse = ImageIndex;
 
 fn validate_tag_list(value: &TagList) -> Result<(), ValidationError> {
     value
@@ -54,7 +69,9 @@ fn validate_tag_list(value: &TagList) -> Result<(), ValidationError> {
 
 fn validate_error_response(value: &ErrorResponse) -> Result<(), ValidationError> {
     if value.errors.is_empty() {
-        return Err(missing("registry error response must contain an error").at("errors"));
+        return Err(
+            ValidationError::missing("registry error response must contain an error").at("errors"),
+        );
     }
     Ok(())
 }

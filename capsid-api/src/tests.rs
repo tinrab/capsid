@@ -1,30 +1,33 @@
 use std::fs;
 
-use capsid_controller::{Core, Request, execute};
+use capsid_artifact::ArtifactCache;
+use capsid_controller::{Core, Request, execute, testing};
+use capsid_core::{Category, testing::Result};
 use capsid_egress::{
     access::{Definition, Destination, Operation},
     grants::{
         self, Action, Handle, Issue, OperationFilter, OperationState, Outcome, Reply, Scope, Target,
     },
 };
-use capsid_host::StateLayout;
+use capsid_error::Error;
+use capsid_host::StateRoot;
 use capsid_model::{
-    Category, EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
-    OperationKind, RequestId, RunSpec, Valid,
+    EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState, OperationKind,
+    RequestId, RunSpec, Valid, access,
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
+    time,
 };
-use capsid_store::NewInstance;
+use capsid_store::{
+    NewInstance,
+    testing::{image_id, spec, valid_name},
+};
 use capsid_worker_journal::WorkerJournal;
 use serde_json::json;
 
-use super::*;
-use crate::{
-    control::{
-        egress::{InspectGrant, Local, Operations, Status},
-        instances::{Create, Run},
-    },
-    testing::Result,
+use crate::control::{
+    egress::{InspectGrant, Local, Operations, Status},
+    instances::{Create, Run},
 };
 
 fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
@@ -50,13 +53,13 @@ fn remove(core: &mut Core, created: &Creation) -> Result<(), Error> {
 #[test]
 fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
-    let mut core = capsid_controller::testing::core(&root)?;
+    let root = StateRoot::new(temporary.path().join("node"));
+    let mut core = testing::core(&root)?;
     let request_id = RequestId::new();
     let spec = InstanceSpec {
-        image: capsid_store::testing::image_id('a'),
+        image: image_id('a'),
         argv: vec!["/echo".to_owned()],
-        ..capsid_store::testing::spec("retry")
+        ..spec("retry")
     };
     let original = core
         .store
@@ -90,7 +93,10 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
         )
         .is_err()
     );
-    assert!(core.store.list_instances()?.is_empty());
+    assert_eq!(
+        core.store.list_instances()?,
+        [] as [capsid_model::Instance; 0]
+    );
     assert!(fs::read_dir(root.attempts())?.next().is_none());
     Ok(())
 }
@@ -98,12 +104,12 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
 #[test]
 fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
-    let mut core = capsid_controller::testing::core(&root)?;
-    let spec = InstanceSpec {
-        image: capsid_store::testing::image_id('a'),
+    let root = StateRoot::new(temporary.path().join("node"));
+    let mut core = testing::core(&root)?;
+    let borrowed = InstanceSpec {
+        image: image_id('a'),
         argv: vec!["/echo".to_owned()],
-        ..capsid_store::testing::spec("borrowed")
+        ..spec("borrowed")
     };
     let create = |spec: &InstanceSpec| Create {
         request: CreateRequest {
@@ -113,27 +119,27 @@ fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -
         },
         transfer: None,
     };
-    let unpublished = format!("image {} not found", spec.image);
-    core.store
-        .set_actor(Some(capsid_model::access::Principal::Token {
-            id: capsid_model::TokenId::new(),
-            name: "ci".into(),
-        }));
-    let refused = dispatch(create(&spec), &mut core).err().ok_or("created")?;
+    let unpublished = format!("image {} not found", borrowed.image);
+    core.store.set_actor(Some(access::Principal::Token {
+        id: capsid_model::TokenId::new(),
+        name: "ci".into(),
+    }));
+    let refused = dispatch(create(&borrowed), &mut core)
+        .err()
+        .ok_or("created")?;
     assert_eq!(refused.category(), Category::NotFound);
     assert!(refused.to_string().contains(&unpublished), "{refused}");
 
-    core.store.record_prepared_image(&spec.image)?;
-    if let Err(error) = dispatch(create(&spec), &mut core) {
+    core.store.record_prepared_image(&borrowed.image)?;
+    if let Err(error) = dispatch(create(&borrowed), &mut core) {
         assert!(!error.to_string().contains(&unpublished), "{error}");
     }
 
     // The socket owner is trusted with any digest.
-    core.store
-        .set_actor(Some(capsid_model::access::Principal::Root));
+    core.store.set_actor(Some(access::Principal::Root));
     let other = InstanceSpec {
-        image: capsid_store::testing::image_id('b'),
-        ..capsid_store::testing::spec("root")
+        image: image_id('b'),
+        ..spec("root")
     };
     if let Err(error) = dispatch(create(&other), &mut core) {
         assert!(!error.to_string().contains("not found"), "{error}");
@@ -144,11 +150,11 @@ fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -
 #[test]
 fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
-    let mut core = capsid_controller::testing::core(&root)?;
+    let root = StateRoot::new(temporary.path().join("node"));
+    let mut core = testing::core(&root)?;
     let request_id = RequestId::new();
     let run = RunSpec {
-        name: capsid_store::testing::valid_name("named-retry"),
+        name: valid_name("named-retry"),
         auto_remove: false,
         tolerate: Default::default(),
         launch: Launch::new("alias-no-longer-present".to_owned()),
@@ -158,10 +164,10 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
             request_id,
             InstanceSpec {
                 name: run.name.clone(),
-                image: capsid_store::testing::image_id('b'),
+                image: image_id('b'),
                 argv: vec!["/app".to_owned()],
                 resources: run.launch.resources.clone(),
-                ..capsid_store::testing::spec("named-retry")
+                ..spec("named-retry")
             },
         )
         .run(NamedCreation {
@@ -198,7 +204,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
         },
         &mut core,
     );
-    assert!(busy.is_err_and(|error| error.category() == Category::Busy));
+    assert!(busy.is_err_and(|error| error.is_busy()));
     let mut changed = run.clone();
     changed.launch.image = "a different alias".to_owned();
     let conflict = dispatch(
@@ -212,15 +218,18 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
         &mut core,
     );
     assert!(conflict.is_err_and(|error| error.category() == Category::Conflict));
-    assert!(core.store.list_instances()?.is_empty());
+    assert_eq!(
+        core.store.list_instances()?,
+        [] as [capsid_model::Instance; 0]
+    );
     Ok(())
 }
 
 #[test]
 fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
-    let mut core = capsid_controller::testing::core(&root)?;
+    let root = StateRoot::new(temporary.path().join("node"));
+    let mut core = testing::core(&root)?;
     let node = WorkerJournal::open(&root.worker_db())?.node_id()?;
     let definition: Definition = serde_json::from_value(json!({
         "kind":"policy", "spec":{
@@ -234,13 +243,13 @@ fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() 
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
         egress: EgressPolicy::Restricted(policy.reference),
-        ..capsid_store::testing::spec("stopped-agent")
+        ..spec("stopped-agent")
     };
     let instance = core
         .store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
-    let now = capsid_model::time::UnixMillis::now();
+    let now = time::UnixMillis::now();
     let grant = core.store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),

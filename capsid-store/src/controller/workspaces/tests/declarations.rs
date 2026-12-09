@@ -1,17 +1,19 @@
 use std::num::NonZeroU16;
 
+use capsid_core::testing::Result;
 use capsid_model::{
     Resources, Valid,
     job::group::Spec,
+    run,
     time::UnixMillis,
-    workload::State,
+    workload::{self, State},
     workspace::{Access, CreateRequest, Grant},
 };
 
 use crate::{
     NewInstance,
-    controller::workspaces::tests::{RequestId, StoreError},
-    testing::{self, Result, spec, valid_name, workspace::Fixture},
+    controller::workspaces::tests::RequestId,
+    testing::{self, spec, valid_name, workspace::Fixture},
 };
 
 fn requested(access: Access) -> capsid_model::WorkspaceMountRequest {
@@ -61,12 +63,12 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
     assert!(matches!(
         f.store
             .create_instance(NewInstance::new(rejected, selected)),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(f.store.get_creation(rejected)?.is_none());
     assert!(matches!(
         f.store.find_instance("conflicting-writer"),
-        Err(StoreError::NotFound { .. })
+        Err(ref error) if error.is_not_found()
     ));
     assert_eq!(f.store.inspect_workspace("shared")?.attachments.len(), 1);
     Ok(())
@@ -90,10 +92,10 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
     assert_eq!(f.store.inspect_workspace("shared")?.runs, vec![id]);
     assert!(matches!(
         f.store.remove_workspace("shared", RequestId::new()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     f.store.cancel_run(id)?;
-    assert!(f.store.inspect_workspace("shared")?.runs.is_empty());
+    assert_eq!(f.store.inspect_workspace("shared")?.runs, []);
     let remove = RequestId::new();
     f.store.remove_workspace("shared", remove)?;
     assert!(
@@ -108,7 +110,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
     })?;
     assert_ne!(next.id, f.workspace.id);
     let replay = f.store.begin_run(id, run, source)?;
-    assert_eq!(replay.state, capsid_model::run::State::Cancelled);
+    assert_eq!(replay.state, run::State::Cancelled);
     assert_eq!(replay.workspaces, accepted.workspaces);
     Ok(())
 }
@@ -123,7 +125,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
             concurrency: NonZeroU16::MIN,
         })?,
     )?;
-    let definition: capsid_model::workload::Spec = serde_json::from_value(serde_json::json!({
+    let definition: workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"waiting-job", "kind":"job", "image":"fixture:latest", "egress":"none",
         "workspaces":[requested(Access::ReadWrite)]
     }))?;
@@ -139,10 +141,10 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
         f.store.inspect_workspace("shared")?.workloads,
         vec![workload.id]
     );
-    assert!(f.store.inspect_workspace("shared")?.attachments.is_empty());
+    assert_eq!(f.store.inspect_workspace("shared")?.attachments, []);
     assert!(matches!(
         f.store.remove_workspace("shared", RequestId::new()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let removed = f.store.remove_workload(
         workload.id.to_string(),
@@ -162,7 +164,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     }
     f.store
         .finish_workload_removal(workload.id, UnixMillis::now())?;
-    assert!(f.store.inspect_workspace("shared")?.workloads.is_empty());
+    assert_eq!(f.store.inspect_workspace("shared")?.workloads, []);
     f.store.remove_workspace("shared", RequestId::new())?;
     Ok(())
 }

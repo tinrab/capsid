@@ -4,8 +4,9 @@ use std::{
     str::FromStr,
 };
 
+use capsid_core::len_u64;
 use capsid_oci_spec::{Digest as OciDigest, DigestAlgorithm};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 const PREFIX: &str = "sha256:";
@@ -21,7 +22,8 @@ pub enum DigestError {
     Encoding,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ContentDigest(String);
 
 impl ContentDigest {
@@ -78,37 +80,23 @@ impl TryFrom<&OciDigest> for ContentDigest {
     }
 }
 
-impl Serialize for ContentDigest {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+impl TryFrom<String> for ContentDigest {
+    type Error = DigestError;
+
+    fn try_from(value: String) -> Result<Self, DigestError> {
+        value.parse()
     }
 }
 
-impl<'de> Deserialize<'de> for ContentDigest {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?
-            .parse()
-            .map_err(serde::de::Error::custom)
+impl From<ContentDigest> for String {
+    fn from(digest: ContentDigest) -> Self {
+        digest.to_string()
     }
 }
 
 // Columns hold the `sha256:<hex>` form, like JSON.
 #[cfg(feature = "sql")]
-impl rusqlite::ToSql for ContentDigest {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::from(self.to_string()))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for ContentDigest {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-    }
-}
+capsid_core::sql_text!(ContentDigest);
 
 #[derive(Clone, Default)]
 pub struct Hasher {
@@ -119,7 +107,7 @@ pub struct Hasher {
 impl Hasher {
     pub fn update(&mut self, bytes: &[u8]) {
         self.state.update(bytes);
-        self.bytes += bytes.len() as u64;
+        self.bytes += len_u64(bytes.len());
     }
 
     pub fn length(&self) -> u64 {
@@ -201,8 +189,9 @@ impl<W: Write> Write for HashingWriter<W> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_digests_parse_only_prefixed_lowercase_sha256() -> Result {

@@ -1,6 +1,7 @@
-use std::{collections::BTreeMap, fmt, num::NonZeroU16, str::FromStr};
+use std::{collections::BTreeMap, fmt, num::NonZeroU16, result, str::FromStr};
 
-use serde::{Deserialize, Serialize};
+use capsid_core::range;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     Error, Result,
@@ -39,7 +40,7 @@ pub fn validate_process_input(
                 || value.contains('\0')
         })
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "invalid application arguments or environment",
         ));
     }
@@ -77,7 +78,7 @@ impl TryFrom<u8> for Signal {
         if (1..=31).contains(&value) {
             Ok(Self(value))
         } else {
-            Err(Error::Invalid(
+            Err(Error::invalid(
                 "unsupported signal; use a Linux signal from 1 to 31",
             ))
         }
@@ -91,8 +92,8 @@ impl From<Signal> for u8 {
 }
 
 impl fmt::Display for Signal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SIG{}", SIGNALS[usize::from(self.0) - 1])
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "SIG{}", SIGNALS[usize::from(self.0) - 1])
     }
 }
 
@@ -111,7 +112,7 @@ impl FromStr for Signal {
             Some((number, _)) => number,
             None => value
                 .parse::<u8>()
-                .map_err(|_| Error::Invalid("unsupported signal name or number"))?,
+                .map_err(|_| Error::invalid("unsupported signal name or number"))?,
         };
         Self::try_from(number)
     }
@@ -139,17 +140,8 @@ pub struct HttpProbe {
 
     pub path: String,
 
-    #[serde(default = "default_interval")]
-    pub interval_ms: u64,
-
-    #[serde(default = "default_timeout")]
-    pub timeout_ms: u64,
-
-    #[serde(default = "default_success")]
-    pub success_threshold: u16,
-
-    #[serde(default = "default_failure")]
-    pub failure_threshold: u16,
+    #[serde(flatten, deserialize_with = "Timing::network")]
+    pub timing: Timing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,17 +149,8 @@ pub struct HttpProbe {
 pub struct TcpProbe {
     pub port: NonZeroU16,
 
-    #[serde(default = "default_interval")]
-    pub interval_ms: u64,
-
-    #[serde(default = "default_timeout")]
-    pub timeout_ms: u64,
-
-    #[serde(default = "default_success")]
-    pub success_threshold: u16,
-
-    #[serde(default = "default_failure")]
-    pub failure_threshold: u16,
+    #[serde(flatten, deserialize_with = "Timing::network")]
+    pub timing: Timing,
 }
 
 // Runs `argv` in the application's root, as its user and with its
@@ -177,54 +160,14 @@ pub struct TcpProbe {
 pub struct CommandProbe {
     pub argv: Vec<String>,
 
-    #[serde(default = "default_command_interval")]
-    pub interval_ms: u64,
-
-    #[serde(default = "default_command_timeout")]
-    pub timeout_ms: u64,
-
-    #[serde(default = "default_success")]
-    pub success_threshold: u16,
-
-    #[serde(default = "default_failure")]
-    pub failure_threshold: u16,
+    #[serde(flatten, deserialize_with = "Timing::command")]
+    pub timing: Timing,
 }
 
-impl HttpProbe {
-    pub fn timing(&self) -> Timing {
-        Timing {
-            interval_ms: self.interval_ms,
-            timeout_ms: self.timeout_ms,
-            success_threshold: self.success_threshold,
-            failure_threshold: self.failure_threshold,
-        }
-    }
-}
-
-impl TcpProbe {
-    pub fn timing(&self) -> Timing {
-        Timing {
-            interval_ms: self.interval_ms,
-            timeout_ms: self.timeout_ms,
-            success_threshold: self.success_threshold,
-            failure_threshold: self.failure_threshold,
-        }
-    }
-}
-
-impl CommandProbe {
-    pub fn timing(&self) -> Timing {
-        Timing {
-            interval_ms: self.interval_ms,
-            timeout_ms: self.timeout_ms,
-            success_threshold: self.success_threshold,
-            failure_threshold: self.failure_threshold,
-        }
-    }
-}
-
-// How often a probe checks and how many results change its verdict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// How often a probe checks and how many results change its verdict. Its
+// fields sit beside the probe's own, and each kind of probe fills the ones
+// left out with its own defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Timing {
     pub interval_ms: u64,
 
@@ -235,60 +178,93 @@ pub struct Timing {
     pub failure_threshold: u16,
 }
 
+#[derive(Deserialize)]
+struct TimingFields {
+    interval_ms: Option<u64>,
+
+    timeout_ms: Option<u64>,
+
+    success_threshold: Option<u16>,
+
+    failure_threshold: Option<u16>,
+}
+
+const NETWORK_INTERVAL_MS: u64 = 1_000;
+
+const NETWORK_TIMEOUT_MS: u64 = 500;
+
+const COMMAND_INTERVAL_MS: u64 = 5_000;
+
+const COMMAND_TIMEOUT_MS: u64 = 2_000;
+
+const SUCCESS_THRESHOLD: u16 = 1;
+
+const FAILURE_THRESHOLD: u16 = 3;
+
 impl Timing {
+    pub const NETWORK: Self = Self::with_defaults(NETWORK_INTERVAL_MS, NETWORK_TIMEOUT_MS);
+
+    pub const COMMAND: Self = Self::with_defaults(COMMAND_INTERVAL_MS, COMMAND_TIMEOUT_MS);
+
+    const fn with_defaults(interval_ms: u64, timeout_ms: u64) -> Self {
+        Self {
+            interval_ms,
+            timeout_ms,
+            success_threshold: SUCCESS_THRESHOLD,
+            failure_threshold: FAILURE_THRESHOLD,
+        }
+    }
+
+    fn fill<'de, D: Deserializer<'de>>(
+        deserializer: D,
+        defaults: Self,
+    ) -> result::Result<Self, D::Error> {
+        let fields = TimingFields::deserialize(deserializer)?;
+        Ok(Self {
+            interval_ms: fields.interval_ms.unwrap_or(defaults.interval_ms),
+            timeout_ms: fields.timeout_ms.unwrap_or(defaults.timeout_ms),
+            success_threshold: fields
+                .success_threshold
+                .unwrap_or(defaults.success_threshold),
+            failure_threshold: fields
+                .failure_threshold
+                .unwrap_or(defaults.failure_threshold),
+        })
+    }
+
+    fn network<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<Self, D::Error> {
+        Self::fill(deserializer, Self::NETWORK)
+    }
+
+    fn command<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<Self, D::Error> {
+        Self::fill(deserializer, Self::COMMAND)
+    }
+
     fn validate(self) -> Result<()> {
-        if !(100..=60_000).contains(&self.interval_ms)
-            || !(50..=30_000).contains(&self.timeout_ms)
-            || self.timeout_ms > self.interval_ms
-            || !(1..=10).contains(&self.success_threshold)
-            || !(1..=10).contains(&self.failure_threshold)
-        {
-            return Err(Error::Invalid(
-                "readiness and liveness checks require interval 100..60000 ms, timeout 50..30000 ms no greater than interval, and thresholds 1..10",
+        range::check("interval_ms", self.interval_ms, 100..=60_000)?;
+        range::check("timeout_ms", self.timeout_ms, 50..=30_000)?;
+        range::check("success_threshold", self.success_threshold, 1..=10)?;
+        range::check("failure_threshold", self.failure_threshold, 1..=10)?;
+        if self.timeout_ms > self.interval_ms {
+            return Err(Error::invalid(
+                "a check's timeout_ms must not exceed its interval_ms",
             ));
         }
         Ok(())
     }
 }
 
-fn default_interval() -> u64 {
-    1_000
-}
-
-fn default_timeout() -> u64 {
-    500
-}
-
-fn default_command_interval() -> u64 {
-    5_000
-}
-
-fn default_command_timeout() -> u64 {
-    2_000
-}
-
-fn default_success() -> u16 {
-    1
-}
-
-fn default_failure() -> u16 {
-    3
-}
-
 impl Probe {
     pub fn http(input: &str) -> Result<Self> {
         let (port, path) = input
             .split_once(':')
-            .ok_or(Error::Invalid("HTTP readiness expects PORT:/path"))?;
+            .ok_or_else(|| Error::invalid("HTTP readiness expects PORT:/path"))?;
         let probe = Self::Http(HttpProbe {
             port: port
                 .parse()
-                .map_err(|_| Error::Invalid("HTTP readiness port must be 1..65535"))?,
+                .map_err(|_| Error::invalid("HTTP readiness port must be 1..65535"))?,
             path: path.into(),
-            interval_ms: default_interval(),
-            timeout_ms: default_timeout(),
-            success_threshold: default_success(),
-            failure_threshold: default_failure(),
+            timing: Timing::NETWORK,
         });
         probe.validate()?;
         Ok(probe)
@@ -297,9 +273,9 @@ impl Probe {
     pub fn timing(&self) -> Option<Timing> {
         match self {
             Self::File { .. } => None,
-            Self::Http(probe) => Some(probe.timing()),
-            Self::Tcp(probe) => Some(probe.timing()),
-            Self::Command(probe) => Some(probe.timing()),
+            Self::Http(HttpProbe { timing, .. })
+            | Self::Tcp(TcpProbe { timing, .. })
+            | Self::Command(CommandProbe { timing, .. }) => Some(*timing),
         }
     }
 
@@ -310,7 +286,7 @@ impl Probe {
             Self::Tcp(_) => {}
             Self::Command(probe) => {
                 if probe.argv.first().is_none_or(String::is_empty) {
-                    return Err(Error::Invalid("command checks require an executable"));
+                    return Err(Error::invalid("command checks require an executable"));
                 }
 
                 validate_process_input(&probe.argv, &BTreeMap::new())?;
@@ -322,7 +298,7 @@ impl Probe {
     // A liveness check needs something to ask the running application.
     pub fn validate_liveness(&self) -> Result<()> {
         if matches!(self, Self::File { .. }) {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "liveness checks are http, tcp, or command checks; a file only says the application started",
             ));
         }
@@ -338,7 +314,7 @@ fn validate_http_path(path: &str) -> Result<()> {
             .bytes()
             .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "HTTP readiness and liveness checks require an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
         ));
     }
@@ -370,11 +346,11 @@ pub struct ProcessSettings {
     pub pre_stop: Vec<String>,
 
     // From the start of a stop to the kill of every process that is left.
-    #[serde(default = "default_stop_grace")]
+    #[serde(default = "default_stop_grace_ms")]
     pub stop_grace_ms: u64,
 }
 
-fn default_stop_grace() -> u64 {
+fn default_stop_grace_ms() -> u64 {
     DEFAULT_STOP_GRACE_MS
 }
 
@@ -440,7 +416,7 @@ impl ExecOverrides {
 
 fn validate_path(path: &str) -> Result<()> {
     if !is_absolute(path.as_bytes()) {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "process paths must be absolute guest paths of at most 4096 bytes",
         ));
     }
@@ -459,7 +435,7 @@ fn validate_user(user: &str) -> Result<()> {
                     && part.parse::<u32>().map_or(true, |id| id == u32::MAX))
         })
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "user must be USER[:GROUP] with valid names or numeric IDs below 4294967295",
         ));
     }
@@ -468,8 +444,9 @@ fn validate_user(user: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_checks_accept_only_bounded_loopback_http_paths_commands_and_timing() -> Result {

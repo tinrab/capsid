@@ -1,8 +1,8 @@
-use std::path::PathBuf;
+use std::result;
 
 use capsid_error::{Error, Result};
 use capsid_host::{
-    ServiceTask,
+    ServiceTask, StateRoot,
     net::{self, ErrorLog},
 };
 use capsid_membership::p2p::{Network, with_authority};
@@ -23,7 +23,7 @@ pub(crate) struct PeerIngress {
 
 impl PeerIngress {
     pub(crate) fn start(
-        root: PathBuf,
+        root: StateRoot,
         mut network: Network,
         direct: Option<Context>,
         private: bool,
@@ -79,7 +79,7 @@ impl PeerIngress {
 }
 
 struct Streams {
-    root: PathBuf,
+    root: StateRoot,
     direct: Option<Context>,
     private: bool,
     data_streams: usize,
@@ -136,7 +136,7 @@ impl Streams {
     }
 }
 
-fn report_stream(result: std::result::Result<Result<()>, JoinError>) {
+fn report_stream(result: result::Result<Result<()>, JoinError>) {
     if let Err(error) = result.map_err(Error::from).flatten() {
         STREAM_ERRORS.report(&error);
     }

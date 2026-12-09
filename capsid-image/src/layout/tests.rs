@@ -1,5 +1,6 @@
+use capsid_core::{Category, len_u64, testing::Result};
+
 use super::*;
-use crate::testing::Result;
 
 fn layer(records: &[(&str, &[u8])], kind: u8, declared: u64) -> io::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());
@@ -63,7 +64,7 @@ fn test_diff_id_and_expansion_budget_include_bytes_after_the_end_marker() -> Res
     );
     verify(&bytes)?;
     let limits = ImageLimits {
-        expanded_bytes: bytes.len() as u64 - 1,
+        expanded_bytes: len_u64(bytes.len()) - 1,
         ..ImageLimits::default()
     };
     let digest = ContentDigest::of(&bytes);
@@ -89,7 +90,7 @@ fn test_unsupported_metadata_is_rejected_instead_of_silently_dropped() -> Result
         let error = verify(&layer(&[(key, b"required")], b'0', 5)?)
             .err()
             .ok_or("unsupported metadata was accepted")?;
-        assert!(matches!(error, Error::Invalid(_)), "{key}: {error}");
+        assert_eq!(error.category(), Category::InvalidInput, "{key}: {error}");
         assert!(error.to_string().contains(key), "{key}: {error}");
     }
     Ok(())
@@ -165,7 +166,7 @@ fn test_unsupported_entry_types_fail_before_materialization() -> Result {
         let error = verify(&layer(&[], kind, 0)?)
             .err()
             .ok_or("unsupported type was accepted")?;
-        assert!(matches!(error, Error::Invalid(_)), "{kind}: {error}");
+        assert_eq!(error.category(), Category::InvalidInput, "{kind}: {error}");
     }
     Ok(())
 }

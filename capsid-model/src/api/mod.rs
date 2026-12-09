@@ -2,12 +2,13 @@ pub mod route;
 
 use std::borrow::Cow;
 
+use capsid_core::Category;
 use capsid_protocol::{ExecOverrides, copy, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Category, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec,
-    RuntimeMode, SecretReference, bundle, project::Share,
+    AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
+    RunSpec, RuntimeMode, SecretReference, bundle, project::Share,
 };
 
 pub const VERSION: u32 = 1;
@@ -176,13 +177,15 @@ pub struct SecretInspection {
     pub metadata: SecretMetadata,
 
     // What binds the secret, which keeps it from being removed.
-    pub users: Vec<SecretUse>,
+    pub users: Vec<Dependents>,
 }
 
-// Up to ten records of one kind, such as instances or workloads, by name.
+// Up to ten records of one kind, such as instances or workloads, by name,
+// that keep another record, such as a secret or a project, from being
+// removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SecretUse {
+pub struct Dependents {
     pub kind: String,
 
     pub names: Vec<String>,
@@ -196,6 +199,20 @@ pub struct RegistryLogin {
     pub username: String,
 
     pub secret: String,
+}
+
+impl RegistryLogin {
+    const MAX_USERNAME: usize = 256;
+
+    pub fn validate(&self) -> Result<()> {
+        if self.username.is_empty()
+            || self.username.len() > Self::MAX_USERNAME
+            || self.username.contains([':', '\0', '\n'])
+        {
+            return Err(Error::invalid("invalid registry username"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -291,5 +308,5 @@ pub struct Health {
 
     pub max_routed_targets: usize,
 
-    pub historical_attempt_capacity: usize,
+    pub historical_attempt_capacity: u64,
 }

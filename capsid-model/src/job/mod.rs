@@ -1,11 +1,15 @@
 pub mod group;
 pub mod schedule;
 
+use capsid_core::{
+    Category, named_enum, range,
+    units::{DAY_MS, MINUTE_MS},
+};
 use capsid_protocol::{ExitOutcome, reason};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Category, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId,
+    AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId, Validate,
     WorkloadId,
     error::{Error, Result},
     failure::Uncertainty,
@@ -13,13 +17,13 @@ use crate::{
     time::{Backoff, BootTime},
 };
 
-const MAX_RETRY_DELAY_MS: u64 = 60_000;
+const MAX_RETRY_DELAY_MS: u64 = MINUTE_MS;
 
 pub const MAX_ATTEMPTS: u16 = 16;
 
 pub const MIN_TIMEOUT_MS: u64 = 100;
 
-pub const MAX_TIMEOUT_MS: u64 = 86_400_000;
+pub const MAX_TIMEOUT_MS: u64 = DAY_MS;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,29 +70,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn validate(&self) -> Result<()> {
-        if !(1..=MAX_ATTEMPTS).contains(&self.max_attempts)
-            || !(100..=60000).contains(&self.backoff_ms)
-            || self
-                .timeout_ms
-                .is_some_and(|timeout| !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&timeout))
-            || self.retry == RetryPolicy::Never && self.max_attempts != 1
-        {
-            return Err(Error::invalid(
-                "job max_attempts must be 1..16, backoff_ms 100..60000, timeout_ms 100..86400000; retry='never' requires one attempt",
-            ));
-        }
-
-        if self.schedule.is_none() && (self.timezone.is_some() || !self.concurrency.is_skip()) {
-            return Err(Error::invalid(
-                "job timezone and concurrency apply only with a schedule",
-            ));
-        }
-
-        self.scheduled()?;
-        Ok(())
-    }
-
     pub fn scheduled(&self) -> Result<Option<schedule::Schedule>> {
         self.schedule
             .as_deref()
@@ -109,6 +90,29 @@ impl Settings {
             max_ms: MAX_RETRY_DELAY_MS,
         }
         .delay_ms(u32::from(attempts))
+    }
+}
+
+impl Validate for Settings {
+    fn validate(&self) -> Result<()> {
+        range::check("max_attempts", self.max_attempts, 1..=MAX_ATTEMPTS)?;
+        range::check("backoff_ms", self.backoff_ms, 100..=60_000)?;
+        if let Some(timeout_ms) = self.timeout_ms {
+            range::check("timeout_ms", timeout_ms, MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS)?;
+        }
+
+        if self.retry == RetryPolicy::Never && self.max_attempts != 1 {
+            return Err(Error::invalid("retry='never' requires max_attempts = 1"));
+        }
+
+        if self.schedule.is_none() && (self.timezone.is_some() || !self.concurrency.is_skip()) {
+            return Err(Error::invalid(
+                "job timezone and concurrency apply only with a schedule",
+            ));
+        }
+
+        self.scheduled()?;
+        Ok(())
     }
 }
 
@@ -210,6 +214,33 @@ pub enum State {
     Finished {
         result: Outcome,
     },
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Pending = "pending",
+        Preparing = "preparing",
+        Watching = "watching",
+        Unknown = "unknown",
+        Stopping = "stopping",
+        Retrying = "retrying",
+        Finished = "finished",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Pending => StateKind::Pending,
+            Self::Preparing { .. } => StateKind::Preparing,
+            Self::Watching { .. } => StateKind::Watching,
+            Self::Unknown { .. } => StateKind::Unknown,
+            Self::Stopping { .. } => StateKind::Stopping,
+            Self::Retrying { .. } => StateKind::Retrying,
+            Self::Finished { .. } => StateKind::Finished,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

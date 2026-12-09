@@ -8,11 +8,12 @@ use std::{
 };
 
 pub use api::{VmState, create_snapshot, load_snapshot, set_state, state};
-use capsid_host::{StateLayout, systemd};
+use capsid_core::files;
+use capsid_host::{StateRoot, systemd};
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_protocol::boot::{Network, Platform};
 pub use config::{Drive, VmConfig};
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 
 use crate::{BootFiles, Error, LaunchSpec, Result, boot_config};
@@ -71,13 +72,23 @@ impl Firecracker {
     }
 }
 
+// A file of the VM root as the VMM opens it: from the root of its jail, or
+// relative to the VM root that an unjailed VMM runs in, so that a snapshot
+// opens the files of the attempt that restores it.
+pub fn guest_path(mode: RuntimeMode, name: &str) -> String {
+    match mode {
+        RuntimeMode::Jailed => format!("/{name}"),
+        RuntimeMode::DiagnosticUnjailed => name.to_owned(),
+    }
+}
+
 fn executable(name: &str) -> Result<PathBuf> {
     let path = capsid_host::find_executable(name)
         .ok_or_else(|| Error::not_found(format!("missing {name}; enter the host environment")))?;
     Ok(fs::canonicalize(path)?)
 }
 
-pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
+pub fn directory(state: &StateRoot, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.mode {
         RuntimeMode::Jailed => state.jail(launch.attempt).join(JAIL_ROOT),
         RuntimeMode::DiagnosticUnjailed => state.attempt(launch.attempt).vm(),
@@ -85,9 +96,9 @@ pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
 }
 
 // Creates the VM root with its boot files and returns it.
-pub fn stage(state: &Path, launch: &LaunchSpec<'_>, files: &BootFiles) -> Result<PathBuf> {
+pub fn stage(state: &StateRoot, launch: &LaunchSpec<'_>, files: &BootFiles) -> Result<PathBuf> {
     let root = directory(state, launch);
-    capsid_host::private_directory(&root)?;
+    files::private_directory(&root)?;
     for (artifact, name) in [
         (&files.kernel, KERNEL),
         (&files.runtime, RUNTIME_DISK),
@@ -116,15 +127,7 @@ pub fn configure(
 }
 
 fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<VmConfig> {
-    let path = |name: &str| {
-        if launch.mode == RuntimeMode::Jailed {
-            format!("/{name}")
-        } else {
-            // Relative device paths let snapshots open the matching files in a
-            // fresh attempt directory instead of reopening the source's disks.
-            name.to_owned()
-        }
-    };
+    let path = |name: &str| guest_path(launch.mode, name);
     let boot = boot_config(launch, Platform::Vm)?.kernel_argument()?;
     let resources = &launch.spec.resources;
     let mut vm = VmConfig::new(
@@ -171,7 +174,7 @@ pub struct VmmFiles {
 impl Firecracker {
     pub fn command(
         &self,
-        state: &Path,
+        state: &StateRoot,
         mode: RuntimeMode,
         attempt: AttemptId,
         root: &Path,
@@ -236,7 +239,7 @@ pub fn flush(private: &Path, volumes: &[PathBuf]) -> Result<()> {
 }
 
 fn sync_backing(path: &Path, not_regular: &'static str) -> Result<()> {
-    let file = File::from(rustix::fs::open(
+    let file = File::from(open(
         path,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),

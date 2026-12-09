@@ -8,9 +8,9 @@ import threading
 import time
 from pathlib import Path
 
+from acceptance_suite import REPO
 from guest_images import STATE_RECORD_VERSION
 
-REPO = Path(__file__).resolve().parent.parent
 WHEEL_SHA256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
 # The name the Python layout is imported under; commits extend it.
 PYTHON_BASE = "python-base"
@@ -232,7 +232,7 @@ class Fixture:
         path = self.session.root / "attempts" / instance["attempt"] / "startup.json"
         timeline = json.loads(path.read_text())
         assert (
-            timeline["version"] == STATE_RECORD_VERSION
+            timeline["schema_version"] == STATE_RECORD_VERSION
             and timeline["attempt"] == instance["attempt"]
         )
         names = [

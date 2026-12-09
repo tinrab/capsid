@@ -7,14 +7,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use capsid_core::IgnoreNotFound;
 use flate2::read::MultiGzDecoder;
 use tar::{Archive, EntryType};
 
-use crate::{
-    Result,
-    error::{input_error, invalid},
-    selection::LayerEncoding,
-};
+use crate::{Error, Result, selection::LayerEncoding};
 
 const WHITEOUT: &[u8] = b".wh.";
 
@@ -48,13 +45,13 @@ pub fn apply_layer(layer: LayerFile, target: &Path) -> Result<()> {
     // Paths this layer wrote, which its own whiteouts leave alone: a
     // whiteout hides only what the layers below it put there.
     let mut written = HashSet::new();
-    for entry in archive.entries().map_err(input_error)? {
-        let mut entry = entry.map_err(input_error)?;
-        let path = relative(&entry.path().map_err(input_error)?)?;
+    for entry in archive.entries().map_err(Error::input)? {
+        let mut entry = entry.map_err(Error::input)?;
+        let path = relative(&entry.path().map_err(Error::input)?)?;
         let Some(name) = path.file_name().map(OsStr::as_bytes) else {
             continue;
         };
-        let parent = path.parent().unwrap_or(Path::new(""));
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
         if name == OPAQUE {
             clear_directory(&target.join(parent), parent, &written)?;
             continue;
@@ -76,7 +73,7 @@ pub fn apply_layer(layer: LayerFile, target: &Path) -> Result<()> {
 
         let destination = target.join(&path);
         replace_conflict(&destination, kind == EntryType::Directory)?;
-        entry.unpack_in(target).map_err(input_error)?;
+        entry.unpack_in(target).map_err(Error::input)?;
         written.insert(path);
     }
     Ok(())
@@ -85,10 +82,8 @@ pub fn apply_layer(layer: LayerFile, target: &Path) -> Result<()> {
 // Removes a root that `apply_layer` wrote. An image may hold directories its
 // owner cannot write, so each directory is opened up before it is emptied.
 pub fn remove_root(path: &Path) -> io::Result<()> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? else {
+        return Ok(());
     };
     if !metadata.is_dir() {
         return fs::remove_file(path);
@@ -117,7 +112,7 @@ fn relative(path: &Path) -> Result<PathBuf> {
             Component::Normal(part) => relative.push(part),
             Component::CurDir | Component::RootDir => {}
             Component::ParentDir | Component::Prefix(_) => {
-                return Err(invalid("a layer path leaves the image root"));
+                return Err(Error::invalid("a layer path leaves the image root"));
             }
         }
     }
@@ -127,19 +122,16 @@ fn relative(path: &Path) -> Result<PathBuf> {
 // An entry replaces whatever lower layers left at its path, except that a
 // directory merges with a directory.
 fn replace_conflict(destination: &Path, directory: bool) -> Result<()> {
-    match fs::symlink_metadata(destination) {
-        Ok(existing) if existing.is_dir() && directory => Ok(()),
-        Ok(_) => Ok(remove_root(destination)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+    match fs::symlink_metadata(destination).ignore_not_found()? {
+        Some(existing) if existing.is_dir() && directory => Ok(()),
+        Some(_) => Ok(remove_root(destination)?),
+        None => Ok(()),
     }
 }
 
 fn clear_directory(directory: &Path, relative: &Path, written: &HashSet<PathBuf>) -> Result<()> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
+    let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
+        return Ok(());
     };
     for entry in entries {
         let entry = entry?;

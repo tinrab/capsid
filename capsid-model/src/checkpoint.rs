@@ -1,9 +1,10 @@
+use capsid_core::{is_default, named_enum};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, ProjectId,
-    RequestId, RuntimeMode, access::Principal, cluster::Labels, is_default,
+    RequestId, RuntimeMode, access::Principal, cluster::Labels,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,7 +29,7 @@ pub struct Compatibility {
     pub firecracker: Artifact,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub mode: RuntimeMode,
@@ -93,6 +94,33 @@ pub enum State {
     Deleted,
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Creating = "creating",
+        Captured = "captured",
+        Ready = "ready",
+        Restoring = "restoring",
+        Failed = "failed",
+        Deleting = "deleting",
+        Deleted = "deleted",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Creating => StateKind::Creating,
+            Self::Captured => StateKind::Captured,
+            Self::Ready => StateKind::Ready,
+            Self::Restoring { .. } => StateKind::Restoring,
+            Self::Failed { .. } => StateKind::Failed,
+            Self::Deleting => StateKind::Deleting,
+            Self::Deleted => StateKind::Deleted,
+        }
+    }
+}
+
 impl State {
     pub fn busy(&self) -> bool {
         matches!(
@@ -102,7 +130,7 @@ impl State {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     // Who asked for it; `None` for what the controller creates on its own.

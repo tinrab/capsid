@@ -9,11 +9,12 @@ use std::{
 
 use capsid_artifact::image::PreparedImage;
 use capsid_client::Client;
+use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
-    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, VolumeMount,
-    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector,
+    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
     bundle,
     cluster::Labels,
@@ -34,13 +35,14 @@ use capsid_protocol::{
 use clap::Args;
 
 use crate::{
-    cli::RequestArgs,
-    daemon, egress,
+    cli::{RequestArgs, parse},
+    egress,
     instance::{
         logs::{self, Follow},
         wait_operation,
     },
-    output, private_network, secret, wait,
+    output::Output,
+    private_network, secret, wait,
 };
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(420);
@@ -52,22 +54,33 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) name: Option<Name>,
 
-    // Runs the image on this machine in the host runtime, through a daemon of
-    // its own that stops when the run ends. Nothing isolates the process: it
-    // shares this machine's network and runs as this user.
-    #[arg(long, conflicts_with_all = ["prepared", "worker", "detach"])]
+    #[arg(
+        long,
+        conflicts_with_all = ["prepared", "worker", "detach"],
+        help = "Run the image on this machine in the host runtime, through a daemon of its own that stops when the run ends. Nothing isolates the process: it shares this machine's network and runs as this user"
+    )]
     pub(crate) local: bool,
 
-    // An OCI layout directory that --local imports as IMAGE first.
-    #[arg(long, requires = "local")]
+    #[arg(
+        long,
+        requires = "local",
+        help = "An OCI layout directory that --local imports as IMAGE first"
+    )]
     pub(crate) layout: Option<PathBuf>,
 
-    // Keeps a --local instance, stopped, after the run.
-    #[arg(long, requires = "local", conflicts_with = "auto_remove")]
+    #[arg(
+        long,
+        requires = "local",
+        conflicts_with = "auto_remove",
+        help = "Keep a --local instance, stopped, after the run"
+    )]
     pub(crate) keep: bool,
 
-    // The guest asset bundle whose agent a --local run starts.
-    #[arg(long, env = "CAPSID_GUEST_ASSETS")]
+    #[arg(
+        long,
+        env = "CAPSID_GUEST_ASSETS",
+        help = "The guest asset bundle whose agent a --local run starts"
+    )]
     pub(crate) guest_assets: Option<PathBuf>,
 
     #[arg(long, required_unless_present = "image", conflicts_with = "image")]
@@ -88,18 +101,19 @@ pub(crate) struct RunArgs {
     #[arg(short = 'e', long = "env")]
     environment: Vec<String>,
 
-    // ENV=SECRET or ENV=SECRET@REVISION.
-    #[arg(long = "secret-env")]
+    #[arg(long = "secret-env", help = "ENV=SECRET or ENV=SECRET@REVISION")]
     secret_environment: Vec<String>,
 
-    // FILE=SECRET[@REVISION] under /run/capsid/secrets, with :SIGNAL to
-    // signal the process when it changes.
-    #[arg(long = "secret-file")]
+    #[arg(
+        long = "secret-file",
+        help = "FILE=SECRET[@REVISION] under /run/capsid/secrets, with :SIGNAL to signal the process when it changes"
+    )]
     secret_files: Vec<String>,
 
-    // NAME=ISSUER: a database user the issuer creates for each attempt, in
-    // /run/capsid/credentials/NAME.
-    #[arg(long = "credential")]
+    #[arg(
+        long = "credential",
+        help = "NAME=ISSUER: a database user the issuer creates for each attempt, in /run/capsid/credentials/NAME"
+    )]
     credentials: Vec<String>,
 
     #[arg(long = "ledger")]
@@ -123,18 +137,23 @@ pub(crate) struct RunArgs {
     #[arg(short = 'p', long = "publish")]
     published_ports: Vec<PublishedPort>,
 
-    // A guest port that `capsid forward` reaches without a host listener.
-    #[arg(long = "expose")]
+    #[arg(
+        long = "expose",
+        help = "A guest port that `capsid forward` reaches without a host listener"
+    )]
     exposed_ports: Vec<NonZeroU16>,
 
-    // Run the project's scripts: the instance loads them through the guest
-    // API, and `capsid script fetch` reaches it.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Run the project's scripts: the instance loads them through the guest API, and `capsid script fetch` reaches it"
+    )]
     script_host: bool,
 
-    // The kinds of the project's events the guest may read, separated by
-    // commas.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        help = "The kinds of the project's events the guest may read, separated by commas"
+    )]
     events: Vec<event::Kind>,
 
     #[arg(long = "mount")]
@@ -147,7 +166,7 @@ pub(crate) struct RunArgs {
     workspaces: Vec<WorkspaceMountRequest>,
 
     #[arg(long)]
-    network: Option<String>,
+    network: Option<Selector>,
 
     #[arg(long = "private-service", requires = "network")]
     private_services: Vec<ServicePort>,
@@ -155,18 +174,26 @@ pub(crate) struct RunArgs {
     #[arg(long = "allow-service", requires = "network")]
     allowed_services: Vec<ServicePort>,
 
-    // Who may call the services this instance provides, as workload/NAME or
-    // instance/NAME; without one, every caller that allows them may.
-    #[arg(long = "allow-caller", requires = "network")]
+    #[arg(
+        long = "allow-caller",
+        requires = "network",
+        help = "Who may call the services this instance provides, as workload/NAME or instance/NAME; without one, every caller that allows them may"
+    )]
     allowed_callers: Vec<Caller>,
 
-    // An HTTP rule for a provided port, as 'SERVICE:PORT [METHOD,…] PATH
-    // [CALLER,…]'; a port with rules admits only the requests they match.
-    #[arg(long = "http-rule", requires = "network", value_parser = HttpRule::parse_flag)]
+    #[arg(
+        long = "http-rule",
+        requires = "network",
+        value_parser = HttpRule::parse_flag,
+        help = "An HTTP rule for a provided port, as 'SERVICE:PORT [METHOD,…] PATH [CALLER,…]'; a port with rules admits only the requests they match"
+    )]
     http_rules: Vec<HttpRule>,
 
-    // `none` unless --local, which shares this machine's network.
-    #[arg(long, env = "CAPSID_EGRESS")]
+    #[arg(
+        long,
+        env = "CAPSID_EGRESS",
+        help = "`none` unless --local, which shares this machine's network"
+    )]
     pub(crate) egress: Option<EgressPolicy>,
 
     #[arg(long, conflicts_with = "egress")]
@@ -181,31 +208,45 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "never")]
     restart: Policy,
 
-    #[arg(long)]
-    lifetime_seconds: Option<u64>,
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        help = "How long the instance may run, such as 30m or 2h"
+    )]
+    lifetime: Option<Duration>,
 
-    // A shell command that runs to completion before the application;
-    // repeat for several, which run in order.
-    #[arg(long = "init", value_name = "COMMAND")]
+    #[arg(
+        long = "init",
+        value_name = "COMMAND",
+        help = "A shell command that runs to completion before the application; repeat for several, which run in order"
+    )]
     init: Vec<String>,
 
-    // A shell command that runs when the instance stops, before the stop
-    // signal.
-    #[arg(long, value_name = "COMMAND")]
+    #[arg(
+        long,
+        value_name = "COMMAND",
+        help = "A shell command that runs when the instance stops, before the stop signal"
+    )]
     pre_stop: Option<String>,
 
-    // How long a stop waits for the application to exit before it kills it.
-    #[arg(long)]
-    stop_grace_seconds: Option<u64>,
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        help = "How long a stop waits for the application to exit before it kills it, such as 30s"
+    )]
+    stop_grace: Option<Duration>,
 
-    // A token for AUDIENCE that the guest agent writes to
-    // /run/capsid/identity/NAME.jwt and renews.
-    #[arg(long = "identity-token", value_name = "NAME=AUDIENCE")]
+    #[arg(
+        long = "identity-token",
+        value_name = "NAME=AUDIENCE",
+        help = "A token for AUDIENCE that the guest agent writes to /run/capsid/identity/NAME.jwt and renews"
+    )]
     identity_tokens: Vec<TokenFile>,
 
-    // An X.509 certificate naming the sandbox's SPIFFE ID, written under
-    // /run/capsid/identity and renewed.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "An X.509 certificate naming the sandbox's SPIFFE ID, written under /run/capsid/identity and renewed"
+    )]
     identity_certificate: bool,
 
     #[command(flatten)]
@@ -223,23 +264,27 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value_t = 0)]
     gpus: u8,
 
-    // `firecracker` unless --local, which runs `host`.
-    #[arg(long)]
+    #[arg(long, help = "`firecracker` unless --local, which runs `host`")]
     pub(crate) runtime: Option<Runtime>,
 
     #[arg(long, default_value = "standard")]
     isolation: Isolation,
 
-    // From 0 to 100. A higher priority may stop this instance to make room
-    // on a worker only when it is --preemptible.
-    #[arg(long, default_value_t = Priority::default())]
+    #[arg(
+        long,
+        default_value_t = Priority::default(),
+        help = "From 0 to 100. A higher priority may stop this instance to make room on a worker only when it is --preemptible"
+    )]
     priority: Priority,
 
     #[arg(long)]
     preemptible: bool,
 
-    // A worker taint, as KEY=VALUE, that the instance tolerates.
-    #[arg(long = "tolerate", value_parser = daemon::label)]
+    #[arg(
+        long = "tolerate",
+        value_parser = parse::label,
+        help = "A worker taint, as KEY=VALUE, that the instance tolerates"
+    )]
     tolerate: Vec<(String, String)>,
 
     #[arg(last = true)]
@@ -292,8 +337,8 @@ struct Settings {
     tolerate: Labels,
 }
 
-pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<ExitCode> {
-    let request_id = args.request.announce("run", json);
+pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Result<ExitCode> {
+    let request_id = args.request.announce("run", output);
     let detach = args.detach;
     let worker = args.worker;
     let origin = origin(&args)?;
@@ -323,20 +368,18 @@ pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<Ex
             wait_run(client, request_id, response).await?
         }
     };
-    if !json {
-        eprintln!(
-            "instance {} attempt {} operation {}",
-            creation.instance.id, creation.instance.attempt, creation.operation.id
-        );
-    }
+    output.progress(format_args!(
+        "instance {} attempt {} operation {}",
+        creation.instance.id, creation.instance.attempt, creation.operation.id
+    ));
 
     let attempt = creation
         .operation
         .attempt
         .or(Some(creation.instance.attempt));
-    wait_operation(client, creation.operation.clone(), json).await?;
+    wait_operation(client, creation.operation.clone(), output).await?;
     if detach {
-        output::show(json, &creation, |out| {
+        output.show(&creation, |out| {
             writeln!(out, "{}", creation.instance.spec.name)
         })?;
         return Ok(ExitCode::SUCCESS);
@@ -352,13 +395,13 @@ pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<Ex
 
     let outcome = logs::follow(
         client,
-        &creation.instance.id.to_string(),
+        creation.instance.id,
         Follow {
             offset: 0,
             serial: false,
             stop_on_interrupt: true,
             attempt,
-            json,
+            output,
         },
     )
     .await?;
@@ -402,7 +445,9 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         args.http_rules,
     )
     .await?;
-    let environment = environment(args.environment)?;
+    let environment = parse::pairs("--env", "NAME=VALUE", args.environment, |value| {
+        Ok(value.to_owned())
+    })?;
     let secrets = secrets::Delivery {
         environment: secret::parse_bindings("--secret-env", args.secret_environment)?,
         files: secret::parse_bindings("--secret-file", args.secret_files)?,
@@ -435,9 +480,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         stop_signal: args.stop_signal,
         readiness,
         restart: args.restart,
-        lifetime_ms: args
-            .lifetime_seconds
-            .map(|seconds| seconds.saturating_mul(1000)),
+        lifetime_ms: args.lifetime.map(millis),
         init: args
             .init
             .into_iter()
@@ -451,10 +494,8 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
                 timeout_ms: None,
             })
             .collect(),
-        pre_stop: args.pre_stop.map(shell).unwrap_or_default(),
-        stop_grace_ms: args
-            .stop_grace_seconds
-            .map(|seconds| seconds.saturating_mul(1000)),
+        pre_stop: args.pre_stop.map_or_default(shell),
+        stop_grace_ms: args.stop_grace.map(millis),
         workspaces: args.workspaces,
         mounts: args.mounts,
         bundles: args.bundles,
@@ -479,7 +520,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         isolation: args.isolation,
         priority: args.priority,
         preemptible: args.preemptible,
-        tolerate: Labels::try_from(args.tolerate.into_iter().collect::<BTreeMap<_, _>>())?,
+        tolerate: Labels::from_pairs(args.tolerate)?,
     })
 }
 
@@ -619,26 +660,14 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
     })
 }
 
-pub(crate) fn environment(assignments: Vec<String>) -> Result<BTreeMap<String, String>> {
-    let mut values = BTreeMap::new();
-    for assignment in assignments {
-        let (key, value) = assignment.split_once('=').ok_or_else(|| {
-            Error::invalid("--env expects NAME=VALUE; host environment is never inherited")
-        })?;
-        values.insert(key.to_owned(), value.to_owned());
-    }
-    Ok(values)
-}
-
 async fn resolve_mounts(
     client: &Client,
     mounts: &[VolumeMountRequest],
 ) -> Result<Vec<VolumeMount>> {
     let mut selected = Vec::new();
     for mount in mounts {
-        let inspection: volume::Inspection = client
-            .get(&route::volume(route::selector(&mount.volume)?))
-            .await?;
+        let selector: Selector = mount.volume.parse()?;
+        let inspection: volume::Inspection = client.get(&route::volume(&selector)).await?;
         selected.push(VolumeMount {
             volume: inspection.volume.id,
             target: mount.target.clone(),
@@ -654,9 +683,8 @@ async fn resolve_workspaces(
 ) -> Result<Vec<WorkspaceMount>> {
     let mut selected = Vec::new();
     for mount in mounts {
-        let inspection: workspace::Inspection = client
-            .get(&route::workspace(route::selector(&mount.workspace)?))
-            .await?;
+        let selector: Selector = mount.workspace.parse()?;
+        let inspection: workspace::Inspection = client.get(&route::workspace(&selector)).await?;
         selected.push(WorkspaceMount {
             workspace: inspection.workspace.id,
             target: mount.target.clone(),
@@ -710,10 +738,7 @@ fn stage_name(stage: RunStage) -> &'static str {
     match stage {
         RunStage::Capacity => "waiting for local capacity",
         RunStage::Quota => "waiting for room in the project's quota",
-        RunStage::Queued => "queued",
-        RunStage::Resolving => "resolving",
-        RunStage::Transferring => "transferring",
-        RunStage::Preparing => "preparing",
+        stage => stage.as_str(),
     }
 }
 

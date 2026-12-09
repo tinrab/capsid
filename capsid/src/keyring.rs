@@ -5,6 +5,7 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_host::secret::{MAX_SHARE_TEXT, SealingKey};
 use capsid_model::{
@@ -15,14 +16,14 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use crate::{cli::Scope, output, session};
+use crate::{cli::Scope, output::Output, session};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    // Writes a new seal file on this machine, for `capsid daemon --seal-file`.
+    #[command(about = "Writes a new seal file on this machine, for `capsid daemon --seal-file`")]
     Keygen {
-        #[arg(long)]
-        output: PathBuf,
+        #[arg(long = "output")]
+        file: PathBuf,
     },
 
     #[command(flatten)]
@@ -33,31 +34,36 @@ pub(crate) enum Command {
 pub(crate) enum DaemonCommand {
     Inspect,
 
-    // Creates the keyring with a Shamir seal, for a cluster whose
-    // controllers have no seal file.
+    #[command(
+        about = "Creates the keyring with a Shamir seal, for a cluster whose controllers have no seal file"
+    )]
     Init(Split),
 
-    // Reads one Shamir share from stdin; the controller unseals once a
-    // threshold of shares arrived.
+    #[command(
+        about = "Reads one Shamir share from stdin; the controller unseals once a threshold of shares arrived"
+    )]
     Unseal,
 
     #[command(subcommand)]
     Seal(SealCommand),
 
-    // Starts a new keyring term; the leader reseals every project key under
-    // it in the background.
+    #[command(
+        about = "Starts a new keyring term; the leader reseals every project key under it in the background"
+    )]
     Rotate,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum SealCommand {
-    // Seals the keyring with the seal file of the controller that answers.
+    #[command(about = "Seals the keyring with the seal file of the controller that answers")]
     File,
 
-    // Splits the root key into new shares, replacing an earlier Shamir seal.
+    #[command(about = "Splits the root key into new shares, replacing an earlier Shamir seal")]
     Shamir(Split),
 
-    Rm { kind: SealKind },
+    Rm {
+        kind: SealKind,
+    },
 }
 
 #[derive(Args)]
@@ -95,33 +101,33 @@ impl Command {
 pub(crate) async fn run(
     command: Command,
     target: session::Target<'_>,
-    json: bool,
+    output: Output,
 ) -> Result<ExitCode> {
     match command {
-        Command::Keygen { output } => keygen(&output, json),
+        Command::Keygen { file } => keygen(&file, output),
         Command::Daemon(command) => {
-            session::run(target, async |client| remote(client, command, json).await).await
+            session::run(target, async |client| remote(client, command, output).await).await
         }
     }
 }
 
-fn keygen(path: &Path, json: bool) -> Result<ExitCode> {
+fn keygen(path: &Path, output: Output) -> Result<ExitCode> {
     SealingKey::generate(path)?;
-    output::show(json, &KeyCreated { path }, |out| {
+    output.show(&KeyCreated { path }, |out| {
         writeln!(out, "seal file created on this machine: {}", path.display())
     })?;
     Ok(ExitCode::SUCCESS)
 }
 
-async fn remote(client: &Client, command: DaemonCommand, json: bool) -> Result<ExitCode> {
+async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Result<ExitCode> {
     match command {
         DaemonCommand::Inspect => {
             let status: Status = client.get(route::KEYRING).await?;
-            output::describe(json, &status)?;
+            output.describe(&status)?;
         }
         DaemonCommand::Init(split) => {
             let added: Added = client.post(route::KEYRING_INIT, &split.request()).await?;
-            output::describe(json, &added)?;
+            output.describe(&added)?;
         }
         DaemonCommand::Unseal => {
             let share = read_share()?;
@@ -133,32 +139,27 @@ async fn remote(client: &Client, command: DaemonCommand, json: bool) -> Result<E
                     },
                 )
                 .await?;
-            output::describe(json, &status)?;
+            output.describe(&status)?;
         }
         DaemonCommand::Seal(SealCommand::File) => {
             let added: Added = client
                 .post(route::KEYRING_SEALS, &SealRequest::File)
                 .await?;
-            output::describe(json, &added)?;
+            output.describe(&added)?;
         }
         DaemonCommand::Seal(SealCommand::Shamir(split)) => {
             let added: Added = client.post(route::KEYRING_SEALS, &split.request()).await?;
-            output::describe(json, &added)?;
+            output.describe(&added)?;
         }
         DaemonCommand::Seal(SealCommand::Rm { kind }) => {
             let status: Status = client
-                .post(
-                    &route::keyring_seal_remove(kind.as_str()),
-                    &serde_json::json!({}),
-                )
+                .post_empty(&route::keyring_seal_remove(kind.as_str()))
                 .await?;
-            output::describe(json, &status)?;
+            output.describe(&status)?;
         }
         DaemonCommand::Rotate => {
-            let status: Status = client
-                .post(route::KEYRING_ROTATE, &serde_json::json!({}))
-                .await?;
-            output::describe(json, &status)?;
+            let status: Status = client.post_empty(route::KEYRING_ROTATE).await?;
+            output.describe(&status)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -176,7 +177,7 @@ fn read_share() -> Result<Zeroizing<String>> {
     let mut share = Zeroizing::new(String::new());
     io::stdin()
         .lock()
-        .take(MAX_SHARE_TEXT as u64 + 1)
+        .take(len_u64(MAX_SHARE_TEXT) + 1)
         .read_to_string(&mut share)?;
     Ok(share)
 }

@@ -10,19 +10,23 @@ use std::{
     path::Path,
 };
 
+use capsid_core::len_u64;
 use capsid_guest::{Error, Result};
 use rustix::{
-    fs::{lgetxattr, llistxattr},
+    fs::{lgetxattr, llistxattr, major, minor},
     io::Errno,
+    path::Arg,
 };
 use tar::{EntryType, Header};
+
+use crate::conversion::to_usize;
 
 // The overlay's upper directory: what the application changed on top of its
 // image. `guest/init` mounts the overlay without redirects or metacopy, so
 // every changed file's data is here.
 pub(crate) const UPPER: &str = "/run/data/upper";
 
-const BLOCK: u64 = 512;
+const BLOCK: usize = 512;
 
 const NAME_BYTES: usize = 100;
 
@@ -65,7 +69,7 @@ pub(crate) fn write(upper: &Path, out: impl Write, limit: u64) -> Result<usize> 
     };
     layer.directory(upper, &[], 0)?;
     // Two zero blocks end the archive.
-    layer.emit(&[0; 2 * BLOCK as usize])?;
+    layer.emit(&[0; 2 * BLOCK])?;
     layer.out.flush()?;
     Ok(layer.entries)
 }
@@ -104,7 +108,7 @@ impl<'a> Entry<'a> {
 impl<W: Write> Layer<W> {
     fn directory(&mut self, directory: &Path, prefix: &[u8], depth: usize) -> Result<()> {
         if depth > MAX_DEPTH {
-            return Err(Error::Invalid("the sandbox's files are nested too deeply"));
+            return Err(Error::invalid("the sandbox's files are nested too deeply"));
         }
 
         let mut names = Vec::new();
@@ -198,7 +202,8 @@ impl<W: Write> Layer<W> {
                 metadata.mode() & 0o7777,
                 u64::from(metadata.uid()),
                 u64::from(metadata.gid()),
-                u64::try_from(metadata.mtime()).unwrap_or(0),
+                // ustar has no times before 1970; earlier ones become the epoch.
+                metadata.mtime().max(0).unsigned_abs(),
             )
         });
         header.set_mode(mode);
@@ -209,8 +214,8 @@ impl<W: Write> Layer<W> {
             && let Some(metadata) = entry.metadata
         {
             let device = metadata.rdev();
-            header.set_device_major(rustix::fs::major(device))?;
-            header.set_device_minor(rustix::fs::minor(device))?;
+            header.set_device_major(major(device))?;
+            header.set_device_minor(minor(device))?;
         }
 
         let mut records = Vec::new();
@@ -240,7 +245,7 @@ impl<W: Write> Layer<W> {
 
         let ustar = header
             .as_ustar_mut()
-            .ok_or(Error::Internal("a ustar header has no ustar fields"))?;
+            .ok_or_else(|| Error::internal("a ustar header has no ustar fields"))?;
         truncate_into(&mut ustar.name, entry.path);
         if let Some(link) = entry.link {
             truncate_into(&mut ustar.linkname, link);
@@ -256,7 +261,7 @@ impl<W: Write> Layer<W> {
         if let Some(mut file) = data {
             let copied = io::copy(&mut (&mut file).take(entry.size), &mut Counted(self))?;
             if copied != entry.size {
-                return Err(Error::Conflict(
+                return Err(Error::conflict(
                     "a file changed size while it was committed",
                 ));
             }
@@ -277,11 +282,11 @@ impl<W: Write> Layer<W> {
 
         let mut header = Header::new_ustar();
         header.set_entry_type(EntryType::XHeader);
-        header.set_size(body.len() as u64);
+        header.set_size(len_u64(body.len()));
         header.set_mode(0o644);
         let ustar = header
             .as_ustar_mut()
-            .ok_or(Error::Internal("a ustar header has no ustar fields"))?;
+            .ok_or_else(|| Error::internal("a ustar header has no ustar fields"))?;
         truncate_into(&mut ustar.name, path);
         header.set_cksum();
         self.emit(header.as_bytes())?;
@@ -292,19 +297,17 @@ impl<W: Write> Layer<W> {
     fn emit(&mut self, bytes: &[u8]) -> Result<()> {
         self.written = self
             .written
-            .checked_add(bytes.len() as u64)
+            .checked_add(len_u64(bytes.len()))
             .filter(|written| *written <= self.limit)
-            .ok_or(Error::Invalid(
-                "the sandbox's changes exceed the largest layer",
-            ))?;
+            .ok_or_else(|| Error::invalid("the sandbox's changes exceed the largest layer"))?;
         self.out.write_all(bytes)?;
         Ok(())
     }
 
     // Pads with zeros to the next block.
     fn pad(&mut self) -> Result<()> {
-        let padding = (BLOCK - self.written % BLOCK) % BLOCK;
-        self.emit(&vec![0; padding as usize])
+        let used = to_usize(self.written % len_u64(BLOCK), "layer block offset")?;
+        self.emit(&vec![0; (BLOCK - used) % BLOCK])
     }
 }
 
@@ -370,7 +373,7 @@ fn attributes(path: &Path) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     Ok(kept_attributes)
 }
 
-fn attribute(path: &Path, name: impl rustix::path::Arg + Copy) -> Result<Option<Vec<u8>>> {
+fn attribute(path: &Path, name: impl Arg + Copy) -> Result<Option<Vec<u8>>> {
     let size = match lgetxattr(path, name, &mut [0_u8; 0][..]) {
         Ok(size) => size,
         Err(Errno::NODATA | Errno::NOTSUP) => return Ok(None),

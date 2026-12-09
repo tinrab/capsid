@@ -1,9 +1,10 @@
 use std::sync::{Arc, Mutex};
 
+use capsid_core::sync::lock;
+
 use crate::{
     error::{Error, Result},
     secret::{SealingKey, Share},
-    sync::lock,
 };
 
 // The controller's root key, once a seal or a peer opened it, with the seal

@@ -1,10 +1,11 @@
+mod channel;
 pub mod logs;
 pub mod network;
 pub mod private_network;
-#[cfg(test)]
-mod testing;
+mod process;
 
 use capsid_egress::gateway;
+use capsid_error::Result;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort,
     RuntimeMode, WorkloadId,
@@ -15,7 +16,10 @@ use capsid_protocol::workspace::RequiredMount;
 use capsid_runtime::{DiskSource, LaunchSpec, Purpose, RuntimeConfig, guest_network};
 use serde::{Deserialize, Serialize};
 
+pub use channel::{local_channel, supervisor_config};
+
 use crate::network::NetworkOptions;
+pub use crate::process::{ProcessState, run_recorded, spawn_recorded};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,18 +97,6 @@ impl SupervisorConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ProcessState {
-    NotStarted,
-
-    Starting,
-
-    Running { process: ProcessIdentity },
-
-    Exited { code: Option<i32> },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub schema_version: u32,
 
@@ -124,6 +116,11 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn creation_uncertain(&self) -> bool {
         matches!(self.runtime, ProcessState::Starting)
+    }
+
+    // Whether the supervisor that wrote this snapshot still runs on this boot.
+    pub fn live(&self, boot: &BootId) -> Result<bool> {
+        Ok(self.host_boot_id == *boot && capsid_host::process_is_live(&self.supervisor)?)
     }
 }
 

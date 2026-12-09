@@ -2,6 +2,7 @@ mod agent;
 mod barrier;
 mod checks;
 mod control;
+mod conversion;
 mod copy;
 mod credentials;
 mod forwarding;
@@ -17,17 +18,15 @@ mod sessions;
 mod volumes;
 mod workspaces;
 
-use std::process::ExitCode;
+use std::{process::ExitCode, thread};
 
-use capsid_guest::{Error, Result, transport::Transport};
+use capsid_core::ErrorReport;
+use capsid_guest::{Error, Result, boot, transport::Transport};
 use capsid_protocol::boot::{Network, Platform};
 use clap::{Parser, Subcommand};
-use nix::{
-    sys::signal::{Signal, kill},
-    unistd::{Pid, sync},
-};
+use nix::unistd::{getpid, sync};
 
-use crate::{agent::Agent, control::Control, identity::ApplicationRoot};
+use crate::{agent::Agent, control::Control, identity::ApplicationRoot, process::kill_all};
 
 #[derive(Parser)]
 #[command(name = "capsid-agent", about = "Guest init and application supervisor")]
@@ -58,8 +57,8 @@ enum Mode {
 }
 
 fn run() -> Result<()> {
-    if std::process::id() != 1 {
-        return Err(Error::Invalid(
+    if getpid().as_raw() != 1 {
+        return Err(Error::invalid(
             "capsid-agent must run as PID 1 inside the guest",
         ));
     }
@@ -80,7 +79,7 @@ fn run() -> Result<()> {
 
     let mut agent = Agent::create(&boot, root, transport.clone())?;
     Control::start(&boot, &transport, &mut agent)?.serve()?;
-    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+    kill_all();
     sync();
     agent.unmount_volumes()?;
     platform::shutdown()
@@ -90,7 +89,7 @@ fn run() -> Result<()> {
 // Capsid ends it with SIGKILL.
 fn hold() -> ! {
     loop {
-        std::thread::park();
+        thread::park();
     }
 }
 
@@ -98,7 +97,7 @@ fn report(context: &str, result: Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{context}: {}", capsid_guest::diagnostic(&error));
+            eprintln!("{context}: {}", error.report());
             ExitCode::FAILURE
         }
     }
@@ -110,7 +109,7 @@ fn main() -> ExitCode {
         None => report("CAPSID_AGENT_FAILED", run()),
         Some(Mode::BootNetwork) => report(
             "boot network failed",
-            capsid_guest::boot::load().map(|boot| println!("{}", boot.network)),
+            boot::load().map(|boot| println!("{}", boot.network)),
         ),
         Some(Mode::Hold) => hold(),
         Some(Mode::ContainerProbe { gpu }) => report("container probe failed", probe::run(gpu)),

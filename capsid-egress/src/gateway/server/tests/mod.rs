@@ -1,10 +1,20 @@
 mod lifecycle;
 
+use std::{
+    future,
+    net::{Ipv4Addr, SocketAddrV4},
+};
+
+use capsid_core::{io_category, testing};
 use capsid_model::EgressGrantId;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use capsid_protocol::network;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    time,
+};
 
 use super::*;
-use crate::{error::io_category, gateway::authority_error, testing};
+use crate::gateway::authority_error;
 
 #[test]
 fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops() {
@@ -13,11 +23,11 @@ fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transpor
         (Category::Busy, "authority_unavailable"),
     ] {
         // Worker -> local helper, including plain-text adapter errors.
-        let remote = Error::new(category, "authority rejected the operation").into_io();
+        let remote = Error::failure(category, "authority rejected the operation").into_io();
         assert_eq!(io_category(&remote), category);
         let remote = io::Error::other(io::Error::other(remote));
         assert_eq!(io_category(&remote), category);
-        let local = Error::new(
+        let local = Error::failure(
             Category::from_status(io_category(&remote).status()),
             "authority denied or unavailable",
         );
@@ -34,7 +44,7 @@ fn test_missing_authority_socket_is_unavailable_while_a_missing_grant_keeps_its_
         rejection(&missing_socket).status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    let missing_grant = authority_error(Error::new(Category::NotFound, "grant not found"));
+    let missing_grant = authority_error(Error::failure(Category::NotFound, "grant not found"));
     assert_eq!(missing_grant.category(), Category::NotFound);
 }
 
@@ -67,7 +77,13 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
     struct LostReply(Mutex<Option<Reservation>>);
 
     impl Authority for LostReply {
-        async fn request(&self, action: Action) -> Result<Authorized> {
+        fn request(&self, action: Action) -> impl Future<Output = Result<Authorized>> + Send {
+            future::ready(self.respond(action))
+        }
+    }
+
+    impl LostReply {
+        fn respond(&self, action: Action) -> Result<Authorized> {
             let mut stored = lock(&self.0);
             match action {
                 Action::Reserve { id, target } => {
@@ -111,13 +127,13 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
     let address = listener.local_addr()?;
     let upstreams = Arc::new(Upstreams {
         resolver: Resolver::create(
-            std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(1, 1, 1, 1), 53),
+            SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 53),
             Vec::new(),
             Default::default(),
         )?,
         brokers: Default::default(),
         tls: None,
-        proxy: capsid_protocol::network::PROXY_ADDRESS.to_owned(),
+        proxy: network::PROXY_ADDRESS.to_owned(),
     });
     let (available, alive) = watch::channel(true);
     let pending = Arc::new(Mutex::new(Vec::new()));
@@ -141,7 +157,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
         assert!(bytes.starts_with(b"HTTP/1.1 503"));
         Ok::<_, io::Error>(())
     };
-    let (server, client) = tokio::time::timeout(Duration::from_secs(2), async {
+    let (server, client) = time::timeout(Duration::from_secs(2), async {
         tokio::join!(server, client)
     })
     .await?;

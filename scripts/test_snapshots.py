@@ -10,20 +10,15 @@ boot.
 """
 
 import json
-import shutil
 import sys
 import time
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from committed_image import commit
-from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
@@ -42,102 +37,96 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="csn", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    report = Report(output, capsid=session.capsid, image=args.image, runs={})
-
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
-    def run(name, *options, memory=256, source=None):
-        started = time.monotonic()
-        result = session.command(
-            "run",
-            "--name",
-            name,
-            "--memory-mib",
-            memory,
-            "--writable-mib",
-            256,
-            "--egress",
-            "none",
-            *options,
-            *(source or [args.image, "--pull", "never"]),
-            "--",
-            "python3",
-            "-c",
-            PROBE,
-            timeout=180,
+    with suite(args, "csn", image=args.image, runs={}) as report:
+        root = report.root
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
         )
-        seconds = time.monotonic() - started
-        host_time = time.time()
-        instance = session.inspect(name)
-        attempt = instance["attempt"]
-        timeline = json.loads(
-            (root / "attempts" / attempt / "startup.json").read_text()
-        )
-        probe = json.loads(result.strip().splitlines()[-1])
-        seen = {
-            "seconds": round(seconds, 3),
-            "snapshot": timeline.get("snapshot", {}),
-            "random": probe["random"],
-            "clock_skew": abs(host_time - probe["time"]),
-            "mark": probe["mark"],
-            "machine": probe["machine"],
-            "state": probe["state"],
-            "timeline": timeline,
-        }
-        report["runs"][name] = seen
-        return seen
+        report.defer(session.stop_daemon)
 
-    def kind(seen):
-        return seen["snapshot"].get("kind")
+        def run(name, *options, memory=256, source=None):
+            started = time.monotonic()
+            result = session.command(
+                "run",
+                "--name",
+                name,
+                "--memory-mib",
+                memory,
+                "--writable-mib",
+                256,
+                "--egress",
+                "none",
+                *options,
+                *(source or [args.image, "--pull", "never"]),
+                "--",
+                "python3",
+                "-c",
+                PROBE,
+                timeout=180,
+            )
+            seconds = time.monotonic() - started
+            host_time = time.time()
+            instance = session.inspect(name)
+            attempt = instance["attempt"]
+            timeline = json.loads(
+                (root / "attempts" / attempt / "startup.json").read_text()
+            )
+            probe = json.loads(result.strip().splitlines()[-1])
+            seen = {
+                "seconds": round(seconds, 3),
+                "snapshot": timeline.get("snapshot", {}),
+                "random": probe["random"],
+                "clock_skew": abs(host_time - probe["time"]),
+                "mark": probe["mark"],
+                "machine": probe["machine"],
+                "state": probe["state"],
+                "timeline": timeline,
+            }
+            report["runs"][name] = seen
+            return seen
 
-    try:
+        def kind(seen):
+            return seen["snapshot"].get("kind")
+
         session.start()
         session.command("pull", args.image, timeout=900)
         session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
         first = run("first")
-        check("the first boot of a guest shape captures it", kind(first) == "captured")
+        report.check(
+            "the first boot of a guest shape captures it", kind(first) == "captured"
+        )
         second = run("second", "--env", "MARK=second")
         third = run("third")
-        check(
+        report.check(
             "later instances of that shape restore the snapshot",
             kind(second) == "restored" and kind(third) == "restored",
         )
-        check(
+        report.check(
             "a restored instance runs its own command and environment",
             second["mark"] == "second",
         )
-        check(
+        report.check(
             "restored guests do not share their random state",
             len({first["random"], second["random"], third["random"]}) == 3,
         )
-        check(
+        report.check(
             "a restored guest's clock follows the host",
             second["clock_skew"] < 2 and third["clock_skew"] < 2,
         )
 
         larger = run("larger", memory=512)
-        check(
+        report.check(
             "another memory size captures its own snapshot", kind(larger) == "captured"
         )
         snapshots = [path for path in (root / "snapshots").iterdir() if path.is_dir()]
-        check("each guest shape keeps one snapshot", len(snapshots) == 2)
+        report.check("each guest shape keeps one snapshot", len(snapshots) == 2)
         usage = session.json("image", "usage")
-        check(
+        report.check(
             "image usage reports the boot snapshots",
             usage["snapshots"] == 2 and usage["snapshot_bytes"] > 768 * 1024 * 1024,
         )
@@ -149,7 +138,7 @@ def main():
                 with (path / "memory").open("r+b") as memory:
                     memory.truncate(1024)
         damaged = run("damaged")
-        check(
+        report.check(
             "a damaged snapshot is refused and the instance boots instead",
             kind(damaged) == "restore_failed" and len(damaged["random"]) == 16,
         )
@@ -179,11 +168,11 @@ def main():
         session.command("stop", "source", timeout=120)
         cold = run("committed-cold", source=["prepared"])
         warm = run("committed-warm", source=["prepared"])
-        check(
+        report.check(
             "a committed image's first start captures it and the next restores it",
             kind(cold) == "captured" and kind(warm) == "restored",
         )
-        check(
+        report.check(
             "sandboxes of a committed image see its files and get their own machine identity",
             cold["state"] == warm["state"] == "prepared"
             and cold["machine"]
@@ -206,15 +195,9 @@ def main():
         session.command("rm", "source", timeout=60)
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
-        check("no instance outlives its run")
+        report.check("no instance outlives its run")
         report.succeed()
-    finally:
-        session.stop_daemon()
-        report.save()
-        if report.passed:
-            shutil.rmtree(root)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

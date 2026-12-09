@@ -68,7 +68,7 @@ def run(session, root, report, registry, binary):
     (script / "script.toml").write_text('name = "egress"\n')
     (script / "index.js").write_text(SOURCE)
     deployed = session.json(
-        "script", "deploy", script, "--timeout-seconds", 180, timeout=240
+        "script", "deploy", script, "--timeout", "180s", timeout=240
     )
     assert deployed["state"] == "ready", deployed
 

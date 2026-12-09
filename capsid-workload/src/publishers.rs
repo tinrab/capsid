@@ -1,21 +1,21 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
 
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::Context;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
-use capsid_host::diagnostic;
+use capsid_host::StateRoot;
 use capsid_model::{
     InstanceId, WorkloadId,
     publication::{Publication, PublicationTarget},
     workload::{Lifecycle, Placement, Replica, Revision, State, UpdateStatus, Workload},
 };
-use capsid_protocol::ErrorReport;
-use capsid_proxy::routes;
+use capsid_proxy::{ingress, routes};
 use capsid_publication::{self as publication, PublisherState};
 use capsid_store::ControllerStore;
 use capsid_task::{Invocation, Task};
@@ -24,17 +24,17 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 // Reconciles each workload's declared publications with a publisher process and its route.
 pub struct Publishers {
-    root: PathBuf,
+    root: StateRoot,
     capsid: PathBuf,
     children: Vec<Child>,
     retries: HashMap<WorkloadId, Instant>,
 }
 
 impl Publishers {
-    pub fn open(root: &Path, capsid: PathBuf) -> Result<Self> {
+    pub fn open(root: &StateRoot, capsid: PathBuf) -> Result<Self> {
         publication::create_root(root)?;
         Ok(Self {
-            root: root.into(),
+            root: root.clone(),
             capsid,
             children: Vec::new(),
             retries: HashMap::new(),
@@ -78,7 +78,7 @@ impl Publishers {
         state.create_directory()?;
         if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
             state.request_stop()?;
-            capsid_proxy::ingress::retain(&self.root, workload.id, &[])?;
+            ingress::retain(&self.root, workload.id, &[])?;
             return Ok(());
         }
 
@@ -104,7 +104,7 @@ impl Publishers {
             .and_then(UpdateStatus::split);
         let route = store.publish_route(workload.id, ready.clone(), split)?;
         PublisherState::new(&self.root, workload.id).mirror(&route)?;
-        capsid_proxy::ingress::retain(&self.root, workload.id, &ready)?;
+        ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
 
@@ -115,7 +115,7 @@ impl Publishers {
         revision: &Revision,
     ) -> Result<Vec<PublicationTarget>> {
         let nodes = if matches!(revision.spec.placement, Placement::Cluster(_)) {
-            placement_candidates(store, &self.root)?
+            placement_candidates(&self.root, store)?
         } else {
             Vec::new()
         };
@@ -137,7 +137,7 @@ impl Publishers {
                 else {
                     continue;
                 };
-                capsid_proxy::ingress::prepare(
+                ingress::prepare(
                     &self.root,
                     workload.id,
                     &target,
@@ -195,25 +195,25 @@ fn serving_target(store: &ControllerStore, replica: &Replica) -> Result<Option<P
 }
 
 // The local publisher's state merged with the cluster proxies that serve the workload.
-pub fn inspect(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<Publication> {
+pub fn inspect(root: &StateRoot, store: &ControllerStore, id: WorkloadId) -> Result<Publication> {
     let mut publication = PublisherState::new(root, id).inspect()?;
-    routes::merge(store, root, id, &mut publication)?;
+    routes::merge(root, store, id, &mut publication)?;
     Ok(publication)
 }
 
-pub fn stopped(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<bool> {
-    Ok(PublisherState::new(root, id).stopped()? && routes::stopped(store, root, id)?)
+pub fn stopped(root: &StateRoot, store: &ControllerStore, id: WorkloadId) -> Result<bool> {
+    Ok(PublisherState::new(root, id).stopped()? && routes::stopped(root, store, id)?)
 }
 
 pub fn acknowledged(
+    root: &StateRoot,
     store: &ControllerStore,
-    root: &Path,
     id: WorkloadId,
 ) -> Result<Option<Publication>> {
     let Some(route) = PublisherState::new(root, id).read_route()? else {
         return Ok(None);
     };
-    let publication = inspect(store, root, id)?;
+    let publication = inspect(root, store, id)?;
     Ok((publication.bound
         && publication.error.is_none()
         && publication.generation == Some(route.generation)
@@ -222,8 +222,8 @@ pub fn acknowledged(
 }
 
 pub fn withdrawn(
+    root: &StateRoot,
     store: &ControllerStore,
-    root: &Path,
     id: WorkloadId,
     instances: &[InstanceId],
 ) -> Result<Option<Publication>> {
@@ -239,23 +239,24 @@ pub fn withdrawn(
         return Ok(None);
     }
 
-    let publication = inspect(store, root, id)?;
+    let publication = inspect(root, store, id)?;
     if publication.process.is_some() {
         return Ok((publication.generation == Some(route.generation)
             && publication.targets == route.targets)
             .then_some(publication));
     }
-    Ok(stopped(store, root, id)?.then_some(publication))
+    Ok(stopped(root, store, id)?.then_some(publication))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs::OpenOptions, io};
+    use std::{collections::BTreeMap, fs::OpenOptions, io, process};
 
-    use capsid_host::StateLayout;
+    use capsid_core::{files, testing::Result};
+    use capsid_host::StateRoot;
     use capsid_model::{AttemptId, RevisionId, publication::Route, versions};
     use capsid_publication::{Snapshot, load_route};
-    use capsid_store::testing::Result;
+    use capsid_store::testing;
 
     use super::*;
 
@@ -267,7 +268,11 @@ mod tests {
         }
     }
 
-    fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
+    fn desired_route(
+        root: &StateRoot,
+        id: WorkloadId,
+        targets: Vec<PublicationTarget>,
+    ) -> Result<()> {
         let state = PublisherState::new(root, id);
         let old = state.read_route().ok().flatten();
         if old.as_ref().is_some_and(|old| old.targets == targets) {
@@ -286,27 +291,28 @@ mod tests {
     fn test_acknowledgement_requires_current_generation_complete_membership_and_no_error() -> Result
     {
         let root = tempfile::tempdir()?;
-        let store = capsid_store::testing::store()?;
+        let state = StateRoot::new(root.path());
+        let store = testing::store()?;
         let id = WorkloadId::new();
-        capsid_host::private_directory(&root.path().publisher(id))?;
-        desired_route(root.path(), id, vec![target(), target()])?;
-        let route = load_route(&root.path().publisher(id).route())?;
+        files::private_directory(&state.publisher(id))?;
+        desired_route(&state, id, vec![target(), target()])?;
+        let route = load_route(&state.publisher(id).route())?;
         let snapshot = Snapshot {
             http: None,
             metrics: None,
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             workload: id,
             host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
             generation: route.generation,
             bound: true,
             targets: route.targets.clone(),
             connections: BTreeMap::new(),
             error: None,
         };
-        let path = root.path().publisher(id).status();
+        let path = state.publisher(id).status();
         capsid_host::atomic_json(&path, &snapshot)?;
-        assert!(acknowledged(&store, root.path(), id)?.is_some());
+        assert!(acknowledged(&state, &store, id)?.is_some());
         capsid_host::atomic_json(
             &path,
             &Snapshot {
@@ -314,7 +320,7 @@ mod tests {
                 ..snapshot.clone()
             },
         )?;
-        assert!(acknowledged(&store, root.path(), id)?.is_none());
+        assert!(acknowledged(&state, &store, id)?.is_none());
         capsid_host::atomic_json(
             &path,
             &Snapshot {
@@ -322,7 +328,7 @@ mod tests {
                 ..snapshot.clone()
             },
         )?;
-        assert!(acknowledged(&store, root.path(), id)?.is_none());
+        assert!(acknowledged(&state, &store, id)?.is_none());
         capsid_host::atomic_json(
             &path,
             &Snapshot {
@@ -330,27 +336,28 @@ mod tests {
                 ..snapshot
             },
         )?;
-        assert!(acknowledged(&store, root.path(), id)?.is_none());
+        assert!(acknowledged(&state, &store, id)?.is_none());
         Ok(())
     }
 
     #[test]
     fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> Result {
         let root = tempfile::tempdir()?;
-        let store = capsid_store::testing::store()?;
+        let state = StateRoot::new(root.path());
+        let store = testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
-        capsid_host::private_directory(&root.path().publisher(id))?;
-        desired_route(root.path(), id, Vec::new())?;
-        let route = load_route(&root.path().publisher(id).route())?;
-        let path = root.path().publisher(id).status();
+        files::private_directory(&state.publisher(id))?;
+        desired_route(&state, id, Vec::new())?;
+        let route = load_route(&state.publisher(id).route())?;
+        let path = state.publisher(id).status();
         let snapshot = Snapshot {
             http: None,
             metrics: None,
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             workload: id,
             host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
             generation: route.generation,
             bound: false,
             targets: Vec::new(),
@@ -359,37 +366,38 @@ mod tests {
         };
         capsid_host::atomic_json(&path, &snapshot)?;
         assert_eq!(
-            withdrawn(&store, root.path(), id, &[removed.instance])?
+            withdrawn(&state, &store, id, &[removed.instance])?
                 .ok_or_else(|| io::Error::other("missing withdrawal"))?
                 .connections
                 .get(&removed.attempt),
             Some(&2)
         );
-        assert!(acknowledged(&store, root.path(), id)?.is_none());
-        desired_route(root.path(), id, vec![removed.clone()])?;
-        assert!(withdrawn(&store, root.path(), id, &[removed.instance])?.is_none());
+        assert!(acknowledged(&state, &store, id)?.is_none());
+        desired_route(&state, id, vec![removed.clone()])?;
+        assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_none());
         Ok(())
     }
 
     #[test]
     fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() -> Result {
         let root = tempfile::tempdir()?;
-        let store = capsid_store::testing::store()?;
+        let state = StateRoot::new(root.path());
+        let store = testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
-        capsid_host::private_directory(&root.path().publisher(id))?;
-        desired_route(root.path(), id, vec![removed.clone()])?;
-        assert!(withdrawn(&store, root.path(), id, &[removed.instance])?.is_none());
-        desired_route(root.path(), id, Vec::new())?;
+        files::private_directory(&state.publisher(id))?;
+        desired_route(&state, id, vec![removed.clone()])?;
+        assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_none());
+        desired_route(&state, id, Vec::new())?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
-            .open(root.path().publisher(id).lock())?;
+            .open(state.publisher(id).lock())?;
         lock.lock()?;
-        assert!(withdrawn(&store, root.path(), id, &[removed.instance])?.is_none());
+        assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_none());
         drop(lock);
-        assert!(withdrawn(&store, root.path(), id, &[removed.instance])?.is_some());
+        assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_some());
         Ok(())
     }
 }

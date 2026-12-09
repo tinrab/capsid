@@ -3,12 +3,12 @@ use capsid_error::Result;
 use capsid_guest_gateway::{self as guest, GuestCall, GuestReply};
 use capsid_model::{
     RequestId, Valid,
-    ledger::{AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
+    ledger::{self, AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
 };
 
 pub(crate) struct Create {
     pub request_id: RequestId,
-    pub spec: Valid<capsid_model::ledger::Spec>,
+    pub spec: ledger::Spec,
 }
 
 impl Request for Create {
@@ -19,7 +19,8 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
-        Ok(context.store.create_ledger(self.request_id, self.spec)?)
+        let spec = Valid::create(self.spec)?;
+        Ok(context.store.create_ledger(self.request_id, spec)?)
     }
 }
 
@@ -106,13 +107,13 @@ pub(crate) struct Snapshot {
 }
 
 impl Request for Snapshot {
-    type Reply = capsid_model::ledger::Snapshot;
+    type Reply = ledger::Snapshot;
 
     fn request_id(&self) -> Option<RequestId> {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<capsid_model::ledger::Snapshot> {
+    fn run(self, context: Context<'_>) -> Result<ledger::Snapshot> {
         let ledger = context.store.find_ledger(&self.target)?.id;
         Ok(context
             .store
@@ -135,6 +136,7 @@ impl Request for Guest {
             None,
             &self.call,
             context.wall,
+            &context.boot,
         )
     }
 }

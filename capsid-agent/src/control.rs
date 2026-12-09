@@ -1,7 +1,8 @@
 use std::time::Duration;
 
+use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_guest::{
-    ACCEPT_POLL, Result, diagnostic,
+    ACCEPT_POLL, Result,
     transport::{Stream, Transport},
 };
 use capsid_protocol::{
@@ -73,7 +74,7 @@ impl<'a> Control<'a> {
             if let Some(mut stream) = listener.accept_within(ACCEPT_POLL)?
                 && let Err(error) = self.respond(&mut stream)
             {
-                eprintln!("guest request failed: {}", diagnostic(&error));
+                diagnostic::warning!("guest request failed: {}", error.report());
             }
         }
 
@@ -100,6 +101,7 @@ impl<'a> Control<'a> {
                     version: VERSION,
                     attempt_id: self.agent.attempt(),
                     result: GuestResult::Error {
+                        category: Category::Unsupported,
                         message: format!(
                             "this guest agent speaks guest protocol {VERSION} and the host sent {version}"
                         ),

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_core::Category;
 use capsid_database::{Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits},
@@ -109,7 +110,8 @@ impl ControllerStore {
                 Ok(instance) if instance.spec.egress.policy() == Some(grant.policy) => {
                     Authorization::Active
                 }
-                Ok(_) | Err(StoreError::Conflict(_) | StoreError::NotFound { .. }) => {
+                Ok(_) => Authorization::ExecutionChanged,
+                Err(error) if error.is_not_found() || error.category() == Category::Conflict => {
                     Authorization::ExecutionChanged
                 }
                 Err(error) => return Err(error),

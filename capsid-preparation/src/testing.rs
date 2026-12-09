@@ -3,16 +3,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::{files, testing::Result};
 use capsid_model::ARCHITECTURE;
 use capsid_protocol::{ContentDigest, builder};
 use capsid_runtime::firecracker;
 
-pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
 // A guest asset bundle whose files are placeholders, enough for imports to
 // pass the asset checks without booting a builder.
 pub fn guest_assets(directory: &Path) -> Result<PathBuf> {
-    capsid_host::private_directory(directory)?;
+    files::private_directory(directory)?;
     let mut artifacts = serde_json::Map::new();
     for name in ["vmlinux", "builder.ext4", "runtime.ext4", "capsid-agent"] {
         let bytes = name.as_bytes();

@@ -3,11 +3,12 @@ use axum::{
     response::Response,
 };
 use capsid_error::{Error, Result};
-use capsid_host::net::hop;
+use capsid_host::{net, net::hop};
 use capsid_model::{NodeId, api::PEER_DATA_PROTOCOL};
 use capsid_p2p::PeerId;
+use hyper::upgrade;
 
-use crate::{ApiState, switching_protocols};
+use crate::ApiState;
 
 pub(crate) async fn data(
     state: ApiState,
@@ -24,7 +25,7 @@ pub(crate) async fn data(
         .delegations
         .admit(&state.caller()?.principal, node, peer)?;
     let permit = state.session(&state.sessions, "streaming attachment")?;
-    let upgrade = hyper::upgrade::on(&mut request);
+    let upgrade = upgrade::on(&mut request);
     state.cluster.peer_data(node, peer, upgrade, permit).await?;
-    Ok(switching_protocols(PEER_DATA_PROTOCOL))
+    Ok(net::switching_protocols(PEER_DATA_PROTOCOL))
 }

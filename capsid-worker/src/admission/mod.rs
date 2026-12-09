@@ -13,7 +13,11 @@ use capsid_error::{Error, Result};
 use capsid_model::InstanceSpec;
 use capsid_network as network;
 use capsid_p2p::MemoryReservation;
-use capsid_placement::reservation::{Footprint, Reservations};
+use capsid_placement::{
+    Demand,
+    reservation::{Footprint, Reservations},
+};
+use rustix::fs::{self, FallocateFlags};
 
 // What the worker holds back from new admissions besides the instances it already runs.
 pub(crate) struct Admission {
@@ -51,7 +55,7 @@ impl UploadBudget {
         }
     }
 
-    pub(crate) fn claim(&mut self, bytes: u64, reserved: u64) -> Result<UploadAllocation> {
+    pub(crate) fn claim(&self, bytes: u64, reserved: u64) -> Result<UploadAllocation> {
         let mut current = self.pending.load(Ordering::Acquire);
         loop {
             let updated = current
@@ -83,7 +87,7 @@ pub struct UploadAllocation {
 
 impl UploadAllocation {
     pub fn preallocate(self, file: &File) -> Result<()> {
-        rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, self.bytes)?;
+        fs::fallocate(file, FallocateFlags::empty(), 0, self.bytes)?;
         file.sync_all()?;
         let metadata = file.metadata()?;
         if metadata.len() != self.bytes || metadata.blocks().saturating_mul(512) < self.bytes {
@@ -111,18 +115,20 @@ pub(crate) fn footprint_memory_mib(footprint: &Footprint<'_>) -> Result<u64> {
 }
 
 pub fn reserved_memory_mib(spec: &InstanceSpec) -> Result<u64> {
-    footprint_memory_mib(&Footprint::from(spec))
+    footprint_memory_mib(&Footprint::from(&Demand::from(spec)))
 }
 
 #[cfg(test)]
 mod tests {
-    use capsid_store::testing::Result;
+    use std::fs;
+
+    use capsid_core::testing::Result;
 
     use super::*;
 
     #[test]
     fn test_staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> Result {
-        let mut budget = UploadBudget::default();
+        let budget = UploadBudget::default();
         let claim = budget.claim(4097, 8192)?;
         assert_eq!(budget.reservations().disk_bytes, 8192);
         let file = tempfile::tempfile()?;
@@ -135,12 +141,12 @@ mod tests {
 
     #[test]
     fn test_failed_allocation_abandons_only_its_own_future_promise() -> Result {
-        let mut budget = UploadBudget::default();
+        let budget = UploadBudget::default();
         let retained = budget.claim(4096, 4096)?;
         let failed = budget.claim(8192, 8192)?;
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("read-only");
-        std::fs::write(&path, b"")?;
+        fs::write(&path, b"")?;
         let file = File::open(path)?;
         assert!(failed.preallocate(&file).is_err());
         assert_eq!(budget.reservations().disk_bytes, 4096);

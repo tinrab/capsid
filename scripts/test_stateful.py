@@ -9,19 +9,11 @@ the same name adopts them, and `workload rm --volumes` removes them.
 """
 
 import json
-import shutil
-import sys
-import traceback
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
-
-REPO = Path(__file__).resolve().parent.parent
 
 # Records the replica's ordinal on its volume the first time it starts, and
 # serves the volume. Replica 0 waits `DELAY` seconds first, so that replica 1
@@ -36,75 +28,80 @@ PROGRAM = (
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-st-", default_dir="/var/tmp"))
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        args.diagnostic_unjailed,
-        args.assets,
-        daemon_args=("--registry-http-loopback", registry.authority),
-    )
-    report = Report(args.report_dir, capsid=session.capsid)
-    checked = report.checked
-    clean = False
-
-    def manifest(name, *, replicas=2, delay=0, value="one"):
-        path = root / f"{name}-{value}.toml"
-        path.write_text(
-            f'name = "{name}"\nkind = "service"\n'
-            f'image = "{registry.authority}/test/app:latest"\n'
-            f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(PROGRAM)}]\n'
-            f'user = "0:0"\negress = "none"\nreplicas = {replicas}\n'
-            'readiness = { kind = "http", port = 8080, path = "/ordinal", '
-            "interval_ms = 200, timeout_ms = 100 }\n"
-            f'[environment]\nDELAY = "{delay}"\nVALUE = "{value}"\n'
-            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-            '[volumes.data]\nsize_mib = 32\npath = "/data"\n'
-            "[update]\nready_timeout_ms = 30000\n"
+    with suite(args, "capsid-st-") as report:
+        root = report.root
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        report.defer(registry.close)
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets,
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
-        return path
+        report.defer(session.stop_daemon)
 
-    def inspect(name):
-        return session.json("workload", "inspect", name)
+        # Leave no VM behind when a check failed midway.
+        @report.defer
+        def remove_workloads():
+            if not report.passed and session.daemon and session.daemon.poll() is None:
+                for workload in session.json("workload", "ls"):
+                    session.command(
+                        "workload", "rm", workload["id"], "--volumes", timeout=300
+                    )
 
-    # The live replicas by ordinal.
-    def replicas(name):
-        return {
-            entry["replica"]["ordinal"]: entry
-            for entry in inspect(name)["replicas"]
-            if entry["replica"]["state"]["kind"] in ("pending", "bound")
-        }
+        def manifest(name, *, replicas=2, delay=0, value="one"):
+            path = root / f"{name}-{value}.toml"
+            path.write_text(
+                f'name = "{name}"\nkind = "service"\n'
+                f'image = "{registry.authority}/test/app:latest"\n'
+                f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(PROGRAM)}]\n'
+                f'user = "0:0"\negress = "none"\nreplicas = {replicas}\n'
+                'readiness = { kind = "http", port = 8080, path = "/ordinal", '
+                "interval_ms = 200, timeout_ms = 100 }\n"
+                f'[environment]\nDELAY = "{delay}"\nVALUE = "{value}"\n'
+                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+                '[volumes.data]\nsize_mib = 32\npath = "/data"\n'
+                "[update]\nready_timeout_ms = 30000\n"
+            )
+            return path
 
-    def ready(name, count):
-        def all_ready():
-            live = replicas(name)
-            if sorted(live) != list(range(count)):
-                return None
-            for entry in live.values():
-                instance = entry.get("instance") or {}
-                if not instance.get("observed", {}).get("application_ready"):
+        def inspect(name):
+            return session.json("workload", "inspect", name)
+
+        # The live replicas by ordinal.
+        def replicas(name):
+            return {
+                entry["replica"]["ordinal"]: entry
+                for entry in inspect(name)["replicas"]
+                if entry["replica"]["state"]["kind"] in ("pending", "bound")
+            }
+
+        def ready(name, count):
+            def all_ready():
+                live = replicas(name)
+                if sorted(live) != list(range(count)):
                     return None
-            return live
+                for entry in live.values():
+                    instance = entry.get("instance") or {}
+                    if not instance.get("observed", {}).get("application_ready"):
+                        return None
+                return live
 
-        return session.wait(all_ready, 120)
+            return session.wait(all_ready, 120)
 
-    def read(entry, path):
-        instance = entry["instance"]["id"]
-        return session.command("exec", instance, "--", "/bin/cat", path).strip()
+        def read(entry, path):
+            instance = entry["instance"]["id"]
+            return session.command("exec", instance, "--", "/bin/cat", path).strip()
 
-    def volumes():
-        return {
-            volume["spec"]["name"]: volume
-            for volume in session.json("volume", "ls")
-            if volume["state"]["kind"] != "removed"
-        }
+        def volumes():
+            return {
+                volume["spec"]["name"]: volume
+                for volume in session.json("volume", "ls")
+                if volume["state"]["kind"] != "removed"
+            }
 
-    try:
         session.start()
         session.json("deploy", "-d", manifest("db", delay=6), timeout=300)
 
@@ -135,7 +132,7 @@ def main():
                 "ordinal": ordinal,
             }, volume
             assert read(live[ordinal], "/data/ordinal") == str(ordinal)
-        checked("ordered_replicas_start_in_turn_and_each_owns_its_volume")
+        report.check("ordered_replicas_start_in_turn_and_each_owns_its_volume")
 
         session.command(
             "exec",
@@ -153,7 +150,7 @@ def main():
         session.command("--json", "scale", "db", "--replicas", "2")
         live = ready("db", 2)
         assert read(live[1], "/data/marker") == "kept"
-        checked("volumes_outlive_scale_down_and_return_with_their_ordinal")
+        report.check("volumes_outlive_scale_down_and_return_with_their_ordinal")
 
         updated = session.json("deploy", manifest("db", value="two"), timeout=300)
         revision = updated["workload"]["revision"]
@@ -169,7 +166,7 @@ def main():
         assert preparing and preparing[0] == 1, preparing
         live = ready("db", 2)
         assert read(live[1], "/data/marker") == "kept"
-        checked("an_update_replaces_the_highest_ordinal_first_and_keeps_its_data")
+        report.check("an_update_replaces_the_highest_ordinal_first_and_keeps_its_data")
 
         session.command("workload", "rm", "db", timeout=300)
         assert {v["state"]["kind"] for v in volumes().values()} == {"ready"}
@@ -178,7 +175,7 @@ def main():
         assert read(live[1], "/data/marker") == "kept"
         session.command("workload", "rm", "db", "--volumes", timeout=300)
         session.wait(lambda: not volumes(), 60)
-        checked("workload_rm_keeps_the_volumes_and_a_redeploy_adopts_them")
+        report.check("workload_rm_keeps_the_volumes_and_a_redeploy_adopts_them")
 
         session.command("volume", "create", "web-data-0", "--size", "32MiB")
         refused = session.execute(
@@ -186,34 +183,10 @@ def main():
         )
         assert "is not this workload's" in refused.stderr, refused.stderr
         session.command("volume", "rm", "web-data-0")
-        checked("a_volume_with_a_claimed_name_and_another_owner_is_refused")
+        report.check("a_volume_with_a_claimed_name_and_another_owner_is_refused")
 
         report.succeed(diagnostic=args.diagnostic_unjailed)
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        try:
-            # Leave no VM behind when a check failed midway.
-            if not clean and session.daemon and session.daemon.poll() is None:
-                for workload in session.json("workload", "ls"):
-                    session.command(
-                        "workload", "rm", workload["id"], "--volumes", timeout=300
-                    )
-        except Exception:
-            report["cleanup_error"] = traceback.format_exc()
-        finally:
-            session.stop_daemon()
-            registry.close()
-        report["state_root"] = None if clean else str(root)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

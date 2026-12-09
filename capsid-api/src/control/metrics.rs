@@ -54,7 +54,7 @@ impl Request for Measure {
         for instance in store.all_instances()? {
             if instance.observed != ObservedState::Removed {
                 *instances
-                    .entry((name(instance.project), instance.observed.kind()))
+                    .entry((name(instance.project), instance.observed.kind().as_str()))
                     .or_default() += 1;
             }
         }

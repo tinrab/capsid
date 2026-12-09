@@ -21,21 +21,21 @@ Run Python through `uv`; the justfile does this for every script.
 
 ## Commands
 
-| Task                                                      | Command                                                        |
-| --------------------------------------------------------- | -------------------------------------------------------------- |
-| Format Rust and Python                                    | `just format` (`just format-check` only checks)                |
-| Type-check every target and feature                       | `just check`                                                   |
-| Formatting, links, Ruff, then Clippy with denied lints    | `just lint` (`--fix`, `--package <crate>`)                     |
-| Workspace tests and doctests, then host-only Python tests | `just test` (a filter runs only matching Rust tests)           |
-| Build the binaries                                        | `just build`                                                   |
-| Run the CLI from the checkout                             | `just run <args>`, such as `just run doctor`                   |
-| An acceptance suite                                       | `just test-cli --report-dir <dir>`                             |
-| Every acceptance suite, after building fixtures           | `just test-all <report-dir>` (`--only <suite or group>`)       |
-| Build the root-capable test VM, then drive it             | `just vm-build`, `just vm up`, `just vm run <recipe>`          |
-| Repository syntax rules                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`) |
+| Task                                                            | Command                                                        |
+| --------------------------------------------------------------- | -------------------------------------------------------------- |
+| Format Rust and Python                                          | `just format` (`just format-check` only checks)                |
+| Type-check every target and feature                             | `just check`                                                   |
+| Formatting, links, Ruff, no-slop, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                     |
+| Workspace tests and doctests, then host-only Python tests       | `just test` (a filter runs only matching Rust tests)           |
+| Build the binaries                                              | `just build`                                                   |
+| Run the CLI from the checkout                                   | `just run <args>`, such as `just run doctor`                   |
+| An acceptance suite                                             | `just test-cli --report-dir <dir>`                             |
+| Every acceptance suite, after building fixtures                 | `just test-all <report-dir>` (`--only <suite or group>`)       |
+| Build the root-capable test VM, then drive it                   | `just vm-build`, `just vm up`, `just vm run <recipe>`          |
+| Repository syntax rules                                         | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`) |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
-- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff.
+- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff, then `cargo xtask no-slop`, then Clippy.
 - Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
@@ -50,9 +50,9 @@ Run Python through `uv`; the justfile does this for every script.
 The host is split into crates by layer; a crate depends only on crates in its own layer or the layers before it.
 The layers, from the bottom:
 
-1. Shared definitions: `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
+1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
 2. Guest programs: `capsid-guest`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
-3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-runtime`, `capsid-task`, `capsid-client`, and `capsid-egress`.
+3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-disk`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, and `capsid-proxy`.
@@ -66,8 +66,10 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Shared definitions
 
-- `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the typed IDs, vsock ports, frame codec, base64 byte encoding, and SHA-256 content digests they share.
-- `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and error categories that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
+- `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, and `failure_constructors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
+  It depends only on std, serde, uuid, base64, and rustix, with rusqlite behind its `sql` feature.
+- `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the IDs they carry, vsock ports, the frame codec, and SHA-256 content digests.
+- `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls, and the OCI data models.
   `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its models from the pinned sources in `capsid-oci-spec/tests/spec/`.
 - `capsid-file`: file snapshots and publication for `capsid cp`.
@@ -77,7 +79,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Guest programs
 
-- `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, atomic files, and the guest error type.
+- `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, and the guest error type.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest; it runs a launch's init steps, then its sidecars, then the application, and on stop the pre-stop hook before the signal.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
@@ -85,22 +87,23 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Host primitives
 
-- `capsid-host`: durable and atomic files, file locks, the state layout, locks that survive poisoning in `sync`, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, host memory, output capture, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
+- `capsid-host`: durable files, versioned records, file locks, the state layout (`StateRoot` and its directory types), process identity, liveness, and boot time, owner binding and bounded child waits, systemd units, deadlines, service tasks, secret values, output capture, and in `net` the frame codec, stream relays, accept loops, permit admission, HTTP upgrades and header parsing, and hop-by-hop header rules.
   Its `Error` carries a `Category`, which `capsid-error` keeps when it converts or classifies one.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
   No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
 - `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
-- `capsid-task`: the command line of the internal helper tasks, `Task` and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, or a network helper.
+- `capsid-task`: the command line of the internal helper tasks, `Task`, `TaskKind`, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, or a network helper, and `spawn_helper`, which launches one.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid_attachment::direct::delegated::Delegator` implements.
 - `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
   The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.
+- `capsid-issuer`: database credentials that a controller creates for one attempt and revokes when it ends, with the PostgreSQL issuer.
 
 ### Storage and errors
 
-- `capsid-database`: what the SQLite databases share: `StoreError` with its `Category`, opening a database and checking its schema version, record encoding, `Target` lookups, and transaction helpers.
+- `capsid-database`: what the SQLite databases share: `StoreError`, opening a database and checking its schema version, the `records` helpers that run named statements, record encoding, `Target` lookups, and transaction helpers.
   Its `testing` feature exposes the database fixtures.
 - `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, the choice of a worker for an instance under its placement rules, and the instances a preemption would stop.
 - `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, and commit notifications.
@@ -113,7 +116,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Node runtime
 
-- `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState`, `Snapshot`, stop intents, network options, private network context, and the attempt's logs.
+- `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState` with recorded child processes, `Snapshot`, stop intents, network options, private network context, the attempt's logs, and `local_channel`, which opens a checked guest channel.
 - `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it.
 - `capsid-bundle`: code bundles staged into guests before launch.
 - `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
@@ -121,7 +124,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the HTTP and TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring Firecracker VM state, the storage quota, and moving checkpoints between hosts.
-- `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, manifests, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
+- `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, the `Manifest` trait and generic folder fetch, upload, and receive, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
 - `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
 - `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and restores or captures its boot snapshot.
 - `capsid-preparation`: registry pulls, the builder VM that turns pulled layers into disks, and cache pruning.
@@ -184,7 +187,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ## The no-slop checker
 
-`cargo xtask no-slop` must report no findings.
+`cargo xtask no-slop` must report no errors; warn-level rules, such as `no-discarded-error`, list sites to review.
 It reads written Rust syntax without building the crates.
 Its rules live in `xtask/src/no_slop/rules/`, one module per rule, registered in `rules/mod.rs`; levels and exclusions are in `[workspace.metadata.no-slop]` in the root `Cargo.toml`.
 `xtask/src/no_slop/UPSTREAM.md` records where the copy came from, which rules are off and why, and where it differs from upstream.
@@ -205,7 +208,12 @@ The rules include:
 - paths never climb with `super::super::`; name the item from `crate::`;
 - `io::Error::other` and `io::Error::new` never take a written message (a literal or `format!`) outside tests and examples; return the crate's typed error, wrapped in `io::Error::new` where a trait requires `io::Result`;
 - literal durations such as `Duration::from_secs(5)` are named constants, not written in function bodies, outside tests;
-- function bodies name items through imports rather than `crate::a::b` paths (`no-inline-crate-paths`).
+- function bodies name items through imports rather than `crate::a::b` paths (`no-inline-crate-paths`);
+- a failed integer conversion returns the out-of-range error, never `try_from(..).unwrap_or(X::MAX)` (`no-saturating-try-from`);
+- `lock`, `IgnoreNotFound`, `is_default` (also for zero), the test `Result` alias, and the `KIB`, `MIB`, and `GIB` constants come from `capsid-core`, never a copy (`no-shared-helper-copies`);
+- Tokio runtimes are built in `main` or through `capsid-daemon`'s `runtime::block_on`, outside tests and examples (`no-runtime-builder`);
+- unit conversions scale by named constants such as `SECOND_MS`, never a written `1000`, `1_000_000`, or `1_000_000_000` (`no-unit-literal-math`);
+- `map_err(|_| ..)` keeps the original error as a source or says why it carries nothing (`no-discarded-error`, a warning).
 
 Exceptions take the form `// no-slop-allow: <rule> -- <reason>` on the line before the target.
 

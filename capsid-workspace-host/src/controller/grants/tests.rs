@@ -1,12 +1,11 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     RequestId, WorkspaceGrantId,
     workspace::{Access, AttachRequest},
 };
+use capsid_protocol::workspace;
 use capsid_runtime::Channel;
-use capsid_store::{
-    NewInstance,
-    testing::{Result, valid_name},
-};
+use capsid_store::{NewInstance, testing::valid_name};
 
 use super::*;
 use crate::controller::tests::fixture as workspace_fixture;
@@ -47,7 +46,7 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
 
 fn receipt(work: &Work, state: StorageGrantState) -> StorageResult {
     StorageResult::Grant {
-        grant: capsid_protocol::workspace::GrantStatus {
+        grant: workspace::GrantStatus {
             spec: spec(&work.attachment, work.issued_storage_attempt),
             state,
         },

@@ -1,5 +1,4 @@
 use std::{
-    path::PathBuf,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -10,13 +9,13 @@ use capsid_attachment::{
 };
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    BindRequest, Binding, Grant, RecoveryCertificate, RecoveryRequest, sessions::Node,
+    BindRequest, Binding, Grant, RecoveryCertificate, RecoveryRequest, relay::Plan, sessions::Node,
 };
 use capsid_cluster_registry::{Moment, Registry, relay};
 use capsid_controller::ExecutionHandle;
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateLayout,
+    StateRoot,
     net::{self, ErrorLog},
     present,
     secret::Keyring,
@@ -30,10 +29,10 @@ use capsid_model::{
 };
 use capsid_p2p::{Inspection, LocalReply, LocalRequest, PeerId};
 use capsid_placement::node::NodeAddress;
-use capsid_proxy::{self as proxy, FenceReceipt, FenceRequest, Ownership};
+use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, routes::fencing};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
-use tokio::{sync::Mutex, task::JoinSet};
+use tokio::{sync::Mutex, task::JoinSet, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -53,7 +52,7 @@ const PEER_RUNTIME_TIMEOUT: Duration = Duration::from_secs(3);
 static PEER_ERRORS: ErrorLog = ErrorLog::new("peer attachment");
 
 pub struct Service {
-    root: PathBuf,
+    root: StateRoot,
     authority: Authority,
     identity: OnceLock<Arc<Identity>>,
     pub attachments: Arc<Broker>,
@@ -66,7 +65,7 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn new(root: PathBuf, authority: Authority) -> Self {
+    pub fn new(root: StateRoot, authority: Authority) -> Self {
         Self {
             root,
             authority,
@@ -148,7 +147,7 @@ impl Service {
             };
             let checking = async {
                 loop {
-                    tokio::time::sleep(PEER_CHECK_INTERVAL).await;
+                    time::sleep(PEER_CHECK_INTERVAL).await;
                     let current =
                         proxy_peer(&operations, &authority, &identity, proxy, peer).await?;
                     if current.binding.generation != bound.binding.generation
@@ -202,7 +201,8 @@ impl Service {
     pub async fn shutdown(&self) {
         self.peer_stop.cancel();
         self.peer_streams.lock().await.shutdown().await;
-        if let Some(listener) = self.listener.lock().await.take() {
+        let listener = self.listener.lock().await.take();
+        if let Some(listener) = listener {
             listener.shutdown().await;
         }
 
@@ -242,7 +242,10 @@ impl Service {
     }
 
     pub async fn resume(&self, node: NodeId) -> Result<()> {
-        for path in [self.root.cluster_identity(), self.root.cluster_bootstrap()] {
+        for path in [
+            self.root.cluster().identity(),
+            self.root.cluster().bootstrap(),
+        ] {
             if present(&path)? {
                 let identity: Identity = private_read(&path)?;
                 self.initialize(node, identity.endpoint, identity.info.control_transport)
@@ -272,7 +275,7 @@ impl Service {
                 capsid_p2p::connect_control(&self.root.peer(), &LocalRequest::Inspect).await?;
             capsid_p2p::receive_local::<LocalReply>(&mut socket).await
         };
-        match tokio::time::timeout(PEER_RUNTIME_TIMEOUT, query).await {
+        match time::timeout(PEER_RUNTIME_TIMEOUT, query).await {
             Ok(Ok(LocalReply::Inspected(inspection)))
                 if Some(inspection.status.peer) == info.libp2p
                     && inspection
@@ -304,17 +307,14 @@ impl Service {
         Ok(())
     }
 
-    pub async fn attachment_plan(
-        &self,
-        worker: NodeId,
-    ) -> Result<Option<capsid_cluster_protocol::relay::Plan>> {
+    pub async fn attachment_plan(&self, worker: NodeId) -> Result<Option<Plan>> {
         self.registry(move |registry| registry.select_relay(worker, Moment::now()?))
             .await
     }
 
     pub async fn delegate_attachment(
         &self,
-        plan: capsid_cluster_protocol::relay::Plan,
+        plan: Plan,
         target: Target,
         operation: Operation,
         held: Held,
@@ -332,12 +332,12 @@ impl Service {
     }
 
     pub async fn proxy_ownership(&self, node: NodeId) -> Result<Ownership> {
-        self.registry(move |registry| proxy::routes::fencing::inspect(registry, node))
+        self.registry(move |registry| fencing::inspect(registry, node))
             .await
     }
 
     pub async fn fence_proxy(&self, node: NodeId, request: FenceRequest) -> Result<FenceReceipt> {
-        self.registry(move |registry| proxy::routes::fencing::fence(registry, node, request))
+        self.registry(move |registry| fencing::fence(registry, node, request))
             .await
     }
 
@@ -383,32 +383,35 @@ async fn proxy_peer(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use capsid_authority::registry_path;
+    use capsid_core::testing::Result;
     use capsid_host::testing::free_address;
 
     use super::*;
-    use crate::testing::Result;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_shutdown_drains_a_cancelled_request_before_releasing_metadata_ownership() -> Result
     {
         let root = tempfile::tempdir()?;
+        let state = StateRoot::new(root.path());
         let endpoint = Endpoint::try_from(free_address()?)?;
         let service = Arc::new(Service::new(
-            root.path().to_owned(),
-            Authority::isolated(&root.path().controller_db())?,
+            state.clone(),
+            Authority::isolated(&state.controller_db())?,
         ));
         service
             .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
             .await?;
-        let path = registry_path(&root.path().controller_db());
+        let path = registry_path(&state.controller_db());
         let connection = rusqlite::Connection::open(&path)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;
         let issuing = Arc::clone(&service);
         let issuer = tokio::spawn(async move { issuing.token(Role::Worker, 900).await });
         // SQLite shares file descriptors within a process, so the writer cannot
         // be observed directly; it is blocked behind the held write lock.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        time::sleep(Duration::from_millis(500)).await;
         if issuer.is_finished() {
             return Err("token writer finished while the registry was locked".into());
         }
@@ -418,21 +421,21 @@ mod tests {
         let shutdown = tokio::spawn(async move {
             stopping.shutdown().await;
         });
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        time::sleep(Duration::from_millis(30)).await;
         let prematurely_released = shutdown.is_finished();
         connection.execute_batch("ROLLBACK")?;
         shutdown.await?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let count: u32 =
                 connection.query_row("SELECT count(*) FROM tokens", [], |r| r.get(0))?;
             if count == 1 {
                 break;
             }
-            if std::time::Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 return Err("cancelled writer never completed its accepted token".into());
             }
-            tokio::time::sleep(Duration::from_millis(2)).await;
+            time::sleep(Duration::from_millis(2)).await;
         }
         assert!(
             !prematurely_released,

@@ -10,23 +10,19 @@ active when the leader died is the one the next leader reaches.
 Requires a fault-injection build.
 """
 
+import http.client
 import json
 import shutil
 import socket
 import subprocess
-import sys
-import traceback
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready, unused_port
-from acceptance_process import process, remember
-from acceptance_report import Report
+from acceptance_process import process, remember, wait_until
+from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import free_endpoint, join, start_worker
+from cluster_fixture import enroll, free_endpoint
 from committed_image import commit
-from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
 
 COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
@@ -50,169 +46,195 @@ def listening(endpoint):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    shutil.copyfile(__file__, args.report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="capsid-ha-", default_dir="/var/tmp"))
-    registry = RegistryFixture(args.layout)
-    # Only the first controller has a seal file; the others unseal from it.
-    seal = root / "seal.key"
-    subprocess.run(
-        [args.capsid, "keyring", "keygen", "--output", seal],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    controllers = []
-    for index in range(3):
-        state = root / f"c{index}"
-        state.mkdir(mode=0o700)
-        (state / "faults").mkdir(mode=0o700)
-        report = args.report_dir / f"c{index}"
-        report.mkdir(mode=0o700)
-        api = free_endpoint()
-        controller = CliSession(
-            args.capsid,
-            state,
-            report,
-            args.diagnostic_unjailed,
-            args.assets,
-            # No `--api-listen`: each daemon serves the network API at the
-            # address its membership stores, from `cluster init` or
-            # `node join-controller`.
-            daemon_args=(
-                "--registry-http-loopback",
-                registry.authority,
-                *(("--seal-file", seal) if index == 0 else ()),
-            ),
+    failovers = []
+    with suite(args, "capsid-ha-", failovers=failovers) as report:
+        root = report.root
+        shutil.copyfile(__file__, args.report_dir / "driver.py")
+        report["guest_assets"] = json.loads(args.assets.read_bytes())
+        registry = RegistryFixture(args.layout)
+        report.defer(registry.close)
+        # Only the first controller has a seal file; the others unseal from it.
+        seal = root / "seal.key"
+        subprocess.run(
+            [args.capsid, "keyring", "keygen", "--output", seal],
+            capture_output=True,
+            check=True,
+            timeout=10,
         )
-        controller.address = free_endpoint()
-        controller.api = api
-        controllers.append(controller)
-    execution = root / "w"
-    worker = proxy = None
-    identities, failovers = {}, []
-    clean = False
-    report = Report(
-        args.report_dir,
-        capsid=controllers[0].capsid,
-        failovers=failovers,
-        guest_assets=json.loads(args.assets.read_bytes()),
-    )
-    checked = report.checked
+        controllers = []
+        for index in range(3):
+            state = root / f"c{index}"
+            state.mkdir(mode=0o700)
+            (state / "faults").mkdir(mode=0o700)
+            logs = args.report_dir / f"c{index}"
+            logs.mkdir(mode=0o700)
+            api = free_endpoint()
+            controller = CliSession(
+                args.capsid,
+                state,
+                logs,
+                args.diagnostic_unjailed,
+                args.assets,
+                # No `--api-listen`: each daemon serves the network API at the
+                # address its membership stores, from `cluster init` or
+                # `node join-controller`.
+                daemon_args=(
+                    "--registry-http-loopback",
+                    registry.authority,
+                    *(("--seal-file", seal) if index == 0 else ()),
+                ),
+            )
+            controller.address = free_endpoint()
+            controller.api = api
+            controllers.append(controller)
+        execution = root / "w"
+        worker = proxy = None
+        identities = {}
 
-    def running(controller):
-        return controller.daemon is not None and controller.daemon.poll() is None
+        @report.defer
+        def check_processes():
+            report["observed_processes"] = list(identities.values())
+            assert not any(process(record) for record in identities.values()), (
+                "an observed process outlived the suite"
+            )
 
-    def status(controller):
-        return controller.json("cluster", "controllers")
-
-    def leader(excluding=None):
-        def find():
+        @report.defer
+        def stop_controllers():
             for controller in controllers:
-                if controller is excluding or not running(controller):
-                    continue
+                controller.stop_daemon()
+
+        @report.defer
+        def stop_worker():
+            for child in (proxy, worker):
+                if child is not None:
+                    child.terminate()
+                    child.wait(timeout=30)
+
+        @report.defer
+        def remove_workloads():
+            remember(execution, identities, ("attempts",))
+            current = next(
+                (controller for controller in controllers if running(controller)),
+                None,
+            )
+            if current is not None:
+                for workload in current.json("workload", "ls"):
+                    current.command("workload", "rm", workload["id"])
+
+        @report.defer
+        def clear_faults():
+            for controller in controllers:
+                for flag in (controller.root / "faults").iterdir():
+                    flag.unlink()
+
+        def running(controller):
+            return controller.daemon is not None and controller.daemon.poll() is None
+
+        def status(controller):
+            return controller.json("cluster", "controllers")
+
+        def leader(excluding=None):
+            def find():
+                for controller in controllers:
+                    if controller is excluding or not running(controller):
+                        continue
+                    try:
+                        if status(controller)["role"] == "leader":
+                            return controller
+                    except AssertionError:
+                        continue
+                return None
+
+            return wait_until(find, 60, ignored=(OSError, http.client.HTTPException))
+
+        def live_vmms():
+            count = 0
+            for path in (execution / "attempts").glob("*/status.json"):
                 try:
-                    if status(controller)["role"] == "leader":
-                        return controller
-                except AssertionError:
+                    value = json.loads(path.read_bytes())
+                except FileNotFoundError:
                     continue
+                if value.get("runtime", {}).get("kind") == "running" and process(
+                    value["runtime"]["process"]
+                ):
+                    count += 1
+            return count
+
+        def definition(name, command, *, kind="job", extra="", tables=""):
+            path = root / f"{name}.toml"
+            path.write_text(
+                f'name = "{name}"\nkind = "{kind}"\n'
+                f'image = "{registry.authority}/test/app:latest"\n'
+                f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(command)}]\n'
+                'user = "0:0"\negress = "none"\n' + extra + "\n"
+                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n\n"
+                '[placement]\nmode = "cluster"\n\n' + tables
+            )
+            return path
+
+        def inspect(controller, name):
+            return controller.json("workload", "inspect", name)
+
+        def pause(name):
+            for controller in controllers:
+                flag = controller.root / "faults" / name
+                flag.with_suffix(".reached").unlink(missing_ok=True)
+                flag.touch()
+
+        def release(name):
+            for controller in controllers:
+                (controller.root / "faults" / name).unlink(missing_ok=True)
+
+        def node_epoch(controller):
+            for entry in controller.json("cluster", "nodes"):
+                if entry["id"] == node and entry["availability"] == "online":
+                    return entry["controller_epoch"]
             return None
 
-        return wait(find, 60)
+        def fail_over(seam):
+            """Kill the leader once it reaches `seam`, then return the new leader."""
+            old = leader()
+            reached = old.root / "faults" / f"{seam}.reached"
+            old.wait(reached.exists, 120)
+            before = node_epoch(old)
+            term = status(old)["term"]
+            old.crash_daemon()
+            release(seam)
+            new = leader(excluding=old)
+            assert status(new)["term"] > term
+            # The replicated registry shows the old session until the worker
+            # reconnects to the new leader under its new controller epoch.
+            epoch = new.wait(
+                lambda: (value := node_epoch(new)) != before and value, 120
+            )
+            failovers.append(
+                {
+                    "seam": seam,
+                    "old_member": status_member[old.root],
+                    "new_member": status_member[new.root],
+                    "node_epoch_before": before,
+                    "node_epoch_after": epoch,
+                }
+            )
+            return old, new
 
-    def wait(predicate, timeout=60):
-        alive = next(controller for controller in controllers if running(controller))
-        return alive.wait(predicate, timeout)
+        def unsealed(controller):
+            return not controller.json("keyring", "inspect")["sealed"]
 
-    def live_vmms():
-        count = 0
-        for path in (execution / "attempts").glob("*/status.json"):
-            try:
-                value = json.loads(path.read_bytes())
-            except FileNotFoundError:
-                continue
-            if value.get("runtime", {}).get("kind") == "running" and process(
-                value["runtime"]["process"]
-            ):
-                count += 1
-        return count
+        def rejoin(old, new):
+            """Restart a killed leader and check that it follows the new one."""
+            old.start()
+            old.wait(
+                lambda: (
+                    (value := status(old))["role"] == "follower"
+                    and value["leader"] == status_member[new.root]
+                ),
+                60,
+            )
+            assert leader() is new
+            old.wait(lambda: unsealed(old), 60)
 
-    def definition(name, command, *, kind="job", extra="", tables=""):
-        path = root / f"{name}.toml"
-        path.write_text(
-            f'name = "{name}"\nkind = "{kind}"\n'
-            f'image = "{registry.authority}/test/app:latest"\n'
-            f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(command)}]\n'
-            'user = "0:0"\negress = "none"\n' + extra + "\n"
-            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n\n"
-            '[placement]\nmode = "cluster"\n\n' + tables
-        )
-        return path
-
-    def inspect(controller, name):
-        return controller.json("workload", "inspect", name)
-
-    def pause(name):
-        for controller in controllers:
-            flag = controller.root / "faults" / name
-            flag.with_suffix(".reached").unlink(missing_ok=True)
-            flag.touch()
-
-    def release(name):
-        for controller in controllers:
-            (controller.root / "faults" / name).unlink(missing_ok=True)
-
-    def node_epoch(controller):
-        for entry in controller.json("cluster", "nodes"):
-            if entry["id"] == node and entry["availability"] == "online":
-                return entry["controller_epoch"]
-        return None
-
-    def fail_over(seam):
-        """Kill the leader once it reaches `seam`, then return the new leader."""
-        old = leader()
-        reached = old.root / "faults" / f"{seam}.reached"
-        old.wait(reached.exists, 120)
-        before = node_epoch(old)
-        term = status(old)["term"]
-        old.crash_daemon()
-        release(seam)
-        new = leader(excluding=old)
-        assert status(new)["term"] > term
-        # The replicated registry shows the old session until the worker
-        # reconnects to the new leader under its new controller epoch.
-        epoch = wait(lambda: (value := node_epoch(new)) != before and value, 120)
-        failovers.append(
-            {
-                "seam": seam,
-                "old_member": status_member[old.root],
-                "new_member": status_member[new.root],
-                "node_epoch_before": before,
-                "node_epoch_after": epoch,
-            }
-        )
-        return old, new
-
-    def unsealed(controller):
-        return not controller.json("keyring", "inspect")["sealed"]
-
-    def rejoin(old, new):
-        """Restart a killed leader and check that it follows the new one."""
-        old.start()
-        old.wait(
-            lambda: (
-                (value := status(old))["role"] == "follower"
-                and value["leader"] == status_member[new.root]
-            ),
-            60,
-        )
-        assert leader() is new
-        old.wait(lambda: unsealed(old), 60)
-
-    status_member = {}
-    try:
+        status_member = {}
         first = controllers[0]
         first.start()
         first.command(
@@ -247,11 +269,11 @@ def main():
         first.wait(lambda: len(status(first)["voters"]) == 3, 120)
         for controller in controllers:
             status_member[controller.root] = status(controller)["member"]
-        checked("three_controllers_form_one_group")
+        report.check("three_controllers_form_one_group")
 
         for controller in controllers:
             controller.wait(lambda controller=controller: unsealed(controller), 60)
-        checked("controllers_without_a_seal_file_unseal_from_a_peer")
+        report.check("controllers_without_a_seal_file_unseal_from_a_peer")
 
         current = leader()
         follower = next(c for c in controllers if c is not current)
@@ -263,7 +285,7 @@ def main():
         assert "not the leader" in refused.stderr, refused.stderr
         assert f"the leader is {current.address}" in refused.stderr, refused.stderr
         assert current.json("workload", "ls") == []
-        checked("follower_reads_warn_and_writes_name_the_leader")
+        report.check("follower_reads_warn_and_writes_name_the_leader")
 
         # A cluster token whose credentials list every controller's network
         # API, followers first, so a change starts at a follower.
@@ -293,7 +315,9 @@ def main():
 
         with_token("project", "create", "before-failover")
         assert "before-failover" in projects(current)
-        checked("a_change_sent_to_a_follower_over_the_network_api_reaches_the_leader")
+        report.check(
+            "a_change_sent_to_a_follower_over_the_network_api_reaches_the_leader"
+        )
 
         # A context made from credentials that name one controller learns
         # the others from `whoami`.
@@ -338,14 +362,17 @@ def main():
         ), endpoints
         kept = json.loads(next((config / "credentials").glob("*.json")).read_text())
         assert len(kept["servers"]) == 3, kept["servers"]
-        checked("controllers_store_their_api_addresses_and_whoami_refreshes_a_context")
+        report.check(
+            "controllers_store_their_api_addresses_and_whoami_refreshes_a_context"
+        )
 
         worker, node = enroll(
             first,
             root,
             execution,
-            args.report_dir,
+            report.directory,
             diagnostic_unjailed=args.diagnostic_unjailed,
+            initialize=False,
         )
         first.wait(lambda: node_epoch(first), 60)
 
@@ -367,10 +394,12 @@ def main():
         current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
         old, current = fail_over("workload_created")
         assert current.json("identity", "jwks") == published
-        checked("the_new_leader_publishes_the_same_identity_keys")
+        report.check("the_new_leader_publishes_the_same_identity_keys")
         with_token("project", "create", "after-failover")
         assert "after-failover" in projects(current)
-        checked("a_token_created_before_the_leader_died_works_against_the_new_leader")
+        report.check(
+            "a_token_created_before_the_leader_died_works_against_the_new_leader"
+        )
         result = current.json("workload", "wait", "dispatch", timeout=300)
         remember(execution, identities, ("attempts",))
         assert result["attempts"] == 1, result
@@ -379,8 +408,8 @@ def main():
         assert "attempt-1" in logs and "attempt-2" not in logs, logs
         rejoin(old, current)
         assert inspect(current, "dispatch")["job"]["attempts"] == 1
-        checked("job_dispatch_survives_leader_loss_with_one_execution")
-        checked("restarted_leader_follows_without_dispatching")
+        report.check("job_dispatch_survives_leader_loss_with_one_execution")
+        report.check("restarted_leader_follows_without_dispatching")
 
         current.command("deploy", definition("service", LOOP, kind="service"))
         remember(execution, identities, ("attempts",))
@@ -412,7 +441,7 @@ def main():
         assert after["instance"]["id"] != before["instance"]["id"]
         rejoin(old, current)
         assert live_vmms() == 1
-        checked("rollout_survives_leader_loss_with_one_candidate_and_old_removed")
+        report.check("rollout_survives_leader_loss_with_one_candidate_and_old_removed")
 
         pause("workload_deleting")
         removal = subprocess.Popen(
@@ -438,8 +467,8 @@ def main():
         )
         current.wait(lambda: live_vmms() == 0 or None, 60)
         rejoin(old, current)
-        checked("cleanup_survives_leader_loss_and_finishes_on_the_new_leader")
-        checked("worker_follows_each_new_leader_with_a_new_session_epoch")
+        report.check("cleanup_survives_leader_loss_and_finishes_on_the_new_leader")
+        report.check("worker_follows_each_new_leader_with_a_new_session_epoch")
 
         # A bundle that no workload names yet runs on the worker from whichever
         # controller leads next.
@@ -474,7 +503,7 @@ def main():
         )
         assert logs.split() == ["bundled"], logs
         rejoin(old, current)
-        checked("an_unnamed_bundle_runs_from_the_new_leader")
+        report.check("an_unnamed_bundle_runs_from_the_new_leader")
 
         # A durable sandbox activated before the leader dies is the one the
         # next leader reaches, and the next leader stops it when it goes idle.
@@ -537,7 +566,7 @@ def main():
         current.wait(lambda: current.json("durable", "ls", "rooms") == [], 180)
         current.json("durable", "class", "rm", "rooms")
         rejoin(old, current)
-        checked("a_durable_sandbox_serves_from_the_new_leader_and_stops_when_idle")
+        report.check("a_durable_sandbox_serves_from_the_new_leader_and_stops_when_idle")
 
         # A checkpoint exported to the controllers forks from the next leader.
         current.command(
@@ -608,7 +637,7 @@ def main():
         current.command("checkpoint", "rm", "saved", timeout=120)
         current.command("rm", "saved", timeout=120)
         rejoin(old, current)
-        checked("an_exported_checkpoint_forks_from_the_new_leader")
+        report.check("an_exported_checkpoint_forks_from_the_new_leader")
 
         # A volume backup that reached every controller restores from the
         # next leader.
@@ -691,7 +720,7 @@ def main():
         current.command("volume", "rm", "kept", timeout=300)
         current.command("volume", "backup", "rm", backup["id"], timeout=120)
         rejoin(old, current)
-        checked("a_volume_backup_restores_from_the_new_leader")
+        report.check("a_volume_backup_restores_from_the_new_leader")
 
         # A purge one leader started finishes on the next.
         current = leader()
@@ -739,7 +768,7 @@ def main():
         ]
         assert not leftover, leftover
         rejoin(old, current)
-        checked("a_purge_one_leader_started_finishes_on_the_next")
+        report.check("a_purge_one_leader_started_finishes_on_the_next")
 
         port, public = unused_port(), unused_port()
 
@@ -768,7 +797,7 @@ def main():
         remember(execution, identities, ("attempts",))
         current.wait(lambda: fetch_ready(public) == b"two\n", 120)
         assert fetch_ready(port) == b"two\n"
-        checked("published_service_keeps_serving_and_proxy_follows_the_new_leader")
+        report.check("published_service_keeps_serving_and_proxy_follows_the_new_leader")
 
         for workload in current.json("workload", "ls"):
             current.command("workload", "rm", workload["id"])
@@ -776,63 +805,8 @@ def main():
         current.wait(
             lambda: all(not process(record) for record in identities.values()), 60
         )
-        checked("all_owned_instances_and_observed_processes_are_removed")
-        clean = True
-    except Exception:
-        report["error"] = traceback.format_exc()
-        raise
-    finally:
-        for controller in controllers:
-            for flag in (controller.root / "faults").iterdir():
-                flag.unlink()
-        try:
-            remember(execution, identities, ("attempts",))
-            current = next(
-                (controller for controller in controllers if running(controller)),
-                None,
-            )
-            if current is not None:
-                for workload in current.json("workload", "ls"):
-                    current.command("workload", "rm", workload["id"])
-        except Exception:
-            clean = False
-            report["cleanup_error"] = traceback.format_exc()
-        finally:
-            for child in (proxy, worker):
-                if child is not None:
-                    child.terminate()
-                    child.wait(timeout=30)
-            for controller in controllers:
-                controller.stop_daemon()
-            registry.close()
-        if any(process(record) for record in identities.values()):
-            clean = False
-        report["observed_processes"] = list(identities.values())
-        report["state_root"] = None if clean else str(root)
-        if clean:
-            report.succeed(diagnostic=args.diagnostic_unjailed)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(f"RETAINED: {root}", file=sys.stderr)
-    return 0 if clean else 1
-
-
-def enroll(controller, root, execution, report_dir, diagnostic_unjailed=True):
-    """Run one enrolled worker and return it with its node identity."""
-    execution.mkdir(mode=0o700)
-    enrollment = root / "worker.json"
-    controller.command("cluster", "token", "--output", enrollment)
-    node = join(controller, execution, enrollment)
-    worker = start_worker(
-        controller,
-        execution,
-        report_dir / "worker.log",
-        unjailed=diagnostic_unjailed,
-        expect_online=False,
-    )
-    return worker, node
+        report.check("all_owned_instances_and_observed_processes_are_removed")
+        report.succeed(diagnostic=args.diagnostic_unjailed)
 
 
 def serve_proxy(controller, root, report_dir, public):
@@ -877,4 +851,4 @@ def serve_proxy(controller, root, report_dir, public):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

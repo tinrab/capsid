@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, ObservedState, RelocationId, RequestId,
@@ -15,18 +14,18 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore, checkpoints, durables, failure,
-        instances::{find_instance, update_instance},
+        instances::{self, update_instance},
         workloads::{self, budget, moves},
     },
     named,
     scope::Scope,
 };
 
-const INSERT: &str = "
+const INSERT_RELOCATION: &str = "
     INSERT INTO relocations (id, request, instance, state, record)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
-const UPDATE: &str = "
+const UPDATE_RELOCATION: &str = "
     UPDATE relocations SET record = ?2, state = json_extract(?2, '$.state.kind')
     WHERE id = ?1";
 
@@ -36,7 +35,7 @@ const BY_REQUEST: &str = "SELECT record FROM relocations WHERE request = ?1";
 
 const ALL: &str = "SELECT record FROM relocations ORDER BY rowid";
 
-const ACTIVE: &str = "
+const ACTIVE_RELOCATIONS: &str = "
     SELECT record FROM relocations
     WHERE state NOT IN ('moved', 'failed')
     ORDER BY rowid";
@@ -56,14 +55,14 @@ const ON_WORKER: &str = "
 
 const TRIED: &str = "SELECT EXISTS(SELECT 1 FROM relocations WHERE instance = ?1)";
 
-fn find_by_id(connection: &Connection, id: RelocationId) -> Result<Relocation> {
+fn find(connection: &Connection, id: RelocationId) -> Result<Relocation> {
     records::find(connection, BY_ID, [id], Resource::Relocation, id)
 }
 
 fn update_relocation(connection: &Connection, record: &Relocation) -> Result<()> {
     records::update(
         connection,
-        UPDATE,
+        UPDATE_RELOCATION,
         params![record.id, records::encode(record)?],
         Resource::Relocation,
         record.id,
@@ -116,7 +115,7 @@ pub(crate) fn drain_pending(
 // volumes cannot be checkpointed; it stops, its volumes move, and it starts
 // again on the target. Any other sandbox pauses in a checkpoint.
 fn first_step(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     instance: &Instance,
     workload: Option<&Workload>,
     lost: bool,
@@ -201,7 +200,9 @@ impl ControllerStore {
                     && let Some(allowance) = budget::allowance(&self.connection, &workload)?
                     && budget::instance_ready(&self.connection, &instance)?
                 {
-                    let spare = spare.entry(workload.id).or_insert(allowance.spare());
+                    let spare = spare
+                        .entry(workload.id)
+                        .or_insert_with(|| allowance.spare());
                     if *spare == 0 {
                         continue;
                     }
@@ -274,7 +275,7 @@ impl ControllerStore {
             instance: instance.id,
             name: workload
                 .as_ref()
-                .map_or_else(|| instance.spec.name.to_string(), |w| w.name.to_string()),
+                .map_or_else(|| instance.spec.name.to_string(), |w| w.name.clone()),
             workload: workload.map(|workload| workload.id),
             node: request.node,
             drain,
@@ -285,12 +286,16 @@ impl ControllerStore {
             state,
             blocked: None,
         };
-        tx.prepare_cached(INSERT)?.execute(params![
-            record.id,
-            record.request_id,
-            record.instance,
-            records::encode(&record)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_RELOCATION,
+            params![
+                record.id,
+                record.request_id,
+                record.instance,
+                records::encode(&record)?
+            ],
+        )?;
         tx.commit()?;
         Ok(record)
     }
@@ -327,7 +332,7 @@ impl ControllerStore {
     }
 
     pub fn list_active_relocations(&self) -> Result<Vec<Relocation>> {
-        records::list(&self.connection, ACTIVE, [])
+        records::list(&self.connection, ACTIVE_RELOCATIONS, [])
     }
 
     pub fn get_relocation_request(&self, request: RequestId) -> Result<Option<Relocation>> {
@@ -335,13 +340,13 @@ impl ControllerStore {
     }
 
     pub fn find_relocation(&self, id: RelocationId) -> Result<Relocation> {
-        find_by_id(&self.connection, id)
+        find(&self.connection, id)
     }
 
     // Saves the next step of a relocation if nothing else changed it first.
     pub fn advance_relocation(&mut self, expected: &Relocation, next: &Relocation) -> Result<bool> {
         let tx = self.connection.write()?;
-        if find_by_id(&tx, expected.id)? != *expected {
+        if find(&tx, expected.id)? != *expected {
             return Ok(false);
         }
 
@@ -370,10 +375,10 @@ impl ControllerStore {
     // stopped holding it.
     pub fn reclaim_relocated_name(&mut self, record: &Relocation) -> Result<Instance> {
         let tx = self.connection.write()?;
-        let mut source = find_instance(&tx, record.instance)?;
+        let mut source = instances::find(&tx, record.instance)?;
         if source.replaced_by.is_some() {
             if let Some(replacement) = record.replacement {
-                let replacement = find_instance(&tx, replacement)?;
+                let replacement = instances::find(&tx, replacement)?;
                 if replacement.observed != ObservedState::Removed {
                     return Err(StoreError::busy(
                         "the replacement still holds the sandbox's name",

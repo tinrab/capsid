@@ -5,10 +5,11 @@ use std::{path::Path, time::Duration};
 pub(crate) use activation::check_activation;
 pub use activation::{Activation, activate, configure_profile};
 use capsid_cluster_protocol::{
-    BindRequest, Binding, Check, RelayConnectivity, Route, control_destination, node_role,
+    AsNode, BindRequest, Binding, Check, RelayConnectivity, control_destination, node_role,
 };
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, remove_synced};
+use capsid_host::{StateRoot, remove_synced};
 use capsid_identity::{Connectivity, ControlTransport, Membership, private_read};
 use capsid_model::{
     ClusterId, NodeId, RequestId,
@@ -22,6 +23,7 @@ use capsid_p2p::{
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::reason;
 use serde::Serialize;
+use tokio::time;
 
 use crate::{
     load_membership, lock,
@@ -122,7 +124,7 @@ impl RuntimeInspection {
     }
 }
 
-pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
+pub async fn inspect(root: &StateRoot, role: Role) -> Result<Inspection> {
     let member = load_membership(root, node_role(role)?)?;
     let data_connectivity = match role {
         Role::Worker => DataConnectivity::Worker(Connectivity::load(root)?),
@@ -184,12 +186,12 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
     })
 }
 
-async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> RuntimeInspection {
+async fn inspect_runtime(root: &StateRoot, peer: PeerId, cluster: ClusterId) -> RuntimeInspection {
     let query = async {
         let mut socket = capsid_p2p::connect_control(&root.peer(), &LocalRequest::Inspect).await?;
         capsid_p2p::receive_local::<LocalReply>(&mut socket).await
     };
-    match tokio::time::timeout(INSPECT_TIMEOUT, query).await {
+    match time::timeout(INSPECT_TIMEOUT, query).await {
         Ok(Ok(LocalReply::Inspected(inspection))) => {
             if p2p::runtime_belongs_to(&inspection.status, peer, cluster) {
                 RuntimeInspection::Available(inspection)
@@ -205,7 +207,7 @@ async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> Runti
     }
 }
 
-pub async fn bind(root: &Path, role: Role) -> Result<Binding> {
+pub async fn bind(root: &StateRoot, role: Role) -> Result<Binding> {
     let _lock = lock(root)?;
     let member = load_membership(root, role)?;
     let network = Network::client(root, &member.cluster).await?;
@@ -213,12 +215,12 @@ pub async fn bind(root: &Path, role: Role) -> Result<Binding> {
     Network::finish(network, result).await
 }
 
-pub async fn bind_locked(root: &Path, role: Role) -> Result<Binding> {
+pub async fn bind_locked(root: &StateRoot, role: Role) -> Result<Binding> {
     let member = load_membership(root, role)?;
     bind_membership(root, role, &member).await
 }
 
-pub async fn bind_membership(root: &Path, role: Role, member: &Membership) -> Result<Binding> {
+pub async fn bind_membership(root: &StateRoot, role: Role, member: &Membership) -> Result<Binding> {
     let identity = PeerIdentity::load(&root.peer())?;
     let path = root.peer_binding_pending();
     let retained = root.peer_binding_request();
@@ -240,12 +242,14 @@ pub async fn bind_membership(root: &Path, role: Role, member: &Membership) -> Re
             request
         }
     };
-    let binding: Binding = capsid_cluster_protocol::request(
+    let binding: Binding = capsid_cluster_protocol::call(
         root,
         &member.cluster,
         Some(member.credentials()),
-        Route::PeerBinding(node_role(role)?),
-        &request,
+        &AsNode {
+            role: node_role(role)?,
+            request: &request,
+        },
     )
     .await?;
     if binding.version != versions::STATE_RECORD
@@ -270,7 +274,7 @@ pub async fn bind_membership(root: &Path, role: Role, member: &Membership) -> Re
 }
 
 pub fn replacement_proof(
-    root: &Path,
+    root: &StateRoot,
     identity_directory: &Path,
     role: Role,
 ) -> Result<BindRequest> {
@@ -283,18 +287,20 @@ pub fn replacement_proof(
 }
 
 pub(crate) async fn current_binding(
-    root: &Path,
+    root: &StateRoot,
     member: &Membership,
     peer: PeerId,
 ) -> Result<Binding> {
-    let binding: Binding = capsid_cluster_protocol::request(
+    let binding: Binding = capsid_cluster_protocol::call(
         root,
         &member.cluster,
         Some(member.credentials()),
-        Route::PeerAuthority(node_role(member.certificate.member.role)?),
-        &Check {
-            version: versions::STATE_RECORD,
-            peer,
+        &AsNode {
+            role: node_role(member.certificate.member.role)?,
+            request: &Check {
+                version: versions::STATE_RECORD,
+                peer,
+            },
         },
     )
     .await?;
@@ -309,7 +315,7 @@ pub(crate) async fn current_binding(
     Ok(binding)
 }
 
-pub(crate) async fn local_binding(root: &Path, member: &Membership) -> Result<Binding> {
+pub(crate) async fn local_binding(root: &StateRoot, member: &Membership) -> Result<Binding> {
     let own = PeerIdentity::load(&root.peer())?.peer_id();
     let binding = current_binding(root, member, own).await?;
     let expected = &member.certificate.member;

@@ -1,5 +1,6 @@
 mod archive;
 mod commit;
+mod conversion;
 mod defaults;
 mod error;
 mod layout;
@@ -9,8 +10,6 @@ mod oci_layout;
 mod platform;
 mod root;
 pub mod selection;
-#[cfg(test)]
-mod testing;
 mod transport;
 
 pub use commit::{Layer, Process, Published, extend, published};

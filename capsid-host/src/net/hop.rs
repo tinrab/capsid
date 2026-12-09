@@ -42,7 +42,7 @@ pub fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.contains(&name)
 }
 
-fn invalid() -> Error {
+fn invalid_nomination() -> Error {
     Error::invalid("invalid Connection header nomination")
 }
 
@@ -52,14 +52,14 @@ fn invalid() -> Error {
 pub fn strip(headers: &mut HeaderMap) -> Result<()> {
     let mut nominated = Vec::new();
     for value in headers.get_all(header::CONNECTION) {
-        for name in value.to_str().map_err(|_| invalid())?.split(',') {
+        for name in value.to_str().map_err(|_| invalid_nomination())?.split(',') {
             if nominated.len() >= MAX_NOMINATED {
-                return Err(invalid());
+                return Err(invalid_nomination());
             }
 
-            let name: HeaderName = name.trim().parse().map_err(|_| invalid())?;
+            let name: HeaderName = name.trim().parse().map_err(|_| invalid_nomination())?;
             if FRAMING.contains(&name.as_str()) {
-                return Err(invalid());
+                return Err(invalid_nomination());
             }
 
             nominated.push(name);
@@ -78,10 +78,10 @@ pub fn strip(headers: &mut HeaderMap) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use hyper::header::HeaderValue;
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_strip_removes_nominated_fields_and_rejects_framing_nominations() -> Result {

@@ -1,10 +1,18 @@
 """Enrolled workers beside a CLI session's controller, for acceptance scripts."""
 
+import http.client
 import json
+import os
+import signal
 import subprocess
 from pathlib import Path
 
 from acceptance_http import unused_port
+from acceptance_process import kill, process
+from acceptance_suite import Blocked
+from node_observer import NodeObserver
+
+AGENT_TIMEOUT = 120
 
 
 def free_endpoint():
@@ -60,6 +68,7 @@ def start_worker(
     labels=(),
     ingress=True,
     cpus=None,
+    namespace=None,
     unjailed=True,
     arguments=(),
     expect_online=True,
@@ -68,10 +77,13 @@ def start_worker(
     """Start `capsid worker` on the joined state directory `root`.
 
     `ingress` is True for a free loopback endpoint, an endpoint string, or False
-    for none. With `expect_online`, waits until the controller lists this process
-    as an online agent.
+    for none. `namespace` is a network namespace path the worker runs in. With
+    `expect_online`, waits until the controller lists this process as an online
+    agent.
     """
-    argv = ["taskset", "-c", ",".join(map(str, cpus))] if cpus else []
+    argv = ["nsenter", f"--net={namespace}"] if namespace else []
+    if cpus:
+        argv += ["taskset", "-c", ",".join(map(str, cpus))]
     argv += [str(session.capsid), "worker", "--state-dir", str(root)]
     if unjailed:
         argv.append("--diagnostic-unjailed")
@@ -102,14 +114,17 @@ def enroll(
     capability=None,
     worker_args=(),
     diagnostic_unjailed=True,
+    initialize=True,
 ):
-    """Initialize a controller and run one enrolled worker beside it.
+    """Run one enrolled worker beside the controller and return it with its node ID.
 
-    The worker keeps its state in `execution` and logs to `worker.log` in
-    `report_dir`. Waits until it is online and, if given, reports `capability`.
+    With `initialize`, initializes the controller first. The worker keeps its
+    state in `execution` and logs to `worker.log` in `report_dir`. Waits until it
+    is online and, if given, reports `capability`.
     """
     execution.mkdir(mode=0o700)
-    session.command("cluster", "init", "--endpoint", free_endpoint())
+    if initialize:
+        session.command("cluster", "init", "--endpoint", free_endpoint())
     enrollment = root / "enrollment.json"
     session.command("cluster", "token", "--output", enrollment)
     node = join(session, execution, enrollment)
@@ -137,7 +152,7 @@ def enroll(
         )
 
     session.wait(ready, 60)
-    return worker
+    return worker, node
 
 
 def start_cluster(session, root, output, assets, workers, ingress=False):
@@ -173,3 +188,112 @@ def start_cluster(session, root, output, assets, workers, ingress=False):
 
     session.wait(all_online, 60)
     return nodes
+
+
+class Worker:
+    """One enrolled worker's state directory, CPUs, node ID, and current process."""
+
+    def __init__(self, root, cpus):
+        self.root = root
+        self.cpus = cpus
+        self.node = None
+        self.daemon = None
+
+
+class Cluster:
+    """A controller session and its enrolled workers, each on its own CPUs.
+
+    `cpus` is how many CPUs each worker is pinned to, all of them the same ones
+    when `shared`, or None for no pinning; a host with too few CPUs blocks the
+    suite. The cluster observes every process the controller and the workers
+    own, and `close()`, which the report runs at the end of the suite, stops them.
+    """
+
+    def __init__(self, report, session, count, *, cpus=2, shared=False):
+        available = sorted(os.sched_getaffinity(0))
+        needed = 0 if cpus is None else cpus if shared else cpus * count
+        if len(available) < needed:
+            raise Blocked(
+                f"the suite needs {needed} CPUs; this host has {len(available)}"
+            )
+        self.report = report
+        self.session = session
+        self.workers = []
+        for index in range(count):
+            first = 0 if shared else index * (cpus or 0)
+            selected = None if cpus is None else available[first : first + cpus]
+            self.workers.append(Worker(report.root / f"w{index}", selected))
+        self.agents = []
+        self.observers = [NodeObserver(node) for node in [session, *self.workers]]
+        self.closed = False
+        report.defer(self.close)
+
+    @property
+    def nodes(self):
+        return [worker.node for worker in self.workers]
+
+    def observe(self, node):
+        """Also observe the processes another node, such as a proxy, owns."""
+        self.observers.append(NodeObserver(node))
+
+    def join(self, index, timeout=30):
+        grant = self.report.root / f"grant-{index}.json"
+        self.session.command("cluster", "token", "--output", grant)
+        worker = self.workers[index]
+        worker.node = join(self.session, worker.root, grant, timeout=timeout)
+        return worker.node
+
+    def start(self, index, labels=(), **options):
+        """Start worker `index` with `start_worker` options and return its process."""
+        worker = self.workers[index]
+        log = self.report.directory / f"agent-{index}-{len(self.agents)}.log"
+        child = start_worker(
+            self.session,
+            worker.root,
+            log,
+            node=worker.node,
+            labels=labels,
+            cpus=worker.cpus,
+            **{"timeout": AGENT_TIMEOUT, **options},
+        )
+        worker.daemon = child
+        self.agents.append(child)
+        return child
+
+    def stop(self, index, timeout=30):
+        child = self.workers[index].daemon
+        if child is not None and child.poll() is None:
+            child.terminate()
+            child.wait(timeout=timeout)
+
+    def restart(self, index, labels=(), **options):
+        self.stop(index)
+        return self.start(index, labels, **options)
+
+    def close(self):
+        """Stop the workers and the controller, then every process they owned."""
+        if self.closed:
+            return
+        self.closed = True
+        for child in self.agents:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=30)
+        self.session.stop_daemon()
+        for node in [self.session, *self.workers]:
+            for path in (node.root / "attempts").glob("*/status.json"):
+                saved = json.loads(path.read_bytes())
+                if saved.get("runtime", {}).get("kind") == "running":
+                    kill(saved["runtime"]["process"], signal.SIGTERM)
+            for path in (node.root / "publishers").glob("*/status.json"):
+                kill(json.loads(path.read_bytes())["process"], signal.SIGTERM)
+        identities = [i for observer in self.observers for i in observer.stop()]
+        self.report["processes"] = identities
+        self.session.wait(
+            lambda: not any(process(identity) for identity in identities),
+            30,
+            0.2,
+            description="the end of every owned process",
+            ignored=(OSError, http.client.HTTPException),
+            daemon=False,
+        )

@@ -1,4 +1,5 @@
 use std::{
+    env,
     ffi::OsString,
     fs,
     io::{self, Cursor},
@@ -6,16 +7,24 @@ use std::{
         ffi::OsStringExt,
         fs::{PermissionsExt, symlink},
     },
+    path::Path,
+    process::Command,
+    sync::mpsc,
 };
 
+use capsid_core::len_u64;
 use capsid_file::{Durability, Entry, Node, Result, Root, Snapshot, Tree};
 use capsid_protocol::{
     ContentDigest, VERSION,
     copy::{MAX_BYTES, MAX_ENTRIES},
     read_frame, write_frame,
 };
+use rustix::{
+    fs::{AtFlags, CWD, FileType, Mode, mknodat, statat},
+    process::{self, Resource, Rlimit},
+};
 
-fn round_trip(snapshot: &Snapshot, scratch: &std::path::Path) -> Result<Snapshot> {
+fn round_trip(snapshot: &Snapshot, scratch: &Path) -> Result<Snapshot> {
     let mut bytes = Vec::new();
     snapshot.send(&mut bytes)?;
     Snapshot::receive(&mut Cursor::new(bytes), scratch)
@@ -66,11 +75,11 @@ fn test_directory_merge_preserves_binary_names_modes_links_and_unrelated_data() 
     );
     assert_eq!(
         fs::read_link(output.path().join("source/link"))?,
-        std::path::Path::new("file")
+        Path::new("file")
     );
     assert_eq!(
         fs::read_link(output.path().join("source/absolute"))?,
-        std::path::Path::new("/outside/never-read")
+        Path::new("/outside/never-read")
     );
     assert!(output.path().join("source/empty").is_dir());
     // Repeating a completed copy converges without changing an unrelated inode.
@@ -220,7 +229,7 @@ fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> Result<()> 
     assert_eq!(fs::read_dir(receiver_scratch.path())?.count(), 0);
     let mut damaged = Vec::new();
     let mut cursor = Cursor::new(&bytes);
-    while cursor.position() < bytes.len() as u64 {
+    while cursor.position() < len_u64(bytes.len()) {
         let mut packet: serde_json::Value = read_frame(&mut cursor)?;
         if packet["kind"] == "data"
             && let Some(encoded) = packet["bytes"].as_str()
@@ -323,11 +332,11 @@ fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets(
 fn test_fifo_is_neither_read_nor_replaced_by_copy() -> Result<()> {
     let source = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
+    mknodat(
+        CWD,
         source.path().join("fifo"),
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        FileType::Fifo,
+        Mode::RUSR | Mode::WUSR,
         0,
     )?;
     assert!(Snapshot::capture(&Root::open(source.path())?, b"fifo", scratch.path()).is_err());
@@ -344,15 +353,8 @@ fn test_fifo_is_neither_read_nor_replaced_by_copy() -> Result<()> {
             )
             .is_err()
     );
-    let stat = rustix::fs::statat(
-        rustix::fs::CWD,
-        source.path().join("fifo"),
-        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-    )?;
-    assert_eq!(
-        rustix::fs::FileType::from_raw_mode(stat.st_mode),
-        rustix::fs::FileType::Fifo
-    );
+    let stat = statat(CWD, source.path().join("fifo"), AtFlags::SYMLINK_NOFOLLOW)?;
+    assert_eq!(FileType::from_raw_mode(stat.st_mode), FileType::Fifo);
     Ok(())
 }
 
@@ -374,7 +376,7 @@ fn test_an_explicit_destination_mount_is_a_valid_copy_root() -> Result<()> {
         scratch.path(),
     )?;
     snapshot.publish(
-        &Root::open(std::path::Path::new("/dev"))?,
+        &Root::open(Path::new("/dev"))?,
         b"/shm",
         None,
         Durability::Synced,
@@ -386,8 +388,8 @@ fn test_an_explicit_destination_mount_is_a_valid_copy_root() -> Result<()> {
 #[test]
 fn test_a_large_directory_tree_fits_a_small_descriptor_budget() -> Result<()> {
     const CHILD: &str = "CAPSID_COPY_DESCRIPTOR_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe()?)
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe()?)
             .args([
                 "--exact",
                 "test_a_large_directory_tree_fits_a_small_descriptor_budget",
@@ -403,9 +405,9 @@ fn test_a_large_directory_tree_fits_a_small_descriptor_budget() -> Result<()> {
         );
         return Ok(());
     }
-    rustix::process::setrlimit(
-        rustix::process::Resource::Nofile,
-        rustix::process::Rlimit {
+    process::setrlimit(
+        Resource::Nofile,
+        Rlimit {
             current: Some(128),
             maximum: Some(128),
         },
@@ -426,8 +428,8 @@ fn test_a_large_directory_tree_fits_a_small_descriptor_budget() -> Result<()> {
 #[test]
 fn test_maximum_depth_fits_a_connection_worker_stack() -> Result<()> {
     const CHILD: &str = "CAPSID_COPY_STACK_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe()?)
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe()?)
             .args([
                 "--exact",
                 "test_maximum_depth_fits_a_connection_worker_stack",
@@ -452,7 +454,7 @@ fn test_maximum_depth_fits_a_connection_worker_stack() -> Result<()> {
         deepest.push("d");
     }
     fs::write(&deepest, b"deepest payload")?;
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = mpsc::channel();
     let mut workers = capsid_relay::Connections::default();
     let copy = move || -> Result<()> {
         let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;

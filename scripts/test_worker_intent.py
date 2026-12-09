@@ -11,189 +11,174 @@ import json
 import os
 import shutil
 import subprocess
-import traceback
 import uuid
-from pathlib import Path
-from types import SimpleNamespace
 
-import scratch
 from acceptance_arguments import PROBE, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import process, wait_until
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import start_worker
+from cluster_fixture import Cluster
 from guest_images import digest
-from node_observer import NodeObserver
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout", probe=PROBE)
     args = parser.parse_args()
-    report_dir = args.report_dir.resolve()
-    report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    shutil.copyfile(__file__, report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="capsid-wi-", default_dir="/var/tmp"))
-    node, state, worker, source = (root / name for name in ("node", "s", "w", "source"))
-    state.mkdir(mode=0o700)
-    os.environ["CAPSID_CONFIG_DIR"] = str(root / "config")
-    capsid = args.capsid.resolve()
-    assets = args.assets.resolve()
-    probe = args.probe.resolve()
-    session = CliSession(capsid, state, report_dir, True, assets)
-    worker_session = SimpleNamespace(root=worker, daemon=None)
-    observers = [NodeObserver(session), NodeObserver(worker_session)]
-    agents, commands = [], []
-    sequence = 0
-    report = Report(
-        report_dir,
-        capsid=capsid,
-        guest_assets=json.loads(assets.read_bytes()),
-        probe_sha256=digest(probe),
-        state_root=str(root),
+    with suite(
+        args,
+        "capsid-wi-",
         actual_separate_machine=False,
         scope="real CLI agent and microVM runtime on one kernel; local fixture command injection and image copy; no remote command dispatch",
-    )
-    checked = report.checked
+    ) as report:
+        root, report_dir = report.root, report.directory
+        shutil.copyfile(__file__, report_dir / "driver.py")
+        node, state, source = (root / name for name in ("node", "s", "source"))
+        state.mkdir(mode=0o700)
+        os.environ["CAPSID_CONFIG_DIR"] = str(root / "config")
+        capsid = args.capsid.resolve()
+        assets = args.assets.resolve()
+        probe = args.probe.resolve()
+        report["guest_assets"] = json.loads(assets.read_bytes())
+        report["probe_sha256"] = digest(probe)
+        session = CliSession(capsid, state, report_dir, True, assets)
+        cluster = Cluster(report, session, 1, cpus=None)
+        worker = cluster.workers[0].root
+        commands = []
+        sequence = 0
 
-    # The worker runs without a controller here, so session.wait does not apply.
-    def wait(predicate, timeout=35):
-        return wait_until(
-            predicate, timeout, 0.1, description="expected accepted worker state"
-        )
-
-    def run(*arguments, expected=0):
-        result = subprocess.run(
-            [str(capsid), "--json", *map(str, arguments)],
-            text=True,
-            capture_output=True,
-            timeout=35,
-            check=False,
-        )
-        assert result.returncode == expected, result.stderr
-        if expected:
-            return result.stderr
-        return json.loads(result.stdout) if result.stdout.strip() else None
-
-    def invoke(action, payload=None, directory=worker, expected=0):
-        result = subprocess.run(
-            [str(probe), str(directory), action],
-            input=json.dumps(payload) if payload is not None else "",
-            text=True,
-            capture_output=True,
-            timeout=35,
-            check=False,
-        )
-        assert result.returncode == expected, (action, result.stdout, result.stderr)
-        return json.loads(result.stdout) if expected == 0 else result.stderr
-
-    def status():
-        return run("node", "status", "--state-dir", worker)
-
-    def start_agent(label):
-        child = start_worker(
-            session,
-            worker,
-            report_dir / f"{label}.log",
-            ingress=False,
-            expect_online=False,
-        )
-        agents.append(child)
-        worker_session.daemon = child
-
-        def ready():
-            if child.poll() is not None:
-                raise RuntimeError((report_dir / f"{label}.log").read_text())
-            if not (worker / "agent-status.json").exists():
-                return None
-            saved = status()
-            return (
-                saved
-                if saved["process_live"]
-                and saved["record"]["process"]["pid"] == child.pid
-                and saved["record"]["state"]["kind"] == "connected"
-                else None
+        def run(*arguments, expected=0):
+            result = subprocess.run(
+                [str(capsid), "--json", *map(str, arguments)],
+                text=True,
+                capture_output=True,
+                timeout=35,
+                check=False,
             )
+            assert result.returncode == expected, result.stderr
+            if expected:
+                return result.stderr
+            return json.loads(result.stdout) if result.stdout.strip() else None
 
-        return child, wait(ready)
+        def invoke(action, payload=None, directory=worker, expected=0):
+            result = subprocess.run(
+                [str(probe), str(directory), action],
+                input=json.dumps(payload) if payload is not None else "",
+                text=True,
+                capture_output=True,
+                timeout=35,
+                check=False,
+            )
+            assert result.returncode == expected, (action, result.stdout, result.stderr)
+            return json.loads(result.stdout) if expected == 0 else result.stderr
 
-    def observation(instance, kind=None):
-        rows = invoke("observations")
-        return next(
-            (
-                row
-                for row in rows
-                if row["instance"]["id"] == instance
-                and (kind is None or row["instance"]["observed"]["kind"] == kind)
-            ),
-            None,
-        )
+        def status():
+            return run("node", "status", "--state-dir", worker)
 
-    def deliver(value):
-        nonlocal sequence
-        sequence += 1
-        saved = status()["record"]
-        envelope = {
-            "session": {
-                "cluster": saved["cluster"],
-                "node": saved["node"],
-                "agent": saved["agent"],
-                "controller_epoch": saved["state"]["controller_epoch"],
-            },
-            "command": {"protocol": execution_version, "sequence": sequence, **value},
-        }
-        receipt = invoke("apply", envelope)
-        commands.append(envelope)
-        return envelope, receipt
+        def start_agent():
+            child = cluster.start(0, ingress=False, expect_online=False)
 
-    def step(instance, action, observed=None):
-        return invoke(
-            "step",
-            {
-                "instance": instance,
-                "request_id": str(uuid.uuid4()),
-                "action": action,
-                "observed": observed,
-            },
-            directory=source,
-        )
-
-    def guest(attempt, argv):
-        request = str(uuid.uuid4())
-        reply = invoke(
-            "guest",
-            {
-                "attempt": attempt,
-                "request": request,
-                "action": {"kind": "exec", "argv": argv},
-            },
-        )
-        if reply["kind"] == "exec" and reply["state"]["kind"] == "running":
-
-            def finished():
-                result = invoke(
-                    "guest",
-                    {
-                        "attempt": attempt,
-                        "request": str(uuid.uuid4()),
-                        "action": {"kind": "exec_status", "exec_id": request},
-                    },
-                )
+            def ready():
+                if child.poll() is not None:
+                    raise RuntimeError(
+                        f"worker exited {child.returncode}; inspect the agent logs in {report_dir}"
+                    )
+                if not (worker / "agent-status.json").exists():
+                    return None
+                saved = status()
                 return (
-                    result
-                    if result["kind"] == "exec" and result["state"]["kind"] == "exited"
+                    saved
+                    if saved["process_live"]
+                    and saved["record"]["process"]["pid"] == child.pid
+                    and saved["record"]["state"]["kind"] == "connected"
                     else None
                 )
 
-            reply = wait(finished)
-        assert reply["kind"] == "exec" and reply["state"]["kind"] == "exited", reply
-        assert reply["state"]["outcome"] == {"kind": "code", "value": 0}, reply
-        return base64.b64decode(reply["state"]["stdout"]).decode()
+            return child, wait_until(ready, timeout=35)
 
-    def snapshot(attempt):
-        return json.loads((worker / "attempts" / attempt / "status.json").read_bytes())
+        def observation(instance, kind=None):
+            rows = invoke("observations")
+            return next(
+                (
+                    row
+                    for row in rows
+                    if row["instance"]["id"] == instance
+                    and (kind is None or row["instance"]["observed"]["kind"] == kind)
+                ),
+                None,
+            )
 
-    try:
+        def deliver(value):
+            nonlocal sequence
+            sequence += 1
+            saved = status()["record"]
+            envelope = {
+                "session": {
+                    "cluster": saved["cluster"],
+                    "node": saved["node"],
+                    "agent": saved["agent"],
+                    "controller_epoch": saved["state"]["controller_epoch"],
+                },
+                "command": {
+                    "protocol": execution_version,
+                    "sequence": sequence,
+                    **value,
+                },
+            }
+            receipt = invoke("apply", envelope)
+            commands.append(envelope)
+            return envelope, receipt
+
+        def step(instance, action, observed=None):
+            return invoke(
+                "step",
+                {
+                    "instance": instance,
+                    "request_id": str(uuid.uuid4()),
+                    "action": action,
+                    "observed": observed,
+                },
+                directory=source,
+            )
+
+        def guest(attempt, argv):
+            request = str(uuid.uuid4())
+            reply = invoke(
+                "guest",
+                {
+                    "attempt": attempt,
+                    "request": request,
+                    "action": {"kind": "exec", "argv": argv},
+                },
+            )
+            if reply["kind"] == "exec" and reply["state"]["kind"] == "running":
+
+                def finished():
+                    result = invoke(
+                        "guest",
+                        {
+                            "attempt": attempt,
+                            "request": str(uuid.uuid4()),
+                            "action": {"kind": "exec_status", "exec_id": request},
+                        },
+                    )
+                    return (
+                        result
+                        if result["kind"] == "exec"
+                        and result["state"]["kind"] == "exited"
+                        else None
+                    )
+
+                reply = wait_until(finished, timeout=35)
+            assert reply["kind"] == "exec" and reply["state"]["kind"] == "exited", reply
+            assert reply["state"]["outcome"] == {"kind": "code", "value": 0}, reply
+            return base64.b64decode(reply["state"]["stdout"]).decode()
+
+        def snapshot(attempt):
+            return json.loads(
+                (worker / "attempts" / attempt / "status.json").read_bytes()
+            )
+
         execution_version = invoke("version")["cluster_protocol_version"]
         report["execution_version"] = execution_version
         session.start()
@@ -206,7 +191,7 @@ def main():
         grant = root / "worker.json"
         session.command("cluster", "token", "--output", grant)
         run("node", "join", "--state-dir", worker, "--enrollment-file", grant)
-        agent, before = start_agent("agent")
+        agent, before = start_agent()
         # Image transport is a separate milestone. Preserve and verify the exact
         # prepared manifest and regular artifact bytes for this runtime fixture.
         image_source = state / "images" / selected.removeprefix("sha256:")
@@ -227,7 +212,7 @@ def main():
         )
         first, receipt = deliver(original)
         id, attempt = original["instance"]["id"], original["instance"]["attempt"]
-        running = wait(lambda: observation(id, "running"))
+        running = wait_until(lambda: observation(id, "running"), timeout=35)
         vmm = snapshot(attempt)["runtime"]["process"]
         assert process(vmm) and not (worker / "controller.db").exists()
         assert (
@@ -245,21 +230,27 @@ def main():
             )
             == ""
         )
-        checked(
+        report.check(
             "accepted_ordered_command_boots_a_real_vm_once_without_a_worker_controller_database"
         )
         old_ack = {"instance": id, "attempt": attempt, "sequence": running["sequence"]}
         session.crash_daemon()
-        wait(lambda: status()["record"]["state"]["kind"] == "disconnected")
+        wait_until(
+            lambda: status()["record"]["state"]["kind"] == "disconnected", timeout=35
+        )
         assert agent.poll() is None and process(vmm)
         assert guest(attempt, ["/bin/cat", "/tmp/worker-marker"]) == "retained\n"
         session.start()
-        wait(lambda: status()["record"]["state"]["kind"] == "connected")
-        checked("controller_outage_preserves_cached_execution_and_private_guest_data")
+        wait_until(
+            lambda: status()["record"]["state"]["kind"] == "connected", timeout=35
+        )
+        report.check(
+            "controller_outage_preserves_cached_execution_and_private_guest_data"
+        )
         agent.kill()
         agent.wait(timeout=10)
         assert process(vmm)
-        agent, restarted = start_agent("agent-restarted")
+        agent, restarted = start_agent()
         assert (
             restarted["record"]["agent"]["generation"]
             > before["record"]["agent"]["generation"]
@@ -272,52 +263,54 @@ def main():
         ]
         assert invoke("apply", replay) == receipt
         assert process(vmm) and snapshot(attempt)["runtime"]["process"] == vmm
-        checked(
+        report.check(
             "agent_sigkill_and_reconnect_adopt_the_same_vm_and_fence_the_old_process_envelope"
         )
         stopped_command = step(id, "stop")
         deliver(stopped_command)
-        stopped = wait(
+        stopped = wait_until(
             lambda: (
                 row
                 if (row := observation(id, "stopped"))
                 and row["ownership"]
                 and row["ownership"]["cleanup"] == "termination_confirmed"
                 else None
-            )
+            ),
+            timeout=35,
         )
         assert not process(vmm)
         assert not invoke("ack", old_ack)
         assert observation(id)["sequence"] >= stopped["sequence"]
-        checked(
+        report.check(
             "stop_waits_for_actual_termination_and_a_stale_ack_cannot_discard_newer_proof"
         )
         start = step(id, "start", observed=stopped["instance"]["observed"])
         _, _ = deliver(start)
         next_attempt = start["instance"]["attempt"]
-        wait(lambda: observation(id, "running"))
+        wait_until(lambda: observation(id, "running"), timeout=35)
         assert (
             next_attempt != attempt
             and guest(next_attempt, ["/bin/cat", "/tmp/worker-marker"]) == "retained\n"
         )
         invoke("apply", replay, expected=1)
-        checked(
+        report.check(
             "controller_selected_restart_uses_a_new_attempt_and_the_original_private_disk"
         )
         deliver(step(id, "stop"))
-        stopped_again = wait(
+        stopped_again = wait_until(
             lambda: (
                 row
                 if (row := observation(id, "stopped"))
                 and row["ownership"]
                 and row["ownership"]["cleanup"] == "termination_confirmed"
                 else None
-            )
+            ),
+            timeout=35,
         )
         deliver(step(id, "remove", observed=stopped_again["instance"]["observed"]))
-        wait(lambda: observation(id, "removed"))
+        wait_until(lambda: observation(id, "removed"), timeout=35)
         assert not (worker / "instances" / id).exists()
-        checked("explicit_removal_cleans_all_retained_attempts_after_termination")
+        report.check("explicit_removal_cleans_all_retained_attempts_after_termination")
         auto_spec = {
             **spec,
             "name": "automatic",
@@ -331,14 +324,15 @@ def main():
         )
         deliver(automatic)
         auto_id = automatic["instance"]["id"]
-        completed = wait(
+        completed = wait_until(
             lambda: (
                 row
                 if (row := observation(auto_id, "stopped"))
                 and row["completion"]
                 and row["ownership"]["cleanup"] == "termination_confirmed"
                 else None
-            )
+            ),
+            timeout=35,
         )
         assert completed["instance"]["desired"] == "running"
         assert (worker / "instances" / auto_id / "private.ext4").exists()
@@ -346,7 +340,7 @@ def main():
             completed["completion"]["application"]["bytes"]
         )
         deliver(step(auto_id, "remove", observed=completed["instance"]["observed"]))
-        removed = wait(lambda: observation(auto_id, "removed"))
+        removed = wait_until(lambda: observation(auto_id, "removed"), timeout=35)
         assert removed["completion"] and not (worker / "instances" / auto_id).exists()
         assert invoke(
             "ack",
@@ -356,7 +350,7 @@ def main():
                 "sequence": removed["sequence"],
             },
         )
-        checked(
+        report.check(
             "automatic_completion_retains_logs_and_waits_for_controller_authorized_removal"
         )
         agent.terminate()
@@ -369,7 +363,7 @@ def main():
         assert "state recovery is incomplete" in diagnostic
         assert (worker / "worker.db").read_bytes() == before_fence
         (worker / "recovery.json").unlink()
-        checked(
+        report.check(
             "recovery_fence_refuses_agent_startup_before_modifying_accepted_history"
         )
         assert (
@@ -377,49 +371,7 @@ def main():
             and not (worker / "controller.db.raft").exists()
         )
         report.succeed()
-    except Exception:
-        report["error"] = traceback.format_exc()
-    finally:
-        try:
-            # Stop actual owned VMMs even if a protocol assertion failed. Their
-            # supervisors then finish durable shutdown; never erase live state.
-            for path in (worker / "attempts").glob("*/status.json"):
-                saved = json.loads(path.read_bytes())
-                if saved.get("runtime", {}).get("kind") == "running" and process(
-                    saved["runtime"]["process"]
-                ):
-                    identity = saved["runtime"]["process"]
-                    if process(identity):
-                        os.kill(identity["pid"], 15)
-            wait(
-                lambda: all(
-                    not process(json.loads(p.read_bytes())["supervisor"])
-                    for p in (worker / "attempts").glob("*/status.json")
-                ),
-                timeout=35,
-            )
-            for child in agents:
-                if child.poll() is None:
-                    child.terminate()
-                    child.wait(timeout=15)
-        except Exception:
-            report["cleanup_error"] = traceback.format_exc()
-            report.fail()
-        session.stop_daemon()
-        report["processes"] = [
-            identity for observer in observers for identity in observer.stop()
-        ]
-        if any(process(identity) for identity in report["processes"]):
-            report.fail()
-        elif "cleanup_error" not in report:
-            shutil.rmtree(root)
-            report["state_removed"] = True
-        report.save()
-    if not report.passed:
-        print(report.get("error", report.get("cleanup_error", "owned process remains")))
-        return 1
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -5,24 +5,19 @@ import argparse
 import errno
 import json
 import os
-import shutil
 import socket
 import sqlite3
 import subprocess
-import sys
 import time
 import traceback
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_network import command, host_namespace, namespaced
 from acceptance_process import kill, process
-from acceptance_report import Report
+from acceptance_suite import suite
 from cli_session import CliSession
 
-REPO = Path(__file__).resolve().parent.parent
 SETUP = (
     "network_reserved",
     "network_namespace",
@@ -66,21 +61,31 @@ def lab(args):
     assert {
         v["ifname"] for v in json.loads(command("ip", "-json", "link", "show"))
     } == {"lo"}
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-ef-", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid, root, args.report_dir, True, args.assets, default_egress=None
-    )
-    faults = root / "faults"
-    faults.mkdir(mode=0o700)
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
-        cases=[],
-        guest_assets=json.loads(args.assets.read_bytes()),
-    )
-    clean, clients = False, []
-    try:
+    with suite(args, "capsid-ef-", cases=[]) as report:
+        root = report.root
+        report["guest_assets"] = json.loads(args.assets.read_bytes())
+        session = CliSession(
+            args.capsid, root, report.directory, True, args.assets, default_egress=None
+        )
+        report.defer(session.stop_daemon)
+        faults = root / "faults"
+        faults.mkdir(mode=0o700)
+        clients = []
+
+        @report.defer
+        def release():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("ps"):
+                    if instance["observed"]["kind"] != "removed":
+                        stop_request(session, instance["id"])
+            for flag in faults.iterdir():
+                if flag.is_file() and not flag.name.endswith(".reached"):
+                    flag.unlink()
+            for client in clients:
+                if client.poll() is None:
+                    client.terminate()
+                    client.wait(timeout=5)
+
         command("ip", "link", "set", "lo", "up")
         command("ip", "link", "add", "wan0", "type", "dummy")
         command("ip", "addr", "add", "192.0.2.1/24", "dev", "wan0")
@@ -167,7 +172,7 @@ def lab(args):
                 assert snapshot["observed"]["kind"] == "stopped" and snapshot[
                     "observed"
                 ]["outcome"] == {"kind": "code", "value": 0}
-            kill(reached["process"])
+            assert kill(reached["process"])
             flag.unlink()
             session.wait(lambda: not process(reached["process"]))
             saved = worker_record(session, root, instance["attempt"])
@@ -208,7 +213,7 @@ def lab(args):
                 v.get("table", {}).get("name", "").startswith("capsid_")
                 for v in tables["nftables"]
             )
-            report.checked(point + "_crash_recovers_without_replay_or_resource_leak")
+            report.check(point + "_crash_recovers_without_replay_or_resource_leak")
         if not args.boundaries_only:
             for action in ("cancel", "foreign_interface", "foreign_table"):
                 point = "network_dns_ready"
@@ -274,7 +279,7 @@ def lab(args):
                         "outcome": None,
                     }
                 else:
-                    kill(reached["process"])
+                    assert kill(reached["process"])
                     flag.unlink()
                     session.wait(lambda: not process(reached["process"]))
                     session.wait(
@@ -337,7 +342,7 @@ def lab(args):
                     v["ifname"].startswith("ce")
                     for v in json.loads(command("ip", "-json", "link", "show"))
                 )
-                report.checked(action + "_preserves_ownership_and_converges")
+                report.check(action + "_preserves_ownership_and_converges")
             foreign = json.loads(command("ip", "-json", "link", "show", "foreign0"))
             assert foreign[0]["ifalias"] == "fixture foreign interface"
         sentinel = json.loads(
@@ -345,34 +350,9 @@ def lab(args):
         )
         counter = [v["counter"] for v in sentinel["nftables"] if "counter" in v][0]
         assert counter["packets"] == 7 and counter["bytes"] == 777
-        report.checked("unrelated_host_rules_and_counters_are_unchanged")
-        clean = True
-    finally:
-        if session.daemon is not None and session.daemon.poll() is None:
-            for instance in session.json("ps"):
-                if instance["observed"]["kind"] != "removed":
-                    stop_request(session, instance["id"])
-        for flag in faults.iterdir():
-            if flag.is_file() and not flag.name.endswith(".reached"):
-                flag.unlink()
-        for client in clients:
-            if client.poll() is None:
-                client.terminate()
-                client.wait(timeout=5)
-        session.stop_daemon()
-        if clean:
-            report.succeed(diagnostic=True)
-        report["state_root"] = None if clean else str(root)
-        report.save()
-        if clean:
-            shutil.rmtree(root)
-        else:
-            print(
-                f"state retained at {root}; confirm all processes stopped before removal",
-                file=sys.stderr,
-            )
-    print(f"PASS: {len(report['checks'])} network crash recovery checks")
-    return 0
+        report.check("unrelated_host_rules_and_counters_are_unchanged")
+        print(f"PASS: {len(report.checks)} network crash recovery checks")
+        report.succeed(diagnostic=True)
 
 
 def main():

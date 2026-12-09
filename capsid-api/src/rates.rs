@@ -1,5 +1,6 @@
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
+use capsid_core::{millis, sync, units::MINUTE_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{ProjectId, TokenId, access::Principal};
 
@@ -8,8 +9,6 @@ use crate::tokens::Caller;
 // One request, in thousandths of a request, so that a bucket refills
 // between whole requests.
 const REQUEST: u64 = 1000;
-
-const MINUTE_MS: u64 = 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
@@ -62,7 +61,7 @@ impl Rates {
     // Takes a request from every bucket, or from none: the error names the
     // first bucket that is empty and the milliseconds until it holds one.
     fn take(&self, keys: &[(Key, u32)], now: Instant) -> Result<(), (usize, u64)> {
-        let mut buckets = capsid_host::lock(&self.0);
+        let mut buckets = sync::lock(&self.0);
         for (index, (key, per_minute)) in keys.iter().enumerate() {
             let per_minute = u64::from(*per_minute);
             let capacity = per_minute.saturating_mul(REQUEST);
@@ -70,8 +69,7 @@ impl Rates {
                 held: capacity,
                 at: now,
             });
-            let elapsed =
-                u64::try_from(now.duration_since(bucket.at).as_millis()).unwrap_or(u64::MAX);
+            let elapsed = millis(now.duration_since(bucket.at));
             let refilled = elapsed.saturating_mul(per_minute).saturating_mul(REQUEST) / MINUTE_MS;
             bucket.held = bucket.held.saturating_add(refilled).min(capacity);
             bucket.at = now;
@@ -94,7 +92,7 @@ impl Rates {
 }
 
 fn over(who: &str, rate: u32, wait_ms: u64) -> Error {
-    Error::quota(format!(
+    Error::quota_exceeded(format!(
         "{who} is over its rate of {rate} requests a minute; retry in {} s",
         wait_ms.div_ceil(1000)
     ))

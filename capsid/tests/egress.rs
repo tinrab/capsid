@@ -1,15 +1,17 @@
 mod testing;
 
 use std::{
-    fs,
+    fs, io,
     os::unix::fs::PermissionsExt,
+    path::Path,
     process::{Child, Command, Output, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
-use crate::testing::Result;
+use capsid_core::testing::Result;
 
 struct Daemon(Child);
 
@@ -20,7 +22,7 @@ impl Drop for Daemon {
     }
 }
 
-fn cli(socket: &std::path::Path, args: &[&str]) -> std::io::Result<Output> {
+fn cli(socket: &Path, args: &[&str]) -> io::Result<Output> {
     Command::new(env!("CARGO_BIN_EXE_capsid"))
         .arg("--socket")
         .arg(socket)
@@ -74,7 +76,7 @@ fn test_catalogue_commands_preserve_pins_and_replay_through_the_daemon() -> Resu
             )
             .into());
         }
-        std::thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(20));
     }
     let definition = root.path().join("policy.json");
     let spec = json!({

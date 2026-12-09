@@ -6,8 +6,9 @@ use capsid_cluster_protocol::{
     sessions::{Connect, Heartbeat},
 };
 use capsid_cluster_registry::Registry;
+use capsid_core::testing::Result;
 use capsid_error::Error;
-use capsid_host::{StateLayout, testing::free_address};
+use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, PeerDigest, SigningRequest};
 use capsid_model::{
     AgentId, AgentTag, NodeId,
@@ -19,8 +20,6 @@ use capsid_placement::node::Report;
 use capsid_store::ControllerStore;
 
 use crate::bootstrap::initialize;
-
-pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity, Error> {
     Ok(capsid_identity::bootstrap(
@@ -81,9 +80,10 @@ impl Cluster {
 
     pub(crate) fn at(endpoint: Endpoint) -> Result<Self, Error> {
         let root = tempfile::tempdir()?;
-        let authority = Authority::isolated(&root.path().controller_db())?;
+        let state = StateRoot::new(root.path());
+        let authority = Authority::isolated(&state.controller_db())?;
         let identity = initialize(
-            root.path(),
+            &state,
             &authority,
             NodeId::new(),
             endpoint,

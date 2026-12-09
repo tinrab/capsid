@@ -1,9 +1,9 @@
-use std::{convert::Infallible, fs, os::unix::fs::MetadataExt as _, path::PathBuf, time::Duration};
+use std::{convert::Infallible, fs, os::unix::fs::MetadataExt as _, time::Duration};
 
 use capsid_error::{Error, Result};
 #[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
-use capsid_host::{ServiceTask, StateLayout, net};
+use capsid_host::{ServiceTask, StateRoot, net};
 use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
@@ -12,10 +12,11 @@ use hyper::{
         HeaderValue, Method, Request as HttpRequest, Response, StatusCode,
         header::{CACHE_CONTROL, CONTENT_TYPE},
     },
+    server::conn::http1,
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::{net::UnixStream, sync::mpsc, task::JoinSet};
+use tokio::{net::UnixStream, sync::mpsc, task::JoinSet, time};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -131,7 +132,7 @@ impl Drop for Detached {
 }
 
 impl Authority {
-    pub fn start(root: PathBuf) -> Result<Self> {
+    pub fn start(root: StateRoot) -> Result<Self> {
         let path = root.egress_socket();
         let listener = net::bind_owned_socket(&path)?;
         let inode = fs::metadata(&path)?.ino();
@@ -199,7 +200,7 @@ async fn run_jobs(
 async fn run_job(source: Source, job: Job) {
     let result = tokio::select! {
         () = job.stop.cancelled() => Err(unavailable()),
-        result = tokio::time::timeout(JOB_TIMEOUT, source.execute(job.session, job.work)) => {
+        result = time::timeout(JOB_TIMEOUT, source.execute(job.session, job.work)) => {
             result.unwrap_or_else(|_| Err(unavailable()))
         }
     };
@@ -216,14 +217,14 @@ async fn connection(source: Source, stream: UnixStream) -> Result<()> {
             Ok::<_, Infallible>(response)
         }
     });
-    let connection = hyper::server::conn::http1::Builder::new()
+    let connection = http1::Builder::new()
         .keep_alive(false)
         .max_headers(MAX_HEADERS)
         .max_buf_size(MAX_BUFFER_BYTES)
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
         .serve_connection(TokioIo::new(stream), service);
-    let _ = tokio::time::timeout(CONNECTION_TIMEOUT, connection).await;
+    let _ = time::timeout(CONNECTION_TIMEOUT, connection).await;
     Ok(())
 }
 

@@ -1,6 +1,9 @@
-"""Process ownership and accounting shared by acceptance drivers."""
+"""Process ownership and accounting shared by acceptance drivers.
 
-import ctypes
+Only this module reads `/proc/<pid>/stat`. A process is named by its identity,
+its PID and its start time in clock ticks, so a reused PID is never followed.
+"""
+
 import json
 import os
 import signal
@@ -9,56 +12,39 @@ import time
 from pathlib import Path
 
 
+def stat(pid):
+    """The fields of `/proc/<pid>/stat` after the command name, from the state on."""
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+
+
 def process(identity):
     try:
-        stat = (
-            Path(f"/proc/{identity['pid']}/stat").read_text().rsplit(")", 1)[1].split()
-        )
-        return stat[0] not in ("Z", "X") and int(stat[19]) == identity["start_ticks"]
+        fields = stat(identity["pid"])
     except (FileNotFoundError, ProcessLookupError):
         return False
+    return fields[0] not in ("Z", "X") and int(fields[19]) == identity["start_ticks"]
 
 
-def kill(identity):
-    # This Python build omits os.pidfd_open; use the libc wrappers with explicit
-    # signatures so the check and signal still refer to one pinned process.
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.pidfd_open.argtypes = (ctypes.c_int, ctypes.c_uint)
-    libc.pidfd_open.restype = ctypes.c_int
-    libc.pidfd_send_signal.argtypes = (
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        ctypes.c_uint,
-    )
-    libc.pidfd_send_signal.restype = ctypes.c_int
-    descriptor = libc.pidfd_open(identity["pid"], 0)
-    if descriptor < 0:
-        raise OSError(ctypes.get_errno(), "pidfd_open")
+def kill(identity, number=signal.SIGKILL):
+    """Signal the process `identity` names through a pidfd; return whether it was signalled."""
     try:
-        assert process(identity)
-        if libc.pidfd_send_signal(descriptor, signal.SIGKILL, None, 0):
-            raise OSError(ctypes.get_errno(), "pidfd_send_signal")
+        descriptor = os.pidfd_open(identity["pid"])
+    except ProcessLookupError:
+        return False
+    try:
+        if not process(identity):
+            return False
+        signal.pidfd_send_signal(descriptor, number)
+        return True
+    except ProcessLookupError:
+        return False
     finally:
         os.close(descriptor)
 
 
 def terminate_owned(identities, *, timeout=10):
     """End recorded owners after failed graceful cleanup without following PID reuse."""
-    forced = []
-    for record in identities:
-        if not process(record):
-            continue
-        try:
-            descriptor = os.pidfd_open(record["pid"])
-            try:
-                if process(record):
-                    signal.pidfd_send_signal(descriptor, signal.SIGKILL)
-                    forced.append(record)
-            finally:
-                os.close(descriptor)
-        except ProcessLookupError:
-            pass
+    forced = [record for record in identities if kill(record)]
     deadline = time.monotonic() + timeout
     live = [record for record in identities if process(record)]
     while live and time.monotonic() < deadline:
@@ -71,12 +57,28 @@ def children(pid):
     result = []
     for path in Path("/proc").glob("[0-9]*/stat"):
         try:
-            stat = path.read_text().rsplit(")", 1)[1].split()
-            if int(stat[1]) == pid:
-                result.append({"pid": int(path.parent.name), "state": stat[0]})
+            fields = stat(path.parent.name)
         except (FileNotFoundError, ProcessLookupError, PermissionError):
-            pass
+            continue
+        if int(fields[1]) == pid:
+            result.append(
+                {
+                    "pid": int(path.parent.name),
+                    "state": fields[0],
+                    "start_ticks": int(fields[19]),
+                }
+            )
     return result
+
+
+def descendants(pid):
+    """The identities of every process below `pid`."""
+    found, pending = [], [pid]
+    while pending:
+        for child in children(pending.pop()):
+            found.append({"pid": child["pid"], "start_ticks": child["start_ticks"]})
+            pending.append(child["pid"])
+    return found
 
 
 def journal(root, attempt):
@@ -88,14 +90,13 @@ def journal(root, attempt):
 
 
 def identity(pid):
-    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    return {"pid": pid, "start_ticks": int(fields[19])}
+    return {"pid": pid, "start_ticks": int(stat(pid)[19])}
 
 
 def resources(pid):
     """Sample one process identity, including exit after address-space release."""
     root = Path(f"/proc/{pid}")
-    fields = (root / "stat").read_text().rsplit(")", 1)[1].split()
+    fields = stat(pid)
     fd_error = None
     try:
         descriptors = len(list((root / "fd").iterdir()))
@@ -112,7 +113,7 @@ def resources(pid):
         raise fd_error
     rss = int(status["VmRSS"].split()[0]) if has_memory else 0
     peak_rss = int(status["VmHWM"].split()[0]) if has_memory else 0
-    final = (root / "stat").read_text().rsplit(")", 1)[1].split()
+    final = stat(pid)
     if final[19] != fields[19]:
         raise ProcessLookupError(f"process {pid} changed identity during sampling")
     return {
@@ -158,7 +159,7 @@ def wait_until(
 
 
 def remember(root, identities, categories=("attempts", "publishers")):
-    """Record every supervisor and VMM process a state directory names, by identity."""
+    """Record every supervisor, VMM, and formatter process a state directory names, by identity."""
     for category in categories:
         for path in (Path(root) / category).glob("*/status.json"):
             try:
@@ -169,8 +170,9 @@ def remember(root, identities, categories=("attempts", "publishers")):
             records = (
                 [value["process"]] if "process" in value else [value["supervisor"]]
             )
-            if value.get("runtime", {}).get("kind") == "running":
-                records.append(value["runtime"]["process"])
+            for key in ("runtime", "formatter"):
+                if value.get(key, {}).get("kind") == "running":
+                    records.append(value[key]["process"])
             for record in records:
                 identities[(record["pid"], record["start_ticks"])] = record
 

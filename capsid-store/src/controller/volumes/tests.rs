@@ -1,13 +1,15 @@
 use std::num::NonZeroU64;
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     ClusterId, RequestId, Valid,
     cluster::WorkerSession,
+    relocation,
     time::UnixMillis,
     volume::{
-        Source, Spec, State,
+        self, Source, Spec, State,
         backup::{self, Policy},
         remote::{self as protocol, Snapshot},
     },
@@ -17,7 +19,7 @@ use capsid_worker_journal::WorkerJournal;
 use crate::{
     ControllerStore,
     controller::{reaper::REMOVED_RETENTION_MS, volumes::*},
-    testing::{Result, enrolled_journal, valid_name},
+    testing::{enrolled_journal, valid_name},
 };
 
 struct Fixture {
@@ -32,15 +34,15 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut source =
-            ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-        let (worker, session) = enrolled_journal(&root.path().worker_db())?;
+        let state = StateRoot::new(root.path());
+        let mut source = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+        let (worker, session) = enrolled_journal(&state.worker_db())?;
         let cluster = session.cluster;
         let volume = source.create_volume_on(
             RequestId::new(),
             Valid::create(Spec {
                 runtime: Default::default(),
-                filesystem: capsid_model::volume::Filesystem::Ext4,
+                filesystem: volume::Filesystem::Ext4,
                 name: valid_name("data"),
                 size_mib: 32,
                 uid: 0,
@@ -84,7 +86,7 @@ fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewou
     let mut stale = f.session;
     stale.controller_epoch = NonZeroU64::new(2).ok_or("epoch")?;
     assert!(f.worker.accept_volumes(stale, &ready).is_err());
-    let reopened = WorkerJournal::open(&f.root.path().worker_db())?;
+    let reopened = WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db())?;
     assert_eq!(reopened.list_worker_volumes()?[0].state, State::Ready);
     Ok(())
 }
@@ -135,12 +137,12 @@ fn test_lost_projection_and_ready_volume_without_history_fail_before_reprovision
     let mut snapshot = f.snapshot()?;
     snapshot.volumes[0].state = State::Ready;
     assert!(f.worker.accept_volumes(f.session, &snapshot).is_err());
-    assert!(f.worker.list_worker_volumes()?.is_empty());
+    assert_eq!(f.worker.list_worker_volumes()?, []);
     f.worker.accept_volumes(f.session, &f.snapshot()?)?;
     f.worker
         .connection
         .execute("DELETE FROM worker_volumes", [])?;
-    assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
+    assert!(WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db()).is_err());
     Ok(())
 }
 
@@ -151,7 +153,7 @@ fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> 
     let mut duplicate = original.clone();
     duplicate.volumes.push(f.volume.clone());
     assert!(f.worker.accept_volumes(f.session, &duplicate).is_err());
-    assert!(f.worker.list_worker_volumes()?.is_empty());
+    assert_eq!(f.worker.list_worker_volumes()?, []);
     f.worker.accept_volumes(f.session, &original)?;
     let mut changed = original.clone();
     changed.volumes[0].spec.uid = 1000;
@@ -161,7 +163,7 @@ fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> 
     assert!(f.source.observe_volumes(&original, &report).is_err());
     assert_eq!(f.source.find_volume("data")?.state, State::Creating);
     let mut oversized = original;
-    oversized.volumes = vec![f.volume; protocol::CAPACITY + 1];
+    oversized.volumes = vec![f.volume; usize::try_from(protocol::CAPACITY + 1)?];
     assert!(protocol::digest(&oversized).is_err());
     Ok(())
 }
@@ -175,7 +177,7 @@ fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it
     f.source
         .observe_volumes(&creating, &f.worker.volume_report()?)?;
     let target = NodeId::new();
-    let request = capsid_model::relocation::MoveRequest {
+    let request = relocation::MoveRequest {
         request_id: RequestId::new(),
         node: Some(target),
         force: false,
@@ -199,15 +201,15 @@ fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it
     assert!(f.source.volume_import(f.volume.id, NodeId::new()).is_err());
     assert_eq!(f.source.volume_import(f.volume.id, target)?.id, f.volume.id);
     f.source.finish_volume_export(f.volume.id)?;
-    assert!(f.source.advance_volume_moves()?.is_empty());
+    assert_eq!(f.source.advance_volume_moves()?, []);
 
     f.source.observe_volume(new.id, State::Ready)?;
-    assert!(f.source.advance_volume_moves()?.is_empty());
+    assert_eq!(f.source.advance_volume_moves()?, []);
     assert_eq!(f.source.find_volume(f.volume.id)?.state, State::Deleting);
     f.source.observe_volume(f.volume.id, State::Removed)?;
     let finished = f.source.advance_volume_moves()?;
     assert_eq!(finished.len(), 1);
-    assert!(f.source.advance_volume_moves()?.is_empty());
+    assert_eq!(f.source.advance_volume_moves()?, []);
     assert_eq!(f.source.find_volume("data")?.id, new.id);
     Ok(())
 }
@@ -223,7 +225,7 @@ fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
     let target = NodeId::new();
     let new = f.source.move_volume(
         "data",
-        &capsid_model::relocation::MoveRequest {
+        &relocation::MoveRequest {
             request_id: RequestId::new(),
             node: Some(target),
             force: false,
@@ -237,7 +239,7 @@ fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
             reason: "manifest mismatch".into(),
         },
     )?;
-    assert!(f.source.advance_volume_moves()?.is_empty());
+    assert_eq!(f.source.advance_volume_moves()?, []);
     assert_eq!(f.source.find_volume(new.id)?.state, State::Deleting);
     f.source.observe_volume(new.id, State::Removed)?;
     assert_eq!(f.source.advance_volume_moves()?.len(), 1);
@@ -304,12 +306,12 @@ fn test_a_backup_reaches_the_worker_through_its_catalogue_and_replays_by_request
     assert_eq!(taken.taken_at, Some(UnixMillis::from_ms(5)));
     assert_eq!(f.source.find_volume("data")?.backup, None);
     f.worker.accept_volumes(f.session, &f.snapshot()?)?;
-    assert!(f.worker.list_volume_backups()?.is_empty());
+    assert_eq!(f.worker.list_volume_backups()?, []);
 
     let removal = RequestId::new();
     f.source.remove_backup("first", removal)?;
     assert_eq!(f.source.remove_backup("first", removal)?.id, created.id);
-    assert!(f.source.list_backups(Some(f.volume.id))?.is_empty());
+    assert_eq!(f.source.list_backups(Some(f.volume.id))?, []);
     Ok(())
 }
 
@@ -381,11 +383,7 @@ fn test_scheduled_backups_collapse_missed_slots_and_keep_only_the_newest() -> Re
     for _ in 0..4 {
         let started = f.source.schedule_backups(UnixMillis::from_ms(now))?;
         assert_eq!(started.len(), 1);
-        assert!(
-            f.source
-                .schedule_backups(UnixMillis::from_ms(now))?
-                .is_empty()
-        );
+        assert_eq!(f.source.schedule_backups(UnixMillis::from_ms(now))?, []);
         f.source
             .finish_backup(started[0].id, UnixMillis::from_ms(now + 1))?;
         // Ten missed slots start one backup, not ten.
@@ -456,7 +454,7 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
     );
     assert_eq!(f.source.find_volume("data")?.id, new.id);
     f.source.observe_volume(new.id, State::Ready)?;
-    assert!(f.source.advance_volume_moves()?.is_empty());
+    assert_eq!(f.source.advance_volume_moves()?, []);
     assert_eq!(f.source.find_volume(f.volume.id)?.state, State::Deleting);
     f.source.observe_volume(f.volume.id, State::Removed)?;
     assert_eq!(f.source.advance_volume_moves()?.len(), 1);
@@ -493,8 +491,8 @@ fn test_a_worker_forgets_a_removed_volume_once_the_controller_deletes_it() -> Re
     f.source
         .reap_removed(UnixMillis::from_ms(2 * REMOVED_RETENTION_MS))?;
     let reaped = f.snapshot()?;
-    assert!(reaped.volumes.is_empty());
+    assert_eq!(reaped.volumes, []);
     f.worker.accept_volumes(f.session, &reaped)?;
-    assert!(f.worker.list_worker_volumes()?.is_empty());
+    assert_eq!(f.worker.list_worker_volumes()?, []);
     Ok(())
 }

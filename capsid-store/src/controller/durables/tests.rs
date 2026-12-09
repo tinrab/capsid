@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
     Valid, checkpoint,
@@ -10,7 +11,7 @@ use capsid_protocol::ContentDigest;
 use crate::{
     ControllerStore, NewInstance,
     controller::durables::ClassSource,
-    testing::{Result, image_id, store, valid_name},
+    testing::{image_id, store, valid_name},
 };
 
 const IDLE_MS: u64 = 5000;
@@ -30,14 +31,14 @@ impl Fixture {
         let mut fixture = Self { store: store()? };
         fixture.store.create_durable_class(
             RequestId::new(),
-            Valid::create(fixture.spec(extra)?)?,
-            fixture.source()?,
+            Valid::create(Self::spec(extra)?)?,
+            Self::source()?,
             UnixMillis::from_ms(0),
         )?;
         Ok(fixture)
     }
 
-    fn spec(&self, extra: serde_json::Value) -> Result<ClassSpec> {
+    fn spec(extra: serde_json::Value) -> Result<ClassSpec> {
         let mut definition = serde_json::json!({
             "name":"chat","image":"python","port":PORT,"idle_ms":IDLE_MS,
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -48,7 +49,7 @@ impl Fixture {
         Ok(serde_json::from_value(definition)?)
     }
 
-    fn source(&self) -> Result<ClassSource> {
+    fn source() -> Result<ClassSource> {
         let mut sandbox: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"chat","image":image_id('a'),"argv":["/bin/sh"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -186,7 +187,7 @@ fn test_each_key_gets_its_own_sandbox_and_instance_name() -> Result {
     assert!(fixture.activate("bad/key", 0).is_err());
 
     // An instance of the project's own already holds the name of room-3.
-    let mut spec = fixture.source()?.sandbox;
+    let mut spec = Fixture::source()?.sandbox;
     spec.name = durable::instance_name(&valid_name("chat"), "room-3")?;
     fixture
         .store
@@ -203,28 +204,28 @@ fn test_each_key_gets_its_own_sandbox_and_instance_name() -> Result {
 fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
     let mut fixture = Fixture::create()?;
     let request = RequestId::new();
-    let spec = fixture.spec(serde_json::json!({"name":"notes"}))?;
+    let spec = Fixture::spec(serde_json::json!({"name":"notes"}))?;
     let created = fixture.store.create_durable_class(
         request,
         Valid::create(spec.clone())?,
-        fixture.source()?,
+        Fixture::source()?,
         UnixMillis::from_ms(0),
     )?;
     let replayed = fixture.store.create_durable_class(
         request,
         Valid::create(spec.clone())?,
-        fixture.source()?,
+        Fixture::source()?,
         UnixMillis::from_ms(0),
     )?;
     assert_eq!(created.id, replayed.id);
-    let other = fixture.spec(serde_json::json!({"name":"notes","idle_ms":9000}))?;
+    let other = Fixture::spec(serde_json::json!({"name":"notes","idle_ms":9000}))?;
     assert!(
         fixture
             .store
             .create_durable_class(
                 request,
                 Valid::create(other.clone())?,
-                fixture.source()?,
+                Fixture::source()?,
                 UnixMillis::from_ms(0)
             )
             .is_err()
@@ -235,7 +236,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
             .create_durable_class(
                 RequestId::new(),
                 Valid::create(spec)?,
-                fixture.source()?,
+                Fixture::source()?,
                 UnixMillis::from_ms(0)
             )
             .is_err()
@@ -246,21 +247,21 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
         "notes",
         RequestId::new(),
         Valid::create(other)?,
-        fixture.source()?,
+        Fixture::source()?,
     )?;
     assert_eq!(updated.revision, 1);
     assert_eq!(updated.spec.idle_ms, 9000);
-    let resized = fixture.spec(serde_json::json!({
+    let resized = Fixture::spec(serde_json::json!({
         "name":"notes","idle_ms":9000,"resources":{"vcpus":1,"memory_mib":256,"writable_mib":32}
     }))?;
     let updated = fixture.store.update_durable_class(
         "notes",
         RequestId::new(),
         Valid::create(resized)?,
-        fixture.source()?,
+        Fixture::source()?,
     )?;
     assert_eq!(updated.revision, 2);
-    let volume = fixture.spec(serde_json::json!({
+    let volume = Fixture::spec(serde_json::json!({
         "name":"notes","volume":{"size_mib":64,"path":"/data"}
     }))?;
     assert!(
@@ -270,7 +271,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
                 "notes",
                 RequestId::new(),
                 Valid::create(volume)?,
-                fixture.source()?
+                Fixture::source()?
             )
             .is_err()
     );
@@ -291,7 +292,7 @@ fn test_a_class_is_removed_only_without_sandboxes() -> Result {
         .store
         .advance_durables(UnixMillis::from_ms(20), |_| true)?;
     assert!(fixture.store.inspect_durable("chat", "room-1").is_err());
-    assert!(fixture.store.list_durables("chat")?.is_empty());
+    assert_eq!(fixture.store.list_durables("chat")?, []);
 
     let class = fixture.store.remove_durable_class("chat")?;
     assert_eq!(class.state, ClassState::Removed);

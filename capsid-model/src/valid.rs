@@ -1,16 +1,16 @@
 use std::ops::Deref;
 
-pub trait Validate {
-    type Error;
+use crate::error::Result;
 
-    fn validate(&self) -> Result<(), Self::Error>;
+pub trait Validate {
+    fn validate(&self) -> Result<()>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Valid<T>(T);
 
 impl<T: Validate> Valid<T> {
-    pub fn create(value: T) -> Result<Self, T::Error> {
+    pub fn create(value: T) -> Result<Self> {
         value.validate()?;
         Ok(Self(value))
     }

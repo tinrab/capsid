@@ -1,5 +1,6 @@
-use std::fmt;
+use std::{fmt, iter, str::FromStr};
 
+use aws_lc_rs::rand;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -20,8 +21,8 @@ pub struct Share {
 }
 
 impl fmt::Debug for Share {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Share({}, [redacted])", self.index)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Share({}, [redacted])", self.index)
     }
 }
 
@@ -33,14 +34,18 @@ impl Share {
     // The share as hex: the index, then the values.
     pub fn encode(&self) -> Zeroizing<String> {
         let mut text = Zeroizing::new(String::with_capacity(2 + 2 * self.values.len()));
-        for byte in std::iter::once(&self.index).chain(self.values.iter()) {
+        for byte in iter::once(&self.index).chain(self.values.iter()) {
             text.push(char::from(HEX[usize::from(byte >> 4)]));
             text.push(char::from(HEX[usize::from(byte & 0xf)]));
         }
         text
     }
+}
 
-    pub fn parse(text: &str) -> Result<Self> {
+impl FromStr for Share {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
         let text = text.trim();
         if text.len() < 4 || !text.len().is_multiple_of(2) || text.len() > MAX_SHARE_TEXT {
             return Err(Error::invalid("a share is an even number of hex digits"));
@@ -79,8 +84,8 @@ pub fn split(secret: &[u8], shares: u8, threshold: u8) -> Result<Vec<Share>> {
     }
 
     let mut coefficients = Zeroizing::new(vec![0; secret.len() * usize::from(threshold - 1)]);
-    aws_lc_rs::rand::fill(&mut coefficients)
-        .map_err(|_| Error::internal("share generation failed"))?;
+    // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
+    rand::fill(&mut coefficients).map_err(|_| Error::internal("share generation failed"))?;
     Ok((1..=shares)
         .map(|index| {
             let values = secret

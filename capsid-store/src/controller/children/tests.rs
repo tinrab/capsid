@@ -1,14 +1,18 @@
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, result};
 
+use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    ChildBudget, Isolation, OperationKind, Runtime, ledger::Binding, time::UnixMillis,
+    ChildBudget, Isolation, OperationKind, Runtime, bundle,
+    ledger::{self, Binding},
+    project,
+    time::{self, UnixMillis},
 };
 
 use crate::{
     controller::children::*,
     scope::Scope,
     testing::{
-        self, Result,
+        self,
         children::{bind, budget, child, parent, parent_on},
         valid_name,
     },
@@ -25,7 +29,7 @@ fn spawn(
 }
 
 fn denied(result: capsid_database::Result<Child>) -> bool {
-    matches!(result, Err(StoreError::Denied(_)))
+    matches!(result, Err(ref error) if error.category() == Category::PermissionDenied)
 }
 
 #[test]
@@ -33,7 +37,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -55,14 +59,14 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     );
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), child("a")?),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
 
     let mut large = child("large")?;
     large.template.launch.resources.vcpus = 2;
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), large),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let mut image = child("image")?;
     image.template.launch.image = "other:1".into();
@@ -79,7 +83,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), writer)));
     // The parent mounts no bundles, so its children cannot mount one.
     let mut mounted = child("mounted")?;
-    mounted.template.launch.bundles = vec![capsid_model::bundle::Mount {
+    mounted.template.launch.bundles = vec![bundle::Mount {
         bundle: capsid_protocol::ContentDigest::of(b"code"),
         target: "/srv/capsid".into(),
     }];
@@ -101,7 +105,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     spawn(&mut store, &parent, RequestId::new(), child("b")?)?;
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), child("c")?),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let names: Vec<_> = store
         .list_children(parent.id)?
@@ -121,7 +125,7 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -146,7 +150,7 @@ fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -166,7 +170,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -175,7 +179,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     let Child {
         workload: child, ..
     } = spawn(&mut store, &parent, RequestId::new(), child("a")?)?;
-    assert!(store.list_orphaned_children()?.is_empty());
+    assert_eq!(store.list_orphaned_children()?, []);
     store.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(store.list_orphaned_children()?, [child.id]);
     store.remove_workload(
@@ -185,7 +189,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
         UnixMillis::now(),
         &testing::boot(),
     )?;
-    assert!(store.list_orphaned_children()?.is_empty());
+    assert_eq!(store.list_orphaned_children()?, []);
     Ok(())
 }
 
@@ -198,7 +202,7 @@ fn budget_of(vcpus: u16, memory_mib: u32) -> ChildBudget {
     }
 }
 
-fn lead(name: &str, children: ChildBudget) -> std::result::Result<Spec, serde_json::Error> {
+fn lead(name: &str, children: ChildBudget) -> result::Result<Spec, serde_json::Error> {
     let mut spec = child(name)?;
     spec.template.launch.children = Some(children);
     Ok(spec)
@@ -209,7 +213,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -228,7 +232,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
             RequestId::new(),
             lead("greedy", budget_of(4, 256))?
         ),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let Child {
         workload: first, ..
@@ -246,7 +250,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     )?;
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), child("c")?),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
 
     // The lead spends only its own budget, and its children end with it.
@@ -256,7 +260,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     } = spawn(&mut store, &lead, RequestId::new(), child("w")?)?;
     assert!(matches!(
         spawn(&mut store, &lead, RequestId::new(), child("x")?),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     store.remove_workload(
         first.id.to_string(),
@@ -274,14 +278,14 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
     )?;
     let mut current = parent(&mut store, Some(budget_of(100, 100 * 1024)))?;
     for (level, cpu) in [50, 20, 10, 5].into_iter().enumerate() {
-        let budget = budget_of(cpu, cpu as u32 * 1024);
+        let budget = budget_of(cpu, u32::from(cpu) * 1024);
         let Child { workload: next, .. } = spawn(
             &mut store,
             &current,
@@ -333,12 +337,12 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
     let team = testing::limited_project(
         &mut store,
         "team-a",
-        vec![(capsid_model::project::Limit::Instances, Some(1))],
+        vec![(project::Limit::Instances, Some(1))],
     )?;
     store.set_scope(Scope::Project(team.id));
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -357,19 +361,19 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
 fn test_a_child_cannot_widen_its_projects_policy() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(
-        &capsid_model::project::CreateRequest {
+        &project::CreateRequest {
             request_id: RequestId::new(),
             path: "team-a".into(),
             kind: None,
             profile: None,
             labels: Default::default(),
         },
-        capsid_model::time::UnixMillis::from_ms(1),
+        time::UnixMillis::from_ms(1),
     )?;
     store.set_scope(Scope::Project(team.id));
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,
@@ -386,7 +390,8 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
     gpu.template.launch.resources.gpus = 1;
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), gpu),
-        Err(StoreError::Denied(message)) if message.contains("does not allow GPUs")
+        Err(ref error) if error.category() == Category::PermissionDenied
+            && error.to_string().contains("does not allow GPUs")
     ));
     Ok(())
 }

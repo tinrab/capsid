@@ -1,4 +1,6 @@
 #![allow(clippy::unwrap_used)]
+use std::{fs, path::Path};
+
 #[cfg(feature = "image")]
 use capsid_oci_spec::Validate;
 #[cfg(any(feature = "image", feature = "distribution"))]
@@ -44,21 +46,23 @@ fn test_checked_digest_and_size_boundaries() {
     }
     assert_eq!(DescriptorSize::try_from(0).unwrap().get(), 0);
     assert_eq!(
-        DescriptorSize::try_from(i64::MAX as u64).unwrap().get(),
-        i64::MAX as u64
+        DescriptorSize::try_from(i64::MAX.unsigned_abs())
+            .unwrap()
+            .get(),
+        i64::MAX.unsigned_abs()
     );
-    assert!(DescriptorSize::try_from(i64::MAX as u64 + 1).is_err());
+    assert!(DescriptorSize::try_from(i64::MAX.unsigned_abs() + 1).is_err());
     assert!(serde_json::from_str::<DescriptorSize>("-1").is_err());
 }
 
 #[test]
 fn test_pinned_specification_sources_have_not_changed() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spec");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spec");
     let sources: Value =
-        serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(root.join("sources.json")).unwrap()).unwrap();
     for (repository, source) in sources.as_object().unwrap() {
         for (file, expected) in source["files"].as_object().unwrap() {
-            let bytes = std::fs::read(root.join(repository).join(file)).unwrap();
+            let bytes = fs::read(root.join(repository).join(file)).unwrap();
             assert_eq!(
                 format!("{:x}", Sha256::digest(bytes)),
                 expected.as_str().unwrap(),
@@ -70,15 +74,14 @@ fn test_pinned_specification_sources_have_not_changed() {
 
 #[test]
 fn test_every_schema_object_has_a_model_field_coverage_test() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spec");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spec");
     let rows: Value = serde_json::from_str(include_str!("spec/schema-coverage.json")).unwrap();
     let tests = include_str!("generated_wire.rs");
     assert_eq!(rows.as_array().unwrap().len(), 10);
     for row in rows.as_array().unwrap() {
-        let schema: Value = serde_json::from_slice(
-            &std::fs::read(root.join(row["schema"].as_str().unwrap())).unwrap(),
-        )
-        .unwrap();
+        let schema: Value =
+            serde_json::from_slice(&fs::read(root.join(row["schema"].as_str().unwrap())).unwrap())
+                .unwrap();
         let object = schema.pointer(row["pointer"].as_str().unwrap()).unwrap();
         let mut fields: Vec<_> = object["properties"]
             .as_object()
@@ -299,7 +302,7 @@ mod distribution {
         assert!("future-error".parse::<ErrorCode>().is_err());
         assert!("FUTURE ERROR".parse::<ErrorCode>().is_err());
         let tags: TagList = json::from_slice(br#"{"name":"repo","tags":null}"#).unwrap();
-        assert!(tags.tags.is_empty());
+        assert_eq!(tags.tags, [] as [String; 0]);
         assert_eq!(serde_json::to_value(tags).unwrap()["tags"], json!([]));
     }
 

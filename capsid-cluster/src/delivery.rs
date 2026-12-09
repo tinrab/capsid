@@ -1,34 +1,34 @@
 use std::{
-    io::Write,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use capsid_artifact::{ArtifactCache, ManifestSpec, WriterKind, image};
+use capsid_artifact::ArtifactCache;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
-use capsid_cluster_protocol::{CHUNK_BYTES, Route};
+use capsid_cluster_protocol::Route;
+use capsid_core::{ErrorReport, diagnostic::Repeated, sync, throttle::Every};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateRoot;
 use capsid_identity::Membership;
 use capsid_membership::load_membership;
 use capsid_model::{
-    AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState, TransferId,
+    AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState,
     cluster::{Role, WorkerSession},
     management::Desired,
     private_network::Network,
     time::UnixMillis,
     volume::Volume,
 };
-use capsid_protocol::{ContentDigest, ErrorReport, reason};
+use capsid_protocol::{ContentDigest, reason};
 use capsid_supervisor::snapshot;
 use capsid_transfer::{Retention, Step};
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
-use tokio::task::JoinSet;
+use tokio::task::{self, JoinSet};
 
 use crate::{
+    artifacts,
     dispatch::{
         Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, Upload, VolumeChunk,
         WorkerPoll,
@@ -63,16 +63,16 @@ enum ImageRequest {
 
 pub(crate) struct Delivery {
     poller: SessionPoller<Assignment>,
-    error: Arc<Mutex<Option<String>>>,
+    error: Arc<Mutex<Repeated>>,
 }
 
 impl Delivery {
-    pub(crate) fn start(root: PathBuf) -> Result<Self> {
+    pub(crate) fn start(root: StateRoot) -> Result<Self> {
         ArtifactCache::create(&root, None)?;
-        let error = Arc::new(Mutex::new(None));
+        let error = Arc::new(Mutex::new(Repeated::default()));
         let work = Downloads {
             root,
-            bundles_swept: None,
+            bundles_swept: Every::new(bundle::SWEEP_INTERVAL),
             running: JoinSet::new(),
             active: None,
             prefer: ImageRequest::Application,
@@ -88,7 +88,7 @@ impl Delivery {
     }
 
     pub(crate) fn error(&self) -> Option<String> {
-        capsid_host::lock(&self.error).clone()
+        sync::lock(&self.error).last().map(str::to_owned)
     }
 
     pub(crate) async fn shutdown(self) -> Result<()> {
@@ -97,13 +97,13 @@ impl Delivery {
 }
 
 struct Downloads {
-    root: PathBuf,
-    bundles_swept: Option<Instant>,
+    root: StateRoot,
+    bundles_swept: Every,
     running: JoinSet<Result<()>>,
     active: Option<Work>,
     prefer: ImageRequest,
     download_error: Option<String>,
-    error: Arc<Mutex<Option<String>>>,
+    error: Arc<Mutex<Repeated>>,
 }
 
 impl Downloads {
@@ -131,14 +131,10 @@ impl Downloads {
     }
 
     fn sweep_bundles(&mut self) -> Result<()> {
-        if self
-            .bundles_swept
-            .is_some_and(|swept| swept.elapsed() < bundle::SWEEP_INTERVAL)
-        {
+        if !self.bundles_swept.due() {
             return Ok(());
         }
 
-        self.bundles_swept = Some(Instant::now());
         let journal = WorkerJournal::open(&self.root.worker_db())?;
         let referenced = journal
             .list_execution_instances()?
@@ -213,18 +209,11 @@ impl Downloads {
         }
     }
 
-    fn report(&mut self, control_error: Option<String>) {
+    fn report(&self, control_error: Option<String>) {
         let error = control_error
             .or_else(|| self.download_error.clone())
             .map(|error| reason::truncate(&error));
-        let mut slot = capsid_host::lock(&self.error);
-        if let Some(error) = &error
-            && slot.as_ref() != Some(error)
-        {
-            diagnostic::error!("worker execution poll: {error}");
-        }
-
-        *slot = error;
+        sync::lock(&self.error).update("worker execution poll", error);
     }
 }
 
@@ -310,7 +299,7 @@ impl SessionWork<Assignment> for Downloads {
 }
 
 async fn poll(
-    root: &Path,
+    root: &StateRoot,
     session: WorkerSession,
     image: ImageRequest,
     volumes: bool,
@@ -341,14 +330,9 @@ async fn poll(
         },
     };
     let member = load_membership(root, Role::Worker)?;
-    let reply: Polled = capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::Execution,
-        &request,
-    )
-    .await?;
+    let reply: Polled =
+        capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), &request)
+            .await?;
     if reply.session != session {
         return Err(Error::invalid(
             "execution reply belongs to another worker session",
@@ -408,11 +392,14 @@ async fn poll(
     Ok(reply.image)
 }
 
-fn prepared(root: &Path, image: &ContentDigest) -> bool {
+fn prepared(root: &StateRoot, image: &ContentDigest) -> bool {
     root.image(image).manifest().is_file()
 }
 
-fn missing_application_image(root: &Path, journal: &WorkerJournal) -> Result<Option<InstanceId>> {
+fn missing_application_image(
+    root: &StateRoot,
+    journal: &WorkerJournal,
+) -> Result<Option<InstanceId>> {
     Ok(journal
         .list_execution_instances()?
         .into_iter()
@@ -422,7 +409,10 @@ fn missing_application_image(root: &Path, journal: &WorkerJournal) -> Result<Opt
         .map(|instance| instance.id))
 }
 
-fn missing_management_image(root: &Path, journal: &WorkerJournal) -> Result<Option<AttemptId>> {
+fn missing_management_image(
+    root: &StateRoot,
+    journal: &WorkerJournal,
+) -> Result<Option<AttemptId>> {
     for intent in journal.list_management_intents()? {
         if intent.desired == Desired::Open
             && intent
@@ -437,7 +427,7 @@ fn missing_management_image(root: &Path, journal: &WorkerJournal) -> Result<Opti
     Ok(None)
 }
 
-fn missing_bundle(root: &Path) -> Result<Option<(InstanceId, ContentDigest)>> {
+fn missing_bundle(root: &StateRoot) -> Result<Option<(InstanceId, ContentDigest)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
         .list_execution_instances()?
@@ -453,7 +443,7 @@ fn missing_bundle(root: &Path) -> Result<Option<(InstanceId, ContentDigest)>> {
         }))
 }
 
-fn missing_checkpoint(root: &Path) -> Result<Option<(InstanceId, CheckpointId)>> {
+fn missing_checkpoint(root: &StateRoot) -> Result<Option<(InstanceId, CheckpointId)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
         .list_restore_sources()?
@@ -471,7 +461,7 @@ fn missing_checkpoint(root: &Path) -> Result<Option<(InstanceId, CheckpointId)>>
 // A restore on another worker than the checkpoint's source waits here until
 // the controllers hold the export.
 async fn fetch_checkpoint(
-    root: &Path,
+    root: &StateRoot,
     session: WorkerSession,
     instance: InstanceId,
     id: CheckpointId,
@@ -485,26 +475,17 @@ async fn fetch_checkpoint(
             part,
             offset,
         });
-        async move {
-            capsid_cluster_protocol::request_bytes(
-                root,
-                &member.cluster,
-                Some(member.credentials()),
-                Route::Artifact,
-                &request,
-            )
-            .await
-        }
+        async move { request_artifact(root, member, &request).await }
     })
     .await;
     match fetched {
-        Err(error) if error.category() == capsid_model::Category::Busy => Ok(()),
+        Err(error) if error.category() == capsid_core::Category::Busy => Ok(()),
         result => result,
     }
 }
 
 async fn upload(
-    root: &Path,
+    root: &StateRoot,
     member: &Membership,
     session: WorkerSession,
     subject: Subject,
@@ -515,17 +496,10 @@ async fn upload(
         subject,
         step,
     };
-    capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::Upload,
-        &request,
-    )
-    .await
+    capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), &request).await
 }
 
-async fn export(root: &Path, session: WorkerSession, id: CheckpointId) -> Result<()> {
+async fn export(root: &StateRoot, session: WorkerSession, id: CheckpointId) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let subject = Subject::Checkpoint { id };
     checkpoints::upload(root, id, |step| {
@@ -534,7 +508,7 @@ async fn export(root: &Path, session: WorkerSession, id: CheckpointId) -> Result
     .await
 }
 
-async fn export_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
+async fn export_volume(root: &StateRoot, session: WorkerSession, volume: &Volume) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let subject = Subject::Volume { id: volume.id };
     volumes::upload(root, volume, |step| {
@@ -546,7 +520,7 @@ async fn export_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
 // Captures a consistent copy of a volume and sends it to the controllers. A
 // volume that a starting or stopping instance holds is retried; one that
 // cannot be captured fails the backup.
-async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
+async fn back_up_volume(root: &StateRoot, session: WorkerSession, volume: &Volume) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let backup = volume
         .backup
@@ -555,7 +529,7 @@ async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) ->
     let captured = if volume_backup::captured(root, backup) {
         Ok(())
     } else {
-        volume_backup::capture(root, volume, backup).await
+        task::block_in_place(|| volume_backup::capture(root, volume, backup))
     };
     match captured {
         Ok(()) => {
@@ -564,7 +538,7 @@ async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) ->
             })
             .await
         }
-        Err(error) if error.category() == capsid_model::Category::Busy => Err(error),
+        Err(error) if error.category() == capsid_core::Category::Busy => Err(error),
         Err(error) => {
             let reason = reason::of(&error);
             upload(root, member, session, subject, Step::Fail { reason }).await?;
@@ -576,7 +550,7 @@ async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) ->
 // Copies the data of the volume a new allocation moves from. The controller
 // answers Busy until the old worker exported it; data that cannot match
 // fails the allocation.
-async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
+async fn import_volume(root: &StateRoot, session: WorkerSession, volume: &Volume) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let imported = volumes::import(root, volume, |part, offset| {
         let request = Artifact::Volume(VolumeChunk {
@@ -585,22 +559,13 @@ async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
             part,
             offset,
         });
-        async move {
-            capsid_cluster_protocol::request_bytes(
-                root,
-                &member.cluster,
-                Some(member.credentials()),
-                Route::Artifact,
-                &request,
-            )
-            .await
-        }
+        async move { request_artifact(root, member, &request).await }
     })
     .await;
     match imported {
-        Err(error) if error.category() == capsid_model::Category::Busy => Ok(()),
-        Err(error) if error.category() == capsid_model::Category::InvalidInput => {
-            tokio::task::block_in_place(|| volumes::fail_import(root, volume.id, &error))?;
+        Err(error) if error.category() == capsid_core::Category::Busy => Ok(()),
+        Err(error) if error.category() == capsid_core::Category::InvalidInput => {
+            task::block_in_place(|| volumes::fail_import(root, volume.id, &error))?;
             Err(error)
         }
         result => result,
@@ -608,41 +573,40 @@ async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
 }
 
 async fn fetch_bundle(
-    root: &Path,
+    root: &StateRoot,
     session: WorkerSession,
     instance: InstanceId,
     id: &ContentDigest,
 ) -> Result<()> {
-    let mut stream = Vec::new();
-    loop {
-        let member = load_membership(root, Role::Worker)?;
+    artifacts::fetch_bundle(root, id, |offset| {
         let request = Artifact::Bundle(BundleChunk {
             session,
             instance,
             bundle: id.clone(),
-            offset: stream.len() as u64,
+            offset,
         });
-        let bytes = capsid_cluster_protocol::request_bytes(
-            root,
-            &member.cluster,
-            Some(member.credentials()),
-            Route::Artifact,
-            &request,
-        )
-        .await?;
-        let last = bytes.len() < CHUNK_BYTES;
-        stream.extend_from_slice(&bytes);
-        if stream.len() as u64 > bundle::MAX_STREAM_BYTES {
-            return Err(Error::quota("bundle stream exceeds its bound"));
+        async move {
+            // A cached image or bundle requests nothing and needs no membership.
+            let member = load_membership(root, Role::Worker)?;
+            request_artifact(root, &member, &request).await
         }
+    })
+    .await
+}
 
-        if last {
-            break;
-        }
-    }
-
-    tokio::task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
-    Ok(())
+async fn request_artifact(
+    root: &StateRoot,
+    member: &Membership,
+    request: &Artifact,
+) -> Result<Vec<u8>> {
+    capsid_cluster_protocol::request_bytes(
+        root,
+        &member.cluster,
+        Some(member.credentials()),
+        Route::Artifact,
+        request,
+    )
+    .await
 }
 
 fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
@@ -662,80 +626,23 @@ fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
     Ok(())
 }
 
-async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<()> {
-    let id = &image.id;
-    let manifest = &image.manifest;
-    let objects = image::transfer_objects(id, manifest)?;
-    let cache = ArtifactCache::open(root);
-    let transfer = TransferId::new();
-    // The agent uses a multi-thread executor. Keep blocking work inside this
-    // task so cancellation joins the cache lease owner after publication ends.
-    let writer = tokio::task::block_in_place(|| {
-        cache.reserve(
-            transfer,
-            objects.clone(),
-            Some(ManifestSpec {
-                digest: id.clone(),
-                bytes: manifest.len() as u64,
-            }),
-            WriterKind::Transfer,
-        )
-    })?;
-    for object in &objects {
-        let existing = root.artifact(&object.digest);
-        let cached = tokio::task::block_in_place(|| -> Result<bool> {
-            Ok(existing.is_file()
-                && existing.metadata()?.len() == object.bytes
-                && image::file_digest(&existing)? == object.digest)
-        })?;
-        if cached {
-            continue;
-        }
-
-        let mut staging = tokio::task::block_in_place(|| -> Result<_> {
-            Ok(tempfile::NamedTempFile::new_in(writer.staging()?)?)
-        })?;
-        let mut offset = 0;
-        while offset < object.bytes {
+async fn install(root: &StateRoot, session: WorkerSession, image: &Image) -> Result<()> {
+    artifacts::fetch_image(root, &image.id, &image.manifest, |object, offset| {
+        let request = Artifact::Image(Asset {
+            management: image.management,
+            session,
+            instance: image.instance,
+            image: image.id.clone(),
+            digest: object.clone(),
+            offset,
+        });
+        async move {
+            // A cached image or bundle requests nothing and needs no membership.
             let member = load_membership(root, Role::Worker)?;
-            let request = Artifact::Image(Asset {
-                management: image.management,
-                session,
-                instance: image.instance,
-                image: id.clone(),
-                digest: object.digest.clone(),
-                offset,
-            });
-            let bytes = capsid_cluster_protocol::request_bytes(
-                root,
-                &member.cluster,
-                Some(member.credentials()),
-                Route::Artifact,
-                &request,
-            )
-            .await?;
-            let expected = (object.bytes - offset).min(CHUNK_BYTES as u64) as usize;
-            if bytes.len() != expected {
-                return Err(Error::invalid(
-                    "artifact chunk length differs from its manifest",
-                ));
-            }
-
-            tokio::task::block_in_place(|| staging.write_all(&bytes))?;
-            offset += bytes.len() as u64;
+            request_artifact(root, &member, &request).await
         }
-
-        tokio::task::block_in_place(|| -> Result<()> {
-            staging.as_file().sync_all()?;
-            writer.publish(object, staging.path())
-        })?;
-    }
-    tokio::task::block_in_place(|| -> Result<()> {
-        image::import_manifest(root, id, manifest, &writer)?;
-        writer.finish()?;
-        cache.lock()?.consume(transfer)?;
-        Ok(())
     })
+    .await
 }
 
 fn wanted(
@@ -761,35 +668,36 @@ fn wanted(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        fs, num,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use capsid_artifact::{image, testing};
+    use capsid_core::testing::Result;
 
     use super::*;
-    use crate::testing::Result;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_cached_image_verification_allows_heartbeats_on_a_single_executor_worker() -> Result
     {
         let root = tempfile::tempdir()?;
-        let image = tokio::task::block_in_place(|| -> Result<Image> {
-            ArtifactCache::create(root.path(), None)?;
-            std::fs::create_dir_all(root.path().artifacts())?;
-            std::fs::create_dir_all(root.path().images())?;
+        let state = StateRoot::new(root.path());
+        let image = task::block_in_place(|| -> Result<Image> {
+            ArtifactCache::create(&state, None)?;
+            fs::create_dir_all(state.artifacts())?;
+            fs::create_dir_all(state.images())?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
             temporary.as_file().set_len(16 * 1024 * 1024)?;
             let digest = image::file_digest(temporary.path())?;
-            let artifact = root.path().artifact(&digest);
-            std::fs::rename(temporary.path(), &artifact)?;
-            let manifest = capsid_artifact::testing::manifest(
-                digest.hex(),
-                &digest,
-                16 * 1024 * 1024,
-                "/bin/true",
-            )?;
+            let artifact = state.artifact(&digest);
+            fs::rename(temporary.path(), &artifact)?;
+            let manifest = testing::manifest(digest.hex(), &digest, 16 * 1024 * 1024, "/bin/true")?;
             let id = ContentDigest::of(&manifest);
-            let directory = root.path().image(&id);
-            std::fs::create_dir(&directory)?;
-            std::fs::hard_link(artifact, directory.join(digest.hex()))?;
-            std::fs::write(directory.manifest(), &manifest)?;
+            let directory = state.image(&id);
+            fs::create_dir(&directory)?;
+            fs::hard_link(artifact, directory.join(digest.hex()))?;
+            fs::write(directory.manifest(), &manifest)?;
             Ok(Image {
                 management: None,
                 instance: InstanceId::new(),
@@ -802,10 +710,10 @@ mod tests {
         let heartbeat = tokio::spawn(async move {
             loop {
                 count.fetch_add(1, Ordering::Relaxed);
-                tokio::task::yield_now().await;
+                task::yield_now().await;
             }
         });
-        let directory = root.path().to_owned();
+        let directory = StateRoot::new(root.path());
         let installation = tokio::spawn(async move {
             let before = ticks.load(Ordering::Relaxed);
             install(
@@ -815,9 +723,9 @@ mod tests {
                     node: capsid_model::NodeId::new(),
                     agent: capsid_model::AgentTag {
                         id: capsid_model::AgentId::new(),
-                        generation: std::num::NonZeroU64::MIN,
+                        generation: num::NonZeroU64::MIN,
                     },
-                    controller_epoch: std::num::NonZeroU64::MIN,
+                    controller_epoch: num::NonZeroU64::MIN,
                 },
                 &image,
             )

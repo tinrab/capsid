@@ -1,9 +1,8 @@
 use std::{
     convert::Infallible,
-    future,
+    future, io,
     net::SocketAddr,
     num::NonZeroU64,
-    path::PathBuf,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -17,20 +16,21 @@ use capsid_client::Stream;
 use capsid_cluster_protocol::HttpError;
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
-use capsid_error::{self as error, Error, Result};
-use capsid_host::{ServiceTask, StateLayout, diagnostic, secret::Keyring};
+use capsid_core::{ErrorReport, diagnostic};
+use capsid_error::{Error, Result};
+use capsid_host::{ServiceTask, StateRoot, secret::Keyring};
 use capsid_identity::{ControlTransport, Identity, PeerDigest};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
 use capsid_network::protection;
 use capsid_p2p::Incoming;
-use capsid_protocol::ErrorReport;
-use hyper::{http::StatusCode, service::service_fn};
+use hyper::{http::StatusCode, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
     task::JoinSet,
+    time,
 };
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
@@ -63,7 +63,7 @@ struct Accepting {
 
 impl Listener {
     pub(crate) async fn start(
-        root: PathBuf,
+        root: StateRoot,
         authority: Authority,
         identity: Arc<Identity>,
         operations: Operations,
@@ -165,7 +165,7 @@ fn initial_epoch(authority: &Authority, identity: &Arc<Identity>) -> Result<NonZ
     }
     match take_leadership(authority, identity) {
         // A restarted controller can briefly believe it still leads.
-        Err(error) if error::leader(&error).is_some() => Ok(NonZeroU64::MIN),
+        Err(error) if error.leader().is_some() => Ok(NonZeroU64::MIN),
         result => result,
     }
 }
@@ -203,7 +203,7 @@ impl Accepting {
                 }
                 // A new leader fences the previous leader's worker sessions;
                 // a failed attempt is retried while this controller leads.
-                () = tokio::time::sleep(LEADERSHIP_RETRY), if wanted && !leading => {
+                () = time::sleep(LEADERSHIP_RETRY), if wanted && !leading => {
                     self.lead().await;
                 }
                 accepted = accept_tcp(tcp.as_ref()) => {
@@ -242,7 +242,7 @@ impl Accepting {
                 self.epoch.store(epoch.get(), Ordering::Release);
                 self.leading.store(true, Ordering::Release);
             }
-            Err(error) if error::leader(&error).is_some() => {}
+            Err(error) if error.leader().is_some() => {}
             Err(error) => diagnostic::error!("controller leadership: {}", error.report()),
         }
     }
@@ -293,7 +293,7 @@ async fn client<T: Stream + 'static>(
     let _ = control::serve(stream, acceptor, connection).await;
 }
 
-async fn accept_tcp(listener: Option<&TcpListener>) -> std::io::Result<(TcpStream, SocketAddr)> {
+async fn accept_tcp(listener: Option<&TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
     match listener {
         Some(listener) => listener.accept().await,
         None => future::pending().await,
@@ -320,7 +320,7 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
         leaf.is_some_and(|value| controllers::authorize(&connection.identity, value).is_ok());
     let upgraded = Arc::new(AtomicBool::new(false));
     let switched = Arc::clone(&upgraded);
-    hyper::server::conn::http1::Builder::new()
+    http1::Builder::new()
         .keep_alive(controller)
         .timer(TokioTimer::new())
         .header_read_timeout(CONTROLLER_IDLE)

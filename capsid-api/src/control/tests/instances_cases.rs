@@ -1,0 +1,227 @@
+use super::*;
+
+pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
+    cases.empty(
+        &[route::INSTANCES],
+        dispatch(instances::List, &mut world.core),
+    )?;
+    cases.refused(
+        &[route::INSTANCES],
+        dispatch(
+            instances::Create {
+                request: CreateRequest {
+                    worker: None,
+                    request_id: world.creation_request,
+                    spec: spec("app"),
+                },
+                transfer: None,
+            },
+            &mut world.core,
+        ),
+    );
+    let target = || world.instance.id.to_string();
+    cases.hidden(
+        &[route::INSTANCE],
+        dispatch(instances::Get { target: target() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::INSTANCE],
+        dispatch(
+            instances::Get {
+                target: "app".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::OPERATION],
+        dispatch(
+            instances::GetOperation {
+                id: world.created.operation.id,
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::RUN],
+        dispatch(
+            instances::RunStatus {
+                request_id: world.creation_request,
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::RUN_CANCEL],
+        dispatch(
+            instances::CancelRun {
+                request_id: world.creation_request,
+            },
+            &mut world.core,
+        ),
+    );
+    cases.refused(
+        &[route::RUNS],
+        dispatch(
+            instances::Run {
+                request: RunRequest {
+                    worker: None,
+                    request_id: world.creation_request,
+                    run: RunSpec {
+                        name: valid_name("app"),
+                        auto_remove: false,
+                        tolerate: Default::default(),
+                        launch: Launch::new("local".to_owned()),
+                    },
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    for (route, kind) in [
+        (route::INSTANCE_STOP, OperationKind::Stop),
+        (route::INSTANCE_REMOVE, OperationKind::Remove),
+    ] {
+        cases.hidden(
+            &[route],
+            dispatch(
+                instances::Mutate {
+                    target: target(),
+                    request: instance_request(),
+                    kind,
+                },
+                &mut world.core,
+            ),
+        );
+    }
+    cases.hidden(
+        &[route::INSTANCE_START],
+        dispatch(
+            instances::Start {
+                target: target(),
+                request: instance_request(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_ATTEMPTS],
+        dispatch(instances::Attempts { target: target() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::INSTANCE_CREDENTIALS],
+        dispatch(
+            issuers::InstanceCredentials { target: target() },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_ATTEMPT],
+        dispatch(
+            instances::GetAttempt {
+                target: target(),
+                attempt: world.instance.attempt,
+            },
+            &mut world.core,
+        ),
+    );
+    for (routes, purpose) in [
+        (
+            &[
+                route::INSTANCE_EXEC,
+                route::INSTANCE_EXEC_SESSIONS,
+                route::INSTANCE_EXEC_SESSION_ATTACH,
+                route::INSTANCE_EXEC_STATUS,
+            ][..],
+            Purpose::Command,
+        ),
+        (
+            &[route::INSTANCE_LOGS][..],
+            Purpose::Logs {
+                offset: 0,
+                stream: LogStream::Application,
+            },
+        ),
+        (&[route::INSTANCE_RESULT][..], Purpose::Result),
+    ] {
+        cases.hidden(
+            routes,
+            dispatch(
+                instances::Select {
+                    target: target(),
+                    attempt: None,
+                    purpose,
+                },
+                &mut world.core,
+            ),
+        );
+    }
+    cases.hidden(
+        &[route::INSTANCE_EXEC],
+        dispatch(
+            bundles::Check {
+                mounts: vec![Mount {
+                    bundle: world.bundle.id.clone(),
+                    target: "/app".into(),
+                }],
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_FILES],
+        dispatch(
+            instances::CopyEndpoint {
+                target: target(),
+                request: CopyRequest {
+                    expected_attempt: None,
+                    request_id: RequestId::new(),
+                    action: copy::Action::Download {
+                        path: b"/etc/hostname".to_vec(),
+                    },
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_COMMIT],
+        dispatch(
+            commits::Source {
+                caller: world.caller.clone(),
+                target: target(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_TCP],
+        dispatch(
+            instances::TcpAttach {
+                target: target(),
+                port: NonZeroU16::MIN,
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_EGRESS],
+        dispatch(egress::Status { target: target() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::INSTANCE_MOVE],
+        dispatch(
+            relocations::Move {
+                target: target(),
+                request: moving(),
+            },
+            &mut world.core,
+        ),
+    );
+    Ok(())
+}
+
+#[test]
+fn test_another_projects_instances_runs_and_streams_read_as_missing() -> Result {
+    check(cases)
+}

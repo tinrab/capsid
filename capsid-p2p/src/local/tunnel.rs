@@ -4,9 +4,12 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, split};
 
-use crate::Error;
+use crate::{
+    Error,
+    conversion::{to_u32, to_usize},
+};
 
 const CHUNK: usize = 16 * 1024;
 const DATA: u8 = 1;
@@ -42,12 +45,16 @@ impl Reader {
 
             self.header_read += buffer.filled().len();
             if self.header_read == 5 {
-                let length = u32::from_be_bytes([
-                    self.header[1],
-                    self.header[2],
-                    self.header[3],
-                    self.header[4],
-                ]) as usize;
+                let length = to_usize(
+                    u32::from_be_bytes([
+                        self.header[1],
+                        self.header[2],
+                        self.header[3],
+                        self.header[4],
+                    ]),
+                    "local stream frame length",
+                )
+                .map_err(invalid_data)?;
                 let valid = match self.header[0] {
                     DATA => (1..=CHUNK).contains(&length),
                     FIN | COMPLETE => length == 0,
@@ -57,7 +64,7 @@ impl Reader {
                 if !valid {
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        Error::Protocol("invalid local stream frame"),
+                        Error::invalid("invalid local stream frame"),
                     )));
                 }
 
@@ -118,7 +125,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
         if !self.read_closed || !self.write_closed {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                Error::Protocol("local stream directions are still open"),
+                Error::invalid("local stream directions are still open"),
             ));
         }
 
@@ -135,17 +142,19 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
             FAILED => Err(failed()),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                Error::Protocol("missing local stream completion"),
+                Error::invalid("missing local stream completion"),
             )),
         }
     }
 
-    fn queue(&mut self, kind: u8, bytes: &[u8]) {
+    fn queue(&mut self, kind: u8, bytes: &[u8]) -> io::Result<()> {
+        let length = frame_length(bytes)?;
         self.write_bytes.clear();
         self.write_bytes.push(kind);
-        self.write_bytes.extend((bytes.len() as u32).to_be_bytes());
+        self.write_bytes.extend(length.to_be_bytes());
         self.write_bytes.extend(bytes);
         self.written = 0;
+        Ok(())
     }
 
     fn poll_pending(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -192,7 +201,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tunnel<T> {
                 _ => {
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        Error::Protocol("unexpected local stream completion"),
+                        Error::invalid("unexpected local stream completion"),
                     )));
                 }
             }
@@ -227,7 +236,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
         }
 
         let count = bytes.len().min(CHUNK);
-        this.queue(DATA, &bytes[..count]);
+        this.queue(DATA, &bytes[..count])?;
         Poll::Ready(Ok(count))
     }
 
@@ -245,7 +254,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
 
         ready!(this.poll_pending(cx))?;
         if !this.fin_queued {
-            this.queue(FIN, &[]);
+            this.queue(FIN, &[])?;
             this.fin_queued = true;
         }
 
@@ -257,13 +266,21 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
     }
 }
 
+fn invalid_data(error: Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+fn frame_length(bytes: &[u8]) -> io::Result<u32> {
+    to_u32(bytes.len(), "local stream frame length").map_err(invalid_data)
+}
+
 fn failed() -> io::Error {
     io::Error::new(io::ErrorKind::ConnectionAborted, Error::StreamFailed)
 }
 
 async fn send(writer: &mut (impl AsyncWrite + Unpin), kind: u8, bytes: &[u8]) -> io::Result<()> {
     writer.write_u8(kind).await?;
-    writer.write_u32(bytes.len() as u32).await?;
+    writer.write_u32(frame_length(bytes)?).await?;
     writer.write_all(bytes).await?;
     writer.flush().await
 }
@@ -273,8 +290,8 @@ where
     L: AsyncRead + AsyncWrite + Unpin,
     R: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut local_read, mut local_write) = tokio::io::split(local);
-    let (mut remote_read, mut remote_write) = tokio::io::split(remote);
+    let (mut local_read, mut local_write) = split(local);
+    let (mut remote_read, mut remote_write) = split(remote);
     let result = {
         let upload = async {
             let mut reader = Reader::default();
@@ -286,7 +303,7 @@ where
                     _ => {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
-                            Error::Protocol("unexpected local upload frame"),
+                            Error::invalid("unexpected local upload frame"),
                         ));
                     }
                 }
@@ -315,7 +332,7 @@ where
                 FAILED,
                 b"peer stream failed; remote outcome is unknown",
             )
-            .await?
+            .await?;
         }
     }
     local_write.shutdown().await
@@ -323,13 +340,15 @@ where
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+    use tokio::io::duplex;
+
     use super::*;
-    use crate::testing::Result;
 
     #[tokio::test]
     async fn test_binary_half_close_keeps_upload_open_and_observes_completion() -> Result {
-        let (mut local, client) = tokio::io::duplex(64);
-        let (mut remote, mut application) = tokio::io::duplex(64);
+        let (mut local, client) = duplex(64);
+        let (mut remote, mut application) = duplex(64);
         let server = tokio::spawn(async move { serve(&mut local, &mut remote).await });
         let app = tokio::spawn(async move {
             application.write_all(b"reply\0\xff").await?;
@@ -385,7 +404,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_peer_io_failure_is_an_error_instead_of_successful_eof() -> Result {
-        let (mut local, client) = tokio::io::duplex(128);
+        let (mut local, client) = duplex(128);
         let server = tokio::spawn(async move { serve(&mut local, &mut FailedPeer).await });
         let mut client = Tunnel::new(client);
         let mut bytes = Vec::new();
@@ -400,7 +419,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_private_transport_broken_pipe_is_not_a_stdout_closure() -> Result {
-        let (server, client) = tokio::io::duplex(64);
+        let (server, client) = duplex(64);
         drop(server);
         let mut client = Tunnel::new(client);
         client.write_all(b"dispatched bytes").await?;
@@ -413,7 +432,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_late_failure_after_read_half_close_is_not_successful_completion() -> Result {
-        let (mut server, client) = tokio::io::duplex(128);
+        let (mut server, client) = duplex(128);
         send(&mut server, FIN, &[]).await?;
         send(&mut server, FAILED, b"failure").await?;
         let mut client = Tunnel::new(client);
@@ -429,7 +448,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_oversized_local_stream_frame_is_rejected_before_payload_allocation() -> Result {
-        let (mut server, client) = tokio::io::duplex(64);
+        let (mut server, client) = duplex(64);
         server.write_u8(DATA).await?;
         server.write_u32(u32::MAX).await?;
         let mut client = Tunnel::new(client);

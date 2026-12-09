@@ -1,26 +1,30 @@
 use std::{collections::BTreeSet, fmt};
 
+use capsid_core::{
+    named_enum,
+    units::{DAY_MS, HOUR_MS, MINUTE_MS},
+};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    AttemptId, CredentialId, InstanceId, IssuerId, NAME, ProjectId, SECRET_NAME,
+    AttemptId, CredentialId, InstanceId, IssuerId, NAME, ProjectId, SECRET_NAME, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
 
-pub const MAX_ISSUERS: usize = 32;
+pub const MAX_ISSUERS: u64 = 32;
 
 const MAX_ROLES: usize = 8;
 
 const MAX_ROLE_BYTES: usize = 63;
 
-pub const DEFAULT_LEASE_MS: u64 = 60 * 60 * 1000;
+pub const DEFAULT_LEASE_MS: u64 = HOUR_MS;
 
-const MIN_LEASE_MS: u64 = 5 * 60 * 1000;
+const MIN_LEASE_MS: u64 = 5 * MINUTE_MS;
 
-const MAX_LEASE_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_LEASE_MS: u64 = DAY_MS;
 
 pub const DEFAULT_MAX_LIVE: u16 = 100;
 
@@ -47,7 +51,7 @@ pub struct PostgresIssuer {
     pub roles: Vec<String>,
 
     // How long an issued user is valid unless the controller renews it.
-    #[serde(default = "default_lease")]
+    #[serde(default = "default_lease_ms")]
     pub lease_ms: u64,
 
     // The most users the issuer has at once.
@@ -60,7 +64,7 @@ pub struct PostgresIssuer {
     pub guest_address: Option<String>,
 }
 
-fn default_lease() -> u64 {
+fn default_lease_ms() -> u64 {
     DEFAULT_LEASE_MS
 }
 
@@ -69,40 +73,6 @@ fn default_max_live() -> u16 {
 }
 
 impl IssuerSpec {
-    pub fn validate(&self) -> Result<()> {
-        let Self::Postgres(postgres) = self;
-        SECRET_NAME.validate(&postgres.admin_secret)?;
-        if postgres.roles.len() > MAX_ROLES
-            || postgres.roles.iter().any(|role| {
-                role.is_empty()
-                    || role.len() > MAX_ROLE_BYTES
-                    || !role
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-            })
-            || postgres.roles.iter().collect::<BTreeSet<_>>().len() != postgres.roles.len()
-        {
-            return Err(Error::invalid(
-                "an issuer takes at most 8 distinct roles of up to 63 letters, digits, '_', or '-'",
-            ));
-        }
-
-        if !(MIN_LEASE_MS..=MAX_LEASE_MS).contains(&postgres.lease_ms) {
-            return Err(Error::invalid(
-                "an issuer's lease_ms is 300000 to 86400000 (5 minutes to a day)",
-            ));
-        }
-
-        if !(1..=MAX_LIVE).contains(&postgres.max_live) {
-            return Err(Error::invalid("an issuer's max_live is 1 to 1000"));
-        }
-
-        if let Some(address) = &postgres.guest_address {
-            split_address(address)?;
-        }
-        Ok(())
-    }
-
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Postgres(_) => "postgres",
@@ -135,6 +105,42 @@ impl IssuerSpec {
     }
 }
 
+impl Validate for IssuerSpec {
+    fn validate(&self) -> Result<()> {
+        let Self::Postgres(postgres) = self;
+        SECRET_NAME.validate(&postgres.admin_secret)?;
+        if postgres.roles.len() > MAX_ROLES
+            || postgres.roles.iter().any(|role| {
+                role.is_empty()
+                    || role.len() > MAX_ROLE_BYTES
+                    || !role
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+            })
+            || postgres.roles.iter().collect::<BTreeSet<_>>().len() != postgres.roles.len()
+        {
+            return Err(Error::invalid(
+                "an issuer takes at most 8 distinct roles of up to 63 letters, digits, '_', or '-'",
+            ));
+        }
+
+        if !(MIN_LEASE_MS..=MAX_LEASE_MS).contains(&postgres.lease_ms) {
+            return Err(Error::invalid(
+                "an issuer's lease_ms is 300000 to 86400000 (5 minutes to a day)",
+            ));
+        }
+
+        if !(1..=MAX_LIVE).contains(&postgres.max_live) {
+            return Err(Error::invalid("an issuer's max_live is 1 to 1000"));
+        }
+
+        if let Some(address) = &postgres.guest_address {
+            split_address(address)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Issuer {
@@ -164,7 +170,7 @@ pub struct IssuerInspection {
 
     // Users that exist or may exist in the database: issued, or not yet
     // revoked.
-    pub live: u32,
+    pub live: u64,
 
     // The credentials not yet revoked, newest first.
     pub credentials: Vec<Credential>,
@@ -205,7 +211,7 @@ pub struct Credential {
     pub state: CredentialState,
 
     // Failed tries of the current operation, and when the next one is due.
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub failures: u32,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,34 +229,15 @@ impl Credential {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CredentialState {
-    // Created in the store; the user may not exist yet.
-    Issuing,
-
-    Issued,
-
-    // The attempt ended; the user is being dropped.
-    Revoking,
-
-    Revoked,
-}
-
-impl CredentialState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Issuing => "issuing",
-            Self::Issued => "issued",
-            Self::Revoking => "revoking",
-            Self::Revoked => "revoked",
-        }
-    }
-}
-
-impl fmt::Display for CredentialState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum CredentialState {
+        // Created in the store; the user may not exist yet.
+        Issuing = "issuing",
+        Issued = "issued",
+        // The attempt ended; the user is being dropped.
+        Revoking = "revoking",
+        Revoked = "revoked",
     }
 }
 
@@ -317,8 +304,9 @@ impl PostgresUrl {
 
 // The URL holds a password, so its `Debug` names only the server.
 impl fmt::Debug for PostgresUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PostgresUrl")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PostgresUrl")
             .field("host", &self.host())
             .field("port", &self.port())
             .finish_non_exhaustive()

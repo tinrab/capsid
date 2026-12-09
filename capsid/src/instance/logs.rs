@@ -1,23 +1,27 @@
-use std::{io::Write, process::ExitCode};
+use std::{fmt::Display, io::Write, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Attempt, AttemptId, Instance, InstanceId, ObservedState, RequestId, api::route,
+    Attempt, AttemptId, Instance, InstanceId, ObservedState, RequestId, Selector, api::route,
 };
 use capsid_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    time,
+};
 
 use crate::{
     exit,
-    instance::{Change, change, path, startup_error},
-    output, wait,
+    instance::{Change, change, startup_error},
+    output::{self, Output},
+    wait,
 };
 
 #[derive(Args)]
 pub(crate) struct LogsArgs {
-    target: String,
+    target: Selector,
 
     #[arg(long)]
     attempt: Option<AttemptId>,
@@ -38,8 +42,7 @@ pub(crate) struct Follow {
     pub(crate) serial: bool,
     pub(crate) stop_on_interrupt: bool,
     pub(crate) attempt: Option<AttemptId>,
-
-    pub(crate) json: bool,
+    pub(crate) output: Output,
 }
 
 struct Page {
@@ -54,12 +57,12 @@ pub(crate) async fn run(args: LogsArgs, client: &Client) -> Result<ExitCode> {
             serial: args.serial,
             stop_on_interrupt: false,
             attempt: args.attempt,
-            json: false,
+            output: Output { json: false },
         };
         return follow(client, &args.target, options).await;
     }
 
-    let instance: Instance = client.get(&path(&args.target)?).await?;
+    let instance: Instance = client.get(&route::instance(&args.target)).await?;
     let attempt = args.attempt.unwrap_or(instance.attempt);
     let mut offset = args.offset;
     let mut read = 0;
@@ -112,8 +115,13 @@ async fn print(
 
 // Prints an attempt's output until it ends and returns its exit status. An
 // interrupt either stops the instance or only ends the command.
-pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Result<ExitCode> {
-    let instance: Instance = client.get(&path(target)?).await?;
+// `target` is a selector or an instance ID.
+pub(crate) async fn follow(
+    client: &Client,
+    target: impl Display,
+    options: Follow,
+) -> Result<ExitCode> {
+    let instance: Instance = client.get(&route::instance(target)).await?;
     let attempt = options.attempt.unwrap_or(instance.attempt);
     let mut offset = options.offset;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -127,7 +135,7 @@ pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Re
         match record.observed {
             ObservedState::Stopped { outcome } => {
                 drain(client, instance.id, offset, options.serial, attempt).await?;
-                return Ok(outcome.map_or(ExitCode::from(exit::NO_OUTCOME), exit::outcome));
+                return Ok(outcome.map_or_else(|| ExitCode::from(exit::NO_OUTCOME), exit::outcome));
             }
             ObservedState::Failed {
                 stage,
@@ -148,21 +156,20 @@ pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Re
         }
 
         tokio::select! {
-            _ = tokio::time::sleep(wait::INTERVAL) => continue,
+            () = time::sleep(wait::INTERVAL) => continue,
             _ = interrupt.recv() => {}
         }
         if !options.stop_on_interrupt {
             return Ok(ExitCode::SUCCESS);
         }
 
-        let id = instance.id.to_string();
         change(
             client,
-            &id,
+            instance.id,
             Change::Stop,
             RequestId::new(),
             Some(attempt),
-            options.json,
+            options.output,
         )
         .await?;
     }

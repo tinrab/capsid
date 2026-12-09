@@ -6,12 +6,12 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     task::{Context, Poll},
-    thread::{self, Builder},
     time::Duration,
 };
 
-use capsid_file::{Durability, Root, Snapshot};
-use capsid_host::with_deadline;
+use capsid_core::len_u64;
+use capsid_file::{Durability, Root, Snapshot, send_with_reply};
+use capsid_host::{net, with_deadline};
 use capsid_model::{
     AttemptId, RequestId,
     api::{CopyRequest, FILES_PROTOCOL, route},
@@ -27,7 +27,10 @@ use hyper::{
     body::Bytes,
     header::{CONTENT_LENGTH, CONTENT_TYPE},
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf, split},
+    runtime, task,
+};
 use tokio_util::{
     io::SyncIoBridge,
     sync::{CancellationToken, WaitForCancellationFutureOwned},
@@ -36,7 +39,6 @@ use tokio_util::{
 use crate::{Attachment, Client, DelegatedCopy, Error, Result, exchange};
 
 const COPY_SETUP_TIMEOUT: Duration = Duration::from_secs(45);
-const UPLOAD_STACK_BYTES: usize = 256 * 1024;
 
 enum Connection {
     Stream { stream: Attachment, drain: bool },
@@ -48,7 +50,7 @@ impl Client {
     // instead of nesting below it.
     pub async fn push_bundle(&self, source: &Path) -> Result<Bundle> {
         let source = fs::canonicalize(source)?.join(".");
-        let stream = tokio::task::spawn_blocking(move || -> Result<_> {
+        let stream = task::spawn_blocking(move || -> Result<_> {
             let snapshot = capture(&source)?;
             let mut stream = Vec::new();
             snapshot.send(&mut stream)?;
@@ -56,7 +58,7 @@ impl Client {
         })
         .await??;
         let (identity, stream) = stream;
-        let length = stream.len() as u64;
+        let length = len_u64(stream.len());
         let body = Full::new(Bytes::from(stream))
             .map_err(|never| match never {})
             .boxed_unsync();
@@ -75,7 +77,7 @@ impl Client {
         destination: Vec<u8>,
     ) -> Result<Receipt> {
         let source = local_path(source)?;
-        let snapshot = tokio::task::spawn_blocking(move || capture(&source)).await??;
+        let snapshot = task::spawn_blocking(move || capture(&source)).await??;
         let identity = snapshot.tree().identity()?;
         let expected_entries = snapshot.tree().entries.len();
         let expected_bytes = snapshot.size_bytes();
@@ -125,7 +127,7 @@ impl Client {
         else {
             return Err(Error::internal("download did not open a transfer stream"));
         };
-        tokio::task::spawn_blocking(move || -> Result<Receipt> {
+        task::spawn_blocking(move || -> Result<Receipt> {
             let mut wire = SyncIoBridge::new(stream);
             let snapshot = Snapshot::receive(&mut wire, &env::temp_dir())?;
             snapshot.verify_source(&source)?;
@@ -183,7 +185,7 @@ impl Client {
         // A stopped copy may prepare its management image before returning a route.
         let bytes = serde_json::to_vec(request)?;
         let request = exchange::build(
-            exchange::upgrade_request(self.request(Method::POST, resource), FILES_PROTOCOL)
+            net::upgrade_request(self.request(Method::POST, resource), FILES_PROTOCOL)
                 .header(CONTENT_TYPE, "application/json")
                 .header(CONTENT_LENGTH, bytes.len()),
             Full::new(Bytes::from(bytes)),
@@ -314,7 +316,7 @@ fn response(response: Response) -> Result<Receipt> {
 }
 
 async fn upload(stream: Attachment, drain: bool, snapshot: Snapshot) -> Result<Receipt> {
-    let (reader, writer) = tokio::io::split(stream);
+    let (reader, writer) = split(stream);
     let cancel = CancellationToken::new();
     let writer = CopyStream {
         inner: writer,
@@ -324,54 +326,52 @@ async fn upload(stream: Attachment, drain: bool, snapshot: Snapshot) -> Result<R
         inner: reader,
         cancelled: Box::pin(cancel.clone().cancelled_owned()),
     };
-    let write_handle = tokio::runtime::Handle::current();
+    let write_handle = runtime::Handle::current();
     let read_handle = write_handle.clone();
-    tokio::task::spawn_blocking(move || -> Result<Receipt> {
-        thread::scope(|scope| -> Result<Receipt> {
-            let sender_stop = cancel.clone();
-            let sending = Builder::new()
-                .name("copy-upload".into())
-                .stack_size(UPLOAD_STACK_BYTES)
-                .spawn_scoped(scope, move || {
-                    let mut failure = SenderFailure {
-                        stop: sender_stop,
-                        complete: false,
-                    };
-                    let mut wire = SyncIoBridge::new_with_handle(writer, write_handle);
-                    let sent = snapshot.send(&mut wire);
-                    failure.complete = sent.is_ok();
-                    if sent.is_err() {
-                        let _ = wire.shutdown();
-                    }
-                    (sent, wire)
-                })?;
-            let mut reader = SyncIoBridge::new_with_handle(reader, read_handle);
-            let received = read_frame::<Response>(&mut reader);
-            if !matches!(&received, Ok(Response::Complete { .. })) {
-                cancel.cancel();
-            }
-
-            let (sent, mut writer) = sending
-                .join()
-                .map_err(|_| Error::internal("copy sender stopped unexpectedly"))?;
-            let receipt = match received {
-                Ok(reply) => response(reply)?,
-                Err(error) => {
-                    sent?;
-                    return Err(error.into());
+    task::spawn_blocking(move || -> Result<Receipt> {
+        let sender_stop = cancel.clone();
+        let mut reader = SyncIoBridge::new_with_handle(reader, read_handle);
+        let exchange = send_with_reply(
+            SyncIoBridge::new_with_handle(writer, write_handle),
+            move |wire| {
+                // Cancels both halves if the send fails or panics.
+                let mut failure = SenderFailure {
+                    stop: sender_stop,
+                    complete: false,
+                };
+                let sent = snapshot.send(wire);
+                failure.complete = sent.is_ok();
+                sent
+            },
+            |wire| {
+                let _ = wire.shutdown();
+            },
+            || {
+                let received = read_frame::<Response>(&mut reader);
+                if !matches!(&received, Ok(Response::Complete { .. })) {
+                    cancel.cancel();
                 }
-            };
-            write_frame(
-                &mut writer,
-                &Ack {
-                    request_id: receipt.request_id,
-                },
-            )?;
-            if drain {
-                expect_eof(&mut reader)?;
+                received
+            },
+        )?;
+        let receipt = match exchange.reply {
+            Ok(reply) => response(reply)?,
+            Err(error) => {
+                exchange.sent?;
+                return Err(error.into());
             }
-            Ok(receipt)
-        })
+        };
+        let mut writer = exchange.writer;
+        write_frame(
+            &mut writer,
+            &Ack {
+                request_id: receipt.request_id,
+            },
+        )?;
+        if drain {
+            expect_eof(&mut reader)?;
+        }
+        Ok(receipt)
     })
     .await?
 }
@@ -383,7 +383,7 @@ fn local_path(path: &Path) -> io::Result<PathBuf> {
             let parent = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
+                .unwrap_or_else(|| Path::new("."));
             fs::canonicalize(parent)?.join(name)
         }
         None => fs::canonicalize(path)?,

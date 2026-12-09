@@ -1,14 +1,15 @@
 mod authority;
 
-use std::{collections::BTreeSet, future, io, mem, path::Path, time::Duration};
+use std::{collections::BTreeSet, future, io, mem, time::Duration};
 
 pub use authority::{Origin, with_authority};
 use capsid_client::Attachment;
 use capsid_cluster_protocol::{
     BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination,
 };
+use capsid_core::{IgnoreNotFound, diagnostic, procfs};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, diagnostic, present};
+use capsid_host::{StateRoot, present};
 use capsid_identity::{Identity as ClusterIdentity, Info, private_read};
 use capsid_model::{ClusterId, versions};
 use capsid_network::protection;
@@ -27,14 +28,14 @@ const AUTO_DOMAIN: &str = "auto";
 
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
 
-pub fn configured(root: &Path) -> Result<bool> {
-    Ok(present(&root.peer_config())?)
+pub fn configured(root: &StateRoot) -> Result<bool> {
+    Ok(present(&root.peer().config())?)
 }
 
 // The cluster a controller's peer runtime belongs to, from its identity or
 // bootstrap record.
-pub(crate) fn controller_trust(root: &Path) -> Result<Option<Info>> {
-    for path in [root.cluster_identity(), root.cluster_bootstrap()] {
+pub(crate) fn controller_trust(root: &StateRoot) -> Result<Option<Info>> {
+    for path in [root.cluster().identity(), root.cluster().bootstrap()] {
         if let Some(identity) = private_read::<ClusterIdentity>(&path).ignore_not_found()? {
             return Ok(Some(identity.info));
         }
@@ -42,7 +43,7 @@ pub(crate) fn controller_trust(root: &Path) -> Result<Option<Info>> {
     Ok(None)
 }
 
-pub async fn connect_data(root: &Path, ingress: Ingress) -> Result<Attachment> {
+pub async fn connect_data(root: &StateRoot, ingress: Ingress) -> Result<Attachment> {
     ingress.validate()?;
     if !ingress.available() || ingress.version() != versions::CLUSTER_PROTOCOL {
         return Err(Error::busy(
@@ -127,32 +128,32 @@ pub(crate) fn prepare_profile(
 }
 
 pub(crate) fn install_prepared(
-    root: &Path,
+    root: &StateRoot,
     identity: &Identity,
     profile: &PreparedProfile,
 ) -> Result<()> {
-    if !present(&root.peer_identity())? {
+    if !present(&root.peer().identity())? {
         identity.persist_new(&root.peer())?;
     }
     Ok(capsid_host::atomic_json(
-        &root.peer_config(),
+        &root.peer().config(),
         &profile.config,
     )?)
 }
 
 fn require_memory(memory: MemoryReservation) -> Result<()> {
-    let available = capsid_host::host_memory()?.available_mib;
+    let available = procfs::meminfo()?.available_mib;
     if !Reservations::default().fits_memory(available, memory.memory_mib) {
         return Err(Error::busy("insufficient host memory for peer networking"));
     }
     Ok(())
 }
 
-pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
+pub fn install_peer_profile(root: &StateRoot, config: &Config) -> Result<()> {
     let config = normalize_peer_profile(config)?;
     let directory = root.peer();
     let retained = configured(root)?;
-    let identity = if retained || present(&root.peer_identity())? {
+    let identity = if retained || present(&root.peer().identity())? {
         Identity::load(&directory)?
     } else {
         Identity::generate()
@@ -189,7 +190,7 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     }
 
     if retained {
-        let retained: Config = private_read(&root.peer_config())?;
+        let retained: Config = private_read(&root.peer().config())?;
         if serde_json::to_vec(&retained)? != serde_json::to_vec(&config)? {
             return Err(Error::conflict(
                 "retained Capsid peer profile differs; restart with its original profile",
@@ -198,8 +199,8 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
         return Ok(());
     }
 
-    if present(&root.cluster_identity())?
-        || present(&root.cluster_bootstrap())?
+    if present(&root.cluster().identity())?
+        || present(&root.cluster().bootstrap())?
         || present(&root.membership())?
     {
         return Err(Error::conflict(
@@ -208,18 +209,18 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     }
 
     require_memory(config.memory_reservation()?)?;
-    if !present(&root.peer_identity())? {
+    if !present(&root.peer().identity())? {
         identity.persist_new(&directory)?;
     }
-    Ok(capsid_host::atomic_json(&root.peer_config(), &config)?)
+    Ok(capsid_host::atomic_json(&root.peer().config(), &config)?)
 }
 
-pub fn peer_memory_reservation(root: &Path) -> Result<Option<MemoryReservation>> {
+pub fn peer_memory_reservation(root: &StateRoot) -> Result<Option<MemoryReservation>> {
     if !configured(root)? {
         return Ok(None);
     }
 
-    let config: Config = private_read(&root.peer_config())?;
+    let config: Config = private_read(&root.peer().config())?;
     Ok(Some(config.memory_reservation()?))
 }
 
@@ -247,7 +248,7 @@ impl Network {
         self.api.spawn(async move {
             loop {
                 tokio::select! {
-                    _ = stop.cancelled() => return Ok(()),
+                    () = stop.cancelled() => return Ok(()),
                     stream = incoming.recv() => {
                         if stream.is_none() {
                             return Ok(());
@@ -273,7 +274,7 @@ impl Network {
             .peer)
     }
 
-    pub async fn client(root: &Path, cluster: &Info) -> Result<Option<Self>> {
+    pub async fn client(root: &StateRoot, cluster: &Info) -> Result<Option<Self>> {
         if cluster.libp2p.is_none() {
             return Ok(None);
         }
@@ -334,13 +335,13 @@ impl Network {
         }
     }
 
-    pub fn start(root: &Path, cluster: &Info, traffic: PeerTraffic) -> Result<Option<Self>> {
+    pub fn start(root: &StateRoot, cluster: &Info, traffic: PeerTraffic) -> Result<Option<Self>> {
         if cluster.libp2p.is_none() {
             return Ok(None);
         }
 
         let directory = root.peer();
-        let mut config: Config = private_read(&root.peer_config())?;
+        let mut config: Config = private_read(&root.peer().config())?;
         let identity = Identity::load(&directory)?;
         check_activation(root, cluster.id, identity.peer_id())?;
         let data_streams = resolve_peer_profile(&mut config, cluster, identity.peer_id(), traffic)?;

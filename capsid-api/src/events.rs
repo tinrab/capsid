@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use axum::{Json, Router, extract::Query, routing::get};
+use axum::{Json, extract::Query, routing::get};
 use capsid_authority::MAX_READ_WAIT;
 use capsid_error::Result;
 use capsid_model::{
@@ -9,7 +9,11 @@ use capsid_model::{
 };
 use tokio::time::{Instant, timeout_at};
 
-use crate::{ApiState, control::events as control};
+use crate::{
+    ApiState,
+    access::{Access, Routes},
+    control::events as control,
+};
 
 // A long poll: with `wait_ms`, an empty page waits for the next commit that
 // adds a matching event, for at most `MAX_READ_WAIT`.
@@ -35,6 +39,6 @@ async fn list(state: ApiState, Query(mut query): Query<EventQuery>) -> Result<Js
     }
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new().route(route::EVENTS, get(list))
+pub(crate) fn routes() -> Routes {
+    Routes::new().route(route::EVENTS, Access::Authenticated, get(list))
 }

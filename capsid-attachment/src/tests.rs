@@ -1,20 +1,30 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_cluster_protocol::Claim;
-use capsid_error as error;
+use capsid_core::{Category, sync, testing::Result};
+use capsid_error::{self as error, Error};
 use capsid_model::{
-    Category,
+    AttemptId, InstanceId, NodeId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
+    cluster::WorkerSession,
+    logs::LogStream,
     management::{Observation, State},
     time::UnixMillis,
+};
+use capsid_placement::node::Capability;
+use capsid_protocol::{
+    GuestAction, copy,
+    workspace::{self, GrantSpec, StorageRequest},
 };
 use capsid_store::{
     NewInstance,
     testing::{management::Fixture, reporting, small_spec, store},
 };
-use tokio::io::AsyncReadExt as _;
+use tokio::{
+    io::{self, AsyncReadExt as _},
+    task, time,
+};
 
 use super::*;
-use crate::testing::Result;
 
 fn target() -> Target {
     Target {
@@ -64,7 +74,7 @@ async fn test_unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_un
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
     )?;
-    tokio::time::advance(PENDING_TTL + Duration::from_millis(1)).await;
+    time::advance(PENDING_TTL + Duration::from_millis(1)).await;
     let error = unclaimed.await?.err().ok_or("expected capacity failure")?;
     assert_eq!(error.category(), Category::Busy);
     assert!(error.to_string().contains("not started"));
@@ -85,10 +95,10 @@ async fn test_unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_un
         session: selected,
         ticket: tickets[0].id,
     })?;
-    tokio::time::advance(PENDING_TTL + Duration::from_millis(1)).await;
+    time::advance(PENDING_TTL + Duration::from_millis(1)).await;
     task::yield_now().await;
     assert!(!claimed.is_finished());
-    tokio::time::advance(PREPARE_TTL).await;
+    time::advance(PREPARE_TTL).await;
     let error = claimed.await?.err().ok_or("expected uncertain failure")?;
     assert_eq!(error.category(), Category::TimedOut);
     assert!(error.to_string().contains("uncertain"));
@@ -130,7 +140,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
                 instance: InstanceId::new(),
                 attempt: AttemptId::new(),
                 storage_attempt: target.attempt,
-                access: capsid_protocol::workspace::Access::ReadOnly,
+                access: workspace::Access::ReadOnly,
             };
             owner
                 .open(
@@ -203,7 +213,7 @@ async fn test_workspace_control_is_offered_only_to_a_capable_session() -> Result
                     request: StorageRequest {
                         version: capsid_protocol::VERSION,
                         storage_attempt: destination.attempt,
-                        action: capsid_protocol::workspace::StorageAction::Hello,
+                        action: workspace::StorageAction::Hello,
                     },
                 },
             )
@@ -290,7 +300,7 @@ async fn test_tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Re
             })
             .is_err()
     );
-    let (stream, _peer) = tokio::io::duplex(64);
+    let (stream, _peer) = io::duplex(64);
     claimed
         .response
         .send(Ok(stream))
@@ -305,14 +315,14 @@ async fn test_tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Re
             .is_empty()
     );
     drop(channel);
-    assert!(capsid_host::lock(&broker.entries).is_empty());
+    assert!(sync::lock(&broker.entries).is_empty());
     assert!(claimed.cancel.is_cancelled());
     let expired = queued(&broker, target).await;
     let tickets = broker.poll(
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
     )?;
-    capsid_host::lock(&broker.entries)
+    sync::lock(&broker.entries)
         .get_mut(&tickets[0].id)
         .ok_or("missing ticket")?
         .deadline = Instant::now();
@@ -366,14 +376,14 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
     })?;
     let _ = claimed.response.send(Err(Error::conflict("blocked")));
     task::yield_now().await;
-    assert!(tasks.iter().any(|task| task.is_finished()));
+    assert!(tasks.iter().any(task::JoinHandle::is_finished));
     for task in tasks {
         task.abort();
         let _ = task.await;
     }
     other.abort();
     let _ = other.await;
-    assert!(capsid_host::lock(&broker.entries).is_empty());
+    assert!(sync::lock(&broker.entries).is_empty());
     broker.shutdown().await;
     assert!(
         broker
@@ -553,7 +563,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
         .err()
         .ok_or("expected byte bound")?;
     assert_eq!(error.category(), Category::InvalidInput);
-    assert!(capsid_host::lock(&broker.entries).is_empty());
+    assert!(sync::lock(&broker.entries).is_empty());
     broker.shutdown().await;
     Ok(())
 }
@@ -666,25 +676,23 @@ async fn test_authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot
         session: selected,
         ticket: tickets[0].id,
     })?;
-    let (wire, _worker) = tokio::io::duplex(64);
+    let (wire, _worker) = io::duplex(64);
     claimed
         .response
         .send(Ok(wire))
         .map_err(|_| "receiver disappeared")?;
     let mut channel = pending.await??;
-    let (mut frontend, _client) = tokio::io::duplex(64);
+    let (mut frontend, _client) = io::duplex(64);
     let relay =
-        tokio::spawn(
-            async move { tokio::io::copy_bidirectional(&mut channel, &mut frontend).await },
-        );
+        tokio::spawn(async move { io::copy_bidirectional(&mut channel, &mut frontend).await });
     task::yield_now().await;
     claimed.cancel.cancel();
     assert!(
-        tokio::time::timeout(Duration::from_secs(1), relay)
+        time::timeout(Duration::from_secs(1), relay)
             .await??
             .is_err()
     );
-    assert!(capsid_host::lock(&broker.entries).is_empty());
+    assert!(sync::lock(&broker.entries).is_empty());
     broker.shutdown().await;
     Ok(())
 }
@@ -701,7 +709,7 @@ async fn test_revoking_a_node_ends_its_open_and_pending_attachments_only() -> Re
         session: selected,
         ticket: tickets[0].id,
     })?;
-    let (wire, _worker) = tokio::io::duplex(64);
+    let (wire, _worker) = io::duplex(64);
     claimed
         .response
         .send(Ok(wire))
@@ -712,12 +720,12 @@ async fn test_revoking_a_node_ends_its_open_and_pending_attachments_only() -> Re
     broker.revoke_node(selected.node);
     let mut byte = [0; 1];
     assert!(
-        tokio::time::timeout(Duration::from_secs(1), channel.read(&mut byte))
+        time::timeout(Duration::from_secs(1), channel.read(&mut byte))
             .await?
             .is_err()
     );
     assert!(pending.await?.is_err());
-    assert_eq!(capsid_host::lock(&broker.entries).len(), 1);
+    assert_eq!(sync::lock(&broker.entries).len(), 1);
     survivor.abort();
     broker.shutdown().await;
     Ok(())

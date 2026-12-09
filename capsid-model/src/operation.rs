@@ -1,6 +1,7 @@
+use capsid_core::{Category, is_default};
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, InstanceId, OperationId, RequestId, error::Category, is_default};
+use crate::{AttemptId, InstanceId, OperationId, RequestId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

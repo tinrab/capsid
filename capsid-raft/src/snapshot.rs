@@ -1,26 +1,27 @@
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use capsid_core::{IgnoreNotFound, Scratch, frame, sync::lock};
 use openraft::SnapshotMeta;
-use tokio::io::AsyncWriteExt;
+use tokio::{fs::File as AsyncFile, io::AsyncWriteExt};
 
-use crate::{BasicNode, Error, MemberId, Result, lock};
+use crate::{BasicNode, Error, MemberId, Result};
 
 type Meta = SnapshotMeta<MemberId, BasicNode>;
 
-const MAX_META_BYTES: u32 = 16 * 1024 * 1024;
+const MAX_META_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct Files {
     current: PathBuf,
 
-    receiving: Arc<Mutex<Option<PathBuf>>>,
+    receiving: Arc<Mutex<Option<Scratch>>>,
 }
 
 impl Files {
@@ -33,10 +34,10 @@ impl Files {
         }
     }
 
-    fn partial(&self) -> PathBuf {
+    fn partial(&self) -> Scratch {
         let mut name = self.current.as_os_str().to_owned();
         name.push(format!(".{}.partial", unique()));
-        PathBuf::from(name)
+        Scratch::new(name)
     }
 
     pub(crate) fn clean(&self) -> Result<()> {
@@ -60,90 +61,76 @@ impl Files {
         &self,
         meta: &Meta,
         payload: impl FnOnce(&mut File) -> Result<()>,
-    ) -> Result<tokio::fs::File> {
+    ) -> Result<AsyncFile> {
         let partial = self.partial();
-        let result = (|| {
-            let mut file = File::create_new(&partial)?;
-            write_meta(&mut file, meta)?;
-            payload(&mut file)?;
-            self.publish(&partial, file)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&partial);
-        }
-        result
+        let mut file = File::create_new(partial.path())?;
+        write_meta(&mut file, meta)?;
+        payload(&mut file)?;
+        self.publish(partial, file)
     }
 
-    pub(crate) fn receive(&self) -> Result<tokio::fs::File> {
+    pub(crate) fn receive(&self) -> Result<AsyncFile> {
         let partial = self.partial();
         let file = File::options()
             .read(true)
             .write(true)
             .create_new(true)
-            .open(&partial)?;
+            .open(partial.path())?;
+        // Dropping the previous transfer's partial file removes it.
         let previous = lock(&self.receiving).replace(partial);
-        if let Some(previous) = previous {
-            let _ = fs::remove_file(previous);
-        }
-        Ok(tokio::fs::File::from_std(file))
+        drop(previous);
+        Ok(AsyncFile::from_std(file))
     }
 
-    pub(crate) async fn install(&self, meta: &Meta, mut file: tokio::fs::File) -> Result<File> {
+    pub(crate) async fn install(&self, meta: &Meta, mut file: AsyncFile) -> Result<File> {
         // Writes to a tokio file may still be in flight.
         file.flush().await?;
-        let file = file.into_std().await;
+        let mut file = file.into_std().await;
         let partial = lock(&self.receiving)
             .take()
-            .ok_or(Error::InvalidSnapshot("no snapshot is being received"))?;
-        let result = (|| {
-            let mut file = file;
-            file.seek(SeekFrom::Start(0))?;
-            let received = read_meta(&mut file)?;
-            if received.snapshot_id != meta.snapshot_id || received.last_log_id != meta.last_log_id
-            {
-                return Err(Error::InvalidSnapshot(
-                    "received snapshot differs from its metadata",
-                ));
-            }
-
-            // The data normally arrives in the partial file this member handed
-            // out; any other file is copied into it.
-            let ours = fs::metadata(&partial)?;
-            let theirs = file.metadata()?;
-            let file = if (ours.dev(), ours.ino()) == (theirs.dev(), theirs.ino()) {
-                file
-            } else {
-                file.seek(SeekFrom::Start(0))?;
-                let mut copy = File::options().write(true).truncate(true).open(&partial)?;
-                io::copy(&mut file, &mut copy)?;
-                copy
-            };
-            self.publish(&partial, file)?;
-            let mut file = File::open(&self.current)?;
-            read_meta(&mut file)?;
-            Ok(file)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&partial);
+            .ok_or_else(|| Error::corrupt("invalid snapshot: no snapshot is being received"))?;
+        file.seek(SeekFrom::Start(0))?;
+        let received = read_meta(&mut file)?;
+        if received.snapshot_id != meta.snapshot_id || received.last_log_id != meta.last_log_id {
+            return Err(Error::corrupt(
+                "invalid snapshot: received snapshot differs from its metadata",
+            ));
         }
-        result
+
+        // The data normally arrives in the partial file this member handed
+        // out; any other file is copied into it.
+        let ours = fs::metadata(partial.path())?;
+        let theirs = file.metadata()?;
+        let file = if (ours.dev(), ours.ino()) == (theirs.dev(), theirs.ino()) {
+            file
+        } else {
+            file.seek(SeekFrom::Start(0))?;
+            let mut copy = File::options()
+                .write(true)
+                .truncate(true)
+                .open(partial.path())?;
+            io::copy(&mut file, &mut copy)?;
+            copy
+        };
+        self.publish(partial, file)?;
+        let mut file = File::open(&self.current)?;
+        read_meta(&mut file)?;
+        Ok(file)
     }
 
-    fn publish(&self, partial: &Path, file: File) -> Result<tokio::fs::File> {
+    fn publish(&self, partial: Scratch, file: File) -> Result<AsyncFile> {
         file.sync_all()?;
         drop(file);
-        fs::rename(partial, &self.current)?;
+        partial.persist(&self.current)?;
         if let Some(directory) = self.current.parent() {
             File::open(directory)?.sync_all()?;
         }
-        Ok(tokio::fs::File::from_std(File::open(&self.current)?))
+        Ok(AsyncFile::from_std(File::open(&self.current)?))
     }
 
     pub(crate) fn current(&self) -> Result<Option<(Meta, File)>> {
-        let mut file = match File::open(&self.current) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let Some(mut file) = File::open(&self.current).ignore_not_found()? else {
+            return Ok(None);
         };
         let meta = read_meta(&mut file)?;
         file.seek(SeekFrom::Start(0))?;
@@ -152,26 +139,12 @@ impl Files {
 }
 
 fn write_meta(file: &mut File, meta: &Meta) -> Result<()> {
-    let meta = serde_json::to_vec(meta)?;
-    let length = u32::try_from(meta.len())
-        .ok()
-        .filter(|length| *length <= MAX_META_BYTES)
-        .ok_or(Error::InvalidSnapshot("snapshot metadata is too large"))?;
-    file.write_all(&length.to_be_bytes())?;
-    file.write_all(&meta)?;
+    frame::write_prefixed(file, &serde_json::to_vec(meta)?, MAX_META_BYTES)?;
     Ok(())
 }
 
 pub(crate) fn read_meta(file: &mut impl Read) -> Result<Meta> {
-    let mut length = [0; 4];
-    file.read_exact(&mut length)?;
-    let length = u32::from_be_bytes(length);
-    if length > MAX_META_BYTES {
-        return Err(Error::InvalidSnapshot("metadata is too large"));
-    }
-
-    let mut meta = vec![0; length as usize];
-    file.read_exact(&mut meta)?;
+    let meta = frame::read_prefixed(file, MAX_META_BYTES)?;
     Ok(serde_json::from_slice(&meta)?)
 }
 

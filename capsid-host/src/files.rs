@@ -1,38 +1,63 @@
 use std::{
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    str,
+    str::{self, FromStr},
+    time::{Duration, SystemTime},
 };
 
-use capsid_model::Category;
+use capsid_core::{Category, Failure, IgnoreNotFound, files};
 use capsid_protocol::read_bounded;
+use rustix::{
+    fs::{
+        Gid, Mode, OFlags, SeekFrom, Uid, chown, copy_file_range, fchown, ioctl_ficlone, open, seek,
+    },
+    io::Errno,
+};
 use serde::{Serialize, de::DeserializeOwned};
-use uuid::Uuid;
 
-use crate::error::{Categorized, Error, Result};
+use crate::{
+    conversion::to_usize,
+    copy::create_private,
+    error::{Error, Result},
+};
 
 const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
 
 // The jailer runs the VMM, and the files it opens, as the unprivileged nobody user.
 pub const NOBODY: u32 = 65534;
 
+// Staging that a failed transfer, capture, or push left behind, and a pushed
+// file that nothing names yet, are removed only once this long has passed
+// since they were last written.
+pub const STAGING_GRACE: Duration = Duration::from_mins(10);
+
+// What a directory scan does with an entry whose name does not parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entries {
+    // The directory holds only named entries; another one is corrupt state.
+    Strict,
+
+    // Other entries, such as staging and temporary files, are passed over.
+    Skip,
+}
+
 pub fn chown_nobody(path: &Path) -> io::Result<()> {
-    rustix::fs::chown(
+    chown(
         path,
-        Some(rustix::fs::Uid::from_raw(NOBODY)),
-        Some(rustix::fs::Gid::from_raw(NOBODY)),
+        Some(Uid::from_raw(NOBODY)),
+        Some(Gid::from_raw(NOBODY)),
     )?;
     Ok(())
 }
 
 pub fn fchown_nobody(file: &File) -> io::Result<()> {
-    rustix::fs::fchown(
+    fchown(
         file,
-        Some(rustix::fs::Uid::from_raw(NOBODY)),
-        Some(rustix::fs::Gid::from_raw(NOBODY)),
+        Some(Uid::from_raw(NOBODY)),
+        Some(Gid::from_raw(NOBODY)),
     )?;
     Ok(())
 }
@@ -93,48 +118,12 @@ pub fn present(path: &Path) -> io::Result<bool> {
     Ok(fs::symlink_metadata(path).ignore_not_found()?.is_some())
 }
 
-pub trait IgnoreNotFound<T> {
-    type Error;
-
-    fn ignore_not_found(self) -> Result<Option<T>, Self::Error>;
-}
-
-impl<T> IgnoreNotFound<T> for io::Result<T> {
-    type Error = io::Error;
-
-    fn ignore_not_found(self) -> io::Result<Option<T>> {
-        match self {
-            Ok(value) => Ok(Some(value)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-impl<T, E: Categorized> IgnoreNotFound<T> for Result<T, E> {
-    type Error = E;
-
-    fn ignore_not_found(self) -> Result<Option<T>, E> {
-        match self {
-            Ok(value) => Ok(Some(value)),
-            Err(error) if error.category() == Category::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-}
-
 // Shares the source's extents where the filesystem supports reflinks, and
 // otherwise copies only its data extents, so holes stay holes.
-pub fn clone_file(source: &File, target: &File) -> io::Result<()> {
-    match rustix::fs::ioctl_ficlone(target, source) {
+pub fn clone_file(source: &File, target: &File) -> Result<()> {
+    match ioctl_ficlone(target, source) {
         Ok(()) => return Ok(()),
-        Err(
-            rustix::io::Errno::OPNOTSUPP
-            | rustix::io::Errno::XDEV
-            | rustix::io::Errno::INVAL
-            | rustix::io::Errno::NOTTY
-            | rustix::io::Errno::PERM,
-        ) => {}
+        Err(Errno::OPNOTSUPP | Errno::XDEV | Errno::INVAL | Errno::NOTTY | Errno::PERM) => {}
         Err(error) => return Err(error.into()),
     }
 
@@ -142,24 +131,19 @@ pub fn clone_file(source: &File, target: &File) -> io::Result<()> {
     target.set_len(size)?;
     let mut offset = 0;
     while offset < size {
-        let start = match rustix::fs::seek(source, rustix::fs::SeekFrom::Data(offset)) {
+        let start = match seek(source, SeekFrom::Data(offset)) {
             Ok(start) => start,
-            Err(rustix::io::Errno::NXIO) => break,
+            Err(Errno::NXIO) => break,
             Err(error) => return Err(error.into()),
         };
-        let end = rustix::fs::seek(source, rustix::fs::SeekFrom::Hole(start))?.min(size);
+        let end = seek(source, SeekFrom::Hole(start))?.min(size);
         let (mut input, mut output) = (start, start);
         while input < end {
-            let length = usize::try_from(end - input).unwrap_or(usize::MAX);
-            let copied = rustix::fs::copy_file_range(
-                source,
-                Some(&mut input),
-                target,
-                Some(&mut output),
-                length,
-            )?;
+            let length = to_usize(end - input, "copy length")?;
+            let copied =
+                copy_file_range(source, Some(&mut input), target, Some(&mut output), length)?;
             if copied == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
             }
         }
 
@@ -192,45 +176,26 @@ pub fn rename_durable(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn atomic_write(
-    path: &Path,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<()> {
-    let parent = parent(path)?;
-    let temporary = parent.join(format!(".{}.tmp", Uuid::new_v4()));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        write(&mut file)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        sync_directory(parent)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
-}
-
-// Whether a directory entry is a temporary file `atomic_write` left behind.
-pub fn is_atomic_temporary(name: &str) -> bool {
-    name.strip_prefix('.')
-        .and_then(|name| name.strip_suffix(".tmp"))
-        .is_some_and(|id| id.parse::<Uuid>().is_ok())
-}
-
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    atomic_write(path, |file| {
+    files::atomic_write(path, |file| {
         serde_json::to_writer(&mut *file, value)?;
         file.write_all(b"\n")
     })
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let bytes = read_bounded(File::open(path)?, MAX_STATE_FILE_BYTES)?;
+    let bytes = read_bounded(File::open(path)?, MAX_STATE_FILE_BYTES).map_err(|error| {
+        if error.kind() == io::ErrorKind::FileTooLarge {
+            // Damaged stored state, as `corrupt` reports it.
+            Failure::new(
+                Category::Internal,
+                format!("{} exceeds {MAX_STATE_FILE_BYTES} bytes", path.display()),
+            )
+            .into_io()
+        } else {
+            error
+        }
+    })?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -238,25 +203,99 @@ pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option
     read_json(path).ignore_not_found()
 }
 
-pub fn private_directory(path: &Path) -> Result<()> {
-    match fs::symlink_metadata(path).ignore_not_found()? {
-        Some(metadata) => {
-            if !metadata.is_dir()
-                || metadata.uid() != rustix::process::geteuid().as_raw()
-                || metadata.permissions().mode() & 0o077 != 0
-            {
-                return Err(Error::denied(format!(
-                    "{} must be an owned private directory; existing directories are never chmodded implicitly",
+// A stored record that carries the schema version it was written with.
+pub trait Versioned: DeserializeOwned {
+    const SCHEMA_VERSION: u32;
+
+    fn schema_version(&self) -> u32;
+}
+
+// Implements `Versioned` for records whose `schema_version` field holds the
+// given version.
+#[macro_export]
+macro_rules! versioned {
+    ($($record:ty => $version:expr),+ $(,)?) => {$(
+        impl $crate::Versioned for $record {
+            const SCHEMA_VERSION: u32 = $version;
+
+            fn schema_version(&self) -> u32 {
+                self.schema_version
+            }
+        }
+    )+};
+}
+
+// Reads a record and refuses one written with another schema version.
+pub fn read_record<T: Versioned>(path: &Path) -> Result<T> {
+    let record: T = read_json(path)?;
+    if record.schema_version() != T::SCHEMA_VERSION {
+        return Err(Error::corrupt(format!(
+            "{} has schema version {}, expected {}",
+            path.display(),
+            record.schema_version(),
+            T::SCHEMA_VERSION
+        )));
+    }
+    Ok(record)
+}
+
+pub fn read_record_optional<T: Versioned>(path: &Path) -> Result<Option<T>> {
+    read_record(path).ignore_not_found()
+}
+
+// The entries of a directory whose names parse as `T`, sorted by path; a
+// missing directory has none.
+pub fn named_entries<T: FromStr>(path: &Path, entries: Entries) -> Result<Vec<(T, PathBuf)>> {
+    let mut named = Vec::new();
+    for path in sorted_entries(path)? {
+        let parsed = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse::<T>().ok());
+        match (parsed, entries) {
+            (Some(id), _) => named.push((id, path)),
+            (None, Entries::Skip) => {}
+            (None, Entries::Strict) => {
+                return Err(Error::corrupt(format!(
+                    "unexpected state entry {}",
                     path.display()
                 )));
             }
-            Ok(())
         }
-        None => Ok(fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path)?),
     }
+    Ok(named)
+}
+
+// Whether the path was last modified at least `age` ago; a time in the future
+// counts as new.
+pub fn older_than(path: &Path, age: Duration) -> io::Result<bool> {
+    let modified = fs::symlink_metadata(path)?.modified()?;
+    Ok(SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|elapsed| elapsed >= age))
+}
+
+// Shares the extents of the regular file at `source` with a new private file
+// at `target`, and returns the target open for writing. With `expected_len`,
+// a source of another length fails, which guards a clone against a file
+// replaced since it was checked.
+pub fn clone_private(source: &Path, target: &Path, expected_len: Option<u64>) -> Result<File> {
+    let input = File::from(open(
+        source,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = input.metadata()?;
+    if !metadata.is_file() || expected_len.is_some_and(|expected| metadata.len() != expected) {
+        return Err(Error::invalid(format!(
+            "{} changed before it was cloned",
+            source.display()
+        )));
+    }
+
+    let output = create_private(target)?;
+    clone_file(&input, &output)?;
+    Ok(output)
 }
 
 // The first executable regular file named `name` on PATH.
@@ -283,8 +322,9 @@ mod tests {
         os::unix::fs::MetadataExt,
     };
 
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_cloned_file_matches_its_source_keeps_holes_and_stays_independent() -> Result {
@@ -307,17 +347,6 @@ mod tests {
         assert!(target.metadata()?.blocks() * 512 < 16 * 1024 * 1024);
         fs::write(&target_path, b"changed")?;
         assert!(fs::read(&source_path)?.starts_with(b"head"));
-        Ok(())
-    }
-
-    #[test]
-    fn test_shared_directories_are_rejected_without_changing_their_permissions() -> Result {
-        let directory = tempfile::tempdir()?;
-        let shared = directory.path().join("shared");
-        fs::create_dir(&shared)?;
-        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755))?;
-        assert!(private_directory(&shared).is_err());
-        assert_eq!(fs::metadata(shared)?.permissions().mode() & 0o777, 0o755);
         Ok(())
     }
 }

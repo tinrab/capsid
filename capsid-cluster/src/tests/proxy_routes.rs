@@ -1,22 +1,25 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use capsid_cluster_protocol::relay;
 use capsid_cluster_registry::{Moment, Registry, Worker};
+use capsid_core::{Category, files, testing::Result};
 use capsid_error as error;
-use capsid_host::{StateLayout, testing::free_address};
+use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{Identity, PeerDigest, private_read};
 use capsid_model::{
-    AgentId, AgentTag, AttemptId, Category, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
+    AgentId, AgentTag, AttemptId, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
     publication::{Publication, Route},
     time::UnixMillis,
-    versions,
+    versions, workload,
 };
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::ContentDigest;
 use capsid_proxy::routes::*;
 use capsid_publication::save_route;
 use capsid_store::{ControllerStore, testing::boot};
+use capsid_workload::publishers;
 
-use crate::testing::{Cluster, Result};
+use crate::testing::Cluster;
 
 struct Fixture {
     cluster: Cluster,
@@ -32,10 +35,11 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let cluster = Cluster::at(free_address()?.try_into()?)?;
+        let state = StateRoot::new(cluster.path());
         let epoch = cluster.registry()?.next_controller_epoch()?;
         let proxy = cluster.proxy()?;
         let mut store = cluster.store()?;
-        let spec: capsid_model::workload::Spec = serde_json::from_value(
+        let spec: workload::Spec = serde_json::from_value(
             serde_json::json!({"name":"web","kind":"service","image":"base","egress":"none",
             "published_ports":["127.0.0.1:8000:8080"],"placement":{"mode":"cluster"}}),
         )?;
@@ -48,8 +52,8 @@ impl Fixture {
             targets: Vec::new(),
             split: None,
         };
-        capsid_host::private_directory(&cluster.path().publisher(workload))?;
-        save_route(&cluster.path().publisher(workload).route(), &route)?;
+        files::private_directory(&state.publisher(workload))?;
+        save_route(&state.publisher(workload).route(), &route)?;
         Ok(Self {
             cluster,
             store,
@@ -80,7 +84,7 @@ impl Fixture {
     fn send(&mut self, poll: &RoutePoll) -> error::Result<RouteAssignment> {
         let mut registry = self.cluster.registry()?;
         let worker = Worker {
-            root: self.cluster.path(),
+            root: &StateRoot::new(self.cluster.path()),
             registry: &mut registry,
             store: &mut self.store,
             peer: &self.peer,
@@ -102,15 +106,15 @@ impl Fixture {
             error: None,
         };
         merge(
+            &StateRoot::new(self.cluster.path()),
             &self.store,
-            self.cluster.path(),
             self.workload,
             &mut publication,
         )?;
         Ok(publication)
     }
 
-    fn close(&mut self, poll: &RoutePoll) -> Result<()> {
+    fn close(&self, poll: &RoutePoll) -> Result<()> {
         let mut registry = self.cluster.registry()?;
         close(
             &mut registry,
@@ -133,8 +137,8 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     fixture.send(&poll)?;
     assert!(!fixture.publication()?.bound);
     assert!(!stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
@@ -155,7 +159,9 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     assert_eq!(fixture.publication()?.connections.get(&old), Some(&3));
     fixture.route.generation = 2;
     save_route(
-        &fixture.cluster.path().publisher(fixture.workload).route(),
+        &StateRoot::new(fixture.cluster.path())
+            .publisher(fixture.workload)
+            .route(),
         &fixture.route,
     )?;
     assert!(!fixture.publication()?.bound);
@@ -186,8 +192,8 @@ fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasin
     assert!(fixture.send(&first).is_err());
     assert!(fixture.close(&first).is_err());
     assert!(!stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     let old_epoch = fixture.epoch;
@@ -236,9 +242,9 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
         UnixMillis::now(),
         &boot(),
     )?;
-    assert!(!capsid_workload::publishers::stopped(
+    assert!(!publishers::stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     let mut registry = fixture.cluster.registry()?;
@@ -257,9 +263,9 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
     let mut never_started = fixture.poll();
     never_started.agent.generation = NonZeroU64::new(2).ok_or("generation")?;
     fixture.close(&never_started)?;
-    assert!(capsid_workload::publishers::stopped(
+    assert!(publishers::stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     Ok(())
@@ -323,8 +329,8 @@ fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() ->
         .is_err()
     );
     assert!(!stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     request.agent = poll.agent;
@@ -341,8 +347,8 @@ fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() ->
         UnixMillis::now(),
     )?;
     assert!(stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     Ok(())
@@ -359,8 +365,8 @@ fn test_a_newer_stopped_actor_can_release_older_ownership_but_cannot_reopen_its_
     // Startup can publish a new local actor and crash before its first upstream request.
     fixture.close(&restarted)?;
     assert!(stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     assert!(fixture.send(&restarted).is_err());
@@ -371,8 +377,8 @@ fn test_a_newer_stopped_actor_can_release_older_ownership_but_cannot_reopen_its_
     };
     fixture.send(&restarted)?;
     assert!(!stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     assert!(fixture.close(&first).is_err());
@@ -389,7 +395,8 @@ fn fencing_request(snapshot: &fencing::Ownership) -> fencing::FenceRequest {
 #[test]
 fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_replay() -> Result {
     let mut fixture = Fixture::create()?;
-    let identity: Identity = private_read(&fixture.cluster.path().cluster_identity())?;
+    let identity: Identity =
+        private_read(&StateRoot::new(fixture.cluster.path()).cluster().identity())?;
     let mut poll = fixture.poll();
     fixture.send(&poll)?;
     let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
@@ -410,8 +417,8 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
     assert_eq!(receipt.workload, fixture.workload);
     assert_eq!(receipt.node, fixture.node);
     assert!(stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     assert!(fixture.publication()?.bound);
@@ -448,7 +455,8 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
 fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_and_ownership_unchanged()
 -> Result {
     let mut fixture = Fixture::create()?;
-    let identity: Identity = private_read(&fixture.cluster.path().cluster_identity())?;
+    let identity: Identity =
+        private_read(&StateRoot::new(fixture.cluster.path()).cluster().identity())?;
     let poll = fixture.poll();
     fixture.send(&poll)?;
     let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
@@ -487,14 +495,14 @@ fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_an
         .execute_batch_unreplicated("DROP TRIGGER fail_fence;")?;
     registry.revoke(fixture.node)?;
     assert!(!stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     fencing::fence(&mut registry, fixture.node, fencing_request(&before))?;
     assert!(stopped(
+        &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
-        fixture.cluster.path(),
         fixture.workload
     )?);
     Ok(())
@@ -504,7 +512,8 @@ fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_an
 fn test_external_fencing_never_releases_workers_unassigned_proxies_or_already_closed_actors()
 -> Result {
     let mut fixture = Fixture::create()?;
-    let identity: Identity = private_read(&fixture.cluster.path().cluster_identity())?;
+    let identity: Identity =
+        private_read(&StateRoot::new(fixture.cluster.path()).cluster().identity())?;
     let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
     assert!(fencing::inspect(&mut registry, fixture.node).is_err());
     let poll = fixture.poll();
@@ -532,7 +541,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
 {
     let mut fixture = Fixture::create()?;
     let mut registry = fixture.cluster.registry()?;
-    let relay = capsid_cluster_protocol::relay::RelayPoll {
+    let relay = relay::RelayPoll {
         version: versions::CLUSTER_PROTOCOL,
         workers: BTreeMap::new(),
         agent: fixture.poll().agent,

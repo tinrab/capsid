@@ -1,0 +1,143 @@
+use std::{collections::BTreeMap, ops::RangeInclusive, time::Duration};
+
+use capsid_core::units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS};
+use capsid_error::{Error, Result};
+use capsid_model::cluster::Labels;
+
+const MILLISECOND_MS: u64 = 1;
+
+// Longest suffixes first, so `ms` is not read as minutes.
+const UNITS: [(&str, u64); 5] = [
+    ("ms", MILLISECOND_MS),
+    ("s", SECOND_MS),
+    ("m", MINUTE_MS),
+    ("h", HOUR_MS),
+    ("d", DAY_MS),
+];
+
+// A duration with a unit, such as 500ms, 30s, 5m, 2h, or 7d. The result
+// is whole milliseconds that fit a `u64`, so `capsid_core::millis` turns it
+// back without saturating.
+pub(crate) fn duration(value: &str) -> Result<Duration> {
+    let invalid = || {
+        Error::invalid(format!(
+            "invalid duration {value:?}: a duration is a whole number with a unit, ms, s, m, h, or d, such as 30s"
+        ))
+    };
+    let (number, unit) = UNITS
+        .into_iter()
+        .find_map(|(unit, ms)| value.strip_suffix(unit).map(|number| (number, ms)))
+        .ok_or_else(invalid)?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid());
+    }
+
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|number| number.checked_mul(unit))
+        .map(Duration::from_millis)
+        .ok_or_else(invalid)
+}
+
+// Whole seconds of a duration flag whose wire field counts seconds, within
+// `range`.
+pub(crate) fn seconds(duration: Duration, flag: &str, range: RangeInclusive<u64>) -> Result<u64> {
+    let seconds = duration.as_secs();
+    if duration.subsec_nanos() != 0 || !range.contains(&seconds) {
+        return Err(Error::invalid(format!(
+            "{flag} is whole seconds from {}s to {}s",
+            range.start(),
+            range.end()
+        )));
+    }
+    Ok(seconds)
+}
+
+// `NAME=VALUE`, split at the first `=`.
+pub(crate) fn pair<'a>(value: &'a str, flag: &str, form: &str) -> Result<(&'a str, &'a str)> {
+    value
+        .split_once('=')
+        .ok_or_else(|| Error::invalid(format!("{flag} expects {form}")))
+}
+
+// Repeated `NAME=VALUE` flags, each name once.
+pub(crate) fn pairs<T>(
+    flag: &str,
+    form: &str,
+    values: Vec<String>,
+    parse: impl Fn(&str) -> Result<T>,
+) -> Result<BTreeMap<String, T>> {
+    let mut parsed = BTreeMap::new();
+    for value in values {
+        let (name, value) = pair(&value, flag, form)?;
+        if parsed.insert(name.to_owned(), parse(value)?).is_some() {
+            return Err(Error::invalid(format!("{flag} names {name} twice")));
+        }
+    }
+    Ok(parsed)
+}
+
+// A label or taint as KEY=VALUE; `Labels::from_pairs` refuses a key given
+// twice.
+pub(crate) fn label(assignment: &str) -> Result<(String, String)> {
+    let (key, value) = assignment
+        .split_once('=')
+        .ok_or_else(|| Error::invalid("expected KEY=VALUE"))?;
+    Labels::try_from(BTreeMap::from([(key.to_owned(), value.to_owned())]))?;
+    Ok((key.to_owned(), value.to_owned()))
+}
+
+// A request rate, or `none` to remove it.
+#[derive(Clone, Copy)]
+pub(crate) struct Rate(pub(crate) Option<u32>);
+
+pub(crate) fn rate(value: &str) -> Result<Rate> {
+    match value {
+        "none" => Ok(Rate(None)),
+        value => value
+            .parse()
+            .map(|rate| Rate(Some(rate)))
+            .map_err(|_| Error::invalid("a rate is a number of requests a minute, or none")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+
+    use super::*;
+
+    #[test]
+    fn test_durations_take_a_unit() -> Result {
+        assert_eq!(duration("500ms")?, Duration::from_millis(500));
+        assert_eq!(duration("30s")?, Duration::from_secs(30));
+        assert_eq!(duration("5m")?, Duration::from_secs(300));
+        assert_eq!(duration("2h")?, Duration::from_secs(7200));
+        assert_eq!(duration("7d")?, Duration::from_hours(168));
+        for value in [
+            "",
+            "30",
+            "s",
+            "-1s",
+            "+1s",
+            "1.5s",
+            "1w",
+            "18446744073709551615d",
+        ] {
+            assert!(duration(value).is_err(), "{value}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_pairs_refuse_a_name_given_twice() -> Result {
+        let values = vec!["A=1".to_owned(), "B=2".to_owned()];
+        let parsed = pairs("--env", "NAME=VALUE", values, |value| Ok(value.to_owned()))?;
+        assert_eq!(parsed.len(), 2);
+        let values = vec!["A=1".to_owned(), "A=2".to_owned()];
+        assert!(pairs("--env", "NAME=VALUE", values, |value| Ok(value.to_owned())).is_err());
+        assert!(pairs("--env", "NAME=VALUE", vec!["A".to_owned()], |_| Ok(())).is_err());
+        Ok(())
+    }
+}

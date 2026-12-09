@@ -1,6 +1,6 @@
 mod rules;
 
-use std::fmt::{Display, Formatter, Result};
+use std::fmt;
 
 use capsid_protocol::reason;
 use serde::{Deserialize, Serialize};
@@ -28,8 +28,8 @@ pub enum Resource {
     Gpus,
 }
 
-impl Display for Resource {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
+impl fmt::Display for Resource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Instances => "instance slots",
             Self::Cpu => "CPU",
@@ -81,8 +81,8 @@ pub enum Rejection {
     Unavailable,
 }
 
-impl Display for Rejection {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
+impl fmt::Display for Rejection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Capacity { resource } => write!(formatter, "not enough unreserved {resource}"),
             Self::Held => formatter.write_str("held for an instance that preempted others"),
@@ -128,8 +128,8 @@ impl Refusal {
     }
 }
 
-impl Display for Refusal {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
+impl fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(first) = self.workers.first() else {
             return formatter
                 .write_str("placement blocked: no online enrolled worker is available");
@@ -205,16 +205,14 @@ impl Blocked {
     pub fn new(reason: &str, refusal: Option<&Refusal>) -> Self {
         Self {
             reason: reason::truncate(reason),
-            workers: refusal
-                .map(|refusal| {
-                    refusal
-                        .workers
-                        .iter()
-                        .take(MAX_LISTED_WORKERS)
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default(),
+            workers: refusal.map_or_default(|refusal| {
+                refusal
+                    .workers
+                    .iter()
+                    .take(MAX_LISTED_WORKERS)
+                    .cloned()
+                    .collect()
+            }),
         }
     }
 }

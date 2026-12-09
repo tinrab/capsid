@@ -1,11 +1,9 @@
+use capsid_core::testing::Result;
 use capsid_host::secret::{Keyring, combine};
 use capsid_model::{RequestId, SecretReference, project::CreateRequest};
 
 use super::*;
-use crate::{
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{scope::Scope, testing};
 
 const NOW: UnixMillis = UnixMillis::from_ms(10);
 

@@ -1,17 +1,17 @@
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
 
+use capsid_core::{files, units::mib};
 use capsid_disk::{Disk, DiskLease, allocated_bytes};
 use capsid_error::Result;
 use capsid_fault as fault;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
-    Category, ObservedState, Runtime, RuntimeMode, VolumeId, mib,
+    ObservedState, Runtime, RuntimeMode, VolumeId,
     volume::{Source, State, Volume},
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
@@ -22,7 +22,7 @@ use capsid_task::{Invocation, Task};
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
-    CONFIG, DATA, FAILED, READY, STAGING, WORKER, backup, check_backend,
+    backup, check_backend,
     provision::{self, Config, Publication},
 };
 
@@ -65,7 +65,7 @@ impl Catalog for WorkerJournal {
     }
 }
 
-pub fn reserves_resources(root: &Path, volume: &Volume) -> Result<bool> {
+pub fn reserves_resources(root: &StateRoot, volume: &Volume) -> Result<bool> {
     if volume.spec.runtime == Runtime::Docker {
         return Ok(false);
     }
@@ -81,7 +81,7 @@ pub fn reserves_resources(root: &Path, volume: &Volume) -> Result<bool> {
     }
 }
 
-pub fn reservations(root: &Path, store: &impl Catalog) -> Result<Reservations> {
+pub fn reservations(root: &StateRoot, store: &impl Catalog) -> Result<Reservations> {
     store
         .volumes()?
         .iter()
@@ -90,13 +90,13 @@ pub fn reservations(root: &Path, store: &impl Catalog) -> Result<Reservations> {
         })
 }
 
-pub fn reservation(root: &Path, volume: &Volume) -> Result<Reservations> {
+pub fn reservation(root: &StateRoot, volume: &Volume) -> Result<Reservations> {
     if !reserves_resources(root, volume)? {
         return Ok(Reservations::default());
     }
 
     let path = root.volume(volume.id);
-    let allocated = allocated_bytes(&[path.join(DATA), path.join(STAGING)])?;
+    let allocated = allocated_bytes(&[path.data(), path.staging()])?;
     Ok(Reservations {
         memory_mib: VOLUME_PROVISIONING_MEMORY_MIB,
         disk_bytes: mib(volume.spec.size_mib).saturating_sub(allocated),
@@ -104,7 +104,7 @@ pub fn reservation(root: &Path, volume: &Volume) -> Result<Reservations> {
 }
 
 pub struct Controller {
-    root: PathBuf,
+    root: StateRoot,
     drivers: Drivers,
     mode: RuntimeMode,
     children: Vec<Child>,
@@ -112,8 +112,8 @@ pub struct Controller {
 }
 
 impl Controller {
-    pub fn open(root: &Path, mode: RuntimeMode, drivers: Drivers) -> Result<Self> {
-        capsid_host::private_directory(&root.volumes())?;
+    pub fn open(root: &StateRoot, mode: RuntimeMode, drivers: Drivers) -> Result<Self> {
+        files::private_directory(&root.volumes())?;
         Ok(Self {
             root: root.to_owned(),
             drivers,
@@ -159,7 +159,7 @@ impl Controller {
 
         let _guard = match DiskLease::begin_removal(&self.root, Disk::Volume(volume.id)) {
             Ok(guard) => guard,
-            Err(error) if error.category() == Category::Busy => return Ok(()),
+            Err(error) if error.is_busy() => return Ok(()),
             Err(error) => return Err(error),
         };
         fault::point(&self.root, "volume_removing", volume.attempt)?;
@@ -181,10 +181,10 @@ impl Controller {
         admit: &mut impl FnMut(&Volume, &[Volume]) -> Result<bool>,
     ) -> Result<()> {
         let path = self.root.volume(volume.id);
-        capsid_host::private_directory(&path)?;
-        if !path.join(CONFIG).try_exists()? {
+        files::private_directory(&path)?;
+        if !path.config().try_exists()? {
             capsid_host::atomic_json(
-                &path.join(CONFIG),
+                &path.config(),
                 &Config {
                     id: volume.id,
                     attempt: volume.attempt,
@@ -208,7 +208,7 @@ impl Controller {
             && self.outcome(volume)?.is_none()
             && let Err(error) = backup::restore_local(&self.root, volume, id)
         {
-            capsid_host::atomic_json(&path.join(FAILED), &reason::of(&error))?;
+            capsid_host::atomic_json(&path.failed(), &reason::of(&error))?;
         }
 
         if volume.source.is_some() {
@@ -224,7 +224,7 @@ impl Controller {
             return Ok(());
         }
 
-        if path.join(WORKER).try_exists()?
+        if path.worker().try_exists()?
             && !DiskLease::owner_terminated(&self.root, Disk::Volume(volume.id), volume.attempt)?
         {
             return Ok(());
@@ -252,9 +252,7 @@ impl Controller {
 
     fn outcome(&self, volume: &Volume) -> Result<Option<State>> {
         let path = self.root.volume(volume.id);
-        if let Some(publication) =
-            capsid_host::read_json_optional::<Publication>(&path.join(READY))?
-        {
+        if let Some(publication) = capsid_host::read_json_optional::<Publication>(&path.ready())? {
             let verified = provision::verify_publication(
                 &self.root,
                 volume.id,
@@ -270,13 +268,13 @@ impl Controller {
             }));
         }
 
-        let failure: Option<String> = capsid_host::read_json_optional(&path.join(FAILED))?;
+        let failure: Option<String> = capsid_host::read_json_optional(&path.failed())?;
         Ok(failure.map(|reason| State::Failed {
             reason: reason::truncate(&reason),
         }))
     }
 
-    fn poll_docker(&mut self, store: &mut impl Catalog, volume: &Volume) -> Result<()> {
+    fn poll_docker(&self, store: &mut impl Catalog, volume: &Volume) -> Result<()> {
         let state = match &volume.state {
             State::Creating => match self.drivers.engine()?.create_volume(&self.root, volume.id) {
                 Ok(()) => State::Ready,
@@ -310,25 +308,26 @@ mod tests {
     };
 
     use capsid_authority::Authority;
+    use capsid_core::{Category, files, testing::Result};
     use capsid_disk::{Disk, DiskClaims};
-    use capsid_host::StateLayout;
+    use capsid_host::StateRoot;
     use capsid_model::{
-        AttemptId, Category, NodeId, ProcessIdentity, ProjectId, RequestId, Valid, VolumeId,
+        AttemptId, NodeId, ProcessIdentity, ProjectId, RequestId, Valid, VolumeId,
         volume::{Filesystem, Spec, State, Volume},
     };
     use capsid_store::{ControllerStore, testing::valid_name};
 
     use crate::{
-        STAGING, WORKER, check_backend,
+        check_backend,
         controller::{Catalog, reservations, reserves_resources},
         provision::{self, WorkerStatus},
-        testing::Result,
     };
 
     #[test]
     fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths() -> Result {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+        let state = StateRoot::new(root.path());
+        let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
         let volume = store.create_volume_on(
             RequestId::new(),
             Valid::create(Spec {
@@ -342,14 +341,14 @@ mod tests {
             Some(NodeId::new()),
         )?;
         // A conflicting local path must be ignored, rather than inspected or removed.
-        let path = root.path().volume(volume.id);
+        let path = state.volume(volume.id);
         fs::create_dir_all(&path)?;
-        fs::create_dir(path.join(STAGING))?;
-        let reserved = reservations(root.path(), &store)?;
+        fs::create_dir(path.staging())?;
+        let reserved = reservations(&state, &store)?;
         assert_eq!(reserved.memory_mib, 0);
         assert_eq!(reserved.disk_bytes, 0);
-        assert!(store.volumes()?.is_empty());
-        assert!(path.join(STAGING).is_dir());
+        assert_eq!(store.volumes()?, [] as [Volume; 0]);
+        assert!(path.staging().is_dir());
         Ok(())
     }
 
@@ -365,6 +364,7 @@ mod tests {
     #[test]
     fn test_failed_and_deleting_jobs_reserve_resources_until_the_formatter_terminates() -> Result {
         let root = tempfile::tempdir()?;
+        let state_root = StateRoot::new(root.path());
         let mut volume = Volume {
             created_by: None,
             project: ProjectId::DEFAULT,
@@ -388,14 +388,14 @@ mod tests {
             },
             state: State::Creating,
         };
-        let path = root.path().volume(volume.id);
-        capsid_host::private_directory(&path)?;
+        let path = state_root.volume(volume.id);
+        files::private_directory(&path)?;
         capsid_host::atomic_json(
-            &path.join(WORKER),
+            &path.worker(),
             &WorkerStatus {
                 id: volume.id,
                 attempt: volume.attempt,
-                boot: capsid_host::boot_id()?,
+                host_boot_id: capsid_host::boot_id()?,
                 // A mismatched start time represents a terminated worker even
                 // while its separately tracked formatter still runs.
                 process: ProcessIdentity {
@@ -405,11 +405,11 @@ mod tests {
             },
         )?;
         let mut claims =
-            DiskClaims::acquire(root.path(), vec![Disk::Volume(volume.id)], volume.attempt)?;
+            DiskClaims::acquire(&state_root, vec![Disk::Volume(volume.id)], volume.attempt)?;
         let mut command = Command::new("sleep");
         command.arg("60");
         let mut formatter = ChildGuard(claims.spawn(&mut command)?);
-        assert!(provision::dead(root.path(), &volume)?);
+        assert!(provision::dead(&state_root, &volume)?);
         for state in [
             State::Deleting,
             State::Failed {
@@ -417,14 +417,14 @@ mod tests {
             },
         ] {
             volume.state = state;
-            assert!(reserves_resources(root.path(), &volume)?);
+            assert!(reserves_resources(&state_root, &volume)?);
         }
         formatter.0.kill()?;
         formatter.0.wait()?;
         claims.release()?;
-        assert!(!reserves_resources(root.path(), &volume)?);
+        assert!(!reserves_resources(&state_root, &volume)?);
         volume.state = State::Deleting;
-        assert!(!reserves_resources(root.path(), &volume)?);
+        assert!(!reserves_resources(&state_root, &volume)?);
         Ok(())
     }
 

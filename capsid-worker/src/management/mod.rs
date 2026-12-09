@@ -3,20 +3,21 @@ pub mod transfer;
 
 use std::{
     collections::HashMap,
-    fs::{self, File},
+    fs,
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout, systemd};
+use capsid_host::{Entries, StateRoot, systemd};
 use capsid_model::{
-    AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, MIB, ObservedState, RequestId,
-    Runtime, RuntimeMode, Validate,
+    AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
+    RuntimeMode, Validate,
     management::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
     time::UnixMillis,
     versions,
@@ -70,7 +71,7 @@ struct Boot {
 
 #[derive(Serialize, Deserialize)]
 struct Job {
-    version: u32,
+    schema_version: u32,
     instance: InstanceId,
     source_attempt: AttemptId,
     request: RequestId,
@@ -82,7 +83,7 @@ struct Job {
 
 impl Job {
     fn belongs_to(&self, attempt: AttemptId) -> bool {
-        self.version == versions::STATE_RECORD
+        self.schema_version == versions::STATE_RECORD
             && self.config.attempt == attempt
             && self.instance == self.config.instance
             && matches!(self.config.purpose, Purpose::Files { .. })
@@ -111,7 +112,7 @@ pub enum State {
 }
 
 pub struct Controller {
-    root: PathBuf,
+    root: StateRoot,
     mode: RuntimeMode,
     drivers: Drivers,
     assets: Option<ManagementRuntime>,
@@ -121,62 +122,50 @@ pub struct Controller {
 
 impl Controller {
     pub fn open(
-        root: &Path,
+        root: &StateRoot,
         mode: RuntimeMode,
         drivers: Drivers,
         assets: Option<ManagementRuntime>,
         disposal: Disposal,
     ) -> Result<Self> {
         let directory = root.management();
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         let garbage = root.management_garbage();
-        capsid_host::private_directory(&garbage)?;
+        files::private_directory(&garbage)?;
         // Only a job with durable termination proof is renamed here. Partial
         // recursive collection never destroys the active job's recovery record.
-        for entry in fs::read_dir(&garbage)? {
-            let entry = entry?;
-            entry
-                .file_name()
-                .to_str()
-                .ok_or_else(|| Error::internal("invalid management garbage name"))?
-                .parse::<AttemptId>()?;
-            capsid_host::private_directory(&entry.path())?;
-            fs::remove_dir_all(entry.path())?;
+        for (_, path) in capsid_host::named_entries::<AttemptId>(&garbage, Entries::Strict)? {
+            files::private_directory(&path)?;
+            fs::remove_dir_all(path)?;
         }
 
         capsid_host::sync_directory(&garbage)?;
         let mut jobs = HashMap::new();
-        for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            let attempt: AttemptId = entry
-                .file_name()
-                .to_str()
-                .ok_or_else(|| Error::internal("invalid management job name"))?
-                .parse()?;
+        for (attempt, entry) in
+            capsid_host::named_entries::<AttemptId>(&directory, Entries::Strict)?
+        {
             let path = root.management_job(attempt);
             // Metadata is published before any supervisor launch. A crash before
             // publication owns only this empty staging directory.
-            let mut job: Job = match capsid_host::read_json_optional(&path)? {
-                Some(job) => job,
-                None => {
-                    for temporary in fs::read_dir(entry.path())? {
-                        let temporary = temporary?;
-                        let metadata = fs::symlink_metadata(temporary.path())?;
-                        let name = temporary.file_name();
-                        if !metadata.is_file()
-                            || !name.to_str().is_some_and(capsid_host::is_atomic_temporary)
-                        {
-                            return Err(Error::internal(
-                                "unrecognized unpublished management metadata; collection refused",
-                            ));
-                        }
-
-                        fs::remove_file(temporary.path())?;
+            let mut job: Job = if let Some(job) = capsid_host::read_json_optional(&path)? {
+                job
+            } else {
+                for temporary in fs::read_dir(&entry)? {
+                    let temporary = temporary?;
+                    let metadata = fs::symlink_metadata(temporary.path())?;
+                    let name = temporary.file_name();
+                    if !metadata.is_file() || !name.to_str().is_some_and(files::is_atomic_temporary)
+                    {
+                        return Err(Error::internal(
+                            "unrecognized unpublished management metadata; collection refused",
+                        ));
                     }
 
-                    fs::remove_dir(entry.path())?;
-                    continue;
+                    fs::remove_file(temporary.path())?;
                 }
+
+                fs::remove_dir(&entry)?;
+                continue;
             };
             if !job.belongs_to(attempt) || jobs.len() >= MAX_JOBS {
                 return Err(Error::internal(
@@ -224,7 +213,7 @@ impl Controller {
             .try_fold(Reservations::default(), |sum, job| {
                 let runtime = match &job.config.purpose {
                     Purpose::Files { runtime, .. } => runtime.as_ref(),
-                    _ => None,
+                    Purpose::Application => None,
                 };
                 Ok(sum
                     + Reservations {
@@ -294,7 +283,7 @@ impl Controller {
         &mut self,
         instance: &Instance,
         boot: Boot,
-        worker: &mut Worker,
+        worker: &Worker,
         all: &[Instance],
     ) -> Result<AttemptId> {
         if self.busy(instance.id) || self.jobs.len() >= MAX_JOBS {
@@ -342,7 +331,7 @@ impl Controller {
         }
 
         let job = Job {
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             instance: instance.id,
             source_attempt: instance.attempt,
             request: boot.request,
@@ -368,7 +357,7 @@ impl Controller {
             disposal: Disposal::Retain,
             error: None,
         };
-        capsid_host::private_directory(&self.directory(attempt))?;
+        files::private_directory(&self.directory(attempt))?;
         self.save(&job)?;
         self.jobs.insert(attempt, job);
         // Poll owns bootstrap from this point; failure or controller loss never
@@ -506,7 +495,7 @@ impl Controller {
     fn watch(&mut self, job: &mut Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
         let id = job.config.attempt;
         let directory = self.root.attempt(id);
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         if !directory.supervisor().try_exists()? {
             capsid_host::atomic_json(&directory.supervisor(), &job.config)?;
         }
@@ -544,8 +533,9 @@ impl Controller {
             job.close();
         }
 
-        let old_boot = snapshot.host_boot_id != capsid_host::boot_id()?;
-        if !old_boot && capsid_host::process_is_live(&snapshot.supervisor)? {
+        let boot = capsid_host::boot_id()?;
+        let old_boot = snapshot.host_boot_id != boot;
+        if snapshot.live(&boot)? {
             return Ok(());
         }
 
@@ -571,12 +561,7 @@ impl Controller {
         match &snapshot.runtime {
             ProcessState::NotStarted | ProcessState::Exited { .. } => Ok(true),
             ProcessState::Running { process } => {
-                if capsid_host::process_is_live(process)? {
-                    capsid_host::terminate_process(process)?;
-                    Ok(false)
-                } else {
-                    Ok(true)
-                }
+                Ok(capsid_host::terminate_and_confirm(process, Duration::ZERO)?)
             }
             ProcessState::Starting => Ok(DiskLease::owner_terminated(
                 &self.root,
@@ -598,15 +583,7 @@ impl Controller {
 
         // Persist the launch marker before the external launcher. Stop
         // recovery can safely retry only the unclaimed bootstrap.
-        let directory = self.root.attempt(id);
-        if !directory.launch_intent().try_exists()? {
-            fs::write(
-                directory.launch_intent(),
-                b"file-management supervisor bootstrap\n",
-            )?;
-            File::open(directory.launch_intent())?.sync_all()?;
-            capsid_host::sync_directory(&directory)?;
-        }
+        self.root.attempt(id).write_launch_intent()?;
 
         if fault::run_blocked(&self.root, "management_bootstrap", job.request)? {
             return Ok(ControlFlow::Break(()));
@@ -687,14 +664,11 @@ fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> Result<bool> {
     Ok(systemd::is_stopped(attempt)?)
 }
 
-pub fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
+pub fn recovery_blockers(root: &StateRoot) -> Result<Vec<AttemptId>> {
     let mut blocked = Vec::new();
-    for directory in capsid_host::sorted_entries(&root.management())? {
-        let attempt = directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| Error::internal("invalid management directory"))?
-            .parse::<AttemptId>()?;
+    for (attempt, directory) in
+        capsid_host::named_entries::<AttemptId>(&root.management(), Entries::Strict)?
+    {
         let path = root.management_job(attempt);
         if fs::symlink_metadata(&path).ignore_not_found()?.is_none() {
             if !capsid_host::sorted_entries(&directory)?.is_empty() {

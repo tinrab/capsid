@@ -13,9 +13,11 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::len_u64;
 use futures_util::io::{AsyncRead, AsyncWrite};
+use libp2p::relay;
 use serde::{Deserialize, Serialize};
-use tokio::time::{Instant, Sleep};
+use tokio::time::{self, Instant, Sleep};
 
 use crate::{Error, PeerId, RelayLimits, Result};
 
@@ -63,7 +65,7 @@ impl RelayStatus {
         }
     }
 
-    pub(crate) fn event(&mut self, event: libp2p::relay::Event) {
+    pub(crate) fn event(&mut self, event: relay::Event) {
         use libp2p::relay::Event;
         match event {
             Event::ReservationReqAccepted { src_peer_id, .. } => {
@@ -107,7 +109,7 @@ impl Budget {
     pub(crate) fn new(limits: &RelayLimits) -> Self {
         Self {
             traffic: Arc::new(traffic::Traffic::new(limits.bytes_per_second)),
-            idle: Duration::from_millis(limits.idle_timeout_ms),
+            idle: limits.idle_timeout(),
             read: AtomicU64::new(0),
             written: AtomicU64::new(0),
             waits: AtomicU64::new(0),
@@ -140,8 +142,8 @@ struct Direction {
 impl Direction {
     fn create(deadline: Instant, traffic: &Arc<traffic::Traffic>) -> Result<Self> {
         Ok(Self {
-            idle: Box::pin(tokio::time::sleep_until(deadline)),
-            allowance: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            idle: Box::pin(time::sleep_until(deadline)),
+            allowance: Box::pin(time::sleep(Duration::ZERO)),
             ticket: traffic.direction()?,
         })
     }
@@ -222,7 +224,7 @@ impl Policy {
                 } else {
                     &self.budget.written
                 },
-                bytes as u64,
+                len_u64(bytes),
             );
         }
     }

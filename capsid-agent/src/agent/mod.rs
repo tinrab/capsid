@@ -3,10 +3,12 @@ mod checkpoint;
 
 use std::{
     collections::BTreeMap,
+    mem,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
+use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     AttemptId, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
@@ -16,14 +18,14 @@ use capsid_protocol::{
     checkpoint::Status,
     identity::Delivery,
     lifecycle::Phase,
-    secrets,
+    reason, secrets,
     session::Options,
     workspace::RequiredMount,
 };
 use nix::{
     errno::Errno,
     sys::{
-        signal::{Signal, kill, killpg},
+        signal::{Signal, killpg},
         wait::{WaitPidFlag, WaitStatus, waitpid},
     },
     unistd::Pid,
@@ -35,7 +37,9 @@ use crate::{
     credentials::{Issued, Renewal, Secrets},
     identity::ApplicationRoot,
     lifecycle::{Init, Progress, Restart, Sidecars},
-    process::{LaunchContext, LogBuffer, Process, Sink, spawn, validate_command},
+    process::{
+        LaunchContext, LogBuffer, Process, Sink, kill_all, spawn, to_signal, validate_command,
+    },
     sessions, volumes, workspaces,
 };
 
@@ -308,8 +312,10 @@ impl Agent {
             (status.last_result, context.settings.stop_grace_ms)
         };
         match failure {
-            Some(result) => eprintln!("liveness check failed: {result}; stopping the application"),
-            None => eprintln!("liveness check failed; stopping the application"),
+            Some(result) => {
+                diagnostic::warning!("liveness check failed: {result}; stopping the application");
+            }
+            None => diagnostic::warning!("liveness check failed; stopping the application"),
         }
 
         self.unhealthy = true;
@@ -329,10 +335,10 @@ impl Agent {
             MainProcess::Ready => GuestState::Ready,
             MainProcess::Starting { phase, .. } => GuestState::Starting { phase: *phase },
             MainProcess::Failed(message) => GuestState::LaunchFailed {
-                message: message.clone(),
+                message: reason::truncate(message),
             },
             MainProcess::InitFailed(message) => GuestState::InitFailed {
-                message: message.clone(),
+                message: reason::truncate(message),
             },
             MainProcess::Started { process, .. } => match process.state() {
                 // Sidecars that outlive the application during a stop keep
@@ -343,7 +349,7 @@ impl Agent {
                 _ => {
                     let readiness = self.readiness_status();
                     GuestState::Running {
-                        pid: process.pid.as_raw() as u32,
+                        pid: process.pid.as_raw().unsigned_abs(),
                         application_ready: readiness.as_ref().is_some_and(|status| status.ready),
                         readiness,
                         sidecars: self
@@ -373,20 +379,21 @@ impl Agent {
     pub(crate) fn handle(&mut self, request: GuestRequest) -> GuestResult {
         self.dispatch(request)
             .unwrap_or_else(|error| GuestResult::Error {
-                message: capsid_guest::diagnostic(&error),
+                category: error.category(),
+                message: reason::of(&error),
             })
     }
 
     // Control::respond has already rejected a request in another protocol version.
     fn dispatch(&mut self, request: GuestRequest) -> Result<GuestResult> {
         if request.request_id.is_empty() || request.request_id.len() > MAX_REQUEST_ID_BYTES {
-            return Err(Error::Invalid("request_id must contain 1 to 128 bytes"));
+            return Err(Error::invalid("request_id must contain 1 to 128 bytes"));
         }
 
         // A checkpoint names its own attempts and runs while the application is quiesced.
         if !matches!(request.action, GuestAction::Checkpoint { .. }) {
             if request.attempt_id != self.attempt {
-                return Err(Error::Conflict("run attempt does not match"));
+                return Err(Error::conflict("run attempt does not match"));
             }
 
             if self.checkpoint.is_some()
@@ -395,7 +402,7 @@ impl Agent {
                     GuestAction::Status | GuestAction::Hello | GuestAction::Capabilities
                 )
             {
-                return Err(Error::Conflict("application is quiesced for checkpoint"));
+                return Err(Error::conflict("application is quiesced for checkpoint"));
             }
         }
 
@@ -445,8 +452,8 @@ impl Agent {
                 initial_size,
             } => self.exec_session(id, argv, overrides, options, initial_size),
             GuestAction::Exec { argv, overrides } => self.exec(id, argv, overrides),
-            GuestAction::ExecStatus { exec_id } => self.exec_status(&exec_id),
-            GuestAction::Logs { offset } => Ok(capsid_guest::lock(&self.logs).read(offset)),
+            GuestAction::ExecStatus { exec_id } => Ok(self.exec_status(&exec_id)),
+            GuestAction::Logs { offset } => lock(&self.logs).read(offset),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::AckExit => self.acknowledge_exit(),
         }
@@ -472,9 +479,7 @@ impl Agent {
         }
 
         if self.stop_deadline.is_some_and(|deadline| now >= deadline) {
-            // PID 1 and the caller are excluded by kill(-1). The PID-1 guard in
-            // main prevents this operation from ever being used on the host.
-            let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+            kill_all();
         }
 
         if matches!(self.exit, Exit::Pending) && self.is_terminal() {
@@ -494,7 +499,7 @@ impl Agent {
             match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::Exited(pid, code)) => self.record_exit(pid, ExitOutcome::Code(code)),
                 Ok(WaitStatus::Signaled(pid, signal, _)) => {
-                    self.record_exit(pid, ExitOutcome::Signal(signal as i32))
+                    self.record_exit(pid, ExitOutcome::Signal(signal as i32));
                 }
                 Ok(WaitStatus::StillAlive) | Err(Errno::ECHILD) => return Ok(()),
                 Err(Errno::EINTR) | Ok(_) => {}
@@ -552,7 +557,7 @@ impl Agent {
                     self.sidecars.stop(Signal::SIGTERM);
                 } else {
                     self.sidecars.stop(Signal::SIGKILL);
-                    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+                    kill_all();
                 }
                 return;
             }
@@ -566,8 +571,8 @@ impl Agent {
                 return;
             }
         }
-        for record in self.sessions.values_mut() {
-            let session = &mut record.session;
+        for record in self.sessions.values() {
+            let session = &record.session;
             if session.pid == pid && session.exited(outcome) {
                 return;
             }
@@ -577,10 +582,10 @@ impl Agent {
 
     fn exec_context(&self, argv: &[String], overrides: &ExecOverrides) -> Result<LaunchContext> {
         let MainProcess::Started { context, .. } = &self.main else {
-            return Err(Error::Conflict("exec requires a running application"));
+            return Err(Error::conflict("exec requires a running application"));
         };
         if !self.forwarding_active() {
-            return Err(Error::Conflict("exec requires a running application"));
+            return Err(Error::conflict("exec requires a running application"));
         }
 
         derive(&self.root, context, argv, overrides)
@@ -649,7 +654,7 @@ impl Agent {
             Progress::Failed { step, reason } => {
                 Sink::named(logs, &step).note(&reason);
                 self.main = MainProcess::InitFailed(format!("init step {step} {reason}"));
-                let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+                kill_all();
                 return;
             }
             Progress::Done => {}
@@ -660,8 +665,8 @@ impl Agent {
             match start_sidecars(root, logs, context, now) {
                 Ok(sidecars) => self.sidecars = sidecars,
                 Err(error) => {
-                    self.main = MainProcess::Failed(capsid_guest::diagnostic(&error));
-                    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+                    self.main = MainProcess::Failed(reason::of(&error));
+                    kill_all();
                     return;
                 }
             }
@@ -675,13 +680,13 @@ impl Agent {
         }
 
         let MainProcess::Starting { argv, context, .. } =
-            std::mem::replace(&mut self.main, MainProcess::Ready)
+            mem::replace(&mut self.main, MainProcess::Ready)
         else {
             return;
         };
         self.main = match self.start_main(&argv, *context) {
             Ok(main) => main,
-            Err(error) => MainProcess::Failed(capsid_guest::diagnostic(&error)),
+            Err(error) => MainProcess::Failed(reason::of(&error)),
         };
     }
 
@@ -701,7 +706,7 @@ impl Agent {
         if let MainProcess::Started { process, context } = &self.main
             && process.is_running()
         {
-            let signal = Signal::try_from(context.settings.stop_signal.number())?;
+            let signal = to_signal(context.settings.stop_signal.number())?;
             let _ = killpg(process.pid, signal);
         }
         Ok(())
@@ -748,7 +753,7 @@ fn derive(
     };
     let mut settings = context.settings.clone();
     if let Some(directory) = &overrides.working_directory {
-        settings.working_directory = directory.clone();
+        settings.working_directory.clone_from(directory);
     }
     Ok(LaunchContext {
         identity,

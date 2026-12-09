@@ -15,7 +15,7 @@ const DEADLINE: Duration = Duration::from_secs(20);
 
 pub(crate) fn run(gpu: bool) -> Result<()> {
     if gpu && !Path::new(GPU_CONTROL).exists() {
-        return Err(Error::NotFound(
+        return Err(Error::not_found(
             "the container has no NVIDIA control device",
         ));
     }
@@ -32,7 +32,7 @@ pub(crate) fn run(gpu: bool) -> Result<()> {
     host.write_all(if kept { b"kept\n" } else { b"fresh\n" })?;
     let mut stream = listener
         .accept_within(DEADLINE)?
-        .ok_or(Error::TimedOut("container probe"))?;
+        .ok_or_else(|| Error::timed_out("container probe timed out"))?;
     stream.write_all(b"ok\n")?;
     Ok(())
 }

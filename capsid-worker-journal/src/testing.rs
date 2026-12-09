@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::testing::Result;
 use capsid_model::{
     Attempt, AttemptId, ClusterId, DesiredState, Instance, InstanceId, InstanceSpec, Name,
     ObservedState, OperationId, ProjectId, Resources, Runtime, StartupStage,
@@ -15,8 +16,6 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 
 use crate::WorkerJournal;
-
-pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
     Ok(InstanceSpec {

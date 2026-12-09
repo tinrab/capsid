@@ -38,7 +38,7 @@ pub trait ScopedGrant: Sized {
         let (cluster, fields) = certificate.fields(Self::SCOPE)?;
         let grant = Self::from_fields(cluster, &fields)?;
         if grant.uri() != certificate.uri {
-            return Err(Error::Noncanonical(Self::SCOPE));
+            return Err(Error::denied(format!("noncanonical {} grant", Self::SCOPE)));
         }
         Ok((grant, certificate.expires_at))
     }
@@ -58,11 +58,11 @@ impl CertificateGrant {
     pub fn read(der: &[u8]) -> Result<Self> {
         let inspection = inspect(der)?;
         if inspection.names.is_empty() {
-            return Err(Error::Invalid("grant certificate has no grant"));
+            return Err(Error::denied("grant certificate has no grant"));
         }
 
         let [SubjectName::Uri(uri)] = inspection.names.as_slice() else {
-            return Err(Error::Invalid(
+            return Err(Error::denied(
                 "grant certificate needs exactly one scoped URI",
             ));
         };
@@ -76,12 +76,12 @@ impl CertificateGrant {
         let mut fields = self
             .uri
             .strip_prefix(SPIFFE_PREFIX)
-            .ok_or(Error::Invalid("grant URI is not a capsid identity"))?
+            .ok_or_else(|| Error::denied("grant URI is not a capsid identity"))?
             .split('/');
         let cluster = fields.next().map(field).transpose()?;
         match (cluster, fields.next()) {
             (Some(cluster), Some(actual)) if actual == scope => Ok((cluster, fields.collect())),
-            _ => Err(Error::Invalid("certificate does not carry this grant")),
+            _ => Err(Error::denied("certificate does not carry this grant")),
         }
     }
 }
@@ -89,5 +89,5 @@ impl CertificateGrant {
 pub fn field<T: FromStr>(value: &str) -> Result<T> {
     value
         .parse()
-        .map_err(|_| Error::Invalid("grant field is malformed"))
+        .map_err(|_| Error::denied("grant field is malformed"))
 }

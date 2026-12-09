@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{str, time::Duration};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Context, SealingKey, Value};
@@ -13,21 +13,21 @@ use capsid_model::{
     workload::WORKLOAD_ENVIRONMENT,
 };
 use capsid_protocol::identity::{Certificate, CertificateRequest, Token, TokenRequest};
-use rusqlite::{Connection, OptionalExtension, params, types::Type};
+use rusqlite::{Connection, params, types::Type};
 use uuid::Uuid;
 
 use crate::controller::{ControllerStore, projects};
 
 // A new key is published this long before it signs, so verifiers that cache
 // the key set see it first.
-const PUBLISH_DELAY: Duration = Duration::from_secs(60 * 60);
+const PUBLISH_DELAY: Duration = Duration::from_hours(1);
 
 // The leader rotates a key that has signed for this long.
-const ROTATION_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const ROTATION_AGE: Duration = Duration::from_hours(720);
 
 // A retired key stays published until what it signed has expired, with room
 // for the verifiers' clock skew.
-const RETIRED_MARGIN: Duration = Duration::from_secs(10 * 60);
+const RETIRED_MARGIN: Duration = Duration::from_mins(10);
 
 const KINDS: [KeyKind; 2] = [KeyKind::Token, KeyKind::Certificate];
 
@@ -43,7 +43,7 @@ const KEYS: &str = "
 
 const PUBLISHED: &str = "SELECT id, public FROM identity_keys WHERE kind = ?1 ORDER BY created_at";
 
-const ACTIVE: &str = "
+const ACTIVE_IDENTITY_KEY: &str = "
     SELECT id, public, envelope FROM identity_keys WHERE kind = ?1 AND state = 'active'";
 
 const INSERT_KEY: &str = "
@@ -76,19 +76,16 @@ fn key_id(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
 }
 
 fn rows(connection: &Connection) -> Result<Vec<Row>> {
-    let rows = connection
-        .prepare_cached(KEYS)?
-        .query_map([], |row| {
-            Ok(Row {
-                id: key_id(row, 0)?,
-                kind: row.get(1)?,
-                state: row.get(2)?,
-                created_at: row.get(3)?,
-                changed_at: row.get(4)?,
-                until: row.get(5)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let rows = records::rows(connection, KEYS, [], |row| {
+        Ok(Row {
+            id: key_id(row, 0)?,
+            kind: row.get(1)?,
+            state: row.get(2)?,
+            created_at: row.get(3)?,
+            changed_at: row.get(4)?,
+            until: row.get(5)?,
+        })
+    })?;
     Ok(rows)
 }
 
@@ -98,16 +95,16 @@ fn settings(connection: &Connection, authority: Uuid) -> Result<Settings> {
 }
 
 fn published(connection: &Connection, kind: KeyKind) -> Result<Vec<(Uuid, Vec<u8>)>> {
-    let keys = connection
-        .prepare_cached(PUBLISHED)?
-        .query_map([kind], |row| Ok((key_id(row, 0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+    let keys = records::rows(connection, PUBLISHED, [kind], |row| {
+        Ok((key_id(row, 0)?, row.get(1)?))
+    })?;
     Ok(keys)
 }
 
 // A workload CA certificate, which is published as PEM text.
 fn pem(public: &[u8]) -> Result<&str> {
-    std::str::from_utf8(public).map_err(|_| StoreError::corrupt("workload CA certificate"))
+    str::from_utf8(public)
+        .map_err(|_| StoreError::corrupt("stored workload CA certificate is corrupt"))
 }
 
 // The workload CA certificates that verify workload certificates.
@@ -133,16 +130,14 @@ fn signer(
     authority: Uuid,
     kind: KeyKind,
 ) -> Result<Signer> {
-    let (id, public, envelope): (Uuid, Vec<u8>, Vec<u8>) = connection
-        .prepare_cached(ACTIVE)?
-        .query_row([kind], |row| {
+    let (id, public, envelope): (Uuid, Vec<u8>, Vec<u8>) =
+        records::row(connection, ACTIVE_IDENTITY_KEY, [kind], |row| {
             Ok((key_id(row, 0)?, row.get(1)?, row.get(2)?))
-        })
-        .optional()?
+        })?
         .ok_or_else(|| StoreError::busy("workload identity keys are not created yet"))?;
     let private = root
         .open(Context::identity_key(authority, id)?, &envelope)
-        .map_err(|_| StoreError::corrupt("identity key"))?;
+        .map_err(|_| StoreError::corrupt("stored identity key is corrupt"))?;
     Ok(Signer {
         id,
         public,
@@ -168,26 +163,19 @@ fn insert_key(
     let id = Uuid::new_v4();
     let key = generate(kind, now)?;
     let envelope = root.seal(Context::identity_key(authority, id)?, &key.private)?;
-    connection.prepare_cached(INSERT_KEY)?.execute(params![
-        id.to_string(),
-        kind,
-        state,
-        key.public,
-        envelope,
-        now
-    ])?;
+    records::execute(
+        connection,
+        INSERT_KEY,
+        params![id.to_string(), kind, state, key.public, envelope, now],
+    )?;
     Ok(id)
 }
 
 // Retires the active key of `kind` and puts `id` in its place.
 fn activate(connection: &Connection, kind: KeyKind, id: Uuid, now: UnixMillis) -> Result<()> {
     let until = now + Duration::from_secs(MAX_LIFETIME_SECONDS.into()) + RETIRED_MARGIN;
-    connection
-        .prepare_cached(RETIRE)?
-        .execute(params![kind, now, until])?;
-    connection
-        .prepare_cached(ACTIVATE)?
-        .execute(params![id.to_string(), now])?;
+    records::execute(connection, RETIRE, params![kind, now, until])?;
+    records::execute(connection, ACTIVATE, params![id.to_string(), now])?;
     Ok(())
 }
 
@@ -247,8 +235,7 @@ impl ControllerStore {
         let authority = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
         let settings = update.apply(settings(&tx, authority)?)?;
-        tx.prepare_cached(PUT_SETTINGS)?
-            .execute([records::encode(&settings)?])?;
+        records::execute(&tx, PUT_SETTINGS, [records::encode(&settings)?])?;
         tx.commit()?;
         Ok(settings)
     }
@@ -315,7 +302,7 @@ impl ControllerStore {
         }
 
         if plan.drop_retired {
-            tx.prepare_cached(DROP_RETIRED)?.execute([now])?;
+            records::execute(&tx, DROP_RETIRED, [now])?;
         }
 
         tx.commit()?;

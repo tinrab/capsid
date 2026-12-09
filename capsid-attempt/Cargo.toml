@@ -13,6 +13,7 @@ categories = ["virtualization"]
 include = ["src/**", "rules/**", "/Cargo.toml", "/README.md"]
 
 [dependencies]
+capsid-core.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true

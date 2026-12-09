@@ -15,9 +15,18 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::diagnostic;
+use capsid_core::diagnostic;
+
+use crate::error::{Error, Result};
 
 const MAX_LOGGED_ERRORS: usize = 16;
+
+// A permit from a bounded pool, or `busy` when the pool is exhausted.
+pub fn admit(permits: &Arc<Semaphore>, what: &str) -> Result<OwnedSemaphorePermit> {
+    Arc::clone(permits)
+        .try_acquire_owned()
+        .map_err(|_| Error::busy(format!("{what} capacity is unavailable")))
+}
 
 pub trait Accept {
     type Stream: Send + 'static;
@@ -29,7 +38,7 @@ impl Accept for TcpListener {
     type Stream = TcpStream;
 
     async fn accept(&mut self) -> io::Result<TcpStream> {
-        TcpListener::accept(self).await.map(|(stream, _)| stream)
+        Self::accept(self).await.map(|(stream, _)| stream)
     }
 }
 
@@ -37,7 +46,7 @@ impl Accept for UnixListener {
     type Stream = UnixStream;
 
     async fn accept(&mut self) -> io::Result<UnixStream> {
-        UnixListener::accept(self).await.map(|(stream, _)| stream)
+        Self::accept(self).await.map(|(stream, _)| stream)
     }
 }
 

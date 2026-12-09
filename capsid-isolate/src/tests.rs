@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use capsid_core::testing::Result;
 use capsid_model::{
     script::{Limits, LoadedVersion, Module, ModuleKind},
     time::UnixMillis,
@@ -9,12 +10,12 @@ use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
     sync::oneshot,
+    time,
 };
 
 use crate::{
     executor::{Breach, Heap, Job, LoadError, Pool},
     invocation::{Answer, Event, HttpRequest, HttpResponse},
-    testing::Result,
 };
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -70,7 +71,7 @@ async fn invoke(pool: &Pool, version: &Arc<LoadedVersion>, event: Event) -> Resu
             reply,
         },
     )?;
-    Ok(tokio::time::timeout(ANSWER_TIMEOUT, answer).await??)
+    Ok(time::timeout(ANSWER_TIMEOUT, answer).await??)
 }
 
 async fn respond(pool: &Pool, source: &str, path: &str) -> Result<HttpResponse> {
@@ -307,13 +308,13 @@ async fn test_wait_until_work_runs_after_the_response() -> Result {
     let pool = pool()?;
     let response = respond(
         &pool,
-        r#"let finished = 0;
+        r"let finished = 0;
         export default {
             fetch(request, env, ctx) {
                 ctx.waitUntil(new Promise((resolve) => setTimeout(() => { finished++; resolve(); }, 10)));
                 return new Response(String(finished));
             },
-        };"#,
+        };",
         "/",
     )
     .await?;

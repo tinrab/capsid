@@ -1,10 +1,10 @@
-use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     JobRunId, ProjectId, RequestId, RevisionId, Valid, VolumeMount, WorkloadId,
     profile::Ceiling,
     project::Limit,
     time::UnixMillis,
+    volume::Volume,
     workload::{
         AcquisitionState, Expectation, Kind, Lifecycle, Placement, Revision, Spec, State, Template,
         UpdateStrategy, Workload,
@@ -17,10 +17,10 @@ use crate::{
         ControllerStore, autoscale, autoscale_queue, bundles, egress, job_groups, jobs, ledgers,
         private_network,
         projects::{self, policy, quota},
-        volumes::{find_volume, resolve_mounts, validate_placed_mounts},
+        volumes::{resolve_mounts, validate_placed_mounts},
         workload_sources,
         workloads::{
-            Request, claims, find, find_by_id, insert, progress, revision, scale_in_transaction,
+            Request, claims, find, insert, progress, revision, scale_in_transaction,
             scaling::{
                 desired, increment, reconcile_slots, start_rollout, validate_template_change,
             },
@@ -28,9 +28,14 @@ use crate::{
         },
         workspaces::declarations,
     },
+    named,
     receipts::{self, RequestKind},
     scope::{Requester, Scope},
 };
+
+const INSERT_WORKLOAD_REVISION: &str = "
+    INSERT INTO workload_revisions (id, workload, number, record)
+    SELECT ?1, ?2, COALESCE(MAX(number), 0) + 1, ?3 FROM workload_revisions WHERE workload = ?2";
 
 fn template_mounts(
     connection: &Connection,
@@ -42,7 +47,7 @@ fn template_mounts(
         Placement::Local => None,
         Placement::Cluster(_) => match mounts.first() {
             Some(mount) => Some(
-                find_volume(
+                named::find_named::<Volume>(
                     connection,
                     Scope::Project(project),
                     mount.volume.to_string(),
@@ -74,9 +79,9 @@ pub(crate) fn insert_revision(
         spec: template.clone(),
         mounts: template_mounts(connection, project, template)?,
     };
-    connection.execute(
-        "INSERT INTO workload_revisions (id, workload, number, record)
-        SELECT ?1, ?2, COALESCE(MAX(number), 0) + 1, ?3 FROM workload_revisions WHERE workload = ?2",
+    records::execute(
+        connection,
+        INSERT_WORKLOAD_REVISION,
         params![revision.id, revision.workload, records::encode(&revision)?],
     )?;
     workload_sources::insert(connection, revision.id)?;
@@ -103,7 +108,7 @@ fn replayed_deployment(
             _ => None,
         },
     )?
-    .map(|workload| find_by_id(connection, workload))
+    .map(|workload| find(connection, workload))
     .transpose()
 }
 
@@ -129,7 +134,7 @@ fn replayed_scale(
             _ => None,
         },
     )?
-    .map(|workload| find_by_id(connection, workload))
+    .map(|workload| find(connection, workload))
     .transpose()
 }
 
@@ -155,12 +160,12 @@ fn replayed_rollback(
             _ => None,
         },
     )?
-    .map(|workload| find_by_id(connection, workload))
+    .map(|workload| find(connection, workload))
     .transpose()
 }
 
 fn admit_deployment(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     home: Option<ProjectId>,
     project: ProjectId,
     spec: &Spec,
@@ -173,7 +178,7 @@ fn admit_deployment(
     private_network::validate_attachment(tx, project, spec.template.launch.private_network.as_ref())
 }
 
-fn redeclare(tx: &Transaction<'_>, mut workload: Workload, spec: &Spec) -> Result<Workload> {
+fn redeclare(tx: &Connection, mut workload: Workload, spec: &Spec) -> Result<Workload> {
     if job_groups::membership(tx, workload.id)?.is_some() {
         return Err(StoreError::conflict(
             "group members are immutable; replay their accepted submission or use workload retry",
@@ -223,7 +228,7 @@ fn redeclare(tx: &Transaction<'_>, mut workload: Workload, spec: &Spec) -> Resul
 }
 
 fn declare(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     by: &Requester,
     project: ProjectId,
     spec: &Spec,
@@ -263,7 +268,7 @@ fn declare(
 }
 
 pub(crate) fn deploy(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     by: &Requester,
     project: ProjectId,
     id: RequestId,
@@ -276,14 +281,12 @@ pub(crate) fn deploy(
     }
 
     admit_deployment(tx, by.home, project, &spec)?;
-    let mut workload = match find(tx, Scope::Project(project), &spec.template.name) {
-        Ok(old) => redeclare(tx, old, &spec)?,
-        Err(StoreError::NotFound {
-            resource: Resource::Workload,
-            ..
-        }) => declare(tx, by, project, &spec, wall)?,
-        Err(error) => return Err(error),
-    };
+    let mut workload =
+        match named::find_named::<Workload>(tx, Scope::Project(project), &spec.template.name) {
+            Ok(old) => redeclare(tx, old, &spec)?,
+            Err(error) if error.is_not_found() => declare(tx, by, project, &spec, wall)?,
+            Err(error) => return Err(error),
+        };
 
     if autoscale::configure(tx, &workload, spec.autoscale.as_ref())? {
         workload.generation = increment(workload.generation)?;
@@ -312,12 +315,9 @@ pub(crate) fn existing(
     project: ProjectId,
     name: &str,
 ) -> Result<Option<Workload>> {
-    match find(connection, Scope::Project(project), name) {
+    match named::find_named::<Workload>(connection, Scope::Project(project), name) {
         Ok(workload) => Ok(Some(workload)),
-        Err(StoreError::NotFound {
-            resource: Resource::Workload,
-            ..
-        }) => Ok(None),
+        Err(error) if error.is_not_found() => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -355,15 +355,11 @@ pub(crate) fn admit_replicas(
     )
 }
 
-fn rollback_template(
-    tx: &Transaction<'_>,
-    workload: &Workload,
-    prior: &Revision,
-) -> Result<Template> {
+fn rollback_template(tx: &Connection, workload: &Workload, prior: &Revision) -> Result<Template> {
     // A revision of another workload, perhaps another project's, reads as
     // missing.
     if prior.workload != workload.id {
-        return Err(StoreError::not_found(
+        return Err(StoreError::missing(
             Resource::Revision,
             prior.id.to_string(),
         ));
@@ -394,7 +390,7 @@ fn rollback_template(
 // Moves a workload back to an earlier revision of its own; the caller starts
 // the rollout.
 pub(crate) fn roll_back(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     selected: RevisionId,
 ) -> Result<()> {
@@ -489,7 +485,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let mut workload = find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         projects::terms(&tx, workload.project)?
             .check(Ceiling::WorkloadReplicas, u64::from(replicas))?;
         let added = replicas.saturating_sub(workload.desired_replicas);
@@ -532,7 +528,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let mut workload = find(&tx, self.scope, &target)?;
+        let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         roll_back(&tx, &mut workload, selected)?;
         autoscale::pause(&tx, workload.id, "manual rollback")?;
         start_rollout(&tx, &mut workload, wall)?;

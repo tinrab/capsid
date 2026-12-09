@@ -1,9 +1,12 @@
+use std::result;
+
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_egress::{
     access::{BrokerRoute, Destination},
     grants::{Allowance, Authorization, Issue, OperationFilter, OperationState, Outcome},
 };
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{EgressPolicy, InstanceSpec, OperationKind, Valid, time::UnixMillis};
 
 use crate::{
@@ -16,7 +19,7 @@ use crate::{
         },
     },
     testing::{
-        self, Result,
+        self,
         egress::{Fixture, fixture, fixture_with_requests},
     },
 };
@@ -24,7 +27,7 @@ use crate::{
 #[test]
 fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocation() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let Fixture {
         mut store,
         handle,
@@ -97,7 +100,7 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
     drop(store);
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let closed = store.inspect_egress_grant(grant.id, UnixMillis::from_ms(2200))?;
-    assert!(closed.open_operations.is_empty());
+    assert_eq!(closed.open_operations, []);
     assert_eq!(
         closed.remaining,
         Allowance {
@@ -229,7 +232,7 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
             .query_map(params![grant.id, None::<RequestId>], |row| {
                 row.get::<_, String>(3)
             })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
+            .collect::<result::Result<Vec<_>, _>>()?
             .join("\n");
         assert!(
             plan.contains("SEARCH egress_operations"),
@@ -247,7 +250,9 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
-    } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
+    } = fixture(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let key = testing::keyring(&mut store)?;
     let secret = store.put_secret(
         RequestId::new(),

@@ -1,5 +1,6 @@
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
     Valid,
@@ -8,14 +9,10 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use crate::{
-    ControllerStore, NewInstance,
-    controller::pools::*,
-    testing::{Result, image_id},
-};
+use crate::{ControllerStore, NewInstance, controller::pools::*, testing::image_id};
 
 struct Fixture {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     store: ControllerStore,
     pool: Pool,
 }
@@ -23,8 +20,9 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let mut store =
-            ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
+        let mut store = ControllerStore::open(&Authority::isolated(
+            &StateRoot::new(directory.path()).controller_db(),
+        )?)?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"source","image":image_id('a'),"argv":["/bin/sleep","infinity"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -39,7 +37,7 @@ impl Fixture {
             spec,
         )?;
         Ok(Self {
-            _directory: directory,
+            directory,
             store,
             pool,
         })
@@ -297,7 +295,7 @@ fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result 
     let accepted = fixture
         .store
         .activate_pool_claim(reserved.request.request_id)?;
-    let path = fixture._directory.path().controller_db();
+    let path = StateRoot::new(fixture.directory.path()).controller_db();
     drop(fixture.store);
     let mut recovered = ControllerStore::open(&Authority::isolated(&path)?)?;
     recovered.recover_pool_waiters()?;
@@ -305,7 +303,7 @@ fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result 
         "agents",
         accepted.request,
         &capsid_host::boot_time()?,
-        UnixMillis::from_ms(999999),
+        UnixMillis::from_ms(999_999),
     )?;
     assert_eq!(replay.id, accepted.id);
     assert_eq!(replay.state, accepted.state);
@@ -365,7 +363,7 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
     failed.retry_at = Some(capsid_host::boot_time()?.after(1000));
     failed.blocked = Some("replenishment stopped after five failures; resume to retry".into());
     store.observe_pool(&fixture.pool, &failed)?;
-    let path = fixture._directory.path().controller_db();
+    let path = StateRoot::new(fixture.directory.path()).controller_db();
     drop(store);
     let mut recovered = ControllerStore::open(&Authority::isolated(&path)?)?;
     let later = capsid_host::boot_time()?.after(60_000);
@@ -406,7 +404,7 @@ fn test_a_pool_keeps_a_bounded_history_of_ended_claims() -> Result {
     }
 
     let kept = fixture.store.list_pool_claims(fixture.pool.id)?;
-    assert_eq!(kept.len(), claims::MAX_ENDED_CLAIMS as usize);
+    assert_eq!(kept.len(), usize::try_from(claims::MAX_ENDED_CLAIMS)?);
     let first = first.ok_or("no claim was made")?;
     assert!(fixture.store.find_pool_claim(first).is_err());
     Ok(())

@@ -1,19 +1,16 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::Route;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{
-    diagnostic,
+    StateRoot,
     secret::{Keyring, SealingKey},
 };
 use capsid_identity::Identity;
-use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
+use tokio::{task, time};
 use zeroize::Zeroizing;
 
 use crate::controllers::{ControllerConnections, controller_address};
@@ -29,7 +26,7 @@ pub fn serve(keyring: &Keyring) -> Result<Vec<u8>> {
 // While this controller is sealed, asks the others for the root key and keeps
 // the first that opens the keyring.
 pub async fn run(
-    root: PathBuf,
+    root: StateRoot,
     authority: Authority,
     connections: Arc<ControllerConnections>,
     keyring: Keyring,
@@ -48,19 +45,19 @@ pub async fn run(
             last = error;
         }
 
-        tokio::time::sleep(INTERVAL).await;
+        time::sleep(INTERVAL).await;
     }
 }
 
 async fn unseal(
-    root: &Path,
+    root: &StateRoot,
     authority: &Authority,
     connections: &ControllerConnections,
     keyring: &Keyring,
 ) -> Result<()> {
     let (initialized, peers) = {
         let authority = authority.clone();
-        tokio::task::spawn_blocking(move || -> Result<_> {
+        task::spawn_blocking(move || -> Result<_> {
             let store = ControllerStore::open(&authority)?;
             Ok((store.keyring_initialized()?, store.peer_addresses()))
         })
@@ -106,7 +103,7 @@ async fn fetch(
     );
     let candidate = SealingKey::from_bytes(&bytes)?;
     let authority = authority.clone();
-    tokio::task::spawn_blocking(move || -> Result<SealingKey> {
+    task::spawn_blocking(move || -> Result<SealingKey> {
         ControllerStore::open(&authority)?.verify_root(&candidate)?;
         Ok(candidate)
     })

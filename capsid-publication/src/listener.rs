@@ -3,10 +3,11 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
 use capsid_model::PublishedPort;
 use socket2::{Domain, Protocol, Socket, Type};
-use tokio::{net::TcpListener as TokioListener, task::JoinSet};
+use tokio::{net::TcpListener as TokioListener, runtime::Builder, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 const BACKLOG: i32 = 128;
@@ -16,9 +17,10 @@ fn bind(port: &PublishedPort) -> Result<TcpListener> {
     let address = SocketAddrV4::new(port.bind_address, port.host_port.get());
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     socket.set_reuse_address(true)?;
-    socket
-        .bind(&address.into())
-        .map_err(|error| Error::from(error).context(format!("cannot publish TCP {address}")))?;
+    socket.bind(&address.into()).map_err(|error| {
+        let error = Error::from(error);
+        Error::failure(error.category(), format!("cannot publish TCP {address}")).with_source(error)
+    })?;
     socket.listen(BACKLOG)?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())
@@ -70,7 +72,8 @@ impl ServerThread {
         let stop = CancellationToken::new();
         let token = stop.clone();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
+            // no-slop-allow: no-runtime-builder -- a server thread serves synchronous owners on a runtime of its own
+            Builder::new_current_thread()
                 .enable_all()
                 .build()?
                 .block_on(serve(token))
@@ -94,9 +97,7 @@ impl ServerThread {
         }
 
         if let Some(thread) = self.thread.take() {
-            thread
-                .join()
-                .map_err(|_| Error::internal(format!("{} panicked", self.name)))??;
+            thread.join_named(self.name)??;
         }
         Err(Error::internal(format!("{} exited", self.name)))
     }

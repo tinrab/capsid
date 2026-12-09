@@ -1,5 +1,6 @@
 use std::{fs, iter, path::Path};
 
+use capsid_core::len_u64;
 use capsid_oci_spec::{
     DescriptorSize, Digest,
     image::{Descriptor, History, ImageConfiguration, ImageManifest, MediaType},
@@ -7,7 +8,7 @@ use capsid_oci_spec::{
 };
 use capsid_protocol::ContentDigest;
 
-use crate::{Result, blob_path, error::invalid, layout::Layout, layout_files, selection};
+use crate::{Error, Result, blob_path, layout::Layout, layout_files, selection};
 
 const HISTORY: &str = "capsid commit";
 
@@ -138,7 +139,7 @@ fn selected(
 ) -> Result<Descriptor> {
     let descriptor = selection::select(layout, &layout.roots(reference)?)?;
     if ContentDigest::try_from(&descriptor.digest)? != *manifest {
-        return Err(invalid(
+        return Err(Error::invalid(
             "the source archive no longer selects the image's manifest",
         ));
     }
@@ -149,7 +150,7 @@ fn selected(
 fn write_blob(root: &Path, bytes: &[u8]) -> Result<(Digest, DescriptorSize)> {
     let digest = ContentDigest::of(bytes);
     fs::write(blob_path(root, &digest), bytes)?;
-    Ok((oci_digest(&digest)?, size(bytes.len() as u64)?))
+    Ok((oci_digest(&digest)?, size(len_u64(bytes.len()))?))
 }
 
 fn oci_digest(digest: &ContentDigest) -> Result<Digest> {

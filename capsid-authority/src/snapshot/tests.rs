@@ -1,8 +1,9 @@
-use capsid_host::StateLayout;
+use capsid_core::{Category, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{ClusterId, NodeId, time::UnixMillis};
 
 use super::*;
-use crate::{ReplicatedConnection, testing::Result};
+use crate::ReplicatedConnection;
 
 const IDENTITY: &[u8] = br#"{"cluster":"fixture"}"#;
 
@@ -14,7 +15,7 @@ struct Saved {
 
 fn save(schema: u32) -> Result<Saved> {
     let root_dir = tempfile::tempdir()?;
-    let path = root_dir.path().controller_db();
+    let path = StateRoot::new(root_dir.path()).controller_db();
     let authority = Authority::isolated(&path)?;
     let mut controller = ReplicatedConnection::open_controller(&authority)?;
     let mut registry = ReplicatedConnection::open_registry(&authority)?;
@@ -62,7 +63,7 @@ fn test_a_restored_controller_is_the_only_voter_in_a_new_era() -> Result {
     assert_eq!(header.authority, saved.epoch.uuid());
 
     let target = tempfile::tempdir()?;
-    let path = target.path().controller_db();
+    let path = StateRoot::new(target.path()).controller_db();
     let mut written = Vec::new();
     restore_snapshot(
         &mut saved.bytes.as_slice(),
@@ -119,7 +120,10 @@ fn test_a_snapshot_refuses_another_key_a_cut_file_and_another_schema() -> Result
         &SealingKey::random()?,
         |_| Ok(()),
     );
-    assert!(matches!(other, Err(StoreError::Denied(_))), "{other:?}");
+    assert!(
+        matches!(other, Err(ref error) if error.category() == Category::PermissionDenied),
+        "{other:?}"
+    );
 
     let cut = &saved.bytes[..saved.bytes.len() - 10];
     let truncated = restore_snapshot(

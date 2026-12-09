@@ -1,16 +1,17 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint::{CaptureFailure, CaptureIntent, verify_manifest};
 use capsid_controller::Context;
+use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout};
+use capsid_host::{AttemptDir, StateRoot};
 use capsid_model::{
     ObservedState,
     checkpoint::{Checkpoint, Manifest, State},
     versions,
 };
-use capsid_protocol::{ErrorReport, reason};
+use capsid_protocol::reason;
 use capsid_transfer::MANIFEST;
 use capsid_worker_journal::WorkerJournal;
 
@@ -78,7 +79,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 }
 
 // A worker's share of `poll` for the checkpoints of instances it runs.
-pub fn poll_worker(root: &Path, journal: &mut WorkerJournal) -> Result<()> {
+pub fn poll_worker(root: &StateRoot, journal: &mut WorkerJournal) -> Result<()> {
     for record in journal.list_checkpoint_work()? {
         let mut next = record.clone();
         match &record.state {
@@ -93,7 +94,7 @@ pub fn poll_worker(root: &Path, journal: &mut WorkerJournal) -> Result<()> {
     Ok(())
 }
 
-fn capture_or_explain(root: &Path, record: &mut Checkpoint) {
+fn capture_or_explain(root: &StateRoot, record: &mut Checkpoint) {
     if let Err(error) = capture(root, record) {
         // Missing or unreadable observations cannot release ownership.
         // Preserve the accepted operation and expose why it is pending.
@@ -104,7 +105,7 @@ fn capture_or_explain(root: &Path, record: &mut Checkpoint) {
     }
 }
 
-fn delete(root: &Path, record: &mut Checkpoint) -> Result<()> {
+fn delete(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
     fs::remove_dir_all(root.checkpoint(record.id)).ignore_not_found()?;
     if root.checkpoints().try_exists()? {
         capsid_host::sync_directory(root.checkpoints())?;
@@ -115,12 +116,12 @@ fn delete(root: &Path, record: &mut Checkpoint) -> Result<()> {
     Ok(())
 }
 
-fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
+fn capture(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
     let attempt = root.attempt(record.source_attempt);
     let failure = capsid_host::read_json_optional::<CaptureFailure>(&attempt.checkpoint_failure())?
         .filter(|failure| failure.checkpoint == record.id);
     if let Some(failure) = failure {
-        if failure.version != versions::STATE_RECORD {
+        if failure.schema_version != versions::STATE_RECORD {
             return Err(Error::invalid("unsupported checkpoint failure receipt"));
         }
 
@@ -142,9 +143,8 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
     let old_boot = snapshot.host_boot_id != capsid_host::boot_id()?;
     let terminated = old_boot
         || match &snapshot.runtime {
-            ProcessState::Exited { .. } => true,
+            ProcessState::Exited { .. } | ProcessState::NotStarted => true,
             ProcessState::Running { process } => !capsid_host::process_is_live(process)?,
-            ProcessState::NotStarted => true,
             ProcessState::Starting => false,
         };
     if terminated {
@@ -181,7 +181,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
         capsid_host::atomic_json(
             &attempt.checkpoint_intent(),
             &CaptureIntent {
-                version: versions::STATE_RECORD,
+                schema_version: versions::STATE_RECORD,
                 id: record.id,
                 instance: record.instance,
                 source_attempt: record.source_attempt,
@@ -192,7 +192,11 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
     Ok(())
 }
 
-fn verified_manifest(root: &Path, record: &Checkpoint, attempt: &AttemptDir) -> Result<Manifest> {
+fn verified_manifest(
+    root: &StateRoot,
+    record: &Checkpoint,
+    attempt: &AttemptDir,
+) -> Result<Manifest> {
     let manifest: Manifest = capsid_host::read_json(&root.checkpoint(record.id).join(MANIFEST))?;
     if manifest.id != record.id
         || manifest.instance != record.instance

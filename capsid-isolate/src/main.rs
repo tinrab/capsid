@@ -1,18 +1,18 @@
 mod catalog;
+mod conversion;
 mod error;
 mod executor;
 mod invocation;
 mod meters;
 mod server;
-#[cfg(test)]
-mod testing;
 
 use std::{net::Ipv4Addr, num::NonZeroUsize, process::ExitCode, sync::Arc, thread};
 
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_model::script::CONTROL_PORT;
-use capsid_protocol::ErrorReport;
 use clap::{Parser, Subcommand};
-use tokio::net::TcpListener;
+use rustls::crypto::ring;
+use tokio::{net::TcpListener, runtime};
 
 use crate::{
     catalog::Catalog,
@@ -73,7 +73,7 @@ fn main() -> ExitCode {
 // The TLS provider that every HTTP client of the process uses.
 fn install_tls() {
     // A second install finds the first in place, which is what it wants.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = ring::default_provider().install_default();
 }
 
 fn serve(port: u16, executors: Option<NonZeroUsize>, heap_mib: Option<u64>) -> Result<()> {
@@ -86,7 +86,7 @@ fn serve(port: u16, executors: Option<NonZeroUsize>, heap_mib: Option<u64>) -> R
         None => host_budget_mib()?,
     };
     let pool = Pool::start(executors, Heap::new(heap_mib))?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = runtime::Builder::new_multi_thread()
         .worker_threads(SERVER_THREADS)
         .enable_all()
         .build()?;
@@ -94,7 +94,7 @@ fn serve(port: u16, executors: Option<NonZeroUsize>, heap_mib: Option<u64>) -> R
         let catalog = Arc::new(Catalog::create(pool)?);
         let published = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
         let control = TcpListener::bind((Ipv4Addr::LOCALHOST, CONTROL_PORT.get())).await?;
-        eprintln!(
+        diagnostic::info!(
             "capsid-isolate: serving scripts on port {port} with {executors} executors and {heap_mib} MiB of isolate heap"
         );
         tokio::spawn(Arc::clone(&catalog).refresh());

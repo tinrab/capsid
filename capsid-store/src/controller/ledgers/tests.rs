@@ -1,4 +1,4 @@
-use capsid_database::StoreError;
+use capsid_core::{Category, testing::Result};
 use capsid_model::{
     IdempotentRequest, InstanceSpec, RequestId, Runtime,
     ledger::{Limits, MAX_ENTRY_BYTES, SnapshotRequest},
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::{
     NewInstance,
     controller::ledgers::*,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn spec(name: &str) -> Spec {
@@ -39,11 +39,11 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
     );
     assert!(matches!(
         store.create_ledger(request, Valid::create(spec("other"))?),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         store.create_ledger(RequestId::new(), Valid::create(spec("tasks"))?),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_ledger("tasks")?, ledger);
     assert_eq!(store.find_ledger(ledger.id.to_string())?, ledger);
@@ -56,7 +56,7 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
     assert_eq!(store.remove_ledger("tasks", removal.request_id)?, removed);
     assert!(matches!(
         store.find_ledger("tasks"),
-        Err(StoreError::NotFound { .. })
+        Err(ref error) if error.is_not_found()
     ));
     // The name is released; the identity is not reused.
     assert_ne!(
@@ -103,7 +103,7 @@ fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
     changed.data = json!({"task": 3});
     assert!(matches!(
         store.append_ledger(ledger, Writer::Operator, &changed, UnixMillis::from_ms(12)),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let page = store.read_ledger(ledger, Query::default())?;
     assert_eq!(
@@ -116,7 +116,7 @@ fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
     assert_eq!(page.entries[0].data, json!({"task": 1}));
     assert_eq!((page.next, page.tail), (3, 3));
     let rest = store.read_ledger(ledger, Query { from: 3, limit: 10 })?;
-    assert!(rest.entries.is_empty());
+    assert_eq!(rest.entries, []);
     assert_eq!(rest.next, 3);
     Ok(())
 }
@@ -139,7 +139,7 @@ fn test_conditional_append_admits_exactly_one_writer_at_a_position() -> Result {
     );
     assert!(matches!(
         store.append_ledger(ledger, Writer::Operator, &second, UnixMillis::from_ms(1)),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(
         store.read_ledger(ledger, Query::default())?.entries.len(),
@@ -178,7 +178,7 @@ fn test_full_ledgers_reject_appends_without_partial_commits() -> Result {
             &append(json!(2)),
             UnixMillis::from_ms(1)
         ),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let oversized = append(json!("x".repeat(MAX_ENTRY_BYTES)));
     assert!(
@@ -269,7 +269,7 @@ fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() ->
             RequestId::new(),
             bound_spec("missing", vec![binding("absent", Access::Read)])
         )),
-        Err(StoreError::NotFound { .. })
+        Err(ref error) if error.is_not_found()
     ));
     store.create_instance(NewInstance::new(
         RequestId::new(),
@@ -277,7 +277,7 @@ fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() ->
     ))?;
     assert!(matches!(
         store.remove_ledger("tasks", RequestId::new()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }
@@ -312,7 +312,7 @@ fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Res
             &snapshot_request(6, json!(0)),
             UnixMillis::from_ms(2)
         ),
-        Err(StoreError::Invalid(_))
+        Err(ref error) if error.category() == Category::InvalidInput
     ));
     let request = snapshot_request(3, json!({"sum": 6}));
     let snapshot =
@@ -349,7 +349,7 @@ fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Res
             &snapshot_request(2, json!(0)),
             UnixMillis::from_ms(4)
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(
         store

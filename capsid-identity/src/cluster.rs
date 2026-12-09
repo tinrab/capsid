@@ -1,6 +1,7 @@
-use std::{fs, path::Path, str::FromStr, time::Duration};
+use std::{fs, time::Duration};
 
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_core::{IgnoreNotFound, named_enum};
+use capsid_host::StateRoot;
 use capsid_model::{
     ClusterId, NodeId,
     cluster::{Endpoint, Role},
@@ -15,26 +16,14 @@ use crate::{
     error::{Error, Result},
 };
 
-pub const CERT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const CERT_TTL: Duration = Duration::from_hours(24);
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlTransport {
-    #[default]
-    Tcp,
-
-    Libp2p,
-}
-
-impl FromStr for ControlTransport {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "tcp" => Ok(Self::Tcp),
-            "libp2p" => Ok(Self::Libp2p),
-            _ => Err(Error::invalid("control transport must be tcp or libp2p")),
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ControlTransport {
+        #[default]
+        Tcp = "tcp",
+        Libp2p = "libp2p",
     }
 }
 
@@ -106,14 +95,14 @@ pub struct Identity {
 }
 
 impl Identity {
-    pub fn load(root: &Path) -> Result<Self> {
-        let identity: Self = private_read(&root.cluster_identity())?;
+    pub fn load(root: &StateRoot) -> Result<Self> {
+        let identity: Self = private_read(&root.cluster().identity())?;
         identity.info.validate()?;
         Ok(identity)
     }
 
-    pub fn load_if_present(root: &Path) -> Result<Option<Self>> {
-        if fs::symlink_metadata(root.cluster_identity())
+    pub fn load_if_present(root: &StateRoot) -> Result<Option<Self>> {
+        if fs::symlink_metadata(root.cluster().identity())
             .ignore_not_found()?
             .is_none()
         {

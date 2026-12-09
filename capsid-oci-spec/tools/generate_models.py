@@ -452,6 +452,10 @@ def main():
         "#![allow(clippy::unwrap_used)]",
         '#![cfg(any(feature="image",feature="distribution"))]',
         "use capsid_oci_spec::{Validate,json};",
+        '#[cfg(feature="distribution")]',
+        "use capsid_oci_spec::distribution;",
+        '#[cfg(feature="image")]',
+        "use capsid_oci_spec::image;",
         "use serde_json::Value;",
     ]
     for group, info in manifest.items():
@@ -462,14 +466,14 @@ def main():
                 f"fn {group}_{snake(name)}_all_fields() {{",
                 '    let cases:Value=serde_json::from_str(include_str!("wire-cases.json")).unwrap();',
                 f'    let case=&cases["{group}"]["{name}"];',
-                f"    let decoded:capsid_oci_spec::{group}::{name}=serde_json::from_value(case.clone()).unwrap();",
+                f"    let decoded:{group}::{name}=serde_json::from_value(case.clone()).unwrap();",
                 "    decoded.validate().unwrap();",
                 "    assert_eq!(serde_json::to_value(&decoded).unwrap(),*case);",
                 "    let encoded=json::to_vec(&decoded).unwrap();",
-                f"    let _:capsid_oci_spec::{group}::{name}=json::from_slice(&encoded).unwrap();",
+                f"    let _:{group}::{name}=json::from_slice(&encoded).unwrap();",
                 '    let (key,value)=case.as_object().unwrap().iter().find(|(k,_)|!k.starts_with("x-")).unwrap();',
                 '    let duplicated=format!("{{{}:{},{}",serde_json::to_string(key).unwrap(),value,&String::from_utf8(encoded).unwrap()[1..]);',
-                f"    assert!(json::from_slice::<capsid_oci_spec::{group}::{name}>(duplicated.as_bytes()).is_err());",
+                f"    assert!(json::from_slice::<{group}::{name}>(duplicated.as_bytes()).is_err());",
                 "}",
             ]
     outputs[ROOT / "tests/generated_wire.rs"] = subprocess.run(

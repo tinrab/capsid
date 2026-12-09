@@ -10,12 +10,10 @@ import socket
 import struct
 import threading
 import uuid
-from pathlib import Path
 
 from acceptance_process import resources, wait_until
+from acceptance_suite import REPO
 from guest_vm import Guest, exact, finish, launch
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def execute(guest, command, *, success=True):

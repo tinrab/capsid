@@ -1,3 +1,5 @@
+use capsid_core::Category;
+
 use super::*;
 
 #[test]
@@ -55,7 +57,7 @@ fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
 #[test]
 fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let request = RequestId::new();
     let mut input = spec("ephemeral");
@@ -258,19 +260,19 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
         assert!(store.begin_auto_remove(instance.id, instance.attempt, &app, &app)?);
         store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
     }
-    let (rows, bytes): (i64, i64) = store.connection.query_row(
-        "SELECT COUNT(*), SUM(length(application)+length(serial)) FROM completion_logs",
+    let (rows, bytes): (usize, usize) = store.connection.query_row(
+        "SELECT COUNT(*), SUM(length(application) + length(serial)) FROM completion_logs",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    assert_eq!(rows, COMPLETION_RETENTION as i64);
-    assert_eq!(bytes, (2 * LOG_CAPACITY * COMPLETION_RETENTION) as i64);
+    assert_eq!(rows, COMPLETION_RETENTION);
+    assert_eq!(bytes, 2 * LOG_CAPACITY * COMPLETION_RETENTION);
     let id = first.ok_or("missing first result")?;
     let evicted = store
         .get_completion_log(id, LogStream::Application)?
         .ok_or("missing completion")?;
-    assert!(evicted.bytes.is_empty());
-    assert_eq!(evicted.end, (LOG_CAPACITY + 4) as u64);
+    assert_eq!(evicted.bytes, [] as [u8; 0]);
+    assert_eq!(evicted.end, u64::try_from(LOG_CAPACITY + 4)?);
     assert!(matches!(
         evicted.chunk(0),
         capsid_protocol::GuestResult::Logs {
@@ -290,14 +292,14 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
 #[test]
 fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let original = store
         .create_instance(NewInstance::new(RequestId::new(), spec("restart")))?
         .instance;
     assert!(matches!(
         store.request_operation(original.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let first_result = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
@@ -350,7 +352,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
     assert!(store.find_attempt("restart", AttemptId::new()).is_err());
     assert!(matches!(
         store.request_operation(original.id, request, OperationKind::Stop),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     store.observe_instance(
         third.id,
@@ -364,7 +366,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
         .instance;
     assert!(matches!(
         store.request_operation(replacement.id, request, OperationKind::Start),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(
         store
@@ -378,7 +380,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
 #[test]
 fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_execution() -> Result {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().controller_db();
+    let path = StateRoot::new(dir.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec("hello")))?
@@ -470,7 +472,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
         },
         cleanup: CleanupState::Pending,
     };
-    let path = dir.path().worker_db();
+    let path = StateRoot::new(dir.path()).worker_db();
     WorkerJournal::open(&path)?.put(&record)?;
     let journal = WorkerJournal::open(&path)?;
     assert_eq!(

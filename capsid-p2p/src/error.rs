@@ -1,7 +1,17 @@
+use std::{io, result};
+
+use capsid_core::{Categorized, Category, Failure, range::OutOfRange};
+use libp2p::{
+    gossipsub::ConfigBuilderError,
+    identity::{DecodingError, SigningError},
+    noise,
+};
+use tokio::task::JoinError;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{0}")]
-    Invalid(&'static str),
+    #[error(transparent)]
+    Failure(Failure),
 
     #[error("peer or protocol is not authorized")]
     Unauthorized,
@@ -19,10 +29,7 @@ pub enum Error {
     Timeout,
 
     #[error("request outcome is uncertain")]
-    Uncertain(#[source] std::io::Error),
-
-    #[error("peer protocol failure: {0}")]
-    Protocol(&'static str),
+    Uncertain(#[source] io::Error),
 
     #[error("gossip admission rejected")]
     GossipRejected,
@@ -35,9 +42,6 @@ pub enum Error {
 
     #[error("peer socket path changed during its lifetime")]
     SocketReplaced,
-
-    #[error("frame is empty or exceeds the configured limit")]
-    FrameSize,
 
     #[error("peer stream byte budget exhausted")]
     StreamBudget,
@@ -54,41 +58,70 @@ pub enum Error {
     #[error("relay substream idle deadline expired")]
     RelayIdle,
 
-    #[error("peer byte accounting failed: {0}")]
-    Accounting(&'static str),
-
     #[error("peer task stopped")]
-    Task(#[from] tokio::task::JoinError),
+    Task(#[from] JoinError),
 
     #[error("peer listener")]
-    Listen(#[from] libp2p::TransportError<std::io::Error>),
+    Listen(#[from] libp2p::TransportError<io::Error>),
 
     #[error("peer transport security")]
-    Noise(#[from] libp2p::noise::Error),
+    Noise(#[from] noise::Error),
 
     #[error("gossip configuration")]
-    Gossip(#[from] libp2p::gossipsub::ConfigBuilderError),
-
-    #[error("{0}")]
-    Identity(&'static str),
+    Gossip(#[from] ConfigBuilderError),
 
     #[error("peer key encoding")]
-    Key(#[from] libp2p::identity::DecodingError),
+    Key(#[from] DecodingError),
 
     #[error("peer signature")]
-    Signing(#[from] libp2p::identity::SigningError),
+    Signing(#[from] SigningError),
 
     #[error("invalid local message")]
     Message(#[from] serde_json::Error),
 
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
+
+    #[error(transparent)]
+    OutOfRange(#[from] OutOfRange),
 }
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
-impl From<rustix::io::Errno> for Error {
-    fn from(error: rustix::io::Errno) -> Self {
-        Self::Io(error.into())
+impl Error {
+    capsid_core::failure_constructors!();
+
+    pub fn category(&self) -> Category {
+        match self {
+            Self::Failure(failure) => failure.category(),
+            Self::Unauthorized | Self::GossipRejected | Self::SocketNotOwned => {
+                Category::PermissionDenied
+            }
+            Self::Overloaded | Self::GossipRateExhausted | Self::StreamBudget => Category::Busy,
+            Self::Unsupported => Category::Unsupported,
+            Self::Timeout | Self::RelayIdle => Category::TimedOut,
+            Self::Gossip(_) | Self::Key(_) | Self::Message(_) | Self::OutOfRange(_) => {
+                Category::InvalidInput
+            }
+            Self::Io(error) => capsid_core::io_category(error),
+            Self::Closed
+            | Self::Uncertain(_)
+            | Self::SocketReplaced
+            | Self::StreamCancelled
+            | Self::StreamClosed
+            | Self::StreamFailed
+            | Self::Task(_)
+            | Self::Listen(_)
+            | Self::Noise(_)
+            | Self::Signing(_) => Category::Internal,
+        }
     }
 }
+
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
+    }
+}
+
+capsid_core::errno_conversion!(Error);

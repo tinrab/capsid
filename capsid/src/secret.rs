@@ -8,22 +8,21 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_host::secret::Value;
 use capsid_model::{
-    SECRET_NAME, SecretBindings, SecretReference,
+    SecretBindings, SecretName, SecretReference,
     api::{Health, SecretInspection, SecretMetadata, route},
 };
 use capsid_protocol::secrets::CredentialBinding;
 use clap::Subcommand;
 
 use crate::{
-    cli::RequestArgs,
-    output,
-    project::{self, ProjectNames},
+    cli::{RequestArgs, parse},
+    output::{Output, Table},
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     Put {
-        name: String,
+        name: SecretName,
 
         #[arg(long)]
         expect: Option<SecretReference>,
@@ -35,22 +34,21 @@ pub(crate) enum Command {
     Ls,
 
     Inspect {
-        name: String,
+        name: SecretName,
     },
 
     Rm {
-        name: String,
+        name: SecretName,
     },
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Put {
             name,
             expect,
             request,
         } => {
-            SECRET_NAME.validate(&name)?;
             let health: Health = client.get(route::HEALTH).await?;
             if health.keyring_sealed {
                 return Err(Error::busy(
@@ -65,46 +63,33 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             }
 
             let value = Value::read_from(io::stdin().lock())?;
-            let request = request.announce("secret", json);
+            let request = request.announce("secret", output);
             let metadata = client
                 .put_secret(&name, request, expect, value.expose())
                 .await?;
-            output::show(json, &metadata, |out| {
+            output.show(&metadata, |out| {
                 writeln!(out, "{} {}", metadata.name, metadata.reference)
             })?;
         }
         Command::Ls => {
             let metadata: Vec<SecretMetadata> = client.get(route::SECRETS).await?;
-            let projects = project::column(client).await?;
-            let projects = projects.as_ref();
-            output::show(json, &metadata, |out| {
-                writeln!(out, "{}NAME\tREFERENCE", ProjectNames::header(projects))?;
-                for item in &metadata {
-                    writeln!(
-                        out,
-                        "{}{}\t{}",
-                        ProjectNames::cell(projects, item.project),
-                        item.name,
-                        item.reference
-                    )?;
-                }
-                Ok(())
-            })?;
+            let mut table = Table::listing(client, "NAME\tREFERENCE").await?;
+            for item in &metadata {
+                table.project_row(
+                    item.project,
+                    format_args!("{}\t{}", item.name, item.reference),
+                );
+            }
+
+            output.table(&metadata, table)?;
         }
         Command::Inspect { name } => {
-            let inspection: SecretInspection = client
-                .get(&route::secret(route::secret_name(&name)?))
-                .await?;
-            output::describe(json, &inspection)?;
+            let inspection: SecretInspection = client.get(&route::secret(&name)).await?;
+            output.describe(&inspection)?;
         }
         Command::Rm { name } => {
-            let metadata: SecretMetadata = client
-                .post(
-                    &route::secret_remove(route::secret_name(&name)?),
-                    &serde_json::json!({}),
-                )
-                .await?;
-            output::describe(json, &metadata)?;
+            let metadata: SecretMetadata = client.post_empty(&route::secret_remove(&name)).await?;
+            output.describe(&metadata)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -113,31 +98,14 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
 pub(crate) fn parse_credentials(
     values: Vec<String>,
 ) -> Result<BTreeMap<String, CredentialBinding>> {
-    let mut credentials = BTreeMap::new();
-    for value in values {
-        let (name, issuer) = value
-            .split_once('=')
-            .ok_or_else(|| Error::invalid("--credential expects NAME=ISSUER"))?;
-        let binding = CredentialBinding {
+    parse::pairs("--credential", "NAME=ISSUER", values, |issuer| {
+        Ok(CredentialBinding {
             issuer: issuer.to_owned(),
             environment: BTreeMap::new(),
-        };
-        if credentials.insert(name.to_owned(), binding).is_some() {
-            return Err(Error::invalid(format!("--credential names {name} twice")));
-        }
-    }
-    Ok(credentials)
+        })
+    })
 }
 
 pub(crate) fn parse_bindings(flag: &str, values: Vec<String>) -> Result<SecretBindings> {
-    let mut bindings = SecretBindings::new();
-    for value in values {
-        let (name, binding) = value
-            .split_once('=')
-            .ok_or_else(|| Error::invalid(format!("{flag} expects NAME=SECRET")))?;
-        if bindings.insert(name.to_owned(), binding.parse()?).is_some() {
-            return Err(Error::invalid(format!("{flag} names {name} twice")));
-        }
-    }
-    Ok(bindings)
+    parse::pairs(flag, "NAME=SECRET", values, |binding| Ok(binding.parse()?))
 }

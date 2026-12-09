@@ -1,7 +1,5 @@
 use std::{
-    fs::{self, File},
-    io::Write,
-    process::{Command, Stdio},
+    fs,
     time::{Duration, Instant},
 };
 
@@ -11,10 +9,11 @@ use capsid_attempt::{
     private_network::{self, GatewayKind},
 };
 use capsid_bundle as bundle;
+use capsid_core::files;
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateLayout, secret::LaunchEnvironment, systemd};
+use capsid_host::secret::LaunchEnvironment;
 use capsid_model::{
     AttemptId, EgressPolicy, Instance, InstanceSpec, Isolation, Runtime, RuntimeMode, Validate,
     private_network::Network,
@@ -22,7 +21,7 @@ use capsid_model::{
 use capsid_network as network;
 use capsid_protocol::network::PROXY_ADDRESS;
 use capsid_runtime::{Channel, Purpose};
-use capsid_task::{Invocation, Task};
+use capsid_task::{Invocation, Placement, Task, spawn_helper};
 use capsid_volume as volume;
 
 use crate::{IntentStore, Worker, admission::reserved_memory_mib};
@@ -90,7 +89,7 @@ impl Worker {
                 continue;
             }
 
-            let backing = volume::data_file(&self.root, mount.volume);
+            let backing = self.root.volume(mount.volume).data();
             volume::check_backend(&backing)?;
             if !fs::symlink_metadata(backing)?.is_file() {
                 return Err(Error::internal(
@@ -155,7 +154,7 @@ impl Worker {
         )?;
         drop(validation);
         let directory = self.root.attempt(instance.attempt);
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         let private_context = self.private_context(instance)?;
         let config = SupervisorConfig {
             restricted_context: if instance.spec.egress.policy().is_some() {
@@ -186,14 +185,7 @@ impl Worker {
         };
         Channel::of(&self.root, &config.launch()).check()?;
         capsid_host::atomic_json(&directory.supervisor(), &config)?;
-        let mut intent = File::options()
-            .write(true)
-            .create_new(true)
-            .open(directory.launch_intent())?;
-        intent
-            .write_all(b"Supervisor must durably claim this attempt before creating its VMM.\n")?;
-        intent.sync_all()?;
-        capsid_host::sync_directory(&directory)?;
+        directory.write_launch_intent()?;
         fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
         self.spawn_supervisor(instance)
     }
@@ -247,29 +239,21 @@ impl Worker {
         attempt: AttemptId,
         spec: &InstanceSpec,
     ) -> Result<()> {
-        let mut command = if self.mode == RuntimeMode::Jailed {
-            systemd::run_command(
+        let placement = if self.mode == RuntimeMode::Jailed {
+            Placement::Unit {
                 attempt,
-                reserved_memory_mib(spec)?,
-                u64::from(spec.resources.vcpus),
-                &self.drivers.executable,
-            )
-        } else {
-            Command::new(&self.drivers.executable)
-        };
-
-        command
-            .args(Invocation::new(&self.root, Task::Supervise { attempt }).args())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if self.mode == RuntimeMode::Jailed {
-            if !command.status()?.success() {
-                return Err(Error::internal("systemd supervisor launch failed"));
+                memory_mib: reserved_memory_mib(spec)?,
+                vcpus: u64::from(spec.resources.vcpus),
             }
         } else {
-            self.children.push(command.spawn()?);
-        }
+            Placement::Child
+        };
+        let invocation = Invocation::new(&self.root, Task::Supervise { attempt });
+        self.children.extend(spawn_helper(
+            &self.drivers.executable,
+            &invocation,
+            placement,
+        )?);
         Ok(())
     }
 }

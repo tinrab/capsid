@@ -12,12 +12,12 @@ use std::{
 };
 
 use capsid_client::Attachment;
+use capsid_core::{Category, Failure, find, named_enum, sync::lock};
 use capsid_host::{
-    lock,
     net::{self, Activity, ErrorLog, Tracked},
     secret::Value,
 };
-use capsid_model::{Category, RequestId};
+use capsid_model::RequestId;
 use futures_util::stream;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -27,21 +27,23 @@ use hyper::{
     header::{HeaderMap, HeaderValue},
     server::conn::http1::Builder as ServerBuilder,
     service::service_fn,
+    upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 pub use public::serve_public;
+use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
     sync::watch,
     task::{JoinError, JoinSet},
-    time::Instant,
+    time::{self, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     access::BrokerRoute,
-    error::{Error, Result, retained_category},
+    error::{Error, Result},
     gateway::{AUTHORITY_TIMEOUT, Authority, Metered, broker, request},
     grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
     resolver::Resolver,
@@ -89,15 +91,17 @@ struct Pending {
     complete: bool,
 }
 
-// What the guest sees when the gateway refuses or loses a request.
-#[derive(Clone, Copy)]
-enum Rejection {
-    InvalidRequest,
-    PolicyDenied,
-    QuotaExceeded,
-    AuthorityUnavailable,
-    OperationTimeout,
-    UpstreamOrAuthorityFailure,
+named_enum! {
+    // What the guest sees when the gateway refuses or loses a request.
+    #[derive(Clone, Copy, Serialize, Deserialize)]
+    enum Rejection {
+        InvalidRequest = "invalid_request",
+        PolicyDenied = "policy_denied",
+        QuotaExceeded = "quota_exceeded",
+        AuthorityUnavailable = "authority_unavailable",
+        OperationTimeout = "operation_timeout",
+        UpstreamOrAuthorityFailure = "upstream_or_authority_failure",
+    }
 }
 
 impl Rejection {
@@ -120,17 +124,6 @@ impl Rejection {
             Self::AuthorityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::OperationTimeout => StatusCode::GATEWAY_TIMEOUT,
             Self::UpstreamOrAuthorityFailure => StatusCode::BAD_GATEWAY,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidRequest => "invalid_request",
-            Self::PolicyDenied => "policy_denied",
-            Self::QuotaExceeded => "quota_exceeded",
-            Self::AuthorityUnavailable => "authority_unavailable",
-            Self::OperationTimeout => "operation_timeout",
-            Self::UpstreamOrAuthorityFailure => "upstream_or_authority_failure",
         }
     }
 }
@@ -178,8 +171,7 @@ pub async fn serve<A: Authority>(
     }
 
     let deadline = initial.deadline(snapshot.grant.deadline_ms)?;
-    let pending = Arc::new(Mutex::new(Vec::<Pending>::new()));
-    let upstreams = Arc::new(Upstreams {
+    let upstreams = Upstreams {
         resolver,
         tls: if snapshot.brokers.is_empty() {
             None
@@ -188,70 +180,106 @@ pub async fn serve<A: Authority>(
         },
         brokers: snapshot.brokers.clone(),
         proxy: listener.proxy.clone(),
-    });
+    };
     let (available, alive) = watch::channel(true);
+    let mut connections = Connections::new(upstreams, Arc::clone(&authority), alive);
     let monitor = monitor(
         Arc::clone(&authority),
         snapshot.grant.clone(),
         deadline,
         available,
     );
-    let collecting = collect_cleanup(Arc::clone(&authority), Arc::clone(&pending));
-    let ending = CancellationToken::new();
-    let errors = ErrorLog::new("egress connection failed");
-    let mut tasks = JoinSet::new();
+    let collecting = collect_cleanup(Arc::clone(&authority), Arc::clone(&connections.pending));
     tokio::pin!(monitor, collecting);
-    let mut result = loop {
+    let result = loop {
         tokio::select! {
             () = stop.cancelled() => break Ok(()),
             result = &mut monitor => break result,
             result = &mut collecting => break result,
-            Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
-                if let Err(error) = report_connection(joined, &errors) {
+            Some(joined) = connections.tasks.join_next(), if !connections.tasks.is_empty() => {
+                if let Err(error) = report_connection(joined, &connections.errors) {
                     break Err(error);
                 }
             }
             accepted = net::Accept::accept(&mut listener) => {
-                let stream = match accepted {
-                    Ok(stream) => stream,
-                    Err(error) => break Err(error.into()),
+                let admitted = match accepted {
+                    Ok(stream) => connections.admit(stream),
+                    Err(error) => Err(error.into()),
                 };
-                // Reaping happens before admission even if accept and completion
-                // became ready together. Pending cleanup also retains capacity.
-                if let Err(error) = reap(&mut tasks, &errors) {
+                if let Err(error) = admitted {
                     break Err(error);
                 }
-
-                if tasks.len() >= MAX_CONNECTIONS || !lock(&pending).is_empty() {
-                    continue;
-                }
-
-                tasks.spawn(connection(
-                    stream,
-                    Arc::clone(&upstreams),
-                    Arc::clone(&authority),
-                    alive.clone(),
-                    ending.clone(),
-                    Arc::clone(&pending),
-                ));
             }
         }
     };
-    ending.cancel();
     drop(listener);
-    while let Some(joined) = tasks.join_next().await {
-        let ended = report_connection(joined, &errors);
-        if ended.is_err() && result.is_ok() {
-            result = ended;
+    connections.finish(result).await
+}
+
+// The guest connections a gateway serves, and the cleanup they leave for the
+// authority to acknowledge.
+struct Connections<A> {
+    upstreams: Arc<Upstreams>,
+    authority: Arc<A>,
+    alive: watch::Receiver<bool>,
+    ending: CancellationToken,
+    pending: Arc<Mutex<Vec<Pending>>>,
+    errors: ErrorLog,
+    tasks: JoinSet<Result<()>>,
+}
+
+impl<A: Authority> Connections<A> {
+    fn new(upstreams: Upstreams, authority: Arc<A>, alive: watch::Receiver<bool>) -> Self {
+        Self {
+            upstreams: Arc::new(upstreams),
+            authority,
+            alive,
+            ending: CancellationToken::new(),
+            pending: Arc::default(),
+            errors: ErrorLog::new("egress connection failed"),
+            tasks: JoinSet::new(),
         }
     }
 
-    if !lock(&pending).is_empty() {
-        return Err(Error::internal(
-            "gateway handler cleanup remains unacknowledged",
+    // Serves an accepted connection, or closes it when the gateway is full or
+    // still owes the authority cleanup, which also retains capacity.
+    fn admit(&mut self, stream: TcpStream) -> Result<()> {
+        // Reaping comes before admission even if accept and completion became
+        // ready together.
+        reap(&mut self.tasks, &self.errors)?;
+        if self.tasks.len() >= MAX_CONNECTIONS || !lock(&self.pending).is_empty() {
+            return Ok(());
+        }
+
+        self.tasks.spawn(connection(
+            stream,
+            Arc::clone(&self.upstreams),
+            Arc::clone(&self.authority),
+            self.alive.clone(),
+            self.ending.clone(),
+            Arc::clone(&self.pending),
         ));
+        Ok(())
     }
-    result
+
+    // Ends every connection and waits for them; the first failure wins, and a
+    // gateway that ends with cleanup unacknowledged fails.
+    async fn finish(mut self, mut result: Result<()>) -> Result<()> {
+        self.ending.cancel();
+        while let Some(joined) = self.tasks.join_next().await {
+            let ended = report_connection(joined, &self.errors);
+            if ended.is_err() && result.is_ok() {
+                result = ended;
+            }
+        }
+
+        if !lock(&self.pending).is_empty() {
+            return Err(Error::internal(
+                "gateway handler cleanup remains unacknowledged",
+            ));
+        }
+        result
+    }
 }
 
 fn reap(tasks: &mut JoinSet<Result<()>>, errors: &ErrorLog) -> Result<()> {
@@ -294,7 +322,7 @@ async fn monitor<A: Authority>(
 ) -> Result<()> {
     let mut delay = POLL_INTERVAL;
     loop {
-        tokio::time::sleep(delay).await;
+        time::sleep(delay).await;
         let renewing = deadline.saturating_duration_since(Instant::now()) < RENEW_MARGIN;
         let action = if renewing {
             Action::Renew {
@@ -308,7 +336,7 @@ async fn monitor<A: Authority>(
         } else {
             Instant::now() + AUTHORITY_TIMEOUT
         };
-        let reply = tokio::time::timeout_at(limit, authority.request(action)).await;
+        let reply = time::timeout_at(limit, authority.request(action)).await;
         let update = reply.ok().and_then(Result::ok).and_then(|reply| {
             let Reply::Grant(grant) = &reply.response.reply else {
                 return None;
@@ -347,7 +375,7 @@ async fn collect_cleanup<A: Authority>(
 ) -> Result<()> {
     let mut delay = POLL_INTERVAL;
     loop {
-        tokio::time::sleep(delay).await;
+        time::sleep(delay).await;
         let next = lock(&pending).first().cloned();
         let Some(next) = next else {
             delay = POLL_INTERVAL;
@@ -369,7 +397,7 @@ struct Bound {
 }
 
 struct Tunnel<A> {
-    upgrade: hyper::upgrade::OnUpgrade,
+    upgrade: OnUpgrade,
     upstream: Metered<TcpStream, A>,
 }
 
@@ -417,7 +445,7 @@ fn body(body: Incoming, complete: Option<Arc<AtomicBool>>) -> Body {
     let frames = stream::unfold((body, complete), |(mut body, complete)| async move {
         loop {
             match body.frame().await {
-                Some(Ok(frame)) if frame.is_trailers() => continue,
+                Some(Ok(frame)) if frame.is_trailers() => {}
                 Some(frame) => {
                     // Hyper may stop polling once Content-Length is satisfied.
                     // Observing the final frame must not require another poll.
@@ -464,8 +492,10 @@ async fn exchange(
     *request.headers_mut() = prepared.headers;
     let request = request.map(|incoming| body(incoming, None));
     let mut upstream = sender.send_request(request).await.map_err(|error| {
-        let category = retained_category(&error).unwrap_or(Category::Internal);
-        Error::new(category, "upstream request outcome uncertain").with_source(error)
+        // Only a category this side gave; an upstream I/O or TLS error is not
+        // the guest's request failing.
+        let category = find::<Failure>(&error).map_or(Category::Internal, Failure::category);
+        Error::failure(category, "upstream request outcome uncertain").with_source(error)
     })?;
     if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
         return Err(Error::denied("upstream upgrades unsupported"));
@@ -500,7 +530,7 @@ impl<A: Authority> Owner<A> {
         };
         let upstream = self.dispatch(id, &prepared, deadline).await?;
         if prepared.tunnel {
-            let upgrade = hyper::upgrade::on(&mut request);
+            let upgrade = upgrade::on(&mut request);
             *lock(&self.tunnel) = Some(Tunnel { upgrade, upstream });
             return Ok(response(StatusCode::OK, ""));
         }
@@ -648,7 +678,7 @@ async fn guard(
             bound.deadline.min(*activity.borrow() + bound.idle)
         });
         tokio::select! {
-            () = tokio::time::sleep_until(deadline) => return,
+            () = time::sleep_until(deadline) => return,
             result = bound.changed() => if result.is_err() { return; },
             result = activity.changed() => if result.is_err() { return; },
             result = alive.changed() => if result.is_err() { return; },

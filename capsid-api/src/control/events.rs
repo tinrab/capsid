@@ -52,11 +52,13 @@ fn object_kind(kind: Kind) -> ObjectKind {
 
 #[cfg(test)]
 mod tests {
-    use capsid_controller::execute;
+    use capsid_controller::{execute, testing};
+    use capsid_core::testing::Result;
+    use capsid_host::StateRoot;
     use capsid_model::{
         RequestId, Valid,
         access::{OPERATOR, VIEWER},
-        event::{Kind, Query},
+        event::{self, Kind, Query},
         project::CreateRequest,
         time::UnixMillis,
     };
@@ -64,12 +66,12 @@ mod tests {
     use serde_json::json;
 
     use super::List;
-    use crate::testing::{Result, caller};
+    use crate::testing::caller;
 
     #[test]
     fn test_a_reader_sees_only_the_kinds_its_role_may_read() -> Result {
         let directory = tempfile::tempdir()?;
-        let mut core = capsid_controller::testing::core(&directory.path().join("node"))?;
+        let mut core = testing::core(&StateRoot::new(directory.path().join("node")))?;
         let team = core
             .store
             .create_project(
@@ -105,7 +107,7 @@ mod tests {
             },
             core.context()?,
         )?;
-        assert!(!seen.events.is_empty());
+        assert_ne!(seen.events, [] as [event::Event; 0]);
         assert!(seen.events.iter().all(|event| event.kind == Kind::Workload));
         let hidden = execute(
             List {
@@ -114,7 +116,7 @@ mod tests {
             },
             core.context()?,
         )?;
-        assert!(hidden.events.is_empty());
+        assert_eq!(hidden.events, [] as [event::Event; 0]);
         assert_eq!(hidden.next, seen.next);
         Ok(())
     }

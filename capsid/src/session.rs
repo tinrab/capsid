@@ -1,7 +1,7 @@
 use std::{path::Path, process::ExitCode};
 
 use capsid_client::Client;
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 
 use crate::context::{self, Endpoint};
 
@@ -49,13 +49,15 @@ pub(crate) async fn run(
             );
             Ok(code)
         }
-        (Err(error), Some(leader)) if !leader.is_empty() => {
-            Err(error.context(format!("the leader is {leader}")))
-        }
+        (Err(error), Some(leader)) if !leader.is_empty() => Err(Error::failure(
+            error.category(),
+            format!("the leader is {leader}"),
+        )
+        .with_source(error)),
         (result, _) => result,
     };
     if remote {
-        result.map_err(|error| error.context(label))
+        result.map_err(|error| Error::failure(error.category(), label).with_source(error))
     } else {
         result
     }

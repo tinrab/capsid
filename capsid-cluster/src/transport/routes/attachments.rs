@@ -3,30 +3,28 @@ use std::sync::Arc;
 use capsid_attachment::{Access, AttachmentPoll, Claimed, PREPARE_TTL, Target, direct::Handshake};
 use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
 use capsid_cluster_registry::Moment;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{
-    diagnostic,
-    net::{self, hop, read_frame},
-};
+use capsid_host::net::{self, hop, read_frame};
 use capsid_identity::PeerDigest;
 use capsid_model::cluster::WorkerSession;
-use capsid_protocol::ErrorReport;
 use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
     http::{Request, Response, StatusCode},
-    upgrade::{OnUpgrade, Upgraded},
+    upgrade::{self, OnUpgrade, Upgraded},
 };
 use hyper_util::rt::TokioIo;
-use tokio::io::DuplexStream;
+use tokio::{
+    io::{self, DuplexStream},
+    time,
+};
 
 use crate::{
     dispatch::AttachmentCheck,
     transport::{
         Connection,
-        routes::{
-            CHECK_INTERVAL, JSON, UPGRADE_TIMEOUT, body, json, parse, respond, switching_protocols,
-        },
+        routes::{CHECK_INTERVAL, JSON, UPGRADE_TIMEOUT, body, json, parse, respond},
     },
 };
 
@@ -37,7 +35,7 @@ pub(crate) async fn serve(
     connection: Connection,
 ) -> Result<Response<Full<Bytes>>> {
     let peer = connection.admit(route, peer).await?;
-    let upgrade = hyper::upgrade::on(&mut request);
+    let upgrade = upgrade::on(&mut request);
     let upgrading = hop::requests_upgrade(request.headers(), ATTACHMENT_PROTOCOL);
     let bytes = body(request, route).await?;
     let (session, claim) = if route == Route::Attachments {
@@ -77,7 +75,7 @@ pub(crate) async fn serve(
         session,
     };
     tasks.spawn(attachment.run(claimed, upgrade));
-    switching_protocols(ATTACHMENT_PROTOCOL)
+    Ok(net::switching_protocols(ATTACHMENT_PROTOCOL))
 }
 
 struct Attachment {
@@ -94,7 +92,7 @@ impl Attachment {
             response,
             cancel,
         } = claimed;
-        let Ok(Ok(upgraded)) = tokio::time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
+        let Ok(Ok(upgraded)) = time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
             let _ = response.send(Err(Error::busy(
                 "worker attachment upgrade failed; the operation was not started",
             )));
@@ -134,7 +132,7 @@ impl Attachment {
             return;
         }
 
-        let (channel, mut relay) = tokio::io::duplex(net::RELAY_BUFFER_BYTES);
+        let (channel, mut relay) = io::duplex(net::RELAY_BUFFER_BYTES);
         if response.send(Ok(channel)).is_err() {
             return;
         }
@@ -176,7 +174,7 @@ impl Attachment {
                     access,
                 })
                 .await?;
-            tokio::time::sleep(CHECK_INTERVAL).await;
+            time::sleep(CHECK_INTERVAL).await;
         }
     }
 }

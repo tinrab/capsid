@@ -1,9 +1,9 @@
-use std::{mem, path::Path};
+use std::mem;
 
 use capsid_artifact::ArtifactCache;
 use capsid_authority::Authority;
 use capsid_error::Result;
-use capsid_host::{StateLayout, secret::Keyring};
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::RuntimeMode;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
 use capsid_runtime::testing::drivers;
@@ -16,7 +16,7 @@ use capsid_worker::{
 use crate::Core;
 
 // A controller core over a fresh state directory, as the control actor owns it.
-pub fn core(state: &Path) -> Result<Core> {
+pub fn core(state: &StateRoot) -> Result<Core> {
     let worker = worker(state)?;
     let images = preparation::Controller::open(
         state,
@@ -35,7 +35,7 @@ pub fn core(state: &Path) -> Result<Core> {
     let store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     ArtifactCache::create(state, None)?;
     Ok(Core {
-        root: state.to_owned(),
+        root: state.clone(),
         store,
         worker,
         images,

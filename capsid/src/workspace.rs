@@ -1,9 +1,10 @@
 use std::process::ExitCode;
 
 use capsid_client::Client;
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, IdempotentRequest, WorkspaceAttachmentId,
+    AttemptId, IdempotentRequest, Selector, WorkspaceAttachmentId,
     api::route,
     workspace::{
         Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
@@ -15,10 +16,8 @@ use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    output,
+    output::Output,
 };
-
-const MIB: u64 = 1024 * 1024;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -43,7 +42,7 @@ pub(crate) enum Command {
     Inspect(TargetArgs),
 
     Attach {
-        workspace: String,
+        workspace: Selector,
 
         #[arg(long)]
         instance: String,
@@ -76,14 +75,14 @@ pub(crate) enum Command {
     },
 
     Rm {
-        target: String,
+        target: Selector,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Create {
             name,
@@ -91,16 +90,14 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             size_mib,
             inodes,
             request,
-        } => create(client, name, storage, size_mib, inodes, request, json).await?,
+        } => create(client, name, storage, size_mib, inodes, request, output).await?,
         Command::Ls => {
             let values: Vec<Workspace> = client.get(route::WORKSPACES).await?;
-            output::describe(json, &values)?;
+            output.describe(&values)?;
         }
         Command::Inspect(args) => {
-            let value: Inspection = client
-                .get(&route::workspace(route::selector(&args.target)?))
-                .await?;
-            output::describe(json, &value)?;
+            let value: Inspection = client.get(&route::workspace(&args.target)).await?;
+            output.describe(&value)?;
         }
         Command::Attach {
             workspace,
@@ -112,7 +109,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         } => {
             validate_target(&target)?;
             let request = AttachRequest {
-                request_id: request.announce("workspace attachment", json),
+                request_id: request.announce("workspace attachment", output),
                 instance,
                 expected_attempt: attempt,
                 target,
@@ -122,29 +119,34 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                     Access::ReadOnly
                 },
             };
-            attach(client, &workspace, &request, json).await?;
+            attach(client, &workspace, &request, output).await?;
         }
         Command::Attachment { id } => {
             let value: Attachment = client.get(&route::workspace_attachment(id)).await?;
-            output::describe(json, &value)?;
+            output.describe(&value)?;
         }
         Command::Detach {
             id,
             revoke,
             request,
-        } => detach(client, id, revoke, request, json).await?,
-        Command::Rm { target, request } => remove(client, target, request, json).await?,
+        } => detach(client, id, revoke, request, output).await?,
+        Command::Rm { target, request } => remove(client, &target, request, output).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
 
-async fn remove(client: &Client, target: String, request: RequestArgs, json: bool) -> Result<()> {
+async fn remove(
+    client: &Client,
+    target: &Selector,
+    request: RequestArgs,
+    output: Output,
+) -> Result<()> {
     let request = IdempotentRequest {
-        request_id: request.announce("workspace removal", json),
+        request_id: request.announce("workspace removal", output),
     };
-    let path = route::workspace_remove(route::selector(&target)?);
+    let path = route::workspace_remove(target);
     let value: Workspace = client.post(&path, &request).await?;
-    output::describe(json, &value)?;
+    output.describe(&value)?;
     Ok(())
 }
 
@@ -153,10 +155,10 @@ async fn detach(
     id: WorkspaceAttachmentId,
     revoke: bool,
     request: RequestArgs,
-    json: bool,
+    output: Output,
 ) -> Result<()> {
     let request = DetachRequest {
-        request_id: request.announce("workspace detachment", json),
+        request_id: request.announce("workspace detachment", output),
         mode: if revoke {
             DetachMode::Revoke
         } else {
@@ -165,19 +167,19 @@ async fn detach(
     };
     let path = route::workspace_detach(id);
     let value: Attachment = client.post(&path, &request).await?;
-    output::describe(json, &value)?;
+    output.describe(&value)?;
     Ok(())
 }
 
 async fn attach(
     client: &Client,
-    workspace: &str,
+    workspace: &Selector,
     request: &AttachRequest,
-    json: bool,
+    output: Output,
 ) -> Result<()> {
-    let path = route::workspace_attach(route::selector(workspace)?);
+    let path = route::workspace_attach(workspace);
     let value: Attachment = client.post(&path, request).await?;
-    output::describe(json, &value)?;
+    output.describe(&value)?;
     Ok(())
 }
 
@@ -188,7 +190,7 @@ async fn create(
     size_mib: u64,
     inodes: u64,
     request: RequestArgs,
-    json: bool,
+    output: Output,
 ) -> Result<()> {
     let bytes = size_mib
         .checked_mul(MIB)
@@ -196,12 +198,12 @@ async fn create(
     let quota = Quota { bytes, inodes };
     quota.validate()?;
     let request = CreateRequest {
-        request_id: request.announce("workspace", json),
+        request_id: request.announce("workspace", output),
         name: name.parse()?,
         storage,
         quota,
     };
     let value: Workspace = client.post(route::WORKSPACES, &request).await?;
-    output::describe(json, &value)?;
+    output.describe(&value)?;
     Ok(())
 }

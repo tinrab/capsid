@@ -1,6 +1,7 @@
-use std::{io::Write, process::ExitCode};
+use std::{process::ExitCode, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
     api::route,
@@ -9,14 +10,19 @@ use capsid_model::{
 };
 use clap::{Args, Subcommand};
 
-use crate::{output, token::parse_ttl};
+use crate::{
+    cli::parse,
+    output::{Output, Table},
+};
 
-// What the selected project used, or every project with --all-projects.
 #[derive(Args)]
 pub(crate) struct UsageArgs {
-    // How far back to read, such as 2h or 7d; usage is kept for 35 days.
-    #[arg(long, value_parser = parse_ttl)]
-    since: Option<u64>,
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        help = "How far back to read, such as 2h or 7d; usage is kept for 35 days"
+    )]
+    since: Option<Duration>,
 
     #[arg(long, default_value = "meter")]
     by: Grouping,
@@ -27,8 +33,9 @@ pub(crate) struct UsageArgs {
 
 #[derive(Subcommand)]
 enum UsageCommand {
-    // Closed hours of every project after a cursor, for a billing system; pass
-    // the reply's `next` as --after to read on.
+    #[command(
+        about = "Closed hours of every project after a cursor, for a billing system; pass the reply's `next` as --after to read on"
+    )]
     Export {
         #[arg(long)]
         after: Option<u64>,
@@ -40,36 +47,40 @@ fn amount(milli: u64) -> String {
     format!("{}.{:03}", milli / MILLI, milli % MILLI)
 }
 
-pub(crate) async fn run(args: UsageArgs, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(args: UsageArgs, client: &Client, output: Output) -> Result<ExitCode> {
     if let Some(UsageCommand::Export { after }) = args.command {
         let path = match after {
             Some(after) => format!("{}?after={after}", route::USAGE_EXPORT),
             None => route::USAGE_EXPORT.to_owned(),
         };
         let export: Export = client.get(&path).await?;
-        output::describe(json, &export)?;
+        output.describe(&export)?;
         return Ok(ExitCode::SUCCESS);
     }
 
     let mut query = vec![format!("by={}", args.by)];
     if let Some(since) = args.since {
-        let from = UnixMillis::now().as_ms().saturating_sub(since);
+        // A span longer than the epoch reads from its start.
+        let from = UnixMillis::now().as_ms().saturating_sub(millis(since));
         query.push(format!("from={from}"));
     }
 
     let path = format!("{}?{}", route::USAGE, query.join("&"));
     let totals: Vec<Total> = client.get(&path).await?;
-    output::show(json, &totals, |out| {
-        writeln!(out, "METER\tGROUP\tAMOUNT")?;
-        for total in &totals {
-            let group = match (&total.name, total.hour) {
-                (Some(name), _) => name.clone(),
-                (None, Some(hour)) => hour.timestamp(),
-                (None, None) => "-".to_owned(),
-            };
-            writeln!(out, "{}\t{group}\t{}", total.meter, amount(total.milli))?;
-        }
-        Ok(())
-    })?;
+    let mut table = Table::new("METER\tGROUP\tAMOUNT");
+    for total in &totals {
+        let group = match (&total.name, total.hour) {
+            (Some(name), _) => name.clone(),
+            (None, Some(hour)) => hour.timestamp(),
+            (None, None) => "-".to_owned(),
+        };
+        table.row(format_args!(
+            "{}\t{group}\t{}",
+            total.meter,
+            amount(total.milli)
+        ));
+    }
+
+    output.table(&totals, table)?;
     Ok(ExitCode::SUCCESS)
 }

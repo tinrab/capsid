@@ -4,22 +4,25 @@ use std::{
     time::Duration,
 };
 
-use capsid_guest::lock;
+use capsid_core::{Category, ErrorReport, diagnostic, sync::lock};
 use capsid_model::{
     job::schedule::Schedule,
     script::{Claimed, CronClaim, HostScript, HostView, LoadedVersion, Validation},
     time::UnixMillis,
 };
 use capsid_protocol::{
-    ContentDigest, ErrorReport,
+    ContentDigest,
     guest::{LOOPBACK, PATH_PREFIX},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::{Notify, oneshot};
+use tokio::{
+    sync::{Notify, oneshot},
+    time,
+};
 
 use crate::{
     error::{Error, Result},
-    executor::{Job, Pool},
+    executor::{Job, Pool, stopped},
     invocation::Event,
 };
 
@@ -90,10 +93,10 @@ impl Guest {
         let status = response.status();
         if !status.is_success() {
             let message = response.text().await.unwrap_or_default();
-            return Err(Error::Refused {
-                status: status.as_u16(),
-                message,
-            });
+            return Err(Error::failure(
+                Category::from_status(status.as_u16()),
+                format!("guest API answered {status}: {message}"),
+            ));
         }
         Ok(response)
     }
@@ -194,7 +197,7 @@ impl Catalog {
 
         let loaded: LoadedVersion = self.guest.get(&format!("/script-versions/{id}")).await?;
         if loaded.id != id {
-            return Err(Error::Invalid("the guest API returned another version"));
+            return Err(Error::invalid("the guest API returned another version"));
         }
 
         let loaded = Arc::new(loaded);
@@ -205,7 +208,7 @@ impl Catalog {
     // Reads the project's scripts every second, loads new versions to
     // validate them, and runs the crons whose slot came.
     pub(crate) async fn refresh(self: Arc<Self>) {
-        let mut interval = tokio::time::interval(REFRESH_INTERVAL);
+        let mut interval = time::interval(REFRESH_INTERVAL);
         loop {
             tokio::select! {
                 _ = interval.tick() => {}
@@ -220,7 +223,7 @@ impl Catalog {
                     self.validate();
                     self.schedule();
                 }
-                Err(error) => eprintln!(
+                Err(error) => diagnostic::warning!(
                     "capsid-isolate: reading the scripts failed: {}",
                     error.report()
                 ),
@@ -231,7 +234,7 @@ impl Catalog {
     // Sends what the host's invocations used every minute, and the same
     // report again until the controller takes it.
     pub(crate) async fn report(self: Arc<Self>) {
-        let mut interval = tokio::time::interval(REPORT_INTERVAL);
+        let mut interval = time::interval(REPORT_INTERVAL);
         loop {
             interval.tick().await;
             let Some(report) = self.pool.meters.report() else {
@@ -239,7 +242,7 @@ impl Catalog {
             };
             match self.guest.send("/script-meters", &report).await {
                 Ok(()) => self.pool.meters.taken(report.sequence),
-                Err(error) => eprintln!(
+                Err(error) => diagnostic::warning!(
                     "capsid-isolate: reporting script meters failed: {}",
                     error.report()
                 ),
@@ -290,7 +293,7 @@ impl Catalog {
             let id = id.clone();
             tokio::spawn(async move {
                 if let Err(error) = catalog.load(id.clone()).await {
-                    eprintln!(
+                    diagnostic::warning!(
                         "capsid-isolate: validating version {id} failed: {}",
                         error.report()
                     );
@@ -314,7 +317,7 @@ impl Catalog {
         let error = match answer.await {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(error.report().to_string()),
-            Err(_) => return Err(Error::Stopped),
+            Err(_) => return Err(stopped()),
         };
         self.guest
             .send(
@@ -367,7 +370,7 @@ impl Catalog {
                 let active = active.clone();
                 tokio::spawn(async move {
                     if let Err(error) = catalog.run_cron(&name, active, index, cron, slot).await {
-                        eprintln!(
+                        diagnostic::warning!(
                             "capsid-isolate: cron of script {name} failed: {}",
                             error.report()
                         );

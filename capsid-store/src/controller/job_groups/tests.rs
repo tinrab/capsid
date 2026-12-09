@@ -1,12 +1,17 @@
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
-use capsid_model::{Valid, time::UnixMillis, workload::Kind};
+use capsid_core::{len_u64, testing::Result};
+use capsid_host::StateRoot;
+use capsid_model::{
+    Valid, job,
+    time::UnixMillis,
+    workload::{self, Kind},
+};
 
 use crate::{
     NewInstance,
     controller::job_groups::*,
     scope::Scope,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn spec(name: &str) -> Result<group::Spec> {
@@ -113,8 +118,8 @@ fn test_release_requires_fresh_termination_evidence() -> Result {
     let stale = observations(&store, true)?;
     let first = &stale[0];
     let mut finished = first.run.clone();
-    finished.state = capsid_model::job::State::Finished {
-        result: capsid_model::job::Outcome::Failed {
+    finished.state = job::State::Finished {
+        result: job::Outcome::Failed {
             category: None,
             attempt: None,
             reason: "image acquisition failed before VM creation".into(),
@@ -178,8 +183,8 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
         assert!(member.instance.is_none());
         assert!(matches!(
             member.run.state,
-            capsid_model::job::State::Finished {
-                result: capsid_model::job::Outcome::Cancelled { attempt: None }
+            job::State::Finished {
+                result: job::Outcome::Cancelled { attempt: None }
             }
         ));
         assert!(!store.group_launch_admitted(member.workload)?);
@@ -201,7 +206,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
             workload.id,
             replica.id,
             &replica.state,
-            capsid_model::workload::State::Removed,
+            workload::State::Removed,
             UnixMillis::now(),
         )?;
         store.finish_workload_removal(workload.id, UnixMillis::now())?;
@@ -223,7 +228,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
 #[test]
 fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let create = RequestId::new();
     let group = store.create_job_group(create, Valid::create(spec("batch")?)?)?;
@@ -309,7 +314,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     assert_eq!(store.find_job_group(retired.id)?.state, State::Removed);
     let tx = store.connection.write()?;
     let count = receipts::count(&tx, RequestKind::JobGroup, Scope::All)?;
-    for _ in count..group::MAX_REQUESTS as u64 - 2 {
+    for _ in count..group::MAX_REQUESTS - 2 {
         insert_receipt(
             &tx,
             Scope::All,
@@ -372,7 +377,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
             workload.id,
             replica.id,
             &replica.state,
-            capsid_model::workload::State::Removed,
+            workload::State::Removed,
             UnixMillis::now(),
         )?;
         store.finish_workload_removal(workload.id, UnixMillis::now())?;
@@ -388,7 +393,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
     assert_eq!(
         receipts::count(&store.connection, RequestKind::JobGroup, Scope::All)?,
-        group::MAX_REQUESTS as u64
+        group::MAX_REQUESTS
     );
     Ok(())
 }
@@ -463,7 +468,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
         deleting.id,
         replica.id,
         &replica.state,
-        capsid_model::workload::State::Removed,
+        workload::State::Removed,
         UnixMillis::now(),
     )?;
     store.finish_workload_removal(deleting.id, UnixMillis::now())?;
@@ -476,7 +481,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
             MEMBER_RECEIPTS,
             params![RequestKind::Workload, workload.id, receipts::horizon()]
         )?,
-        group::MAX_MEMBER_REQUESTS as u64
+        group::MAX_MEMBER_REQUESTS
     );
     Ok(())
 }
@@ -515,9 +520,9 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
         receipts::get::<Request>(&store.connection, Scope::All, RequestKind::JobGroup, excess)?
             .is_none()
     );
-    assert_eq!(store.list_workloads()?.len(), group::MAX_MEMBERS);
+    assert_eq!(len_u64(store.list_workloads()?.len()), group::MAX_MEMBERS);
     assert_eq!(
-        store.inspect_job_group("batch")?.members.len(),
+        len_u64(store.inspect_job_group("batch")?.members.len()),
         group::MAX_MEMBERS
     );
     assert_eq!(
@@ -529,7 +534,7 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
         )?,
         original
     );
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -562,7 +567,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
             )
             .is_err()
     );
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     store.reconcile_job_groups(&delayed, &boot)?;
     assert_eq!(store.inspect_job_group("batch")?.occupied, 1);
     store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
@@ -590,7 +595,7 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
         receipts::get::<Request>(&store.connection, Scope::All, RequestKind::JobGroup, id)?
             .is_none()
     );
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     let original = RequestId::new();
     let workload = store.deploy_workload(
         original,

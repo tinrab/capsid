@@ -1,11 +1,13 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
-use capsid_protocol::{ContentDigest, named_enum, secrets::OnChange};
+use capsid_core::{len_u64, named_enum};
+use capsid_protocol::{ContentDigest, secrets::OnChange};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Name, ProjectId, RequestId, ScriptId, SecretBindings, Validate,
     access::Principal,
+    conversion::to_u32,
     error::{Error, Result},
     job::schedule::Schedule,
     profile::{Ceiling, Terms},
@@ -21,7 +23,7 @@ pub const CONTROL_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(8787);
 pub const SCRIPT_HEADER: &str = "x-capsid-script";
 
 // The most scripts the cluster holds across every project.
-pub const MAX_SCRIPTS: u32 = 1024;
+pub const MAX_SCRIPTS: u64 = 1024;
 
 // The versions a script keeps; deploying past this drops the oldest ones
 // that are not active.
@@ -61,7 +63,7 @@ pub(crate) const MAX_WALL_MS: u64 = 600_000;
 
 pub(crate) const MAX_SUBREQUESTS: u32 = 10_000;
 
-fn path_default() -> String {
+fn default_path() -> String {
     "/".to_owned()
 }
 
@@ -101,7 +103,7 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
 
-    #[serde(default = "path_default")]
+    #[serde(default = "default_path")]
     pub path: String,
 }
 
@@ -145,19 +147,17 @@ impl Limits {
         let ceiling = |ceiling| terms.ceiling(ceiling);
         Self {
             cpu_ms: self.cpu_ms.min(ceiling(Ceiling::ScriptCpuMs)),
-            memory_mib: narrow(u64::from(self.memory_mib).min(ceiling(Ceiling::ScriptMemoryMib))),
+            memory_mib: lower(self.memory_mib, ceiling(Ceiling::ScriptMemoryMib)),
             wall_ms: self.wall_ms.min(ceiling(Ceiling::ScriptWallMs)),
-            subrequests: narrow(
-                u64::from(self.subrequests).min(ceiling(Ceiling::ScriptSubrequests)),
-            ),
+            subrequests: lower(self.subrequests, ceiling(Ceiling::ScriptSubrequests)),
             wait_until_ms: self.wait_until_ms.min(ceiling(Ceiling::ScriptWaitUntilMs)),
         }
     }
 }
 
-// A value that came from a `u32` and was only lowered.
-fn narrow(value: u64) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+// `value` lowered to `ceiling`; a ceiling beyond `u32` lowers nothing.
+fn lower(value: u32, ceiling: u64) -> u32 {
+    u32::try_from(ceiling).map_or(value, |ceiling| value.min(ceiling))
 }
 
 // The limits a spec asks for; each one left out gets the project's default.
@@ -195,16 +195,6 @@ impl LimitRequest {
         ]
     }
 
-    fn validate(&self) -> Result<()> {
-        for (ceiling, value) in self.requested() {
-            if let Some(value) = value {
-                let field = ceiling.as_str().trim_start_matches("script_");
-                ceiling.check_range(&format!("limits.{field}"), value)?;
-            }
-        }
-        Ok(())
-    }
-
     // The limits a new version gets in a project under `terms`.
     pub fn resolve(&self, terms: &Terms) -> Result<Limits> {
         let resolve = |ceiling, requested| -> Result<u64> {
@@ -214,17 +204,29 @@ impl LimitRequest {
         };
         Ok(Limits {
             cpu_ms: resolve(Ceiling::ScriptCpuMs, self.cpu_ms)?,
-            memory_mib: narrow(resolve(
-                Ceiling::ScriptMemoryMib,
-                self.memory_mib.map(u64::from),
-            )?),
+            memory_mib: to_u32(
+                resolve(Ceiling::ScriptMemoryMib, self.memory_mib.map(u64::from))?,
+                "script memory_mib",
+            )?,
             wall_ms: resolve(Ceiling::ScriptWallMs, self.wall_ms)?,
-            subrequests: narrow(resolve(
-                Ceiling::ScriptSubrequests,
-                self.subrequests.map(u64::from),
-            )?),
+            subrequests: to_u32(
+                resolve(Ceiling::ScriptSubrequests, self.subrequests.map(u64::from))?,
+                "script subrequests",
+            )?,
             wait_until_ms: resolve(Ceiling::ScriptWaitUntilMs, self.wait_until_ms)?,
         })
+    }
+}
+
+impl Validate for LimitRequest {
+    fn validate(&self) -> Result<()> {
+        for (ceiling, value) in self.requested() {
+            if let Some(value) = value {
+                let field = ceiling.as_str().trim_start_matches("script_");
+                ceiling.check_range(&format!("limits.{field}"), value)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -273,8 +275,6 @@ pub struct ModuleEntry {
 }
 
 impl Validate for Spec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         validate_module_name(&self.main)?;
         if self.routes.len() > MAX_ROUTES {
@@ -338,33 +338,6 @@ impl Validate for Spec {
 }
 
 impl Route {
-    fn validate(&self) -> Result<()> {
-        if let Some(host) = &self.host
-            && (host.is_empty()
-                || host.len() > MAX_HOST_BYTES
-                || !host.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)
-                }))
-        {
-            return Err(Error::invalid(
-                "a route host is a lowercase DNS name without a port",
-            ));
-        }
-
-        if !self.path.starts_with('/')
-            || self.path.len() > MAX_PATH_BYTES
-            || self
-                .path
-                .bytes()
-                .any(|byte| byte.is_ascii_control() || byte == b' ')
-        {
-            return Err(Error::invalid(
-                "a route path starts with / and has no spaces",
-            ));
-        }
-        Ok(())
-    }
-
     // Whether a request for `host` and `path` reaches this route: the host is
     // the same, without its port, and the path starts with the route's path at
     // a segment boundary.
@@ -390,6 +363,35 @@ impl Route {
                 || path
                     .strip_prefix(prefix)
                     .is_some_and(|rest| rest.starts_with(['/', '?'])))
+    }
+}
+
+impl Validate for Route {
+    fn validate(&self) -> Result<()> {
+        if let Some(host) = &self.host
+            && (host.is_empty()
+                || host.len() > MAX_HOST_BYTES
+                || !host.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)
+                }))
+        {
+            return Err(Error::invalid(
+                "a route host is a lowercase DNS name without a port",
+            ));
+        }
+
+        if !self.path.starts_with('/')
+            || self.path.len() > MAX_PATH_BYTES
+            || self
+                .path
+                .bytes()
+                .any(|byte| byte.is_ascii_control() || byte == b' ')
+        {
+            return Err(Error::invalid(
+                "a route path starts with / and has no spaces",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -506,7 +508,7 @@ pub fn manifest(modules: &[Module]) -> Vec<ModuleEntry> {
             name: module.name.clone(),
             kind: module.kind,
             digest: ContentDigest::of(module.source.as_bytes()),
-            size: module.source.len() as u64,
+            size: len_u64(module.source.len()),
         })
         .collect()
 }
@@ -662,8 +664,8 @@ pub struct MeterReport {
     pub scripts: Vec<ScriptMeter>,
 }
 
-impl MeterReport {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for MeterReport {
+    fn validate(&self) -> Result<()> {
         if self.scripts.len() > MAX_METERED_SCRIPTS {
             return Err(Error::invalid(format!(
                 "a meter report covers at most {MAX_METERED_SCRIPTS} scripts"
@@ -727,8 +729,9 @@ pub struct Claimed {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     fn spec() -> Result<Spec> {
         Ok(serde_json::from_value(serde_json::json!({

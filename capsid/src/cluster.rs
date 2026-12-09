@@ -15,6 +15,7 @@ use capsid_cluster_protocol::{
     sessions::{Availability, Node},
 };
 use capsid_cluster_registry::relay;
+use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info, private_read};
 use capsid_model::{
@@ -27,16 +28,22 @@ use capsid_model::{
 use capsid_p2p::PeerId;
 use capsid_protocol::ContentDigest;
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
-use clap::Subcommand;
-use serde::Serialize;
+use clap::{Args, Subcommand};
+use serde::{Serialize, de::DeserializeOwned};
+use tokio::time;
 
 use crate::{
-    cli::{RequestArgs, Scope},
-    output::{self, JsonFile},
+    cli::{RequestArgs, Scope, parse},
+    conversion::to_u32,
+    output::{JsonFile, Output},
     peer, snapshot,
 };
 
 const DRAIN_INTERVAL: Duration = Duration::from_millis(250);
+
+const MAX_TOKEN_TTL_SECONDS: u64 = 3600;
+
+const MAX_DRAIN_TIMEOUT_SECONDS: u64 = 86_400;
 
 #[derive(Serialize)]
 struct Written<'a> {
@@ -45,25 +52,13 @@ struct Written<'a> {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    // Snapshots of the controllers' state for backups, and restores from them.
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Snapshots of the controllers' state for backups, and restores from them"
+    )]
     Snapshot(snapshot::Command),
 
-    Init {
-        #[arg(long)]
-        endpoint: Endpoint,
-
-        #[arg(long)]
-        peer_config: Option<PathBuf>,
-
-        #[arg(long)]
-        control_transport: Option<ControlTransport>,
-
-        // The network API address to record for this controller; the
-        // daemon's `--api-listen` is used when this is absent.
-        #[arg(long)]
-        api_listen: Option<SocketAddr>,
-    },
+    Init(InitArgs),
 
     Inspect,
 
@@ -89,24 +84,15 @@ pub(crate) enum Command {
 
     Nodes,
 
-    Token {
-        #[arg(long)]
-        output: PathBuf,
-
-        #[arg(long, default_value = "worker")]
-        role: Role,
-
-        #[arg(long, default_value = "900", value_parser = clap::value_parser!(u32).range(1..=3600))]
-        ttl_seconds: u32,
-    },
+    Token(TokenArgs),
 
     Revoke {
         node: NodeId,
     },
 
-    // Declares a worker gone for good: it is revoked, its executions count
-    // as failed, and its volumes as lost, so that sandboxes, services, and
-    // jobs can come back elsewhere.
+    #[command(
+        about = "Declare a worker gone for good: it is revoked, its executions count as failed, and its volumes as lost, so that sandboxes, services, and jobs can come back elsewhere"
+    )]
     Forget {
         node: NodeId,
 
@@ -118,28 +104,9 @@ pub(crate) enum Command {
         node: NodeId,
     },
 
-    FenceProxy {
-        node: NodeId,
+    FenceProxy(FenceArgs),
 
-        #[arg(long)]
-        expected_sha256: ContentDigest,
-
-        #[arg(long)]
-        evidence: String,
-    },
-
-    Drain {
-        node: NodeId,
-
-        #[arg(long, default_value = "300", value_parser = clap::value_parser!(u32).range(1..=86400))]
-        timeout_seconds: u32,
-
-        #[command(flatten)]
-        request: RequestArgs,
-
-        #[arg(short = 'd', long)]
-        detach: bool,
-    },
+    Drain(DrainArgs),
 
     Resume {
         node: NodeId,
@@ -152,15 +119,83 @@ pub(crate) enum Command {
         node: NodeId,
     },
 
-    Recover {
-        node: NodeId,
+    Recover(RecoverArgs),
+}
 
-        #[arg(long)]
-        request: PathBuf,
+#[derive(Args)]
+pub(crate) struct InitArgs {
+    #[arg(long)]
+    endpoint: Endpoint,
 
-        #[arg(long)]
-        output: PathBuf,
-    },
+    #[arg(long)]
+    peer_config: Option<PathBuf>,
+
+    #[arg(long)]
+    control_transport: Option<ControlTransport>,
+
+    #[arg(
+        long,
+        help = "The network API address to record for this controller; the daemon's `--api-listen` is used when this is absent"
+    )]
+    api_listen: Option<SocketAddr>,
+}
+
+#[derive(Args)]
+pub(crate) struct TokenArgs {
+    #[arg(long = "output")]
+    file: PathBuf,
+
+    #[arg(long, default_value = "worker")]
+    role: Role,
+
+    #[arg(
+        long,
+        default_value = "15m",
+        value_parser = parse::duration,
+        help = "How long the enrollment token stays valid, from 1s to 1h"
+    )]
+    ttl: Duration,
+}
+
+#[derive(Args)]
+pub(crate) struct FenceArgs {
+    node: NodeId,
+
+    #[arg(long)]
+    expected_sha256: ContentDigest,
+
+    #[arg(long)]
+    evidence: String,
+}
+
+#[derive(Args)]
+pub(crate) struct DrainArgs {
+    node: NodeId,
+
+    #[arg(
+        long,
+        default_value = "300s",
+        value_parser = parse::duration,
+        help = "How long the drain waits for the node's work to leave, from 1s to 1d"
+    )]
+    timeout: Duration,
+
+    #[command(flatten)]
+    request: RequestArgs,
+
+    #[arg(short = 'd', long)]
+    detach: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct RecoverArgs {
+    node: NodeId,
+
+    #[arg(long)]
+    request: PathBuf,
+
+    #[arg(long = "output")]
+    file: PathBuf,
 }
 
 impl Command {
@@ -172,257 +207,218 @@ impl Command {
     }
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Snapshot(snapshot::Command::Save { file }) => {
-            return snapshot::save(client, &file, json).await;
+            snapshot::save(client, &file, output).await
         }
-        Command::Snapshot(command) => return snapshot::run_offline(command, json),
+        Command::Snapshot(command) => snapshot::run_offline(command, output),
+        Command::Init(args) => init(client, args, output).await,
+        Command::Inspect => describe::<Info>(client, route::CLUSTER, output).await,
+        // The networking report embeds the peer runtime's own inspection,
+        // which the command relays without interpreting.
+        Command::Networking => {
+            describe::<serde_json::Value>(client, route::CLUSTER_NETWORKING, output).await
+        }
         Command::Controllers => {
             let status: ControllerStatus = client.get(route::CLUSTER_CONTROLLERS).await?;
-            output::show(json, &status, |out| controllers(out, &status))?;
+            output.show(&status, |out| controllers(out, &status))?;
+            Ok(ExitCode::SUCCESS)
         }
         Command::ControllerRemove { member } => {
-            let path = route::cluster_controller_remove(member);
-            let status: ControllerStatus = client.post(&path, &()).await?;
-            output::describe(json, &status)?;
-        }
-        Command::Networking => {
-            // The networking report embeds the peer runtime's own inspection,
-            // which the command relays without interpreting.
-            let report: serde_json::Value = client.get(route::CLUSTER_NETWORKING).await?;
-            output::describe(json, &report)?;
-        }
-        Command::Peers => {
-            let bindings: Vec<Binding> = client.get(route::CLUSTER_PEERS).await?;
-            output::describe(json, &bindings)?;
-        }
-        Command::ReplacePeer { expected, proof } => {
-            replace_peer(client, expected, proof, json).await?
-        }
-        Command::Init {
-            endpoint,
-            peer_config,
-            control_transport,
-            api_listen,
-        } => {
-            init(
-                client,
-                endpoint,
-                peer_config,
-                control_transport,
-                api_listen,
-                json,
-            )
-            .await?
+            let status: ControllerStatus = client
+                .post_empty(&route::cluster_controller_remove(member))
+                .await?;
+            output.describe(&status)?;
+            Ok(ExitCode::SUCCESS)
         }
         Command::Relays => {
-            let relays: Vec<relay::Inspection> = client.get(route::CLUSTER_RELAYS).await?;
-            output::describe(json, &relays)?;
+            describe::<Vec<relay::Inspection>>(client, route::CLUSTER_RELAYS, output).await
         }
-        Command::Inspect => {
-            let info: Info = client.get(route::CLUSTER).await?;
-            output::describe(json, &info)?;
+        Command::Peers => describe::<Vec<Binding>>(client, route::CLUSTER_PEERS, output).await,
+        Command::ReplacePeer { expected, proof } => {
+            replace_peer(client, expected, &proof, output).await
         }
         Command::Nodes => {
             let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
-            output::show(json, &nodes, |out| list_nodes(out, &nodes))?;
+            output.show(&nodes, |out| list_nodes(out, &nodes))?;
+            Ok(ExitCode::SUCCESS)
         }
-        Command::Token {
-            output,
-            role,
-            ttl_seconds,
-        } => token(client, &output, role, ttl_seconds, json).await?,
+        Command::Token(args) => token(client, args, output).await,
+        Command::Revoke { node } => {
+            let revocation: Revocation =
+                client.post_empty(&route::cluster_node_revoke(node)).await?;
+            output.describe(&revocation)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Forget { node, request } => forget(client, node, request, output).await,
         Command::ProxyOwnership { node } => {
             let path = route::cluster_node_proxy_ownership(node);
-            let ownership: Ownership = client.get(&path).await?;
-            output::describe(json, &ownership)?;
+            describe::<Ownership>(client, &path, output).await
         }
-        Command::FenceProxy {
-            node,
-            expected_sha256,
-            evidence,
-        } => fence_proxy(client, node, expected_sha256, evidence, json).await?,
-        Command::Revoke { node } => {
-            let path = route::cluster_node_revoke(node);
-            let revocation: Revocation = client.post(&path, &()).await?;
-            output::describe(json, &revocation)?;
-        }
-        Command::Forget { node, request } => {
-            let request = IdempotentRequest {
-                request_id: request.announce("worker loss", json),
-            };
-            let lost: LostWorker = client
-                .post(&route::cluster_node_forget(node), &request)
-                .await?;
-            output::describe(json, &lost)?;
-        }
+        Command::FenceProxy(args) => fence_proxy(client, args, output).await,
+        Command::Drain(args) => drain(client, args, output).await,
+        Command::Resume { node, request } => resume(client, node, request, output).await,
         Command::DrainStatus { node } => {
-            let drain: Drain = client.get(&route::cluster_node_drain(node)).await?;
-            output::describe(json, &drain)?;
+            describe::<Drain>(client, &route::cluster_node_drain(node), output).await
         }
-        Command::Resume { node, request } => return resume(client, node, request, json).await,
-        Command::Drain {
-            node,
-            timeout_seconds,
-            request,
-            detach,
-        } => {
-            let request = DrainRequest {
-                request_id: request.announce("node drain", json),
-                timeout_ms: u64::from(timeout_seconds) * 1000,
-            };
-            return drain(client, node, request, detach, json).await;
-        }
-        Command::Recover {
-            node,
-            request,
-            output,
-        } => recover(client, node, &request, &output, json).await?,
+        Command::Recover(args) => recover(client, args, output).await,
     }
+}
+
+async fn describe<T: DeserializeOwned + Serialize>(
+    client: &Client,
+    path: &str,
+    output: Output,
+) -> Result<ExitCode> {
+    let value: T = client.get(path).await?;
+    output.describe(&value)?;
     Ok(ExitCode::SUCCESS)
 }
 
-async fn fence_proxy(
+async fn forget(
     client: &Client,
     node: NodeId,
-    expected_sha256: ContentDigest,
-    evidence: String,
-    json: bool,
-) -> Result<()> {
-    let request = FenceRequest {
-        expected_sha256,
-        evidence,
+    request: RequestArgs,
+    output: Output,
+) -> Result<ExitCode> {
+    let request = IdempotentRequest {
+        request_id: request.announce("worker loss", output),
     };
-    let path = route::cluster_node_fence_proxy(node);
-    let receipt: FenceReceipt = client.post(&path, &request).await?;
-    output::describe(json, &receipt)?;
-    Ok(())
+    let lost: LostWorker = client
+        .post(&route::cluster_node_forget(node), &request)
+        .await?;
+    output.describe(&lost)?;
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn replace_peer(client: &Client, expected: PeerId, proof: PathBuf, json: bool) -> Result<()> {
+async fn fence_proxy(client: &Client, args: FenceArgs, output: Output) -> Result<ExitCode> {
+    let request = FenceRequest {
+        expected_sha256: args.expected_sha256,
+        evidence: args.evidence,
+    };
+    let path = route::cluster_node_fence_proxy(args.node);
+    let receipt: FenceReceipt = client.post(&path, &request).await?;
+    output.describe(&receipt)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn replace_peer(
+    client: &Client,
+    expected: PeerId,
+    proof: &Path,
+    output: Output,
+) -> Result<ExitCode> {
     let binding: BindRequest = serde_json::from_slice(&fs::read(proof)?)
         .map_err(|error| Error::invalid("invalid peer proof").with_source(error))?;
     let request = ReplaceRequest { expected, binding };
     let binding: Binding = client.post(route::CLUSTER_PEER_REPLACE, &request).await?;
-    output::describe(json, &binding)?;
-    Ok(())
+    output.describe(&binding)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn resume(
     client: &Client,
     node: NodeId,
     request: RequestArgs,
-    json: bool,
+    output: Output,
 ) -> Result<ExitCode> {
-    let request_id = request.announce("node scheduling", json);
+    let request_id = request.announce("node scheduling", output);
     let path = route::cluster_node_resume(node);
     let drain: Drain = client
         .post(&path, &IdempotentRequest { request_id })
         .await?;
-    output::describe(json, &drain)?;
-    Ok(if superseded(&drain, request_id, json) {
+    output.describe(&drain)?;
+    Ok(if superseded(&drain, request_id, output) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     })
 }
 
-async fn init(
-    client: &Client,
-    endpoint: Endpoint,
-    peer_config: Option<PathBuf>,
-    control_transport: Option<ControlTransport>,
-    api_listen: Option<SocketAddr>,
-    json: bool,
-) -> Result<()> {
-    let libp2p = match peer_config {
+async fn init(client: &Client, args: InitArgs, output: Output) -> Result<ExitCode> {
+    let libp2p = match args.peer_config {
         Some(path) => Some(peer::profile(&path).await?),
         None => None,
     };
-    let control_transport = control_transport.unwrap_or(if libp2p.is_some() {
-        ControlTransport::Libp2p
-    } else {
-        ControlTransport::Tcp
+    let control_transport = args.control_transport.unwrap_or_else(|| {
+        if libp2p.is_some() {
+            ControlTransport::Libp2p
+        } else {
+            ControlTransport::Tcp
+        }
     });
     let request = InitRequest {
-        endpoint,
+        endpoint: args.endpoint,
         libp2p,
         control_transport,
-        api_listen,
+        api_listen: args.api_listen,
     };
     let info: Info = client.post(route::CLUSTER, &request).await?;
-    output::describe(json, &info)?;
-    Ok(())
+    output.describe(&info)?;
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn token(
-    client: &Client,
-    output: &Path,
-    role: Role,
-    ttl_seconds: u32,
-    json: bool,
-) -> Result<()> {
-    let file = JsonFile::create(output)?;
-    let grant: Grant = client
-        .post(route::CLUSTER_TOKENS, &TokenRequest { role, ttl_seconds })
-        .await?;
+async fn token(client: &Client, args: TokenArgs, output: Output) -> Result<ExitCode> {
+    let seconds = parse::seconds(args.ttl, "--ttl", 1..=MAX_TOKEN_TTL_SECONDS)?;
+    let request = TokenRequest {
+        role: args.role,
+        ttl_seconds: to_u32(seconds, "--ttl")?,
+    };
+    let file = JsonFile::create(&args.file)?;
+    let grant: Grant = client.post(route::CLUSTER_TOKENS, &request).await?;
     file.publish(&grant)?;
-    output::show(json, &Written { path: output }, |out| {
-        writeln!(out, "enrollment file written: {}", output.display())
+    output.show(&Written { path: &args.file }, |out| {
+        writeln!(out, "enrollment file written: {}", args.file.display())
     })?;
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn recover(
-    client: &Client,
-    node: NodeId,
-    request: &Path,
-    output: &Path,
-    json: bool,
-) -> Result<()> {
-    let request: RecoveryRequest = private_read(request)?;
-    if request.node != node {
+async fn recover(client: &Client, args: RecoverArgs, output: Output) -> Result<ExitCode> {
+    let request: RecoveryRequest = private_read(&args.request)?;
+    if request.node != args.node {
         return Err(Error::invalid(
             "recovery request does not match the selected node",
         ));
     }
 
-    let file = JsonFile::create(output)?;
+    let file = JsonFile::create(&args.file)?;
     let certificate: RecoveryCertificate = client.post(route::CLUSTER_RECOVER, &request).await?;
     file.publish(&certificate)?;
-    output::show(json, &Written { path: output }, |out| {
-        writeln!(out, "recovery certificate written: {}", output.display())
+    output.show(&Written { path: &args.file }, |out| {
+        writeln!(out, "recovery certificate written: {}", args.file.display())
     })?;
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 // A later drain or resume replaces this request's scheduling policy.
-fn superseded(drain: &Drain, request: RequestId, json: bool) -> bool {
+fn superseded(drain: &Drain, request: RequestId, output: Output) -> bool {
     let superseded = drain
         .policy
         .as_ref()
         .is_none_or(|policy| policy.request_id != request);
-    if superseded && !json {
-        eprintln!("request {request} was superseded by a later scheduling change");
+    if superseded {
+        output.progress(format_args!(
+            "request {request} was superseded by a later scheduling change"
+        ));
     }
     superseded
 }
 
-async fn drain(
-    client: &Client,
-    node: NodeId,
-    request: DrainRequest,
-    detach: bool,
-    json: bool,
-) -> Result<ExitCode> {
+async fn drain(client: &Client, args: DrainArgs, output: Output) -> Result<ExitCode> {
+    parse::seconds(args.timeout, "--timeout", 1..=MAX_DRAIN_TIMEOUT_SECONDS)?;
+    let request = DrainRequest {
+        request_id: args.request.announce("node drain", output),
+        timeout_ms: millis(args.timeout),
+    };
+    let node = args.node;
     let path = route::cluster_node_drain(node);
     let mut drain: Drain = client.post(&path, &request).await?;
     loop {
-        let superseded = superseded(&drain, request.request_id, json);
-        if superseded || detach || drain.phase != Phase::Draining {
-            output::show(json, &drain, |out| blockers(out, node, &drain))?;
-            let failed = superseded || !detach && drain.phase != Phase::Drained;
+        let superseded = superseded(&drain, request.request_id, output);
+        if superseded || args.detach || drain.phase != Phase::Draining {
+            output.show(&drain, |out| blockers(out, node, &drain))?;
+            let failed = superseded || !args.detach && drain.phase != Phase::Drained;
             return Ok(if failed {
                 ExitCode::FAILURE
             } else {
@@ -430,7 +426,7 @@ async fn drain(
             });
         }
 
-        tokio::time::sleep(DRAIN_INTERVAL).await;
+        time::sleep(DRAIN_INTERVAL).await;
         drain = client.get(&path).await?;
     }
 }
@@ -480,7 +476,7 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
 }
 
 fn controllers(out: &mut impl Write, status: &ControllerStatus) -> io::Result<()> {
-    let show = |value: Option<u64>| value.map_or("-".to_owned(), |value| value.to_string());
+    let show = |value: Option<u64>| value.map_or_else(|| "-".to_owned(), |value| value.to_string());
     writeln!(
         out,
         "MEMBER\tROLE\tTERM\tLEADER\tVOTERS\tLEARNERS\tLOG\tAPPLIED\tSNAPSHOT"

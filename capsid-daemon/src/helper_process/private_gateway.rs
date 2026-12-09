@@ -1,9 +1,10 @@
-use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Duration};
+use std::{io, net::Ipv4Addr, num::NonZeroU16, sync::Arc, time::Duration};
 
 use capsid_attempt::private_network::{Context, GatewayKind, Route};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_host::{
+    StateRoot,
     net::{self, Policy},
     with_deadline,
 };
@@ -14,21 +15,20 @@ use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
 
+use crate::runtime;
+
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 const SERVICE_NETWORK: [u8; 2] = [198, 19];
 
 // Serves 172.30.0.1:1054, where the instance policy redirects guest
 // connections to private service addresses.
-pub(crate) fn run_gateway(root: &Path, attempt: AttemptId) -> Result<()> {
+pub(crate) fn run_gateway(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     let lease = owned_lease(root, attempt)?;
     let context = lease
         .private_context
         .ok_or_else(|| Error::conflict("private gateway has no attachment"))?;
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(serve(context))
+    runtime::block_on(serve(context))
 }
 
 async fn serve(context: Context) -> Result<()> {

@@ -1,5 +1,6 @@
 mod comments;
-mod conventions;
+mod derive_order;
+mod discarded_errors;
 mod doc_comments;
 mod duplicate_context;
 mod duration_literals;
@@ -11,22 +12,31 @@ mod error_support;
 mod fallible_constructors;
 mod grouped_imports;
 mod inline_crate_paths;
+mod library_printing;
 mod lint_suppressions;
 mod literal_io_errors;
+mod literal_routes;
 mod log_and_return;
 mod mods_before_imports;
 mod module_layout;
 mod path_attributes;
+mod poison_propagation;
 mod readable_spacing;
+mod runtime_builders;
+mod saturating_conversions;
+mod shared_helper_copies;
 mod statement_spacing;
+mod store_results;
 mod string_errors;
 mod stringified_errors;
 mod super_paths;
 mod test_names;
 mod test_prefix;
 mod tests_module_last;
+mod unit_literal_math;
 mod vague_errors;
-mod vague_names;
+mod vague_module_names;
+mod vague_type_names;
 mod visibility;
 
 pub(crate) use error_messages::without_trailing_punctuation;
@@ -46,37 +56,31 @@ pub(crate) const RULES: &[Rule] = &[
         id: "require-derive-order",
         fixable: false,
         description: "Order derives as Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, then the rest.",
-        check: conventions::check_derive_order,
-    },
-    Rule {
-        id: "require-shared-test-result",
-        fixable: false,
-        description: "Declare the test Result alias once, in the crate's testing module.",
-        check: conventions::check_test_results,
+        check: derive_order::check,
     },
     Rule {
         id: "require-store-result",
         fixable: false,
         description: "Write capsid_database::Result<T> instead of Result<T, StoreError>.",
-        check: conventions::check_store_results,
+        check: store_results::check,
     },
     Rule {
         id: "no-library-printing",
         fixable: false,
-        description: "Keep println! and eprintln! out of library crates; report through capsid_host::diagnostic.",
-        check: conventions::check_printing,
+        description: "Keep println! and eprintln! out of library crates; report through capsid_core::diagnostic.",
+        check: library_printing::check,
     },
     Rule {
         id: "no-poison-propagation",
         fixable: false,
         description: "Continue with a poisoned lock's value through the shared lock helpers instead of failing.",
-        check: conventions::check_poison,
+        check: poison_propagation::check,
     },
     Rule {
         id: "no-literal-routes",
         fixable: false,
         description: "Write API paths only in capsid_model::api::route.",
-        check: conventions::check_route_literals,
+        check: literal_routes::check,
     },
     Rule {
         id: "require-mods-before-imports",
@@ -160,25 +164,25 @@ pub(crate) const RULES: &[Rule] = &[
         id: "no-vague-type-names",
         fixable: false,
         description: "Name responsibilities rather than Manager, Helper, Processor, or Data types.",
-        check: vague_names::check,
+        check: vague_type_names::check,
     },
     Rule {
         id: "no-decorative-comments",
         fixable: true,
         description: "Replace decorative comment separators and framed headings with ordinary explanations.",
-        check: comments::check_decorative,
+        check: comments::decorative::check,
     },
     Rule {
         id: "no-boilerplate-comments",
         fixable: true,
         description: "Remove exact boilerplate labels that add no explanation.",
-        check: comments::check_boilerplate,
+        check: comments::boilerplate::check,
     },
     Rule {
         id: "no-vague-todos",
         fixable: false,
         description: "Replace empty TODO/FIXME comments and generic placeholders with concrete tasks.",
-        check: comments::check_todos,
+        check: comments::todos::check,
     },
     Rule {
         id: "no-stringified-error-mapping",
@@ -226,7 +230,7 @@ pub(crate) const RULES: &[Rule] = &[
         id: "no-vague-module-names",
         fixable: false,
         description: "Name modules for a responsibility rather than utils, helpers, common, or misc.",
-        check: vague_names::check_modules,
+        check: vague_module_names::check,
     },
     Rule {
         id: "require-blank-after-block",
@@ -263,6 +267,36 @@ pub(crate) const RULES: &[Rule] = &[
         fixable: false,
         description: "Import items instead of writing `crate::a::b` paths inside function bodies.",
         check: inline_crate_paths::check,
+    },
+    Rule {
+        id: "no-saturating-try-from",
+        fixable: false,
+        description: "Return the out-of-range error of a checked conversion instead of replacing a failed `try_from` with `MAX` or `MIN`.",
+        check: saturating_conversions::check,
+    },
+    Rule {
+        id: "no-shared-helper-copies",
+        fixable: false,
+        description: "Use capsid-core's `lock`, `IgnoreNotFound`, `is_default`, test `Result`, and unit constants instead of defining copies.",
+        check: shared_helper_copies::check,
+    },
+    Rule {
+        id: "no-runtime-builder",
+        fixable: false,
+        description: "Build Tokio runtimes only in entry points and the daemon's `runtime` helper.",
+        check: runtime_builders::check,
+    },
+    Rule {
+        id: "no-unit-literal-math",
+        fixable: false,
+        description: "Scale units by named constants instead of a written 1000, 1_000_000, or 1_000_000_000.",
+        check: unit_literal_math::check,
+    },
+    Rule {
+        id: "no-discarded-error",
+        fixable: false,
+        description: "Keep the original error as a source instead of discarding it with `map_err(|_| ..)`.",
+        check: discarded_errors::check,
     },
 ];
 

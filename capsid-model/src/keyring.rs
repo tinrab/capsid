@@ -1,13 +1,7 @@
-use std::str::FromStr;
-
-use capsid_protocol::named_enum;
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    ProjectId,
-    error::{Error, Result},
-    time::UnixMillis,
-};
+use crate::{ProjectId, time::UnixMillis};
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,30 +11,8 @@ named_enum! {
     }
 }
 
-impl FromStr for SealKind {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value).ok_or_else(|| Error::invalid("seal kind must be file or shamir"))
-    }
-}
-
 #[cfg(feature = "sql")]
-impl rusqlite::ToSql for SealKind {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for SealKind {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-    }
-}
+capsid_core::sql_text!(SealKind);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,7 +45,7 @@ pub struct Status {
     pub sealed: bool,
 
     // Shamir shares this controller holds toward unsealing.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub shares_held: u8,
 
     pub seals: Vec<Seal>,
@@ -82,10 +54,6 @@ pub struct Status {
 
     // Secret revisions still sealed under an older project key.
     pub values_to_rewrap: u64,
-}
-
-fn is_zero(value: &u8) -> bool {
-    *value == 0
 }
 
 // A seal to add: this controller's seal file, or a new split of the root key.

@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Config, Error, Identity, Result, VERSION,
     config::Validated,
+    conversion::{to_u32, to_usize},
     memory::{GOSSIP_CONTROL_BYTES, INTERNAL_STREAMS},
     muxer::Config as MuxerConfig,
     relay::Budget,
@@ -35,7 +36,11 @@ mod derived {
         reason = "the derive forwards events from behaviours whose event type is uninhabited"
     )]
 
-    use super::*;
+    use super::{
+        Gossip, NetworkBehaviour, Toggle, allow_block_list, connection_limits, identify, ping,
+        relay::{self, client},
+        streams,
+    };
 
     #[derive(NetworkBehaviour)]
     pub(crate) struct Behaviour {
@@ -46,7 +51,7 @@ mod derived {
         pub ping: ping::Behaviour,
         pub identify: identify::Behaviour,
         pub gossip: Toggle<Gossip>,
-        pub relay_client: relay::client::Behaviour,
+        pub relay_client: client::Behaviour,
         pub relay_server: Toggle<relay::Behaviour>,
     }
 }
@@ -79,6 +84,7 @@ pub(crate) fn build(
     let maximum_streams = config.limits.streams + config.limits.management_streams;
     let yamux_config = || MuxerConfig::new(&config.limits, relay_budget.clone());
     let gossip = gossip_behaviour(config, &identity.key)?;
+    let application_limits = application_limits(config)?;
     let Ok(builder) = SwarmBuilder::with_existing_identity(identity.key)
         .with_tokio()
         .with_tcp(
@@ -90,7 +96,7 @@ pub(crate) fn build(
         .with_behaviour(|key, relay_client| Behaviour {
             allow: allow_list(config),
             limits: connection_limits::Behaviour::new(established_limits(config)),
-            application_limits: application_limits(config).into(),
+            application_limits: application_limits.into(),
             streams: streams::Behaviour::new(
                 validated.protocols.values().cloned().collect(),
                 maximum_streams,
@@ -144,16 +150,17 @@ fn gossip_behaviour(config: &Config, key: &Keypair) -> Result<Option<Gossip>> {
 
     let limits = &config.limits;
     let network = config.network.clone();
+    let gossip_per_second = to_usize(limits.gossip_per_second, "limits.gossip_per_second")?;
     let settings = gossipsub::ConfigBuilder::default()
         .protocol_id_prefix(format!("/capsid/application/{network}/gossip/1"))
         .validation_mode(gossipsub::ValidationMode::Strict)
         .validate_messages()
         .max_transmit_size(limits.gossip_bytes + GOSSIP_ENVELOPE_BYTES)
         .max_control_message_size(GOSSIP_CONTROL_BYTES)
-        .max_publish_messages(limits.gossip_per_second as usize)
+        .max_publish_messages(gossip_per_second)
         .connection_handler_queue_len(limits.commands)
         .max_control_messages_sent(limits.events)
-        .max_ihave_messages_heartbeat(limits.gossip_per_second as usize)
+        .max_ihave_messages_heartbeat(gossip_per_second)
         .duplicate_cache_time(GOSSIP_DUPLICATE_CACHE)
         .heartbeat_interval(GOSSIP_HEARTBEAT)
         .message_id_fn(move |message| message_id(&network, message))
@@ -174,7 +181,7 @@ fn gossip_behaviour(config: &Config, key: &Keypair) -> Result<Option<Gossip>> {
         filter,
         gossip::Admission::new(config),
     )
-    .map_err(Error::Invalid)?;
+    .map_err(Error::invalid)?;
     for peer in config.peers.iter().filter(|peer| peer.gossip) {
         gossip.add_explicit_peer(&peer.id);
     }
@@ -213,13 +220,16 @@ fn established_limits(config: &Config) -> connection_limits::ConnectionLimits {
         .with_max_pending_outgoing(Some(maximum))
 }
 
-fn application_limits(config: &Config) -> Option<connection_limits::Behaviour> {
-    let management = config
-        .management
-        .as_ref()
-        .filter(|_| config.has_priority())?;
+fn application_limits(config: &Config) -> Result<Option<connection_limits::Behaviour>> {
+    let Some(management) = config.management.as_ref().filter(|_| config.has_priority()) else {
+        return Ok(None);
+    };
     let maximum = config.limits.connections;
-    let reserved = (config.limits.management_reserved as u32).min(maximum);
+    let reserved = to_u32(
+        config.limits.management_reserved,
+        "limits.management_reserved",
+    )?
+    .min(maximum);
     let mut limits = connection_limits::Behaviour::new(
         connection_limits::ConnectionLimits::default()
             .with_max_established(Some(maximum - reserved))
@@ -232,7 +242,7 @@ fn application_limits(config: &Config) -> Option<connection_limits::Behaviour> {
     for peer in control_peers {
         limits.bypass_peer_id(&peer.id);
         for address in &peer.addresses {
-            for part in address.iter() {
+            for part in address {
                 if let Protocol::P2p(id) = part {
                     limits.bypass_peer_id(&id);
                 }
@@ -245,7 +255,7 @@ fn application_limits(config: &Config) -> Option<connection_limits::Behaviour> {
             limits.bypass_peer_id(&id);
         }
     }
-    Some(limits)
+    Ok(Some(limits))
 }
 
 fn relay_server(config: &Config, key: &Keypair) -> Option<relay::Behaviour> {
@@ -253,10 +263,10 @@ fn relay_server(config: &Config, key: &Keypair) -> Option<relay::Behaviour> {
     let settings = relay::Config {
         max_reservations: limits.reservations,
         max_reservations_per_peer: 1,
-        reservation_duration: Duration::from_millis(limits.reservation_lifetime_ms),
+        reservation_duration: limits.reservation_lifetime(),
         max_circuits: limits.circuits,
         max_circuits_per_peer: limits.circuits.min(MAX_CIRCUITS_PER_PEER),
-        max_circuit_duration: Duration::from_millis(limits.circuit_lifetime_ms),
+        max_circuit_duration: limits.circuit_lifetime(),
         max_circuit_bytes: limits.circuit_bytes,
         ..relay::Config::default()
     };

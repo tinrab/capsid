@@ -12,6 +12,9 @@ const PUT_ROUTE: &str = "
     INSERT INTO publication_routes (workload, record) VALUES (?1, ?2)
     ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
 
+const PUBLICATION_ROUTE_BY_WORKLOAD: &str =
+    "SELECT record FROM publication_routes WHERE workload = ?1";
+
 impl ControllerStore {
     pub fn publish_route(
         &mut self,
@@ -21,11 +24,7 @@ impl ControllerStore {
     ) -> Result<Route> {
         targets.sort_by_key(|target| (target.instance, target.attempt, target.revision));
         let tx = self.connection.write()?;
-        let old: Option<Route> = records::get(
-            &tx,
-            "SELECT record FROM publication_routes WHERE workload = ?1",
-            [workload],
-        )?;
+        let old: Option<Route> = records::get(&tx, PUBLICATION_ROUTE_BY_WORKLOAD, [workload])?;
         if let Some(old) = old
             .as_ref()
             .filter(|old| old.targets == targets && old.split == split)
@@ -35,7 +34,7 @@ impl ControllerStore {
 
         let generation = old
             .map_or(Some(0), |old| old.generation.checked_add(1))
-            .ok_or(StoreError::conflict("publisher route generation exhausted"))?;
+            .ok_or_else(|| StoreError::conflict("publisher route generation exhausted"))?;
         let route = Route {
             version: versions::STATE_RECORD,
             generation,
@@ -46,7 +45,7 @@ impl ControllerStore {
             return Err(StoreError::invalid("invalid publisher route set"));
         }
 
-        tx.execute(PUT_ROUTE, params![workload, records::encode(&route)?])?;
+        records::execute(&tx, PUT_ROUTE, params![workload, records::encode(&route)?])?;
         tx.commit()?;
         Ok(route)
     }

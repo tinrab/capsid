@@ -1,11 +1,11 @@
 use std::fs;
 
 use capsid_attachment::{self as attachment, Access, Target};
-use capsid_attempt::SupervisorConfig;
+use capsid_attempt::local_channel;
 use capsid_cluster_registry::placement::require_online_worker;
 use capsid_controller::{Context, InstanceUse, Request};
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     AttemptId, ObservedState, Runtime,
     access::{Action, ObjectKind, Verb},
@@ -13,7 +13,6 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, ProcessSettings};
-use capsid_runtime::Channel;
 
 use crate::{GuestEndpoint, tokens::Caller};
 
@@ -90,8 +89,8 @@ impl Request for Source {
         let layer = match instance.worker {
             Some(node) => {
                 require_online_worker(
-                    context.store,
                     context.root,
+                    context.store,
                     node,
                     &[Capability::Attachments, Capability::RemoteCopy],
                 )?;
@@ -103,14 +102,10 @@ impl Request for Source {
                 attachment::check(context.store, &target, Access::Application, context.wall)?;
                 LayerSource::Remote(target)
             }
-            None => {
-                let config: SupervisorConfig =
-                    capsid_host::read_json(&context.root.attempt(instance.attempt).supervisor())?;
-                LayerSource::Local(GuestEndpoint {
-                    channel: Channel::of(context.root, &config.launch()),
-                    attempt: instance.attempt,
-                })
-            }
+            None => LayerSource::Local(GuestEndpoint {
+                channel: local_channel(context.root, &instance)?,
+                attempt: instance.attempt,
+            }),
         };
         Ok(Base {
             layer,

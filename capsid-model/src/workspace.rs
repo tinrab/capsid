@@ -19,11 +19,9 @@ pub fn client_ready(instance: &Instance) -> bool {
 
 pub const STORAGE_TARGET: &str = "/storage";
 
-pub const MAX_WORKSPACES: usize = 512;
+pub const MAX_NEW_REQUESTS: u64 = 4096;
 
-pub const MAX_NEW_REQUESTS: usize = 4096;
-
-pub const MAX_REQUESTS: usize = 3 * MAX_NEW_REQUESTS;
+pub const MAX_REQUESTS: u64 = 3 * MAX_NEW_REQUESTS;
 
 pub const METADATA_BYTES: u64 = 4 * 1024 * 1024;
 

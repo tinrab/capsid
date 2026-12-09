@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, ObservedState, ReporterEpoch, RequestId, WorkloadId,
@@ -8,17 +7,18 @@ use capsid_model::{
     },
     publication::PublicationTarget,
     time::BootTime,
-    workload::{Lifecycle, MAX_REPLICAS, Workload},
+    workload::{self, Lifecycle, MAX_REPLICAS, Workload},
 };
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, autoscale, instances::find_instance, workloads},
+    controller::{ControllerStore, autoscale, instances, workloads},
+    named,
     receipts::{self, RequestKind},
     scope::Scope,
 };
 
-const PUT: &str = "
+const PUT_AUTOSCALE_QUEUE: &str = "
     INSERT INTO autoscale_queues (workload, record) VALUES (?1, ?2)
     ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
 
@@ -28,17 +28,18 @@ const PENDING: &str = "
         IN ('quiescing', 'idle', 'cancelling', 'retiring')
     ORDER BY workload";
 
+const AUTOSCALE_QUEUE_BY_WORKLOAD: &str = "SELECT record FROM autoscale_queues WHERE workload = ?1";
+
 fn state(connection: &Connection, id: WorkloadId) -> Result<State> {
-    Ok(records::get(
-        connection,
-        "SELECT record FROM autoscale_queues WHERE workload = ?1",
-        [id],
-    )?
-    .unwrap_or_default())
+    Ok(records::get(connection, AUTOSCALE_QUEUE_BY_WORKLOAD, [id])?.unwrap_or_default())
 }
 
 fn put(connection: &Connection, id: WorkloadId, state: &State) -> Result<()> {
-    connection.execute(PUT, params![id, records::encode(state)?])?;
+    records::execute(
+        connection,
+        PUT_AUTOSCALE_QUEUE,
+        params![id, records::encode(state)?],
+    )?;
     Ok(())
 }
 
@@ -87,7 +88,7 @@ fn current_target(
 ) -> Result<bool> {
     if !workload.replicas.iter().any(|replica| {
         replica.state
-            == capsid_model::workload::State::Bound {
+            == workload::State::Bound {
                 instance: target.instance,
             }
             && replica.revision == target.revision
@@ -95,7 +96,7 @@ fn current_target(
         return Ok(false);
     }
 
-    let instance = find_instance(connection, target.instance)?;
+    let instance = instances::find(connection, target.instance)?;
     Ok(instance.attempt == target.attempt && instance.desired == DesiredState::Running)
 }
 
@@ -322,7 +323,7 @@ impl ControllerStore {
             return Ok(state);
         }
 
-        let workload = workloads::find(&tx, self.scope, &target)?;
+        let workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         let mut state = state(&tx, workload.id)?;
         apply(&tx, &workload, &mut state, &mutation.operation, boot)?;
         put(&tx, workload.id, &state)?;
@@ -350,7 +351,7 @@ impl ControllerStore {
     ) -> Result<State> {
         let target = target.into();
         let tx = self.connection.write()?;
-        let workload = workloads::find(&tx, self.scope, &target)?;
+        let workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         let control = queue_control(&tx, &workload)?;
         let mut state = state(&tx, workload.id)?;
         if state.authority.as_ref() != Some(&report.authority)
@@ -414,7 +415,7 @@ impl ControllerStore {
         boot: &BootTime,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let current = workloads::find_by_id(&tx, workload.id)?;
+        let current = workloads::find(&tx, workload.id)?;
         let owner = queue_control(&tx, &current)?;
         if owner.generation != control.generation
             || current.generation != workload.generation
@@ -487,7 +488,7 @@ impl ControllerStore {
                     }
                 }
                 Phase::Retiring { .. } => {
-                    let instance = find_instance(&tx, operation.target.instance)?;
+                    let instance = instances::find(&tx, operation.target.instance)?;
                     if instance.attempt != operation.target.attempt
                         || instance.observed == ObservedState::Removed
                     {
@@ -500,7 +501,7 @@ impl ControllerStore {
                 operation.phase,
                 Phase::Quiescing { .. } | Phase::Idle | Phase::Cancelling { .. }
             ) {
-                let instance = find_instance(&tx, operation.target.instance)?;
+                let instance = instances::find(&tx, operation.target.instance)?;
                 if instance.attempt != operation.target.attempt
                     || matches!(
                         instance.observed,
@@ -524,7 +525,7 @@ impl ControllerStore {
 }
 
 pub(crate) fn commit_retirement(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     control: &Control,
     decision: &Decision,

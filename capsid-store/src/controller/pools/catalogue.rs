@@ -12,28 +12,34 @@ use crate::{
     controller::{
         ControllerStore,
         instances::{INSTANCE_BY_CREATION, get_intent},
-        pools::{Receipt, budget, claims, find_by_id, members, previous, update_pool},
+        pools::{Receipt, budget, claims, find, members, previous, update_pool},
         projects::{policy, quota},
     },
+    conversion::to_u32,
     named,
     receipts::{self, RequestKind},
+    scope::in_scope,
 };
 
-const LIST: &str = "
+const LIST_POOLS: &str = concat!(
+    "
     SELECT record FROM sandbox_pools
-    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
-    ORDER BY rowid";
+    WHERE ",
+    in_scope!("?1"),
+    "
+    ORDER BY rowid"
+);
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)";
 
-const INSERT: &str = "
+const INSERT_POOL: &str = "
     INSERT INTO sandbox_pools (id, name, record, project)
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
 impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_POOLS, [self.scope.glob()])
     }
 
     pub fn find_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Pool> {
@@ -86,11 +92,11 @@ impl ControllerStore {
             retry_at: None,
             blocked: None,
         };
-        tx.prepare_cached(INSERT)?.execute(params![
-            record.id,
-            record.spec.name,
-            records::encode(&record)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_POOL,
+            params![record.id, record.spec.name, records::encode(&record)?],
+        )?;
         let receipt = Receipt {
             pool: record.id,
             input,
@@ -201,13 +207,11 @@ impl ControllerStore {
             }));
         }
 
-        counts.waiters = u32::try_from(
-            claims
-                .iter()
-                .filter(|claim| matches!(claim.state, ClaimState::Waiting { .. }))
-                .count(),
-        )
-        .map_err(|_| StoreError::conflict("pool waiter count exceeds supported bounds"))?;
+        let waiters = claims
+            .iter()
+            .filter(|claim| matches!(claim.state, ClaimState::Waiting { .. }))
+            .count();
+        counts.waiters = to_u32(waiters, "pool waiters")?;
         Ok(Inspection {
             over_limit: counts.total > u32::from(record.spec.max_total),
             counts,
@@ -219,7 +223,7 @@ impl ControllerStore {
 
     pub fn observe_pool(&mut self, old: &Pool, next: &Pool) -> Result<()> {
         let tx = self.connection.write()?;
-        if records::encode(&find_by_id(&tx, old.id)?)? != records::encode(old)? {
+        if records::encode(&find(&tx, old.id)?)? != records::encode(old)? {
             return Err(StoreError::conflict("pool observation was superseded"));
         }
 

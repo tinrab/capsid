@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, ObservedState, OperationKind, RequestId, Runtime,
     execution::{Command, Delivery},
@@ -10,11 +11,12 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::node::{Capability, Capacity, Report, Scheduling};
+use capsid_protocol::copy;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     ControllerStore, ManagementLease, NewInstance,
-    testing::{Result, enrolled_journal, image_id, small_spec},
+    testing::{enrolled_journal, image_id, small_spec},
 };
 
 pub struct Fixture {
@@ -28,9 +30,9 @@ pub struct Fixture {
 impl Fixture {
     pub fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut source =
-            ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-        let (mut worker, session) = enrolled_journal(&root.path().worker_db())?;
+        let state = StateRoot::new(root.path());
+        let mut source = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+        let (mut worker, session) = enrolled_journal(&state.worker_db())?;
         let node = session.node;
         let spec = InstanceSpec {
             argv: vec!["/bin/application".to_owned()],
@@ -114,13 +116,13 @@ impl Fixture {
             instance: self.delivery.command.instance.id,
             expected_attempt: self.delivery.command.instance.attempt,
             request: RequestId::new(),
-            action: capsid_protocol::copy::Action::Upload {
+            action: copy::Action::Upload {
                 path: "/data/result".into(),
                 identity: capsid_protocol::ContentDigest::of(b"b"),
                 durable: true,
             },
             runtime_image: Some(image_id('d')),
-            temporary_bytes: capsid_protocol::copy::MAX_BYTES,
+            temporary_bytes: copy::MAX_BYTES,
             now: UnixMillis::from_ms(1000),
         }
     }

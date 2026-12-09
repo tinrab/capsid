@@ -1,12 +1,12 @@
-use std::path::Path;
-
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_cluster_registry::placement::{placement_candidates, worker_inventory};
 use capsid_controller::Context;
+use capsid_core::Category;
 use capsid_error::Result;
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{
-    Category, Instance, RequestId, WorkloadId,
+    Instance, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
     cluster::Role,
     placement::Blocked,
@@ -24,7 +24,11 @@ use crate::{
     updates,
 };
 
-pub fn inspect(store: &ControllerStore, root: &Path, workload: Workload) -> Result<Inspection> {
+pub fn inspect(
+    root: &StateRoot,
+    store: &ControllerStore,
+    workload: Workload,
+) -> Result<Inspection> {
     let revision = store.find_workload_revision(workload.revision)?;
     let replicas = workload
         .replicas
@@ -40,7 +44,7 @@ pub fn inspect(store: &ControllerStore, root: &Path, workload: Workload) -> Resu
         _ => (None, None, None),
     };
     let publication = if publishes(&workload, &revision) && workload.state != Lifecycle::Removed {
-        Some(publishers::inspect(store, root, workload.id)?)
+        Some(publishers::inspect(root, store, workload.id)?)
     } else {
         None
     };
@@ -241,7 +245,7 @@ fn worker_presence(node: &Node) -> Option<WorkerPresence> {
 }
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    if let Some((epoch, nodes)) = worker_inventory(context.store, context.root)? {
+    if let Some((epoch, nodes)) = worker_inventory(context.root, context.store)? {
         let workers: Vec<_> = nodes.iter().filter_map(worker_presence).collect();
         context
             .store
@@ -273,9 +277,9 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 // Follows the workers a system workload covers; without a cluster there are
 // none to follow yet.
 pub fn reconcile_system(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
-    let candidates = match placement_candidates(context.store, context.root) {
+    let candidates = match placement_candidates(context.root, context.store) {
         Ok(candidates) => candidates,
-        Err(error) if error.category() == Category::Busy => return Ok(()),
+        Err(error) if error.is_busy() => return Ok(()),
         Err(error) => return Err(error),
     };
     context
@@ -297,7 +301,7 @@ fn finish_removal(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
 
     let revision = context.store.find_workload_revision(current.revision)?;
     if !publishes(&current, &revision)
-        || publishers::stopped(context.store, context.root, current.id)?
+        || publishers::stopped(context.root, context.store, current.id)?
     {
         context
             .store
@@ -407,7 +411,7 @@ fn launch_blocker(
     }
 
     if publishes(workload, revision)
-        && !publishers::inspect(context.store, context.root, workload.id)?.bound
+        && !publishers::inspect(context.root, context.store, workload.id)?.bound
     {
         return Ok(Some(
             "waiting for a bound publisher with the required routing capabilities".to_owned(),
@@ -519,7 +523,7 @@ fn retire(
             .map(|instance| instance.id)
             .collect::<Vec<_>>();
         let Some(publication) =
-            publishers::withdrawn(context.store, context.root, workload.id, &ids)?
+            publishers::withdrawn(context.root, context.store, workload.id, &ids)?
         else {
             return Ok(());
         };

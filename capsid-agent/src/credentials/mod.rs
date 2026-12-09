@@ -7,10 +7,12 @@ use std::{
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt, fchown},
     path::{Path, PathBuf},
+    str,
     time::Duration,
 };
 
-use capsid_guest::{Error, Result, files::write_atomic, transport::Transport};
+use capsid_core::{Category, files, len_u64};
+use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{guest::PATH_PREFIX, ports};
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::{Serialize, de::DeserializeOwned};
@@ -61,7 +63,7 @@ fn chown(file: &File, owner: &Identity) -> Result<()> {
 }
 
 fn replace(directory: &File, name: &str, bytes: &[u8], owner: &Identity) -> Result<()> {
-    write_atomic(directory, name, bytes, FILE_MODE)?;
+    files::atomic_write_at(directory, name, FILE_MODE, |file| file.write_all(bytes))?;
     let file = File::from(openat(
         directory,
         name,
@@ -90,8 +92,8 @@ fn call<T: DeserializeOwned>(
     stream.write_all(&body)?;
     let mut reply = Vec::new();
     stream.take(MAX_REPLY_BYTES + 1).read_to_end(&mut reply)?;
-    if reply.len() as u64 > MAX_REPLY_BYTES {
-        return Err(Error::Invalid("guest API reply is too large"));
+    if len_u64(reply.len()) > MAX_REPLY_BYTES {
+        return Err(Error::invalid("guest API reply is too large"));
     }
 
     let (status, body) = parse_reply(&reply)?;
@@ -100,7 +102,7 @@ fn call<T: DeserializeOwned>(
             .ok()
             .and_then(|value| value["error"].as_str().map(str::to_owned))
             .unwrap_or_else(|| format!("guest API status {status}"));
-        return Err(Error::Rejected(message));
+        return Err(Error::failure(Category::from_status(status), message));
     }
     Ok(serde_json::from_slice(body)?)
 }
@@ -110,32 +112,32 @@ fn parse_reply(reply: &[u8]) -> Result<(u16, &[u8])> {
     let end = reply
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .ok_or(Error::Invalid("guest API reply has no header end"))?;
-    let head = std::str::from_utf8(&reply[..end])
-        .map_err(|_| Error::Invalid("guest API reply header is not UTF-8"))?;
+        .ok_or_else(|| Error::invalid("guest API reply has no header end"))?;
+    let head = str::from_utf8(&reply[..end])
+        .map_err(|_| Error::invalid("guest API reply header is not UTF-8"))?;
     let mut lines = head.split("\r\n");
     let status = lines
         .next()
         .and_then(|line| line.split(' ').nth(1))
         .and_then(|code| code.parse().ok())
-        .ok_or(Error::Invalid("guest API reply has no status"))?;
+        .ok_or_else(|| Error::invalid("guest API reply has no status"))?;
     let mut body = &reply[end + 4..];
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err(Error::Invalid("guest API reply is chunked"));
+            return Err(Error::invalid("guest API reply is chunked"));
         }
 
         if name.eq_ignore_ascii_case("content-length") {
             let length: usize = value
                 .trim()
                 .parse()
-                .map_err(|_| Error::Invalid("guest API reply has an invalid length"))?;
+                .map_err(|_| Error::invalid("guest API reply has an invalid length"))?;
             body = body
                 .get(..length)
-                .ok_or(Error::Invalid("guest API reply ended early"))?;
+                .ok_or_else(|| Error::invalid("guest API reply ended early"))?;
         }
     }
     Ok((status, body))

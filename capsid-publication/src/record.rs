@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionMetrics {
-    pub version: u32,
+    pub schema_version: u32,
     pub collected_at: BootTime,
 }
 
@@ -23,7 +23,7 @@ pub struct Snapshot {
     pub http: Option<HttpInspection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<ConnectionMetrics>,
-    pub version: u32,
+    pub schema_version: u32,
     pub workload: WorkloadId,
     pub host_boot_id: BootId,
     pub process: ProcessIdentity,
@@ -34,15 +34,13 @@ pub struct Snapshot {
     pub error: Option<String>,
 }
 
+capsid_host::versioned!(Snapshot => versions::STATE_RECORD);
+
 impl Snapshot {
     pub fn read(path: &Path, id: WorkloadId) -> Result<Self> {
-        let snapshot: Self = capsid_host::read_json(path)?;
-        if snapshot.version != versions::STATE_RECORD {
-            return Err(Error::internal("publisher snapshot version mismatch"));
-        }
-
+        let snapshot: Self = capsid_host::read_record(path)?;
         if snapshot.workload != id {
-            return Err(Error::internal("publisher snapshot identity mismatch"));
+            return Err(Error::corrupt("publisher snapshot names another workload"));
         }
 
         if !(Route {

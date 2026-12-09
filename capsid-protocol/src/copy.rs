@@ -1,8 +1,12 @@
 use std::time::Duration;
 
+use capsid_core::encoding;
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, ContentDigest, Error, RequestId, Result, encoding, path::is_absolute};
+use crate::{
+    AttemptId, ContentDigest, Error, RequestId, Result,
+    path::{self, is_absolute},
+};
 
 pub const MAX_ACTIVE: usize = 2;
 
@@ -10,7 +14,7 @@ pub const DEADLINE: Duration = Duration::from_secs(300);
 
 pub const MAX_HISTORY: usize = 256;
 
-pub const MAX_PATH: usize = crate::path::MAX_BYTES;
+pub const MAX_PATH: usize = path::MAX_BYTES;
 
 pub const MAX_ENTRIES: usize = 4096;
 
@@ -20,7 +24,7 @@ pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_LAYER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 // A layer can hold gigabytes, so its transfer gets longer than a copy's.
-pub const LAYER_DEADLINE: Duration = Duration::from_secs(30 * 60);
+pub const LAYER_DEADLINE: Duration = Duration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,7 +81,7 @@ impl Action {
             return Ok(());
         };
         if !is_absolute(path) || path.split(|byte| *byte == b'/').any(|part| part == b"..") {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "copy requires an absolute guest path without parent traversal",
             ));
         }

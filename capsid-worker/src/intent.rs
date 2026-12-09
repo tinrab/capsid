@@ -70,7 +70,7 @@ pub trait IntentStore {
 
 impl IntentStore for ControllerStore {
     fn finish_egress(&mut self, owner: Scope, _proof: Option<WorkerRecord>) -> Result<()> {
-        Ok(ControllerStore::confirm_egress_termination(
+        Ok(Self::confirm_egress_termination(
             self,
             &owner,
             UnixMillis::now(),
@@ -155,7 +155,7 @@ impl IntentStore for WorkerJournal {
     }
 
     fn management_busy(&self, id: InstanceId) -> Result<bool> {
-        Ok(WorkerJournal::management_busy(self, id)?)
+        Ok(Self::management_busy(self, id)?)
     }
 
     fn instances(&self) -> Result<Vec<Instance>> {

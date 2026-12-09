@@ -1,5 +1,6 @@
 use std::{os::unix::fs::FileExt, path::Path};
 
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use rustix::{
     fs::{SeekFrom, seek},
@@ -7,7 +8,7 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::files::open_file;
+use crate::{conversion::to_usize, files::open_file};
 
 // A reply is a marker byte and its extent, within the 1 MiB that the cluster
 // artifact route allows a response (dispatch::CHUNK_BYTES).
@@ -51,8 +52,8 @@ pub fn read_extent(path: &Path, offset: u64) -> Result<Vec<u8>> {
 
     let end = seek(&file, SeekFrom::Hole(offset))?
         .min(size)
-        .min(offset + EXTENT_BYTES as u64);
-    let mut reply = vec![DATA; 1 + usize::try_from(end - offset)?];
+        .min(offset + len_u64(EXTENT_BYTES));
+    let mut reply = vec![DATA; 1 + to_usize(end - offset, "transfer extent length")?];
     file.read_exact_at(&mut reply[1..], offset)?;
     Ok(reply)
 }
@@ -61,7 +62,7 @@ pub fn read_extent(path: &Path, offset: u64) -> Result<Vec<u8>> {
 pub fn advance(offset: u64, size: u64, reply: &[u8]) -> Result<(u64, Option<&[u8]>)> {
     let (next, data) = match reply.split_first() {
         Some((&DATA, data)) if !data.is_empty() && data.len() <= EXTENT_BYTES => {
-            (offset + data.len() as u64, Some(data))
+            (offset + len_u64(data.len()), Some(data))
         }
         Some((&HOLE, length)) => {
             let length = u64::from_le_bytes(

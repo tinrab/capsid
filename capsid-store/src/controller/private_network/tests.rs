@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num};
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
     time::UnixMillis,
@@ -11,7 +12,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::private_network::*,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 #[test]
@@ -72,7 +73,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         State::Bound { instance: old.id },
         UnixMillis::now(),
     )?;
-    let port: std::num::NonZeroU16 = 5432.try_into()?;
+    let port: num::NonZeroU16 = 5432.try_into()?;
     let request = |instance: &Instance| ConnectRequest {
         instance: instance.id,
         attempt: instance.attempt,
@@ -186,7 +187,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     assert!(store.private_destination(&request).is_err());
 
     let routes = store.private_routes(source_node)?;
-    assert!(routes.serves.is_empty());
+    assert_eq!(routes.serves, []);
     let call = routes.call(&request).ok_or("missing the caller's route")?;
     assert_eq!(call.service, network.services[0].id);
     // Routes list backends by instance ID.
@@ -198,7 +199,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     assert_eq!(call.backends, admitted);
 
     let routes = store.private_routes(destination_node)?;
-    assert!(routes.calls.is_empty());
+    assert_eq!(routes.calls, []);
     let caller = endpoint(&source, source_node);
     for (backend, admitted) in backends.iter().zip([true, true, false]) {
         let serve = routes
@@ -229,7 +230,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     );
 
     store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(store.private_routes(source_node)?.calls.is_empty());
+    assert_eq!(store.private_routes(source_node)?.calls, []);
     assert!(
         store
             .private_routes(destination_node)?
@@ -482,7 +483,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
             )
             .is_err()
     );
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     workload
         .template
         .launch
@@ -517,7 +518,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
 #[test]
 fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses() -> Result {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().controller_db();
+    let path = StateRoot::new(dir.path()).controller_db();
     let create = RequestId::new();
     let remove = RequestId::new();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
@@ -604,7 +605,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             .create_instance(NewInstance::new(RequestId::new(), instance.clone()))
             .is_err()
     );
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     if let Some(attachment) = &mut instance.private_network {
         attachment.provide = vec!["db:5432".parse()?];
     }
@@ -754,7 +755,7 @@ fn test_a_caller_sees_how_many_backends_are_ready_and_nothing_it_may_not_call() 
             .private_service_view(caller.id, name)
             .err()
             .ok_or("expected an error")?;
-        assert_eq!(error.category(), capsid_model::Category::NotFound, "{name}");
+        assert_eq!(error.category(), capsid_core::Category::NotFound, "{name}");
     }
     Ok(())
 }

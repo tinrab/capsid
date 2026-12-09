@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 
 use capsid_model::time::UnixMillis;
 use futures_util::future;
+use postgres_protocol::password;
 use tokio::net::TcpStream;
 use tokio_postgres::{Client, Config, NoTls};
 use zeroize::Zeroizing;
@@ -73,7 +74,7 @@ async fn run(client: &Client, operation: &Operation) -> Result<()> {
             valid_until,
         } => {
             // The database stores and sees only a SCRAM verifier.
-            let verifier = postgres_protocol::password::scram_sha_256(password.as_bytes());
+            let verifier = password::scram_sha_256(password.as_bytes());
             let verb = if exists(client, username).await? {
                 "ALTER"
             } else {
@@ -163,7 +164,7 @@ fn quote_ident(name: &str) -> String {
 // values are written as literals.
 fn quote_literal(value: &str) -> Result<String> {
     if value.contains(['\\', '\0']) {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "a PostgreSQL literal here holds no backslash or NUL",
         ));
     }

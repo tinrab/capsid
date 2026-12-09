@@ -1,17 +1,20 @@
-use std::{num::NonZeroU64, path::Path, sync::Arc};
+use std::num::NonZeroU64;
 
 use capsid_cluster_registry::{Worker, placement::require_online_worker};
 use capsid_egress::grants::{self, Handle, Scope};
 use capsid_egress_authority::{Action, AuthorityRequest, AuthorityRoute, Termination};
 use capsid_error::{Error, Result};
-use capsid_host::secret::{Keyring, Value};
+use capsid_host::{
+    StateRoot,
+    secret::{Keyring, Value},
+};
 use capsid_model::{
     AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, time::UnixMillis, versions,
     worker::CleanupState,
 };
 use capsid_placement::node::Capability;
 use capsid_store::ControllerStore;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::OwnedSemaphorePermit;
 
 // The egress gateway calls served at once, by the Unix API and by the cluster
 // listener alike.
@@ -38,16 +41,9 @@ impl AsRef<[u8]> for SecretBody {
     }
 }
 
-// Takes one of the `MAX_CALLS` permits, or refuses the call while all are held.
-pub fn admit(calls: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit> {
-    Arc::clone(calls)
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("gateway authority capacity exhausted"))
-}
-
 pub fn require(
+    root: &StateRoot,
     store: &ControllerStore,
-    root: &Path,
     node: NodeId,
     policy: EgressPolicy,
 ) -> Result<()> {
@@ -55,7 +51,7 @@ pub fn require(
         return Ok(());
     }
 
-    require_online_worker(store, root, node, &[Capability::RestrictedEgress])
+    require_online_worker(root, store, node, &[Capability::RestrictedEgress])
         .map(drop)
         .map_err(|error| {
             Error::denied("selected worker does not support restricted network authority")
@@ -198,11 +194,7 @@ impl Owner<'_> {
         )?))
     }
 
-    fn credential(
-        &mut self,
-        request: grants::CredentialRequest,
-        keyring: &Keyring,
-    ) -> Result<Reply> {
+    fn credential(&self, request: grants::CredentialRequest, keyring: &Keyring) -> Result<Reply> {
         self.owns(&request.handle.scope)?;
         if request.version != versions::CLUSTER_PROTOCOL {
             return Err(denied());

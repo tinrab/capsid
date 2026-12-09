@@ -13,12 +13,13 @@ categories = ["database"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-authority.workspace = true
 capsid-database.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-protocol = { workspace = true, features = ["sql"] }
-rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

@@ -20,25 +20,28 @@ pub(crate) fn prepare(source: &str) -> String {
     format!("{}{}", " ".repeat(prefix), &source[prefix..])
 }
 
-pub(crate) fn comments(source: &str) -> Vec<Comment<'_>> {
+pub(crate) fn spans(source: &str) -> impl Iterator<Item = (TokenKind, Range<usize>)> {
     let mut offset = prefix_len(source);
-    ra_ap_rustc_lexer::tokenize(&source[offset..], FrontmatterAllowed::No)
-        .filter_map(|token| {
-            let start = offset;
-            offset += token.len as usize;
-            match token.kind {
-                TokenKind::LineComment { doc_style } => Some(Comment {
-                    range: start..offset,
-                    text: &source[start..offset],
-                    ordinary_line: doc_style.is_none(),
-                }),
-                TokenKind::BlockComment { .. } => Some(Comment {
-                    range: start..offset,
-                    text: &source[start..offset],
-                    ordinary_line: false,
-                }),
-                _ => None,
-            }
+    ra_ap_rustc_lexer::tokenize(&source[offset..], FrontmatterAllowed::No).map(move |token| {
+        let start = offset;
+        offset += token.len as usize;
+        (token.kind, start..offset)
+    })
+}
+
+pub(crate) fn comments(source: &str) -> Vec<Comment<'_>> {
+    spans(source)
+        .filter_map(|(kind, range)| {
+            let ordinary_line = match kind {
+                TokenKind::LineComment { doc_style } => doc_style.is_none(),
+                TokenKind::BlockComment { .. } => false,
+                _ => return None,
+            };
+            Some(Comment {
+                text: &source[range.clone()],
+                range,
+                ordinary_line,
+            })
         })
         .collect()
 }

@@ -1,11 +1,10 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use capsid_model::Category;
+use capsid_core::{Category, millis, testing::Result};
 use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
-use capsid_protocol::duration_ms;
+use tokio::{task, time};
 
 use super::*;
-use crate::testing::Result;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -21,7 +20,7 @@ fn config(peers: Vec<Peer>) -> Result<Config> {
         relays: vec![],
         relay_server: None,
         limits: Limits {
-            operation_timeout_ms: duration_ms(WAIT),
+            operation_timeout_ms: millis(WAIT),
             ..Limits::default()
         },
     })
@@ -37,13 +36,13 @@ fn peer(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
 }
 
 async fn listening(runtime: &Runtime) -> Result<Multiaddr> {
-    let status = tokio::time::timeout(WAIT, async {
+    let status = time::timeout(WAIT, async {
         loop {
             let status = runtime.handle().status();
             if !status.listen.is_empty() {
                 break status;
             }
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     })
     .await?;
@@ -51,9 +50,9 @@ async fn listening(runtime: &Runtime) -> Result<Multiaddr> {
 }
 
 async fn until(mut condition: impl FnMut() -> bool) -> Result {
-    tokio::time::timeout(WAIT, async {
+    time::timeout(WAIT, async {
         while !condition() {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     })
     .await?;
@@ -80,7 +79,7 @@ async fn test_runtime_failure_closes_the_private_api() -> Result {
     });
     until(|| directory.join("peer.sock").exists()).await?;
     handle.cancel();
-    let result = tokio::time::timeout(Duration::from_secs(2), serving).await??;
+    let result = time::timeout(Duration::from_secs(2), serving).await??;
     assert!(matches!(result, Err(Error::Closed)));
     assert!(!directory.join("peer.sock").exists());
     assert_eq!(handle.active_streams(), 0);

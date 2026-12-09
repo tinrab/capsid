@@ -76,7 +76,7 @@ pub struct Report {
 
     pub diagnostic_unjailed: bool,
 
-    #[serde(default, skip_serializing_if = "capsid_model::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub minimum_isolation: Isolation,
 
     pub capacity: Capacity,
@@ -260,8 +260,9 @@ pub struct Capacity {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_tcp_destination_needs_a_unicast_address_and_port() -> Result {

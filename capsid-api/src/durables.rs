@@ -1,72 +1,68 @@
 use std::time::Duration;
 
 use axum::{
-    Json, Router,
+    Json,
     extract::Path,
     routing::{get, post},
 };
 use capsid_error::{Error, Result};
 use capsid_model::{
+    access::ObjectKind,
     api::route,
     durable::{ClassRequest, Durable, DurableClass, Inspection},
 };
 use tokio::time::{Instant, sleep};
 
-use crate::{ApiState, control::durables as control};
+use crate::{
+    ApiState,
+    access::{Routes, collection, record},
+    control::durables as control,
+};
 
 // How often an activation checks whether its sandbox became ready.
 const READY_POLL: Duration = Duration::from_millis(100);
 
-pub(crate) async fn create_class(
+async fn create_class(
     state: ApiState,
     Json(request): Json<ClassRequest>,
 ) -> Result<Json<DurableClass>> {
-    state.call(control::CreateClass { request }).await.map(Json)
+    state.reply(control::CreateClass { request }).await
 }
 
-pub(crate) async fn list_classes(state: ApiState) -> Result<Json<Vec<DurableClass>>> {
-    state.call(control::ListClasses).await.map(Json)
+async fn list_classes(state: ApiState) -> Result<Json<Vec<DurableClass>>> {
+    state.reply(control::ListClasses).await
 }
 
-pub(crate) async fn inspect_class(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<DurableClass>> {
-    state.call(control::GetClass { target }).await.map(Json)
+async fn inspect_class(state: ApiState, Path(target): Path<String>) -> Result<Json<DurableClass>> {
+    state.reply(control::GetClass { target }).await
 }
 
-pub(crate) async fn update_class(
+async fn update_class(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ClassRequest>,
 ) -> Result<Json<DurableClass>> {
-    state
-        .call(control::UpdateClass { target, request })
-        .await
-        .map(Json)
+    state.reply(control::UpdateClass { target, request }).await
 }
 
-pub(crate) async fn remove_class(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<DurableClass>> {
-    state.call(control::RemoveClass { target }).await.map(Json)
+async fn remove_class(state: ApiState, Path(target): Path<String>) -> Result<Json<DurableClass>> {
+    state.reply(control::RemoveClass { target }).await
 }
 
-pub(crate) async fn list(state: ApiState, Path(class): Path<String>) -> Result<Json<Vec<Durable>>> {
-    state.call(control::List { class }).await.map(Json)
+async fn list(state: ApiState, Path(class): Path<String>) -> Result<Json<Vec<Durable>>> {
+    state.reply(control::List { class }).await
 }
 
-pub(crate) async fn inspect(
+async fn inspect(
     state: ApiState,
     Path((class, key)): Path<(String, String)>,
 ) -> Result<Json<Inspection>> {
-    state.call(control::Get { class, key }).await.map(Json)
+    state.reply(control::Get { class, key }).await
 }
 
 // Keeps the sandbox up for the class's idle time and answers once it is ready,
 // or when the class's ready timeout passes.
-pub(crate) async fn activate(
+async fn activate(
     state: ApiState,
     Path((class, key)): Path<(String, String)>,
 ) -> Result<Json<Inspection>> {
@@ -112,29 +108,58 @@ fn not_ready(inspection: &Inspection) -> Error {
     ))
 }
 
-pub(crate) async fn restart(
+async fn restart(
     state: ApiState,
     Path((class, key)): Path<(String, String)>,
 ) -> Result<Json<Durable>> {
-    state.call(control::Restart { class, key }).await.map(Json)
+    state.reply(control::Restart { class, key }).await
 }
 
-pub(crate) async fn remove(
+async fn remove(
     state: ApiState,
     Path((class, key)): Path<(String, String)>,
 ) -> Result<Json<Durable>> {
-    state.call(control::Remove { class, key }).await.map(Json)
+    state.reply(control::Remove { class, key }).await
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::DURABLE_CLASSES, get(list_classes).post(create_class))
-        .route(route::DURABLE_CLASS, get(inspect_class))
-        .route(route::DURABLE_CLASS_UPDATE, post(update_class))
-        .route(route::DURABLE_CLASS_REMOVE, post(remove_class))
-        .route(route::DURABLES, get(list))
-        .route(route::DURABLE, get(inspect))
-        .route(route::DURABLE_ACTIVATE, post(activate))
-        .route(route::DURABLE_RESTART, post(restart))
-        .route(route::DURABLE_REMOVE, post(remove))
+// A sandbox is reached through its class, which grants cover.
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::DURABLE_CLASSES,
+            collection(ObjectKind::Durable),
+            get(list_classes).post(create_class),
+        )
+        .route(
+            route::DURABLE_CLASS,
+            record(ObjectKind::Durable),
+            get(inspect_class),
+        )
+        .route(
+            route::DURABLE_CLASS_UPDATE,
+            record(ObjectKind::Durable),
+            post(update_class),
+        )
+        .route(
+            route::DURABLE_CLASS_REMOVE,
+            record(ObjectKind::Durable),
+            post(remove_class),
+        )
+        .route(route::DURABLES, record(ObjectKind::Durable), get(list))
+        .route(route::DURABLE, record(ObjectKind::Durable), get(inspect))
+        .route(
+            route::DURABLE_ACTIVATE,
+            record(ObjectKind::Durable),
+            post(activate),
+        )
+        .route(
+            route::DURABLE_RESTART,
+            record(ObjectKind::Durable),
+            post(restart),
+        )
+        .route(
+            route::DURABLE_REMOVE,
+            record(ObjectKind::Durable),
+            post(remove),
+        )
 }

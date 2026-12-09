@@ -10,14 +10,15 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_guest::{
     ACCEPT_POLL, Error, Result,
     transport::{Listener, Transport},
 };
 use capsid_protocol::{
-    AttemptId, ErrorReport, VERSION, WorkspaceGrantId, WorkspaceId,
+    AttemptId, VERSION, WorkspaceGrantId, WorkspaceId,
     ports::{WORKSPACE_CONTROL, WORKSPACE_DATA},
-    read_frame,
+    read_frame, reason,
     workspace::{
         DataRequest, DataResponse, StorageAction, StorageGrantState, StorageRequest,
         StorageResponse, StorageResult, StorageState,
@@ -25,14 +26,21 @@ use capsid_protocol::{
     write_frame,
 };
 use capsid_relay::Handshake;
-use nix::sys::{
-    quota::{self, QuotaFmt, QuotaType},
-    signal::{SigSet, Signal},
-    signalfd::{SfdFlags, SignalFd},
+use nix::{
+    errno::Errno,
+    sys::{
+        quota::{self, QuotaFmt, QuotaType},
+        signal::{SigSet, Signal},
+        signalfd::{SfdFlags, SignalFd},
+        statvfs,
+    },
 };
-use rustix::fs::OFlags;
+use rustix::fs::{OFlags, major, minor};
 
-use crate::journal::{BYTES_PER_INODE, Journal};
+use crate::{
+    conversion::to_i32,
+    journal::{BYTES_PER_INODE, Journal},
+};
 
 const SECTOR_BYTES: u64 = 512;
 
@@ -75,12 +83,12 @@ impl Service {
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
             .open(metadata.join("service.lock"))?;
         lock.try_lock()
-            .map_err(|_| Error::Conflict("another storage service owns this root"))?;
+            .map_err(|_| Error::conflict("another storage service owns this root"))?;
         check_sftp(sftp)?;
-        let boot = capsid_guest::boot::boot_id()?;
+        let boot = procfs::boot_id()?;
         let mut journal = Journal::load(&metadata, boot)?;
         sessions::recover(&journal, boot)?;
         journal.boot = boot;
@@ -123,11 +131,11 @@ impl Service {
             .journal
             .workspaces
             .get(&id)
-            .ok_or(Error::NotFound("unknown workspace"))?;
+            .ok_or_else(|| Error::not_found("unknown workspace"))?;
         let usage = quota::quotactl_get(
             QuotaType::USRQUOTA,
             &self.device,
-            i32::try_from(item.uid).map_err(|_| Error::Invalid("invalid storage UID"))?,
+            to_i32(item.uid, "storage UID")?,
         )?;
         Ok(StorageResult::Workspace {
             workspace: id,
@@ -136,10 +144,10 @@ impl Service {
             state: item.state,
             bytes: usage
                 .occupied_space()
-                .ok_or(Error::Internal("quota byte usage unavailable"))?,
+                .ok_or_else(|| Error::internal("quota byte usage unavailable"))?,
             inodes: usage
                 .allocated_inodes()
-                .ok_or(Error::Internal("quota inode usage unavailable"))?,
+                .ok_or_else(|| Error::internal("quota inode usage unavailable"))?,
         })
     }
 
@@ -148,7 +156,7 @@ impl Service {
             .journal
             .grants
             .get(&id)
-            .ok_or(Error::NotFound("unknown grant"))?;
+            .ok_or_else(|| Error::not_found("unknown grant"))?;
         Ok(StorageResult::Grant {
             grant: grant.clone(),
         })
@@ -156,7 +164,7 @@ impl Service {
 
     fn control(&mut self, request: StorageRequest) -> Result<StorageResult> {
         if request.version != VERSION || request.storage_attempt != self.attempt {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "unsupported storage command or stale storage execution",
             ));
         }
@@ -183,7 +191,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or(Error::NotFound("workspace disappeared"))?
+                        .ok_or_else(|| Error::not_found("workspace disappeared"))?
                         .state = StorageState::Ready;
                     self.persist()?;
                 }
@@ -207,7 +215,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or(Error::NotFound("workspace disappeared"))?
+                        .ok_or_else(|| Error::not_found("workspace disappeared"))?
                         .state = StorageState::Removed;
                     self.persist()?;
                 }
@@ -227,7 +235,7 @@ impl Service {
                 self.journal
                     .grants
                     .get_mut(&id)
-                    .ok_or(Error::NotFound("grant disappeared"))?
+                    .ok_or_else(|| Error::not_found("grant disappeared"))?
                     .state = StorageGrantState::Revoked;
                 self.persist()?;
                 self.grant_result(id)
@@ -241,7 +249,8 @@ impl Service {
             .map_err(Error::from)
             .and_then(|request| self.control(request))
             .unwrap_or_else(|error| StorageResult::Error {
-                message: capsid_guest::diagnostic(&error),
+                category: error.category(),
+                message: reason::of(&error),
             });
         let response = StorageResponse {
             version: VERSION,
@@ -256,14 +265,14 @@ impl Service {
             .map_err(Error::from)
             .and_then(|request: DataRequest| self.start_session(&mut stream, request));
         if let Err(error) = result {
-            let message = capsid_guest::diagnostic(&error);
+            let message = reason::of(&error);
             let _ = write_frame(&mut stream, &DataResponse::Error { message });
         }
     }
 
     fn check_admission(&self) -> Result<()> {
         if self.poisoned {
-            return Err(Error::Internal(
+            return Err(Error::internal(
                 "storage persistence failed; admission closed",
             ));
         }
@@ -280,7 +289,7 @@ impl Service {
             if let Some(stream) = accept_host(control, Duration::ZERO)?
                 && let Err(error) = self.control_connection(stream)
             {
-                eprintln!("storage control: {}", error.report());
+                diagnostic::warning!("storage control: {}", error.report());
             }
 
             self.check_admission()?;
@@ -329,7 +338,7 @@ impl Service {
 impl Drop for Service {
     fn drop(&mut self) {
         if let Err(error) = self.stop_sessions(None) {
-            eprintln!(
+            diagnostic::error!(
                 "storage session termination remains unconfirmed: {}",
                 error.report()
             );
@@ -357,7 +366,7 @@ fn storage_capacity(root: &Path, device: &Path) -> Result<u64> {
         || !backing.file_type().is_block_device()
         || backing.rdev() != owned_root.dev()
     {
-        return Err(Error::Conflict(
+        return Err(Error::conflict(
             "storage root must exclusively own its mounted block filesystem",
         ));
     }
@@ -367,24 +376,24 @@ fn storage_capacity(root: &Path, device: &Path) -> Result<u64> {
     // of enforcement. Q_QUOTAON enables limits and ignores the filename.
     match quota::quotactl_on(QuotaType::USRQUOTA, device, QuotaFmt::QFMT_VFS_V1, device) {
         // Hidden quota inodes report EEXIST when enforcement is already on.
-        Ok(()) | Err(nix::errno::Errno::EBUSY | nix::errno::Errno::EEXIST) => {}
+        Ok(()) | Err(Errno::EBUSY | Errno::EEXIST) => {}
         Err(error) => return Err(error.into()),
     }
 
-    let filesystem = nix::sys::statvfs::statvfs(root)?;
+    let filesystem = statvfs::statvfs(root)?;
     let sectors = fs::read_to_string(format!(
         "/sys/dev/block/{}:{}/size",
-        rustix::fs::major(backing.rdev()),
-        rustix::fs::minor(backing.rdev())
+        major(backing.rdev()),
+        minor(backing.rdev())
     ))?;
     let capacity = sectors
         .trim()
         .parse::<u64>()
         .ok()
         .and_then(|sectors| sectors.checked_mul(SECTOR_BYTES))
-        .ok_or(Error::Invalid("invalid storage capacity"))?;
+        .ok_or_else(|| Error::invalid("invalid storage capacity"))?;
     if filesystem.files() < capacity / BYTES_PER_INODE || capacity < MIN_CAPACITY {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "storage requires the ext4_quota volume profile",
         ));
     }
@@ -398,7 +407,7 @@ fn check_sftp(sftp: &Path) -> Result<()> {
         || binary.mode() & 0o022 != 0
         || binary.len() > MAX_SFTP_BYTES
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "SFTP executable must be a bounded root-owned trusted file",
         ));
     }

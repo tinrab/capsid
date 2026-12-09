@@ -1,21 +1,15 @@
-use std::{
-    fmt::Display,
-    fs::File,
-    path::{Path, PathBuf},
-    process, thread,
-    time::Duration,
-};
+use std::{fmt::Display, fs::File, path::PathBuf, process, str, thread, time::Duration};
 
+use capsid_core::Category;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
-use capsid_model::{
-    AttemptId, Category, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId,
-};
+use capsid_host::StateRoot;
+use capsid_model::{AttemptId, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId};
 use serde::Serialize;
+use tokio::task;
 
 const ENABLED: bool = cfg!(feature = "fault-injection");
 const HOLD_INTERVAL: Duration = Duration::from_millis(10);
-const FAST_RESTART_DELAY_MS: u64 = 10;
+const FAST_RESTART_DELAY: Duration = Duration::from_millis(10);
 
 const MAX_SELECTION_BYTES: u64 = 32;
 
@@ -49,36 +43,29 @@ pub trait Subject: Display {
     fn record(&self) -> Record;
 }
 
-impl Subject for AttemptId {
-    fn record(&self) -> Record {
-        Record::Attempt(*self)
-    }
+macro_rules! subjects {
+    ($($id:ty => $variant:ident),+ $(,)?) => {$(
+        impl Subject for $id {
+            fn record(&self) -> Record {
+                Record::$variant(*self)
+            }
+        }
+    )+};
 }
 
-impl Subject for TransferId {
-    fn record(&self) -> Record {
-        Record::Transfer(*self)
-    }
-}
-
-impl Subject for RequestId {
-    fn record(&self) -> Record {
-        Record::Request(*self)
-    }
-}
-
-impl Subject for WorkloadId {
-    fn record(&self) -> Record {
-        Record::Workload(*self)
-    }
-}
+subjects!(
+    AttemptId => Attempt,
+    TransferId => Transfer,
+    RequestId => Request,
+    WorkloadId => Workload,
+);
 
 struct Fault {
     flag: PathBuf,
 }
 
 impl Fault {
-    fn armed(root: &Path, name: &str) -> Result<Option<Self>> {
+    fn armed(root: &StateRoot, name: &str) -> Result<Option<Self>> {
         if !ENABLED {
             return Ok(None);
         }
@@ -88,7 +75,7 @@ impl Fault {
     }
 
     fn selected(
-        root: &Path,
+        root: &StateRoot,
         name: &str,
         subject: &(impl Display + ?Sized),
     ) -> Result<Option<Self>> {
@@ -133,7 +120,7 @@ impl Fault {
 }
 
 fn inject(
-    root: &Path,
+    root: &StateRoot,
     name: &str,
     record: Record,
     category: Category,
@@ -141,12 +128,12 @@ fn inject(
 ) -> Result<()> {
     if let Some(fault) = Fault::armed(root, name)? {
         fault.reach(record)?;
-        return Err(Error::new(category, reason));
+        return Err(Error::failure(category, reason));
     }
     Ok(())
 }
 
-pub fn point<S: Subject>(root: &Path, name: &str, subject: S) -> Result<()> {
+pub fn point<S: Subject>(root: &StateRoot, name: &str, subject: S) -> Result<()> {
     if let Some(fault) = Fault::selected(root, name, &subject)? {
         fault.reach(subject.record())?;
         fault.hold()?;
@@ -154,7 +141,7 @@ pub fn point<S: Subject>(root: &Path, name: &str, subject: S) -> Result<()> {
     Ok(())
 }
 
-pub fn run_blocked(root: &Path, name: &str, request: RequestId) -> Result<bool> {
+pub fn run_blocked(root: &StateRoot, name: &str, request: RequestId) -> Result<bool> {
     let Some(fault) = Fault::selected(root, name, &request)? else {
         return Ok(false);
     };
@@ -162,7 +149,7 @@ pub fn run_blocked(root: &Path, name: &str, request: RequestId) -> Result<bool> 
     Ok(true)
 }
 
-pub fn admit(root: &Path, attempt: AttemptId) -> Result<()> {
+pub fn admit(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     inject(
         root,
         "worker_admission_failed",
@@ -179,7 +166,7 @@ pub fn admit(root: &Path, attempt: AttemptId) -> Result<()> {
     )
 }
 
-pub fn restart_capacity(root: &Path, attempt: AttemptId) -> Result<()> {
+pub fn restart_capacity(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     inject(
         root,
         "restart_capacity_busy",
@@ -189,7 +176,7 @@ pub fn restart_capacity(root: &Path, attempt: AttemptId) -> Result<()> {
     )
 }
 
-pub fn service_capacity(root: &Path, request: RequestId) -> Result<()> {
+pub fn service_capacity(root: &StateRoot, request: RequestId) -> Result<()> {
     inject(
         root,
         "service_capacity_busy",
@@ -199,15 +186,15 @@ pub fn service_capacity(root: &Path, request: RequestId) -> Result<()> {
     )
 }
 
-pub fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
+pub fn restart_delay(root: &StateRoot, normal: Duration) -> Duration {
     if matches!(Fault::armed(root, "restart_fast_backoff"), Ok(Some(_))) {
-        FAST_RESTART_DELAY_MS
+        FAST_RESTART_DELAY
     } else {
-        normal_ms
+        normal
     }
 }
 
-pub async fn reply(root: &Path, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {
+pub async fn reply(root: &StateRoot, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {
     if !ENABLED || !hold_reply(root, name, subject.to_string()).await? {
         return Ok(());
     }
@@ -217,7 +204,11 @@ pub async fn reply(root: &Path, name: &str, subject: &(impl Display + ?Sized)) -
     ))
 }
 
-pub async fn delay_reply(root: &Path, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {
+pub async fn delay_reply(
+    root: &StateRoot,
+    name: &str,
+    subject: &(impl Display + ?Sized),
+) -> Result<()> {
     if !ENABLED {
         return Ok(());
     }
@@ -225,9 +216,9 @@ pub async fn delay_reply(root: &Path, name: &str, subject: &(impl Display + ?Siz
     hold_reply(root, name, subject.to_string()).await.map(drop)
 }
 
-async fn hold_reply(root: &Path, name: &str, binding: String) -> Result<bool> {
+async fn hold_reply(root: &StateRoot, name: &str, binding: String) -> Result<bool> {
     let (root, name) = (root.to_owned(), name.to_owned());
-    tokio::task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         let Some(fault) = Fault::selected(&root, &name, &binding)? else {
             return Ok(false);
         };
@@ -240,27 +231,25 @@ async fn hold_reply(root: &Path, name: &str, binding: String) -> Result<bool> {
     .await?
 }
 
-pub async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> Result<()> {
+pub async fn reject_egress_launch(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     if !ENABLED {
         return Ok(());
     }
 
     let root = root.to_owned();
-    tokio::task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         let Some(fault) = Fault::armed(&root, "egress_launch_rejected")? else {
             return Ok(());
         };
         let selection =
             capsid_protocol::read_bounded(File::open(&fault.flag)?, MAX_SELECTION_BYTES)?;
-        let code = match selection.as_slice() {
-            b"permission_denied\n" => Category::PermissionDenied,
-            b"quota_exceeded\n" => Category::QuotaExceeded,
-            _ => {
-                return Err(Error::invalid("invalid rejection fault selection"));
-            }
-        };
+        let code = str::from_utf8(&selection)
+            .ok()
+            .and_then(|selection| selection.strip_suffix('\n'))
+            .and_then(|name| name.parse::<Category>().ok())
+            .ok_or_else(|| Error::invalid("invalid rejection fault selection"))?;
         fault.reach(attempt.record())?;
-        Err(Error::new(
+        Err(Error::failure(
             code,
             "REJECTION_CANARY: raw controller diagnostic must not be persisted",
         ))

@@ -1,8 +1,9 @@
+use capsid_core::is_default;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     BackupId, CheckpointId, InstanceId, NodeId, RelocationId, RequestId, VolumeId, WorkloadId,
-    is_default, time::UnixMillis,
+    time::UnixMillis,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

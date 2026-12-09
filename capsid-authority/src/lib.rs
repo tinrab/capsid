@@ -6,8 +6,6 @@ mod log;
 mod replica;
 mod snapshot;
 mod status;
-#[cfg(test)]
-mod testing;
 
 pub use commits::{Commits, MAX_READ_WAIT};
 pub use connection::{ReplicatedConnection, Transaction};

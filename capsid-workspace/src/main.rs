@@ -1,3 +1,4 @@
+mod conversion;
 mod journal;
 mod service;
 
@@ -8,8 +9,9 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use capsid_guest::{Error, Result};
-use capsid_protocol::{AttemptId, ErrorReport, workspace::is_storage_uid};
+use capsid_core::ErrorReport;
+use capsid_guest::{Error, Result, boot};
+use capsid_protocol::{AttemptId, workspace::is_storage_uid};
 use clap::{Parser, Subcommand, ValueEnum};
 use nix::{
     mount::{MsFlags, mount},
@@ -80,15 +82,15 @@ impl Role {
 }
 
 fn guest_attempt() -> Result<AttemptId> {
-    Ok(capsid_guest::boot::load()
-        .map_err(|_| Error::Invalid("workspace runtime requires a Capsid guest boot"))?
+    Ok(boot::load()
+        .map_err(|_| Error::invalid("workspace runtime requires a Capsid guest boot"))?
         .attempt)
 }
 
 fn check_parent(parent: u32, message: &'static str) -> Result<()> {
     set_parent_process_death_signal(Some(Signal::KILL))?;
-    if unistd::getppid().as_raw() as u32 != parent {
-        return Err(Error::Conflict(message));
+    if unistd::getppid().as_raw().unsigned_abs() != parent {
+        return Err(Error::conflict(message));
     }
     Ok(())
 }
@@ -101,12 +103,12 @@ fn session(arguments: &SessionArguments) -> Result<()> {
     let mut token = [0];
     io::stdin().read_exact(&mut token)?;
     if token != [SESSION_GATE] {
-        return Err(Error::Invalid("invalid storage session authorization"));
+        return Err(Error::invalid("invalid storage session authorization"));
     }
 
     let uid = arguments.uid;
     if !is_storage_uid(uid) {
-        return Err(Error::Invalid("invalid storage session authority"));
+        return Err(Error::invalid("invalid storage session authority"));
     }
 
     SigSet::empty().thread_set_mask()?;
@@ -155,7 +157,7 @@ fn session(arguments: &SessionArguments) -> Result<()> {
 fn run(arguments: Arguments) -> Result<()> {
     let attempt = guest_attempt()?;
     if unistd::getpid() == Pid::from_raw(1) || !unistd::geteuid().is_root() {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "workspace service must run as a root application inside its guest",
         ));
     }

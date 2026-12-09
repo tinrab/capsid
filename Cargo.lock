@@ -618,12 +618,12 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-artifact",
  "capsid-attachment",
- "capsid-attempt",
  "capsid-authority",
  "capsid-client",
  "capsid-cluster",
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
+ "capsid-core",
  "capsid-daemon",
  "capsid-egress",
  "capsid-error",
@@ -633,13 +633,10 @@ dependencies = [
  "capsid-model",
  "capsid-p2p",
  "capsid-placement",
- "capsid-preparation",
  "capsid-protocol",
  "capsid-proxy",
  "capsid-recovery",
- "capsid-runtime",
  "capsid-task",
- "capsid-worker",
  "clap",
  "futures-util",
  "rustix 1.1.5",
@@ -656,6 +653,7 @@ dependencies = [
 name = "capsid-agent"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-file",
  "capsid-guest",
  "capsid-protocol",
@@ -675,7 +673,6 @@ dependencies = [
 name = "capsid-api"
 version = "0.1.0-alpha.2"
 dependencies = [
- "aws-lc-rs",
  "axum",
  "capsid-artifact",
  "capsid-attachment",
@@ -688,6 +685,7 @@ dependencies = [
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
  "capsid-controller",
+ "capsid-core",
  "capsid-database",
  "capsid-disk",
  "capsid-egress",
@@ -720,7 +718,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "tempfile",
@@ -734,6 +731,7 @@ dependencies = [
 name = "capsid-artifact"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-error",
  "capsid-fault",
  "capsid-host",
@@ -757,6 +755,7 @@ dependencies = [
  "capsid-client",
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
+ "capsid-core",
  "capsid-database",
  "capsid-error",
  "capsid-host",
@@ -778,6 +777,7 @@ dependencies = [
 name = "capsid-attempt"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-egress",
  "capsid-error",
  "capsid-host",
@@ -793,6 +793,7 @@ dependencies = [
 name = "capsid-authority"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-database",
  "capsid-host",
  "capsid-model",
@@ -809,6 +810,7 @@ dependencies = [
 name = "capsid-builder"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-guest",
  "capsid-image",
  "capsid-protocol",
@@ -821,6 +823,7 @@ dependencies = [
 name = "capsid-bundle"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-error",
  "capsid-file",
  "capsid-host",
@@ -836,6 +839,7 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-artifact",
  "capsid-attempt",
+ "capsid-core",
  "capsid-error",
  "capsid-host",
  "capsid-model",
@@ -854,6 +858,7 @@ dependencies = [
 name = "capsid-client"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-file",
  "capsid-host",
  "capsid-identity",
@@ -890,6 +895,7 @@ dependencies = [
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
  "capsid-controller",
+ "capsid-core",
  "capsid-database",
  "capsid-egress",
  "capsid-egress-authority",
@@ -940,6 +946,7 @@ name = "capsid-cluster-protocol"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-client",
+ "capsid-core",
  "capsid-egress",
  "capsid-error",
  "capsid-host",
@@ -963,9 +970,10 @@ dependencies = [
 name = "capsid-cluster-registry"
 version = "0.1.0-alpha.2"
 dependencies = [
- "aws-lc-rs",
  "capsid-authority",
  "capsid-cluster-protocol",
+ "capsid-core",
+ "capsid-database",
  "capsid-error",
  "capsid-host",
  "capsid-identity",
@@ -986,6 +994,7 @@ dependencies = [
  "capsid-artifact",
  "capsid-authority",
  "capsid-cluster-registry",
+ "capsid-core",
  "capsid-error",
  "capsid-host",
  "capsid-model",
@@ -997,6 +1006,20 @@ dependencies = [
  "capsid-volume",
  "capsid-worker",
  "tokio",
+]
+
+[[package]]
+name = "capsid-core"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "base64 0.22.1",
+ "rusqlite",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
@@ -1012,12 +1035,14 @@ dependencies = [
  "capsid-client",
  "capsid-cluster",
  "capsid-controller",
+ "capsid-core",
  "capsid-database",
  "capsid-disk",
  "capsid-egress",
  "capsid-error",
  "capsid-guest-gateway",
  "capsid-host",
+ "capsid-identity",
  "capsid-issuer",
  "capsid-job",
  "capsid-model",
@@ -1055,6 +1080,7 @@ dependencies = [
 name = "capsid-database"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-egress",
  "capsid-host",
  "capsid-identity",
@@ -1073,6 +1099,7 @@ name = "capsid-disk"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-attempt",
+ "capsid-core",
  "capsid-error",
  "capsid-fault",
  "capsid-host",
@@ -1088,6 +1115,7 @@ name = "capsid-egress"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-client",
+ "capsid-core",
  "capsid-host",
  "capsid-model",
  "capsid-protocol",
@@ -1114,6 +1142,7 @@ name = "capsid-egress-authority"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-cluster-protocol",
+ "capsid-core",
  "capsid-egress",
  "capsid-error",
  "capsid-fault",
@@ -1136,6 +1165,7 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "axum",
  "capsid-client",
+ "capsid-core",
  "capsid-database",
  "capsid-egress",
  "capsid-file",
@@ -1162,6 +1192,7 @@ dependencies = [
 name = "capsid-fault"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-error",
  "capsid-host",
  "capsid-model",
@@ -1174,6 +1205,7 @@ dependencies = [
 name = "capsid-file"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-protocol",
  "capsid-relay",
  "rustix 1.1.5",
@@ -1188,6 +1220,7 @@ dependencies = [
 name = "capsid-guest"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-file",
  "capsid-protocol",
  "capsid-relay",
@@ -1197,7 +1230,6 @@ dependencies = [
  "socket2",
  "tempfile",
  "thiserror 2.0.21",
- "uuid",
  "vsock",
 ]
 
@@ -1211,6 +1243,7 @@ dependencies = [
  "capsid-authority",
  "capsid-client",
  "capsid-cluster-protocol",
+ "capsid-core",
  "capsid-database",
  "capsid-egress",
  "capsid-error",
@@ -1237,6 +1270,7 @@ name = "capsid-host"
 version = "0.1.0-alpha.2"
 dependencies = [
  "aws-lc-rs",
+ "capsid-core",
  "capsid-model",
  "capsid-protocol",
  "http-body-util",
@@ -1261,14 +1295,15 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "capsid-core",
  "capsid-host",
  "capsid-model",
  "capsid-p2p",
  "capsid-protocol",
  "rcgen 0.14.10",
- "rusqlite",
  "rustix 1.1.5",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1281,6 +1316,7 @@ dependencies = [
 name = "capsid-image"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-oci-spec",
  "capsid-protocol",
  "flate2",
@@ -1296,6 +1332,7 @@ dependencies = [
 name = "capsid-image-catalog"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-database",
  "capsid-host",
  "capsid-model",
@@ -1309,7 +1346,7 @@ dependencies = [
 name = "capsid-isolate"
 version = "0.1.0-alpha.2"
 dependencies = [
- "capsid-guest",
+ "capsid-core",
  "capsid-model",
  "capsid-protocol",
  "clap",
@@ -1333,6 +1370,7 @@ dependencies = [
 name = "capsid-issuer"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-model",
  "futures-util",
  "postgres-protocol",
@@ -1350,6 +1388,7 @@ dependencies = [
  "capsid-authority",
  "capsid-cluster-registry",
  "capsid-controller",
+ "capsid-core",
  "capsid-database",
  "capsid-egress",
  "capsid-error",
@@ -1373,6 +1412,7 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-client",
  "capsid-cluster-protocol",
+ "capsid-core",
  "capsid-error",
  "capsid-host",
  "capsid-identity",
@@ -1393,6 +1433,7 @@ dependencies = [
 name = "capsid-model"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-oci-spec",
  "capsid-protocol",
  "croner",
@@ -1411,6 +1452,7 @@ name = "capsid-network"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-attempt",
+ "capsid-core",
  "capsid-egress",
  "capsid-error",
  "capsid-fault",
@@ -1433,6 +1475,7 @@ name = "capsid-oci-spec"
 version = "0.1.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
+ "capsid-core",
  "fluent-uri",
  "jsonschema",
  "quickcheck",
@@ -1448,7 +1491,7 @@ dependencies = [
 name = "capsid-p2p"
 version = "0.1.0-alpha.2"
 dependencies = [
- "capsid-protocol",
+ "capsid-core",
  "futures-util",
  "libp2p",
  "rustix 1.1.5",
@@ -1468,6 +1511,7 @@ dependencies = [
 name = "capsid-placement"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-egress",
  "capsid-model",
  "capsid-p2p",
@@ -1482,6 +1526,7 @@ dependencies = [
  "capsid-artifact",
  "capsid-attempt",
  "capsid-authority",
+ "capsid-core",
  "capsid-disk",
  "capsid-error",
  "capsid-fault",
@@ -1508,8 +1553,8 @@ name = "capsid-protocol"
 version = "0.1.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
+ "capsid-core",
  "capsid-oci-spec",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1527,6 +1572,7 @@ dependencies = [
  "capsid-client",
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
+ "capsid-core",
  "capsid-error",
  "capsid-host",
  "capsid-identity",
@@ -1553,6 +1599,7 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-attempt",
  "capsid-client",
+ "capsid-core",
  "capsid-error",
  "capsid-fault",
  "capsid-host",
@@ -1575,7 +1622,7 @@ dependencies = [
 name = "capsid-raft"
 version = "0.1.0-alpha.2"
 dependencies = [
- "capsid-protocol",
+ "capsid-core",
  "openraft",
  "rusqlite",
  "serde",
@@ -1590,6 +1637,7 @@ name = "capsid-recovery"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-authority",
+ "capsid-core",
  "capsid-disk",
  "capsid-error",
  "capsid-host",
@@ -1615,6 +1663,7 @@ name = "capsid-registry"
 version = "0.1.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
+ "capsid-core",
  "capsid-image",
  "capsid-model",
  "capsid-oci-spec",
@@ -1637,9 +1686,9 @@ dependencies = [
 name = "capsid-relay"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-protocol",
  "socket2",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1650,6 +1699,7 @@ dependencies = [
  "capsid-checkpoint",
  "capsid-cluster-registry",
  "capsid-controller",
+ "capsid-core",
  "capsid-database",
  "capsid-error",
  "capsid-fault",
@@ -1668,6 +1718,7 @@ name = "capsid-runtime"
 version = "0.1.0-alpha.2"
 dependencies = [
  "bollard",
+ "capsid-core",
  "capsid-host",
  "capsid-image",
  "capsid-model",
@@ -1692,6 +1743,7 @@ name = "capsid-store"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-authority",
+ "capsid-core",
  "capsid-database",
  "capsid-egress",
  "capsid-host",
@@ -1717,6 +1769,7 @@ dependencies = [
  "capsid-attempt",
  "capsid-bundle",
  "capsid-checkpoint",
+ "capsid-core",
  "capsid-disk",
  "capsid-egress",
  "capsid-error",
@@ -1730,7 +1783,6 @@ dependencies = [
  "capsid-store",
  "capsid-task",
  "capsid-transfer",
- "capsid-volume",
  "rustix 1.1.5",
  "serde",
  "serde_json",
@@ -1741,7 +1793,10 @@ dependencies = [
 name = "capsid-task"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
+ "capsid-host",
  "capsid-model",
+ "serde",
  "thiserror 2.0.21",
 ]
 
@@ -1749,6 +1804,7 @@ dependencies = [
 name = "capsid-transfer"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-error",
  "capsid-host",
  "capsid-model",
@@ -1765,6 +1821,7 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-attempt",
  "capsid-authority",
+ "capsid-core",
  "capsid-disk",
  "capsid-error",
  "capsid-fault",
@@ -1793,6 +1850,7 @@ dependencies = [
  "capsid-authority",
  "capsid-bundle",
  "capsid-checkpoint",
+ "capsid-core",
  "capsid-database",
  "capsid-disk",
  "capsid-egress",
@@ -1828,6 +1886,7 @@ name = "capsid-worker-journal"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-authority",
+ "capsid-core",
  "capsid-database",
  "capsid-host",
  "capsid-model",
@@ -1849,6 +1908,7 @@ dependencies = [
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
  "capsid-controller",
+ "capsid-core",
  "capsid-database",
  "capsid-error",
  "capsid-fault",
@@ -1870,6 +1930,7 @@ dependencies = [
 name = "capsid-workspace"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-guest",
  "capsid-protocol",
  "capsid-relay",
@@ -1893,6 +1954,7 @@ dependencies = [
  "capsid-client",
  "capsid-cluster-registry",
  "capsid-controller",
+ "capsid-core",
  "capsid-error",
  "capsid-fault",
  "capsid-host",

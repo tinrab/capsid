@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, slice, str::FromStr};
 
 pub(crate) use capsid_protocol::workspace::Access;
 use capsid_protocol::{
-    path,
+    path, volume,
     workspace::{MAX_MOUNTS, validate_target},
 };
 use serde::{Deserialize, Serialize};
@@ -19,11 +19,11 @@ pub struct WorkspaceMountRequest {
 
     pub target: String,
 
-    #[serde(default = "read_only")]
+    #[serde(default = "default_access")]
     pub access: Access,
 }
 
-fn read_only() -> Access {
+fn default_access() -> Access {
     Access::ReadOnly
 }
 
@@ -76,9 +76,7 @@ impl WorkspaceMount {
 
 impl VolumeMountRequest {
     pub fn validate_all(mounts: &[Self]) -> Result<()> {
-        capsid_protocol::volume::validate_targets(
-            mounts.iter().map(|mount| mount.target.as_str()),
-        )?;
+        volume::validate_targets(mounts.iter().map(|mount| mount.target.as_str()))?;
         let mut volumes = BTreeSet::new();
         for mount in mounts {
             SELECTOR.validate(&mount.volume)?;
@@ -92,9 +90,7 @@ impl VolumeMountRequest {
 
 impl VolumeMount {
     pub fn validate_all(mounts: &[Self]) -> Result<()> {
-        capsid_protocol::volume::validate_targets(
-            mounts.iter().map(|mount| mount.target.as_str()),
-        )?;
+        volume::validate_targets(mounts.iter().map(|mount| mount.target.as_str()))?;
         Ok(())
     }
 }
@@ -188,7 +184,7 @@ impl FromStr for VolumeMountRequest {
                 "volume" if volume.is_none() => volume = Some(value.to_owned()),
                 "target" if target.is_none() => target = Some(value.to_owned()),
                 "mode" if mode.is_none() && matches!(value, "rw" | "ro") => {
-                    mode = Some(value == "ro")
+                    mode = Some(value == "ro");
                 }
                 _ => {
                     return Err(Error::invalid(
@@ -210,8 +206,9 @@ impl FromStr for VolumeMountRequest {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_mount_boundary_rejects_host_paths_sharing_duplicates_and_escaping_targets() -> Result {

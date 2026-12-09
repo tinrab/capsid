@@ -4,22 +4,26 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{self, Child, Command, ExitStatus, Stdio},
-    thread,
     time::{Duration, Instant},
 };
 
 use capsid_artifact::{ArtifactCache, Writer, WriterKind, image};
-use capsid_attempt::ProcessState;
+use capsid_attempt::{ProcessState, run_recorded};
+use capsid_core::{
+    files,
+    thread::JoinExt as _,
+    units::{MIB, mib},
+};
 use capsid_disk::{self as disk, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{PreparationDir, StateLayout};
+use capsid_host::{PreparationDir, StateRoot, output};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
-    AttemptId, Category, MIB, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
+    AttemptId, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
     image::{ConversionKey, ImportRequest, PreparedRecord, ResolvedSource, Stage},
     logs::RetainedLog,
-    mib, process_defaults,
+    process_defaults,
     time::BootId,
     versions,
 };
@@ -36,8 +40,8 @@ use capsid_protocol::{
 use capsid_runtime::{
     Artifact, Channel, DeadlineStream, Firecracker,
     firecracker::{
-        APPLICATION_DISK, CONFIG, Drive, JAIL_ROOT, KERNEL, RUNTIME_DISK, VSOCK_SOCKET, VmConfig,
-        VmmFiles,
+        self, APPLICATION_DISK, CONFIG, Drive, JAIL_ROOT, KERNEL, RUNTIME_DISK, VSOCK_SOCKET,
+        VmConfig, VmmFiles,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -74,24 +78,6 @@ const INPUT_REFERENCE: &str = "reference";
 const WORK_DISK: &str = "work.ext4";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum FormatterState {
-    NotStarted,
-
-    Starting,
-
-    Running { process: ProcessIdentity },
-
-    Exited { code: Option<i32> },
-}
-
-impl FormatterState {
-    pub(crate) fn termination_confirmed(&self) -> bool {
-        matches!(self, Self::NotStarted | Self::Exited { .. })
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Config {
     pub id: PreparationId,
     pub attempt: AttemptId,
@@ -110,9 +96,20 @@ pub(crate) struct Snapshot {
     pub host_boot_id: BootId,
     pub supervisor: ProcessIdentity,
     pub runtime: ProcessState,
-    pub formatter: FormatterState,
+    pub formatter: ProcessState,
     pub state: ExecutionState,
     pub resolution: Option<ResolvedSource>,
+}
+
+impl Snapshot {
+    fn save(&self, directory: &PreparationDir) -> Result<()> {
+        Ok(capsid_host::atomic_json(&directory.status(), self)?)
+    }
+
+    fn enter(&mut self, directory: &PreparationDir, stage: Stage) -> Result<()> {
+        self.state = ExecutionState::Preparing { stage };
+        self.save(directory)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,14 +147,14 @@ struct Negotiated {
     cached: Option<PreparedRecord>,
 }
 
-pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
+pub(crate) fn runtime_dir(root: &StateRoot, config: &Config) -> PathBuf {
     match config.mode {
         RuntimeMode::DiagnosticUnjailed => root.preparation(config.id).vm(),
         RuntimeMode::Jailed => root.jail(config.attempt).join(JAIL_ROOT),
     }
 }
 
-pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
+pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
     let authorized_attempt = guard::authorize_worker(root, id, &owner)?;
     let directory = root.preparation(id);
     let config: Config = capsid_host::read_json(&directory.config())?;
@@ -178,13 +175,13 @@ pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> R
         host_boot_id: config.host_boot_id.clone(),
         supervisor: capsid_host::process_identity(process::id())?,
         runtime: ProcessState::NotStarted,
-        formatter: FormatterState::NotStarted,
+        formatter: ProcessState::NotStarted,
         state: ExecutionState::Preparing {
             stage: Stage::Allocating,
         },
         resolution: None,
     };
-    capsid_host::atomic_json(&directory.status(), &snapshot)?;
+    snapshot.save(&directory)?;
     fault::point(root, "builder_preparation", config.attempt)?;
     let result = match config.request.runtime {
         Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
@@ -192,9 +189,7 @@ pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> R
             prepare_container(root, &directory, &config, &mut snapshot)
         }
     };
-    if matches!(snapshot.runtime, ProcessState::NotStarted)
-        && snapshot.formatter.termination_confirmed()
-    {
+    if matches!(snapshot.runtime, ProcessState::NotStarted) && snapshot.formatter.settled() {
         snapshot.runtime = ProcessState::Exited { code: None };
     }
 
@@ -212,7 +207,7 @@ pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> R
             (conversion, publication)
         }
         Err(error) => {
-            let failure = error.failure(FailureCategory::ConversionFailed);
+            let failure = error.image_failure(FailureCategory::ConversionFailed);
             snapshot.state = ExecutionState::Failed {
                 reason: failure.reason,
                 category: failure.category,
@@ -220,7 +215,7 @@ pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> R
             (None, None)
         }
     };
-    capsid_host::atomic_json(&directory.status(), &snapshot)?;
+    snapshot.save(&directory)?;
     if let Some(publication) = publication {
         let receipt = publication.finish()?;
         ArtifactCache::open(root)
@@ -234,7 +229,7 @@ pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> R
 }
 
 fn execute(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -242,7 +237,7 @@ fn execute(
     let vm = runtime_dir(root, config);
     stage_vm(root, directory, config, snapshot, &vm)?;
     let (status, selection) = run_builder(root, directory, config, snapshot, &vm)?;
-    let result = builder_report(directory, config, &status)?;
+    let result = builder_report(directory, config, status)?;
     let selected = selection
         .ok_or_else(|| Error::internal("builder committed without a source resolution"))?;
     if selected.resolution.manifest != result.resolution.manifest
@@ -253,10 +248,7 @@ fn execute(
         ));
     }
 
-    snapshot.state = ExecutionState::Preparing {
-        stage: Stage::Publishing,
-    };
-    capsid_host::atomic_json(&directory.status(), snapshot)?;
+    snapshot.enter(directory, Stage::Publishing)?;
     fault::point(root, "builder_publication", config.attempt)?;
     match (result.outcome, selected.cached) {
         (Outcome::Reused, Some(image)) => Ok(Completed {
@@ -281,13 +273,13 @@ fn execute(
 }
 
 fn stage_vm(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
     vm: &Path,
 ) -> Result<()> {
-    capsid_host::private_directory(vm)?;
+    files::private_directory(vm)?;
     Channel::in_directory(vm).check()?;
     for (asset, name) in [
         (&config.assets.kernel, KERNEL),
@@ -299,7 +291,7 @@ fn stage_vm(
     }
 
     let input = directory.input();
-    capsid_host::private_directory(&input)?;
+    files::private_directory(&input)?;
     let source = root.artifact(&config.request.archive);
     if ContentDigest::read(File::open(&source)?)? != config.request.archive {
         return Err(Error::from(ImageFailure::new(
@@ -344,18 +336,12 @@ fn stage_vm(
         fs::set_permissions(vm.join(name), fs::Permissions::from_mode(mode))?;
     }
 
-    vmm_config(config, vm).write(&vm.join(CONFIG))?;
+    vmm_config(config).write(&vm.join(CONFIG))?;
     Ok(())
 }
 
-fn vmm_config(config: &Config, vm: &Path) -> VmConfig {
-    let path = |name: &str| {
-        if config.mode == RuntimeMode::Jailed {
-            format!("/{name}")
-        } else {
-            vm.join(name).display().to_string()
-        }
-    };
+fn vmm_config(config: &Config) -> VmConfig {
+    let path = |name: &str| firecracker::guest_path(config.mode, name);
     VmConfig::new(
         path(KERNEL),
         &format!("{KERNEL_ARGUMENT}={}", config.attempt),
@@ -379,7 +365,7 @@ pub(crate) fn pipeline_timeout(archive_bytes: u64) -> Duration {
     2 * FORMAT_TIMEOUT + preparation_timeout(mib(Disks::for_archive(archive_bytes).input_mib))
 }
 
-fn builder_command(root: &Path, config: &Config, vm: &Path) -> Result<Command> {
+fn builder_command(root: &StateRoot, config: &Config, vm: &Path) -> Result<Command> {
     let firecracker = config.firecracker.as_ref().ok_or_else(|| {
         Error::unsupported("this worker is not configured for the firecracker runtime")
     })?;
@@ -398,7 +384,7 @@ fn builder_command(root: &Path, config: &Config, vm: &Path) -> Result<Command> {
 // Runs the builder VM to exit and returns its status with the source
 // resolution it negotiated.
 fn run_builder(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -419,10 +405,7 @@ fn run_builder(
         snapshot.runtime = ProcessState::Running {
             process: capsid_host::process_identity(child.id())?,
         };
-        snapshot.state = ExecutionState::Preparing {
-            stage: Stage::Validating,
-        };
-        capsid_host::atomic_json(&directory.status(), snapshot)?;
+        snapshot.enter(directory, Stage::Validating)?;
         let stdout = child
             .stdout
             .take()
@@ -431,26 +414,16 @@ fn run_builder(
             .stderr
             .take()
             .ok_or_else(|| Error::internal("missing builder stderr"))?;
-        capture = Some(capsid_host::output::capture(
-            stdout,
-            stderr,
-            directory.serial(),
-        ));
+        capture = Some(output::capture(stdout, stderr, directory.serial()));
         selection = negotiate(root, directory, config, snapshot, &mut child, deadline)?;
         wait(&mut child, deadline, "image preparation")
     })();
-    if child.try_wait()?.is_none() {
-        child.kill()?;
-    }
-
-    let status = child.wait()?;
+    let status = capsid_host::reap(&mut child)?;
     snapshot.runtime = ProcessState::Exited {
         code: status.code(),
     };
     if let Some(capture) = capture {
-        capture
-            .join()
-            .map_err(|_| Error::internal("builder serial collector failed"))??;
+        capture.join_named("builder serial collector")??;
     }
 
     if let Some(failure) = reported_failure(directory, config) {
@@ -479,7 +452,7 @@ fn reported_failure(directory: &PreparationDir, config: &Config) -> Option<Image
 fn builder_report(
     directory: &PreparationDir,
     config: &Config,
-    status: &ExitStatus,
+    status: ExitStatus,
 ) -> Result<Report> {
     if !status.success() {
         return Err(Error::internal(format!("builder VMM exited: {status}")));
@@ -516,7 +489,7 @@ fn builder_report(
 }
 
 fn publish_output(
-    root: &Path,
+    root: &StateRoot,
     config: &Config,
     vm: &Path,
     output_bytes: u64,
@@ -584,7 +557,7 @@ fn publish_output(
 }
 
 fn prepare_container(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -597,10 +570,7 @@ fn prepare_container(
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));
     fs::remove_dir_all(&layout)?;
     let resolved = resolved?;
-    snapshot.state = ExecutionState::Preparing {
-        stage: Stage::Publishing,
-    };
-    capsid_host::atomic_json(&directory.status(), snapshot)?;
+    snapshot.enter(directory, Stage::Publishing)?;
     let manifest = image::container_manifest(
         config.request.runtime,
         &resolved.manifest,
@@ -634,7 +604,7 @@ fn prepare_container(
 }
 
 fn negotiate(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -673,10 +643,7 @@ fn negotiate(
         manifest: resolution.manifest.clone(),
         conversion: key.clone(),
     });
-    snapshot.state = ExecutionState::Preparing {
-        stage: Stage::Resolved,
-    };
-    capsid_host::atomic_json(&directory.status(), snapshot)?;
+    snapshot.enter(directory, Stage::Resolved)?;
     // The selected digest is durable before the first materialization side effect.
     fault::point(root, "builder_resolved", config.attempt)?;
     let conversion = claim_conversion(root, &key, child, deadline)?;
@@ -690,14 +657,14 @@ fn negotiate(
         ));
     }
 
-    snapshot.state = ExecutionState::Preparing {
-        stage: if cached.is_some() {
+    snapshot.enter(
+        directory,
+        if cached.is_some() {
             Stage::CacheHit
         } else {
             Stage::Unpacking
         },
-    };
-    capsid_host::atomic_json(&directory.status(), snapshot)?;
+    )?;
     write_frame(
         &mut stream,
         &Decision {
@@ -723,19 +690,13 @@ fn connect_builder(
     child: &mut Child,
     deadline: Instant,
 ) -> Result<Option<DeadlineStream>> {
-    loop {
+    let connected = capsid_core::poll_until(remaining(deadline), POLL_INTERVAL, || {
         if child.try_wait()?.is_some() {
-            return Ok(None);
+            return Ok(Some(None));
         }
 
-        if Instant::now() >= deadline {
-            return Err(Error::timed_out("builder resolution deadline expired"));
-        }
-        match channel.connect(
-            ports::BUILDER,
-            CONNECT_TIMEOUT.min(deadline.saturating_duration_since(Instant::now())),
-        ) {
-            Ok(stream) => return Ok(Some(stream)),
+        match channel.connect(ports::BUILDER, CONNECT_TIMEOUT.min(remaining(deadline))) {
+            Ok(stream) => Ok(Some(Some(stream))),
             Err(error)
                 if matches!(
                     error.kind(),
@@ -746,42 +707,51 @@ fn connect_builder(
                         | io::ErrorKind::BrokenPipe
                 ) =>
             {
-                thread::sleep(POLL_INTERVAL)
+                Ok(None)
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => Err(Error::from(error)),
         }
-    }
+    })?;
+    connected.ok_or_else(|| Error::timed_out("builder resolution deadline expired"))
 }
 
 // Another builder may hold the conversion for the same source; wait while it
 // works and this builder is still alive.
 fn claim_conversion(
-    root: &Path,
+    root: &StateRoot,
     key: &ConversionKey,
     child: &mut Child,
     deadline: Instant,
 ) -> Result<Conversion> {
-    loop {
-        match Conversion::claim(root, key) {
-            Ok(conversion) => return Ok(conversion),
-            Err(error)
-                if error.category() == Category::Busy
-                    && Instant::now() < deadline
-                    && child.try_wait()?.is_none() =>
-            {
-                thread::sleep(POLL_INTERVAL)
-            }
-            Err(error) => return Err(error),
-        }
+    let mut last = None;
+    let claimed =
+        capsid_core::poll_until(
+            remaining(deadline),
+            POLL_INTERVAL,
+            || match Conversion::claim(root, key) {
+                Ok(conversion) => Ok(Some(conversion)),
+                Err(error) if error.is_busy() && child.try_wait()?.is_none() => {
+                    last = Some(error);
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            },
+        )?;
+    match (claimed, last) {
+        (Some(conversion), _) => Ok(conversion),
+        (None, Some(error)) => Err(error),
+        (None, None) => Err(Error::timed_out("builder conversion claim timed out")),
     }
 }
 
+fn remaining(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
 fn wait(child: &mut Child, deadline: Instant, what: &str) -> Result<()> {
-    capsid_host::poll_until(
-        deadline.saturating_duration_since(Instant::now()),
-        POLL_INTERVAL,
-        || Ok::<_, io::Error>(child.try_wait()?.map(drop)),
-    )?
+    capsid_core::poll_until(remaining(deadline), POLL_INTERVAL, || {
+        Ok::<_, io::Error>(child.try_wait()?.map(drop))
+    })?
     .ok_or_else(|| Error::timed_out(format!("{what} timed out")))
 }
 
@@ -811,7 +781,7 @@ impl Disks {
 }
 
 fn format_disk(
-    root: &Path,
+    root: &StateRoot,
     directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
@@ -829,45 +799,26 @@ fn format_disk(
     snapshot.state = ExecutionState::Preparing {
         stage: Stage::Formatting,
     };
-    snapshot.formatter = FormatterState::Starting;
-    capsid_host::atomic_json(&directory.status(), snapshot)?;
-    fault::point(root, "builder_formatter_authorized", config.attempt)?;
-    let deadline = Instant::now() + FORMAT_TIMEOUT;
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            snapshot.formatter = FormatterState::Exited { code: None };
-            capsid_host::atomic_json(&directory.status(), snapshot)?;
-            return Err(error.into());
-        }
-    };
-    let execution = (|| {
-        fault::point(root, "builder_formatter_spawned", config.attempt)?;
-        let process = match capsid_host::process_identity(child.id()) {
-            Ok(process) => process,
-            Err(_) if child.try_wait()?.is_some() => return Ok(()),
-            Err(error) => return Err(error.into()),
-        };
-        snapshot.formatter = FormatterState::Running { process };
-        capsid_host::atomic_json(&directory.status(), snapshot)?;
-        fault::point(root, "builder_formatter_recorded", config.attempt)?;
-        wait(
-            &mut child,
-            deadline,
-            "builder scratch filesystem formatting",
-        )
-    })();
-    if child.try_wait()?.is_none() {
-        child.kill()?;
-    }
-
-    let status = child.wait()?;
-    snapshot.formatter = FormatterState::Exited {
-        code: status.code(),
-    };
-    capsid_host::atomic_json(&directory.status(), snapshot)?;
-    fault::point(root, "builder_formatter_reaped", config.attempt)?;
-    execution?;
+    let status = run_recorded(
+        &mut command,
+        "builder scratch filesystem formatting",
+        FORMAT_TIMEOUT,
+        |state| {
+            let reached = match &state {
+                ProcessState::Starting => Some("builder_formatter_authorized"),
+                ProcessState::Running { .. } => {
+                    fault::point(root, "builder_formatter_spawned", config.attempt)?;
+                    Some("builder_formatter_recorded")
+                }
+                ProcessState::Exited { .. } => Some("builder_formatter_reaped"),
+                ProcessState::NotStarted => None,
+            };
+            snapshot.formatter = state;
+            snapshot.save(directory)?;
+            reached.map_or(Ok(()), |name| fault::point(root, name, config.attempt))
+        },
+        |_| Ok(()),
+    )?;
     if !status.success() {
         return Err(Error::internal(
             "builder scratch filesystem formatting failed",

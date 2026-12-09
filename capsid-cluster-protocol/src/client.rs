@@ -1,8 +1,11 @@
-use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_client::Attachment;
-use capsid_error::{self as error, Error, Result};
-use capsid_host::ServiceTask;
+use capsid_error::{Error, Result};
+use capsid_host::{
+    ServiceTask, StateRoot,
+    net::{self, Upgrade},
+};
 use capsid_identity::{ControlTransport, Credentials, Info};
 use capsid_model::{
     NodeId,
@@ -13,7 +16,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
     client::conn::http1::{self, Connection, SendRequest},
-    header::{CONNECTION, CONTENT_TYPE, HOST, UPGRADE},
+    header::{CONNECTION, CONTENT_TYPE, HOST},
     http::{HeaderMap, Request, StatusCode},
     upgrade::Upgraded,
 };
@@ -40,7 +43,7 @@ const MAX_ATTEMPTS: usize = 8;
 // Opens the node's transport to a controller and its TLS session, which names
 // the controller by the address it is known at.
 pub async fn connect_tls(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     target: Endpoint,
     traffic: Traffic,
@@ -53,7 +56,7 @@ pub async fn connect_tls(
 }
 
 async fn handshake(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     target: Endpoint,
     route: Route,
@@ -66,7 +69,7 @@ async fn handshake(
 }
 
 pub async fn attachment_connect(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     credentials: Credentials<'_>,
     claim: &Claim,
@@ -93,7 +96,7 @@ where
 }
 
 async fn attachment_once(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     target: Endpoint,
     credentials: Credentials<'_>,
@@ -109,38 +112,28 @@ async fn attachment_once(
                 let _ = connection.with_upgrades().await;
                 Ok(())
             });
-        let request = Request::builder()
-            .method(route.method())
-            .uri(route.path())
-            .header(HOST, CLUSTER_HOST)
-            .header(CONNECTION, "upgrade")
-            .header(UPGRADE, ATTACHMENT_PROTOCOL)
-            .body(Full::new(Bytes::from(body)))
-            .map_err(HttpError::from)?;
-        let mut response = sender
-            .send_request(request)
-            .await
-            .map_err(HttpError::from)?;
-        if response.status() != StatusCode::SWITCHING_PROTOCOLS
-            || response
-                .headers()
-                .get(UPGRADE)
-                .is_none_or(|value| value != ATTACHMENT_PROTOCOL)
-        {
+        let request = net::upgrade_request(
+            Request::builder()
+                .method(route.method())
+                .uri(route.path())
+                .header(HOST, CLUSTER_HOST),
+            ATTACHMENT_PROTOCOL,
+        )
+        .body(Full::new(Bytes::from(body)))
+        .map_err(HttpError::from)?;
+        let Upgrade::Switched(upgraded) =
+            net::upgrade(&mut sender, request, ATTACHMENT_PROTOCOL).await?
+        else {
             return Err(Error::denied("worker attachment was rejected"));
-        }
-
-        let upgraded = hyper::upgrade::on(&mut response)
-            .await
-            .map_err(HttpError::from)?;
+        };
         drop(connection);
-        Ok(TokioIo::new(upgraded))
+        Ok(upgraded)
     })
     .await?
 }
 
-pub async fn request<T: DeserializeOwned>(
-    root: &Path,
+pub(crate) async fn request<T: DeserializeOwned>(
+    root: &StateRoot,
     info: &Info,
     credentials: Option<Credentials<'_>>,
     route: Route,
@@ -152,7 +145,7 @@ pub async fn request<T: DeserializeOwned>(
 }
 
 pub async fn request_bytes(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     credentials: Option<Credentials<'_>>,
     route: Route,
@@ -195,18 +188,19 @@ pub async fn request_bytes(
 }
 
 fn not_executed(error: &Error) -> bool {
-    error::leader(error).is_some()
-        || error::find::<io::Error>(error)
+    error.leader().is_some()
+        || error
+            .io()
             .is_some_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
 }
 
 fn leader_hint(error: &Error) -> Option<Endpoint> {
-    let address: SocketAddr = error::leader(error)??.parse().ok()?;
+    let address: SocketAddr = error.leader()??.parse().ok()?;
     Endpoint::try_from(address).ok()
 }
 
 async fn request_once(
-    root: &Path,
+    root: &StateRoot,
     info: &Info,
     target: Endpoint,
     credentials: Option<Credentials<'_>>,

@@ -6,7 +6,7 @@ use std::{
     str::FromStr,
 };
 
-use capsid_protocol::named_enum;
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -29,31 +29,8 @@ named_enum! {
     }
 }
 
-impl FromStr for Role {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("role must be worker, proxy, or controller"))
-    }
-}
-
 #[cfg(feature = "sql")]
-impl rusqlite::ToSql for Role {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for Role {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-    }
-}
+capsid_core::sql_text!(Role);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,15 +121,15 @@ impl Labels {
     }
 
     // These labels with `child`'s added, keeping these where both set a key.
-    pub fn under(&self, child: &Labels) -> Labels {
+    pub fn under(&self, child: &Self) -> Self {
         let mut labels = child.0.clone();
         labels.extend(self.0.clone());
-        Labels(labels)
+        Self(labels)
     }
 
     // The pairs both carry.
-    pub fn intersection(&self, other: &Labels) -> Labels {
-        Labels(
+    pub fn intersection(&self, other: &Self) -> Self {
+        Self(
             self.0
                 .iter()
                 .filter(|(key, value)| other.get(key) == Some(value.as_str()))
@@ -161,10 +138,26 @@ impl Labels {
         )
     }
 
-    pub fn contains(&self, required: &Labels) -> bool {
+    pub fn contains(&self, required: &Self) -> bool {
         required
             .iter()
             .all(|(key, value)| self.get(key) == Some(value))
+    }
+}
+
+impl Labels {
+    // Labels from `KEY=VALUE` pairs given one by one, such as repeated
+    // command-line flags, where a repeated key is a mistake.
+    pub fn from_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Result<Self> {
+        let mut labels = BTreeMap::new();
+        for (key, value) in pairs {
+            if labels.contains_key(&key) {
+                return Err(Error::invalid(format!("label {key} is given twice")));
+            }
+
+            labels.insert(key, value);
+        }
+        Self::try_from(labels)
     }
 }
 
@@ -233,8 +226,9 @@ impl From<Labels> for BTreeMap<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     fn label(key: &str, value: &str) -> crate::Result<Labels> {
         Labels::try_from(BTreeMap::from([(key.to_owned(), value.to_owned())]))

@@ -1,8 +1,9 @@
+use capsid_core::testing::Result;
+
 use super::*;
 use crate::{
     ProjectId,
     project::{Policy, Usage, validate_issuer_destinations},
-    testing::Result,
 };
 
 fn level(path: Option<&str>, profile: Option<Profile>, restriction: Restriction) -> Level {
@@ -189,7 +190,7 @@ fn test_an_update_that_clears_a_rate_or_ports_keeps_the_clear() -> Result {
 }
 
 #[test]
-fn test_a_job_timeout_takes_the_default_and_is_cut_to_the_ceiling() -> Result {
+fn test_a_job_timeout_takes_the_default_and_is_cut_to_the_ceiling() {
     let mut profile = free();
     assert_eq!(one_level(profile.clone()).job_timeout(None), None);
     assert_eq!(
@@ -203,7 +204,6 @@ fn test_a_job_timeout_takes_the_default_and_is_cut_to_the_ceiling() -> Result {
     assert_eq!(terms.job_timeout(None), Some(10_000));
     // A job deployed before the ceiling fell is cut at its next attempt.
     assert_eq!(terms.job_timeout(Some(500_000)), Some(60_000));
-    Ok(())
 }
 
 // The provider gives X `gold`; X gives acme `free`; acme restricts itself.
@@ -342,7 +342,7 @@ fn test_policies_narrow_ports_egress_and_placement() -> Result {
 }
 
 #[test]
-fn test_issuer_destinations_narrow_to_what_both_levels_allow() -> Result {
+fn test_issuer_destinations_narrow_to_what_both_levels_allow() {
     let destinations = |entries: &[&str]| -> BTreeSet<String> {
         entries.iter().map(|entry| (*entry).to_owned()).collect()
     };
@@ -375,5 +375,4 @@ fn test_issuer_destinations_narrow_to_what_both_levels_allow() -> Result {
             "{invalid:?}"
         );
     }
-    Ok(())
 }

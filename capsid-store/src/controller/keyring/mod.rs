@@ -5,10 +5,10 @@ use capsid_model::{
     keyring::{Seal, SealKind, Status, Term},
     time::UnixMillis,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use crate::controller::ControllerStore;
+use crate::{controller::ControllerStore, conversion::to_u8};
 
 // The most project keys and secret values one pass rewraps, so that no pass
 // holds the controller database for long after a rotation.
@@ -117,15 +117,8 @@ impl NewSeal<'_> {
     }
 }
 
-fn created_at(now: UnixMillis) -> Result<i64> {
-    records::signed(now.as_ms())
-}
-
 fn newest_term(connection: &Connection) -> Result<Option<u64>> {
-    records::value::<Option<i64>>(connection, NEWEST_TERM, [])?
-        .flatten()
-        .map(records::unsigned)
-        .transpose()
+    Ok(records::value::<Option<u64>>(connection, NEWEST_TERM, [])?.flatten())
 }
 
 fn term_key(
@@ -134,8 +127,8 @@ fn term_key(
     authority: Uuid,
     term: u64,
 ) -> Result<SealingKey> {
-    let envelope = records::value::<Vec<u8>>(connection, TERM, [records::signed(term)?])?
-        .ok_or_else(|| StoreError::corrupt("keyring term"))?;
+    let envelope = records::value::<Vec<u8>>(connection, TERM, [term])?
+        .ok_or_else(|| StoreError::corrupt("stored keyring term is corrupt"))?;
     root.open_key(Context::term(authority, term)?, &envelope)
         .map_err(|_| StoreError::denied("the key does not open this cluster's keyring"))
 }
@@ -159,14 +152,13 @@ pub(crate) fn project_key(
     project: ProjectId,
     generation: u64,
 ) -> Result<SealingKey> {
-    let (term, envelope) = connection
-        .prepare_cached(PROJECT_KEY)?
-        .query_row(params![project, records::signed(generation)?], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })
-        .optional()?
-        .ok_or_else(|| StoreError::corrupt("project key"))?;
-    let term = records::unsigned(term)?;
+    let (term, envelope) = records::row(
+        connection,
+        PROJECT_KEY,
+        params![project, generation],
+        |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+    )?
+    .ok_or_else(|| StoreError::corrupt("stored project key is corrupt"))?;
     Ok(term_key(connection, root, authority, term)?.open_key(
         Context::project_key(authority, project.as_uuid(), generation, term)?,
         &envelope,
@@ -194,10 +186,7 @@ pub(crate) fn current_project_key(
 }
 
 fn newest_generation(connection: &Connection, project: ProjectId) -> Result<Option<u64>> {
-    records::value::<Option<i64>>(connection, NEWEST_GENERATION, [project])?
-        .flatten()
-        .map(records::unsigned)
-        .transpose()
+    Ok(records::value::<Option<u64>>(connection, NEWEST_GENERATION, [project])?.flatten())
 }
 
 fn insert_project_key(
@@ -213,14 +202,11 @@ fn insert_project_key(
         Context::project_key(authority, project.as_uuid(), generation, term)?,
         &key,
     )?;
-    connection
-        .prepare_cached(INSERT_PROJECT_KEY)?
-        .execute(params![
-            project,
-            records::signed(generation)?,
-            records::signed(term)?,
-            envelope
-        ])?;
+    records::execute(
+        connection,
+        INSERT_PROJECT_KEY,
+        params![project, generation, term, envelope],
+    )?;
     Ok(key)
 }
 
@@ -247,13 +233,11 @@ fn write_seal(
             secret::split(root.expose(), *shares, *threshold)?,
         ),
     };
-    connection.prepare_cached(PUT_SEAL)?.execute(params![
-        seal.kind(),
-        threshold,
-        shares,
-        envelope,
-        created_at(now)?
-    ])?;
+    records::execute(
+        connection,
+        PUT_SEAL,
+        params![seal.kind(), threshold, shares, envelope, now],
+    )?;
     Ok(split)
 }
 
@@ -264,54 +248,28 @@ impl ControllerStore {
 
     // The keyring as this controller sees it, with `keyring` its own handle.
     pub fn keyring_status(&self, keyring: &Keyring) -> Result<Status> {
-        let seals = self
-            .connection
-            .prepare_cached(SEALS)?
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, SealKind>(0)?,
-                    row.get::<_, Option<u8>>(1)?,
-                    row.get::<_, Option<u8>>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .map(|(kind, threshold, shares, created)| {
-                Ok(Seal {
-                    kind,
-                    threshold,
-                    shares,
-                    created_at: UnixMillis::from_ms(records::unsigned(created)?),
-                })
+        let tx = self.connection.snapshot()?;
+        let seals = records::rows(&tx, SEALS, [], |row| {
+            Ok(Seal {
+                kind: row.get(0)?,
+                threshold: row.get(1)?,
+                shares: row.get(2)?,
+                created_at: row.get(3)?,
             })
-            .collect::<Result<_>>()?;
-        let terms = self
-            .connection
-            .prepare_cached(TERMS)?
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .map(|(number, created, keys)| {
-                Ok(Term {
-                    number: records::unsigned(number)?,
-                    project_keys: records::unsigned(keys)?,
-                    created_at: UnixMillis::from_ms(records::unsigned(created)?),
-                })
+        })?;
+        let terms = records::rows(&tx, TERMS, [], |row| {
+            Ok(Term {
+                number: row.get(0)?,
+                created_at: row.get(1)?,
+                project_keys: row.get(2)?,
             })
-            .collect::<Result<_>>()?;
+        })?;
         Ok(Status {
             sealed: keyring.is_sealed(),
-            shares_held: u8::try_from(keyring.shares_held()).unwrap_or(u8::MAX),
+            shares_held: to_u8(keyring.shares_held(), "keyring shares held")?,
             seals,
             terms,
-            values_to_rewrap: records::count(&self.connection, COUNT_STALE_VALUES, [])?,
+            values_to_rewrap: records::count(&tx, COUNT_STALE_VALUES, [])?,
         })
     }
 
@@ -329,11 +287,11 @@ impl ControllerStore {
         }
 
         let term = SealingKey::random()?;
-        tx.prepare_cached(INSERT_TERM)?.execute(params![
-            1,
-            root.seal_key(Context::term(authority, 1)?, &term)?,
-            created_at(now)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_TERM,
+            params![1, root.seal_key(Context::term(authority, 1)?, &term)?, now],
+        )?;
         let shares = write_seal(&tx, authority, root, seal, now)?;
         tx.commit()?;
         Ok(shares)
@@ -357,7 +315,7 @@ impl ControllerStore {
     pub fn remove_seal(&mut self, kind: SealKind) -> Result<()> {
         let tx = self.connection.write()?;
         let seals = records::count(&tx, COUNT_SEALS, [])?;
-        if tx.prepare_cached(DELETE_SEAL)?.execute([kind])? == 0 {
+        if records::execute(&tx, DELETE_SEAL, [kind])? == 0 {
             return Err(StoreError::conflict(format!(
                 "the keyring has no {kind} seal"
             )));
@@ -418,11 +376,15 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let (newest, _) = newest_term_key(&tx, root, authority)?;
         let term = newest + 1;
-        tx.prepare_cached(INSERT_TERM)?.execute(params![
-            records::signed(term)?,
-            root.seal_key(Context::term(authority, term)?, &SealingKey::random()?)?,
-            created_at(now)?
-        ])?;
+        records::execute(
+            &tx,
+            INSERT_TERM,
+            params![
+                term,
+                root.seal_key(Context::term(authority, term)?, &SealingKey::random()?)?,
+                now
+            ],
+        )?;
         tx.commit()?;
         Ok(term)
     }
@@ -451,16 +413,15 @@ impl ControllerStore {
             return Ok(0);
         };
         let mut moved = 0;
-        let stale: Vec<(ProjectId, i64, i64, Vec<u8>)> = tx
-            .prepare_cached(STALE_PROJECT_KEYS)?
-            .query_map(params![records::signed(newest)?, REWRAP_BATCH], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let stale: Vec<(ProjectId, u64, u64, Vec<u8>)> = records::rows(
+            &tx,
+            STALE_PROJECT_KEYS,
+            params![newest, REWRAP_BATCH],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
         if !stale.is_empty() {
             let sealer = term_key(&tx, root, authority, newest)?;
             for (project, generation, term, envelope) in stale {
-                let (generation, term) = (records::unsigned(generation)?, records::unsigned(term)?);
                 let key = term_key(&tx, root, authority, term)?.open_key(
                     Context::project_key(authority, project.as_uuid(), generation, term)?,
                     &envelope,
@@ -469,19 +430,17 @@ impl ControllerStore {
                     Context::project_key(authority, project.as_uuid(), generation, newest)?,
                     &key,
                 )?;
-                tx.prepare_cached(REWRAP_PROJECT_KEY)?.execute(params![
-                    project,
-                    records::signed(generation)?,
-                    records::signed(newest)?,
-                    envelope
-                ])?;
+                records::execute(
+                    &tx,
+                    REWRAP_PROJECT_KEY,
+                    params![project, generation, newest, envelope],
+                )?;
                 moved += 1;
             }
         }
 
-        let values: Vec<(ProjectId, String, i64, i64, Vec<u8>)> = tx
-            .prepare_cached(STALE_VALUES)?
-            .query_map([REWRAP_BATCH], |row| {
+        let values: Vec<(ProjectId, String, u64, u64, Vec<u8>)> =
+            records::rows(&tx, STALE_VALUES, [REWRAP_BATCH], |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
@@ -489,13 +448,10 @@ impl ControllerStore {
                     row.get(3)?,
                     row.get(4)?,
                 ))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+            })?;
         for (project, secret, revision, generation, envelope) in values {
-            let id =
-                Uuid::parse_str(&secret).map_err(|_| StoreError::corrupt("secret identity"))?;
-            let (revision, generation) =
-                (records::unsigned(revision)?, records::unsigned(generation)?);
+            let id = Uuid::parse_str(&secret)
+                .map_err(|_| StoreError::corrupt("stored secret identity is corrupt"))?;
             let value = project_key(&tx, root, authority, project, generation)?.open(
                 Context::value(authority, project.as_uuid(), id, revision, generation)?,
                 &envelope,
@@ -505,17 +461,16 @@ impl ControllerStore {
                 Context::value(authority, project.as_uuid(), id, revision, newest)?,
                 value.expose(),
             )?;
-            tx.prepare_cached(REWRAP_VALUE)?.execute(params![
-                secret,
-                records::signed(revision)?,
-                records::signed(newest)?,
-                envelope
-            ])?;
+            records::execute(
+                &tx,
+                REWRAP_VALUE,
+                params![secret, revision, newest, envelope],
+            )?;
             moved += 1;
         }
 
-        tx.execute(DROP_PROJECT_KEYS, [])?;
-        tx.execute(DROP_TERMS, [])?;
+        records::execute(&tx, DROP_PROJECT_KEYS, [])?;
+        records::execute(&tx, DROP_TERMS, [])?;
         tx.commit()?;
         Ok(moved)
     }

@@ -4,7 +4,6 @@ mod tasks;
 
 use std::{
     collections::BTreeMap,
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,6 +15,7 @@ use capsid_cluster_registry::placement::require_online_worker;
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, WorkspaceId,
     time::UnixMillis,
@@ -136,8 +136,8 @@ impl Controller {
     fn start(&mut self, context: &mut Context<'_>, workspace: &Workspace) -> Result<()> {
         let instance = context.store.find_instance(workspace.storage)?;
         let route = match select_route(
-            context.store,
             context.root,
+            context.store,
             &instance,
             Side::Storage,
             context.wall,
@@ -172,7 +172,7 @@ impl Controller {
     }
 }
 
-async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageResult> {
+async fn run(work: &Work, broker: Arc<Broker>, root: &StateRoot) -> Result<StorageResult> {
     let result = perform(work, broker).await?;
     if !matches!(result, StorageResult::Error { .. }) {
         let name = if work.workspace.state == State::Creating {
@@ -186,8 +186,8 @@ async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageRes
 }
 
 fn select_route(
+    root: &StateRoot,
     store: &ControllerStore,
-    root: &Path,
     instance: &Instance,
     side: Side,
     now: UnixMillis,
@@ -209,7 +209,7 @@ fn select_route(
         attempt: instance.attempt,
     };
     attachment::check(store, &target, access, now)?;
-    require_online_worker(store, root, node, &[Capability::Attachments, capability])?;
+    require_online_worker(root, store, node, &[Capability::Attachments, capability])?;
     Ok(Route::Remote(target))
 }
 
@@ -285,7 +285,9 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Res
         {
             state
         }
-        StorageResult::Error { message } => return Err(Error::internal(message)),
+        StorageResult::Error { category, message } => {
+            return Err(Error::failure(category, message));
+        }
         _ => {
             return Err(Error::invalid(
                 "workspace receipt differs from the accepted allocation",

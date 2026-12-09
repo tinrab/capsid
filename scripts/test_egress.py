@@ -12,8 +12,6 @@ import contextlib
 import http.client
 import json
 import os
-import shutil
-import signal
 import socket
 import struct
 import subprocess
@@ -22,7 +20,6 @@ import traceback
 import uuid
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_http import available, fetch, unused_port
 from acceptance_network import (
@@ -35,7 +32,9 @@ from acceptance_network import (
     serve_http,
     stop,
 )
-from acceptance_report import Report
+from acceptance_process import kill
+from acceptance_process import process as alive
+from acceptance_suite import suite
 from cli_session import CliSession
 
 UDP_ECHO = ("93.184.216.34", 18081)
@@ -91,41 +90,63 @@ def lab(args):
     assert {
         v["ifname"] for v in json.loads(command("ip", "-json", "link", "show"))
     } == {"lo"}
-    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-er-", default_dir="/var/tmp"))
-    docker = args.runtime == "docker"
-    runtime = ["--runtime", "docker", "--isolation", args.isolation] if docker else []
-    session = CliSession(
-        args.capsid,
-        root,
-        args.report_dir,
-        True,
-        args.assets,
-        daemon_args=(
-            "--dns-upstream",
-            "93.184.216.53",
-            "--egress-deny",
-            "93.184.216.37",
-            *(["--docker-socket", args.docker_socket] if docker else []),
-            *(
-                ["--gvisor-runtime", args.gvisor_runtime]
-                if args.isolation == "gvisor"
-                else []
-            ),
-        ),
-        default_egress=None,
-    )
-    report = Report(
-        args.report_dir,
-        capsid=session.capsid,
-        guest_assets=json.loads(args.assets.read_bytes()),
+    with suite(
+        args,
+        "capsid-er-",
         real_internet_tested=False,
         runtime=args.runtime,
         isolation=args.isolation,
-    )
-    checks, processes = report.checks, []
-    world, clean = None, False
-    try:
+    ) as report:
+        root = report.root
+        report["guest_assets"] = json.loads(args.assets.read_bytes())
+        docker = args.runtime == "docker"
+        runtime = (
+            ["--runtime", "docker", "--isolation", args.isolation] if docker else []
+        )
+        processes = []
+        world = None
+
+        @report.defer
+        def close_world():
+            if world:
+                world.close()
+
+        @report.defer
+        def stop_processes():
+            for process in reversed(processes):
+                stop(process)
+                if process.stdout:
+                    process.stdout.close()
+
+        session = CliSession(
+            args.capsid,
+            root,
+            report.directory,
+            True,
+            args.assets,
+            daemon_args=(
+                "--dns-upstream",
+                "93.184.216.53",
+                "--egress-deny",
+                "93.184.216.37",
+                *(["--docker-socket", args.docker_socket] if docker else []),
+                *(
+                    ["--gvisor-runtime", args.gvisor_runtime]
+                    if args.isolation == "gvisor"
+                    else []
+                ),
+            ),
+            default_egress=None,
+        )
+        report.defer(session.stop_daemon)
+
+        @report.defer
+        def remove_instances():
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("ps"):
+                    session.command("stop", instance["id"])
+                    session.command("rm", instance["id"])
+
         command("ip", "link", "set", "lo", "up")
         command("ip", "addr", "add", "93.184.216.35/32", "dev", "lo")
         command("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
@@ -196,7 +217,7 @@ def lab(args):
                 response.close()
             for name in ("http.jsonl", "node-http.jsonl"):
                 (args.report_dir / name).unlink()
-            report.checked("denied_destinations_have_live_positive_controls")
+            report.check("denied_destinations_have_live_positive_controls")
             session.start()
             if docker:
                 session.command(
@@ -247,7 +268,7 @@ def lab(args):
             lease_path = status_path.with_name("network.json")
             lease = json.loads(lease_path.read_bytes())
             report["lease"] = lease
-            report.checked(
+            report.check(
                 "default_public_policy_is_persisted_with_attempt_owned_network_lease"
             )
 
@@ -268,7 +289,7 @@ def lab(args):
                     "-",
                     f"http://{address}:18080/allowed",
                 )
-            report.checked("guest_http_works_by_public_address_and_managed_dns")
+            report.check("guest_http_works_by_public_address_and_managed_dns")
             echoed = execute(
                 "/bin/busybox",
                 "sh",
@@ -276,7 +297,7 @@ def lab(args):
                 f"echo capsid-udp | /bin/busybox nc -u -w 2 {UDP_ECHO[0]} {UDP_ECHO[1]}",
             )
             assert "capsid-udp" in echoed, echoed
-            report.checked("guest_udp_reaches_a_public_address_directly")
+            report.check("guest_udp_reaches_a_public_address_directly")
             query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06public\x06capsid\x04test\x00\x00\x01\x00\x01"
             data = base64.b64encode(struct.pack("!H", len(query)) + query).decode()
             output = execute(
@@ -291,7 +312,7 @@ def lab(args):
                 and answer[2:4] == b"\x12\x34"
                 and socket.inet_aton("93.184.216.34") in answer
             ), answer
-            report.checked("guest_dns_tcp_frontend_returns_verified_public_answer")
+            report.check("guest_dns_tcp_frontend_returns_verified_public_answer")
             report["private_dns_answer"] = execute(
                 "/bin/busybox", "nslookup", "private.capsid.test", "172.30.0.1"
             )
@@ -315,12 +336,12 @@ def lab(args):
                     f"http://{address}:18080/denied",
                     expected=1,
                 )
-            report.checked(
+            report.check(
                 "private_dns_metadata_node_and_protected_destinations_and_host_dnat_are_denied"
             )
             execute("/bin/busybox", "sh", "-c", "echo published > /srv/index.html")
             assert fetch(port) == b"published\n"
-            report.checked("publication_and_exec_work_alongside_egress")
+            report.check("publication_and_exec_work_alongside_egress")
             before = json.loads(status_path.read_bytes())
             session.crash_daemon()
             assert fetch(port) == b"published\n"
@@ -345,7 +366,7 @@ def lab(args):
             assert session.inspect("net")["attempt"] == instance["attempt"]
             changed = ["none" if value == "public" else value for value in launch]
             assert "different" in session.execute(*changed, expected=1).stderr
-            report.checked(
+            report.check(
                 "daemon_restart_and_retry_preserve_original_network_and_policy"
             )
             session.command("stop", "net")
@@ -367,7 +388,7 @@ def lab(args):
                 "-",
                 "http://public.capsid.test:18080/restarted",
             )
-            report.checked("stop_and_start_keep_files_and_give_a_fresh_network")
+            report.check("stop_and_start_keep_files_and_give_a_fresh_network")
             session.command(
                 "run",
                 *runtime,
@@ -405,7 +426,7 @@ def lab(args):
                 "-",
                 "http://public.capsid.test:18080/second",
             )
-            report.checked("concurrent_public_instances_reserve_distinct_uplinks")
+            report.check("concurrent_public_instances_reserve_distinct_uplinks")
             session.command(
                 "run",
                 *runtime,
@@ -465,7 +486,7 @@ def lab(args):
                 "http://93.184.216.34:18080/isolated",
                 expected=1,
             )
-            report.checked("none_policy_omits_nic_and_has_no_public_egress")
+            report.check("none_policy_omits_nic_and_has_no_public_egress")
             session.command(
                 "run",
                 *runtime,
@@ -489,26 +510,10 @@ def lab(args):
             directory = root / "attempts" / orphan["attempt"]
             snapshot = json.loads((directory / "status.json").read_bytes())
             orphan_lease = json.loads((directory / "network.json").read_bytes())
-            os.kill(snapshot["supervisor"]["pid"], signal.SIGKILL)
+            assert kill(snapshot["supervisor"])
             session.wait(
                 lambda: session.inspect("orphan")["observed"]["kind"] == "unknown"
             )
-
-            def alive(identity):
-                try:
-                    fields = (
-                        Path(f"/proc/{identity['pid']}/stat")
-                        .read_text()
-                        .rsplit(")", 1)[1]
-                        .split()
-                    )
-                    return (
-                        fields[0] not in ("Z", "X")
-                        and int(fields[19]) == identity["start_ticks"]
-                    )
-                except FileNotFoundError:
-                    return False
-
             session.wait(lambda: not alive(orphan_lease["dns"]))
             # A dead supervisor cannot enforce the VM's network lifetime, so the
             # worker stops its VMM and keeps the outcome unknown.
@@ -516,13 +521,13 @@ def lab(args):
             after = session.inspect("orphan")
             assert after["attempt"] == orphan["attempt"]
             assert after["observed"]["kind"] == "unknown"
-            report.checked(
+            report.check(
                 "supervisor_loss_stops_dns_and_vm_preserves_unknown_outcome_and_does_not_replay_vm"
             )
             session.command("stop", "orphan")
             session.command("rm", "orphan")
             assert not alive(snapshot["runtime"]["process"])
-            report.checked("worker_collects_orphan_network_only_after_vmm_termination")
+            report.check("worker_collects_orphan_network_only_after_vmm_termination")
             names = ["isolated", "second", "net"]
             if docker:
                 names += private_service(session, runtime, report)
@@ -549,32 +554,11 @@ def lab(args):
             assert not any(e["path"] in ("/denied", "/isolated") for e in entries), (
                 entries
             )
-            report.checked(
+            report.check(
                 "stop_and_removal_release_owned_interfaces_tables_resolvers_and_listener"
             )
-            clean = True
-    finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"])
-                    session.command("rm", instance["id"])
-        finally:
-            session.stop_daemon()
-            for process in reversed(processes):
-                stop(process)
-                if process.stdout:
-                    process.stdout.close()
-            if world:
-                world.close()
-            if clean:
-                report.succeed(diagnostic=True)
-            report["state_root"] = None if clean else str(root)
-            report.save()
-            if clean:
-                shutil.rmtree(root)
-    print(f"PASS: {len(checks)} CLI egress and recovery checks")
-    return 0
+            print(f"PASS: {len(report.checks)} CLI egress and recovery checks")
+            report.succeed(diagnostic=True)
 
 
 def private_service(session, runtime, report):
@@ -647,7 +631,7 @@ def private_service(session, runtime, report):
 
         session.wait(fetched, timeout=60)
     report["private_service_address"] = vip
-    report.checked("container_private_service_reaches_container_and_vm_clients")
+    report.check("container_private_service_reaches_container_and_vm_clients")
     return ["web", *clients]
 
 

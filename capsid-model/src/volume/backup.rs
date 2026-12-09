@@ -1,3 +1,4 @@
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
 };
 
 // Manual and scheduled backups of one volume together.
-pub const MAX_PER_VOLUME: usize = 64;
+pub const MAX_PER_VOLUME: u64 = 64;
 
 pub const MAX_KEEP: u16 = 32;
 
@@ -23,6 +24,25 @@ pub enum State {
     Creating,
     Ready,
     Failed { reason: String },
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Creating = "creating",
+        Ready = "ready",
+        Failed = "failed",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Creating => StateKind::Creating,
+            Self::Ready => StateKind::Ready,
+            Self::Failed { .. } => StateKind::Failed,
+        }
+    }
 }
 
 // A copy of a volume's data on the controllers, from which any worker can
@@ -86,8 +106,6 @@ impl Policy {
 }
 
 impl Validate for Policy {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.schedule()?;
         if self.keep == 0 || self.keep > MAX_KEEP {
@@ -122,8 +140,9 @@ pub struct RestoreRequest {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_backup_policy_needs_a_cron_schedule_and_a_bounded_count() -> Result {

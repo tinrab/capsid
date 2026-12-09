@@ -4,9 +4,10 @@ use std::{
     num::NonZeroU16,
 };
 
+use capsid_core::{Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::{
-    Category, EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
+    EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
     cluster::Labels,
     placement::Tolerations,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
@@ -18,11 +19,7 @@ use capsid_placement::{
     node::{Capability, Capacity, Report, Scheduling},
 };
 
-use crate::{
-    ControllerStore, NewInstance,
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{ControllerStore, NewInstance, scope::Scope, testing};
 
 fn project(store: &mut ControllerStore) -> Result {
     store.put_profile(None, "plan", &ProfileUpdate::default())?;
@@ -59,7 +56,6 @@ fn create(store: &mut ControllerStore, spec: InstanceSpec) -> capsid_database::R
 
 fn denied(result: capsid_database::Result<()>) -> Result<String> {
     match result {
-        Err(StoreError::Denied(message)) => Ok(message.into_owned()),
         Err(error) if error.category() == Category::PermissionDenied => Ok(error.to_string()),
         Err(error) => Err(error.into()),
         Ok(()) => Err("the policy admitted what it does not allow".into()),
@@ -212,7 +208,7 @@ fn test_placement_labels_choose_workers_and_keep_the_project_off_the_controller(
         NewInstance::new(RequestId::new(), testing::small_spec("pinned"))
             .targeted(candidates[0].node, &candidates),
     );
-    assert!(matches!(refused, Err(StoreError::Denied(_))));
+    assert!(matches!(refused, Err(ref error) if error.category() == Category::PermissionDenied));
     let placed = store
         .create_instance(
             NewInstance::new(RequestId::new(), testing::small_spec("placed"))

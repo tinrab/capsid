@@ -1,6 +1,12 @@
-use std::{io::Write, process::ExitCode, str::FromStr};
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+    str::FromStr,
+    time::Duration,
+};
 
 use capsid_client::Client;
+use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
     api::route,
@@ -8,34 +14,36 @@ use capsid_model::{
 };
 use clap::Args;
 
-use crate::output;
+use crate::{
+    conversion::to_usize,
+    output::{self, Output},
+};
 
 // How long one read of `--follow` waits for news; the daemon caps it.
-const FOLLOW_WAIT_MS: u64 = 30_000;
+const FOLLOW_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Args)]
 pub(crate) struct EventsArgs {
-    // Only events of this kind; repeat for several.
-    #[arg(long = "kind", value_parser = Kind::from_str)]
+    #[arg(long = "kind", value_parser = Kind::from_str, help = "Only events of this kind; repeat for several")]
     kinds: Vec<Kind>,
 
-    // Only events of records with this name.
-    #[arg(long)]
+    #[arg(long, help = "Only events of records with this name")]
     name: Option<String>,
 
-    // Start after this sequence, such as the last one a previous read printed.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Start after this sequence, such as the last one a previous read printed"
+    )]
     after: Option<u64>,
 
-    // Keep printing events as they happen.
-    #[arg(short, long)]
+    #[arg(short, long, help = "Keep printing events as they happen")]
     follow: bool,
 }
 
-pub(crate) async fn run(args: EventsArgs, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(args: EventsArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let mut after = args.after;
     let mut printed = Vec::new();
-    if !json {
+    if !output.json {
         writeln!(
             output::stdout().lock(),
             "SEQUENCE\tTIME\tPROJECT\tKIND\tNAME\tCHANGE\tSTATE\tDETAILS"
@@ -43,7 +51,7 @@ pub(crate) async fn run(args: EventsArgs, client: &Client, json: bool) -> Result
     }
 
     loop {
-        let wait_ms = args.follow.then_some(FOLLOW_WAIT_MS);
+        let wait_ms = args.follow.then(|| millis(FOLLOW_WAIT));
         let page: Page = client.get(&path(&args, after, wait_ms)).await?;
         if page.truncated {
             eprintln!(
@@ -52,10 +60,10 @@ pub(crate) async fn run(args: EventsArgs, client: &Client, json: bool) -> Result
             );
         }
 
-        let full = page.events.len() >= usize::try_from(MAX_LIMIT).unwrap_or(usize::MAX);
+        let full = page.events.len() >= to_usize(MAX_LIMIT, "event page limit")?;
         after = Some(page.next);
         if args.follow {
-            print(&page.events, json)?;
+            print(&page.events, output)?;
             continue;
         }
 
@@ -65,10 +73,10 @@ pub(crate) async fn run(args: EventsArgs, client: &Client, json: bool) -> Result
         }
     }
 
-    if json {
+    if output.json {
         output::print_json(&printed)?;
     } else {
-        print(&printed, false)?;
+        print(&printed, output)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -99,10 +107,10 @@ fn path(args: &EventsArgs, after: Option<u64>, wait_ms: Option<u64>) -> String {
 }
 
 // Following with `--json` prints one event per line.
-fn print(events: &[Event], json: bool) -> std::io::Result<()> {
+fn print(events: &[Event], output: Output) -> io::Result<()> {
     let mut out = output::stdout().lock();
     for event in events {
-        if json {
+        if output.json {
             output::json(&mut out, event, false)?;
             continue;
         }

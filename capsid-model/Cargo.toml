@@ -13,9 +13,11 @@ categories = ["data-structures"]
 include.workspace = true
 
 [features]
-sql = ["dep:rusqlite", "capsid-protocol/sql"]
+testing = []
+sql = ["dep:rusqlite", "capsid-core/sql", "capsid-protocol/sql"]
 
 [dependencies]
+capsid-core.workspace = true
 capsid-oci-spec = { workspace = true, features = ["distribution"] }
 capsid-protocol.workspace = true
 croner.workspace = true

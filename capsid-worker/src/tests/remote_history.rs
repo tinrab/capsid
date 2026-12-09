@@ -1,6 +1,7 @@
 use std::{fs, mem, num::NonZeroU64};
 
-use capsid_database::StoreError;
+use capsid_core::{len_u64, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
@@ -10,7 +11,7 @@ use capsid_model::{
 };
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{Result, enrolled_journal, image_id, spec},
+    testing::{enrolled_journal, image_id, spec, store},
 };
 use capsid_worker_journal::WorkerJournal;
 
@@ -30,7 +31,7 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let worker = testing::worker(&root.path().join("worker"))?;
+        let worker = testing::worker(&StateRoot::new(root.path().join("worker")))?;
         let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
         let node = session.node;
         let mut source = open_store(&root.path().join("source.db"))?;
@@ -139,7 +140,7 @@ impl Fixture {
         Ok(())
     }
 
-    fn count(&self) -> Result<usize> {
+    fn count(&self) -> Result<u64> {
         Ok(self.source.history_count(self.id)?)
     }
 }
@@ -168,7 +169,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     let proof = f.journal.list_execution_observations()?.remove(0);
     f.source.worker_observation(f.node, &proof)?;
     assert_eq!(f.count()?, 15);
-    let old = mem::replace(&mut f.source, capsid_store::testing::store()?);
+    let old = mem::replace(&mut f.source, store()?);
     drop(old);
     fs::remove_file(f.root.path().join("source.db"))?;
     f.source = open_store(&f.root.path().join("source.db"))?;
@@ -277,7 +278,7 @@ fn test_filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay
     assert!(matches!(
         f.source
             .request_operation(f.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     fs::remove_file(obstruction)?;
     f.worker.collect_remote_history(&mut f.journal)?;
@@ -298,7 +299,7 @@ fn test_repeated_retained_starts_keep_runtime_history_and_files_bounded() -> Res
         f.worker.collect_remote_history(&mut f.journal)?;
         f.pump()?;
         assert!(f.count()? < HISTORY_CAPACITY);
-        assert!(f.journal.list_execution_attempts(f.id)?.len() <= HISTORY_CAPACITY);
+        assert!(len_u64(f.journal.list_execution_attempts(f.id)?.len()) <= HISTORY_CAPACITY);
     }
     let files = fs::read_dir(f.root.path().join("worker/attempts"))?.count();
     assert!(files <= 16);

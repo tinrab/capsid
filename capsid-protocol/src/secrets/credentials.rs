@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fmt};
 
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
@@ -19,27 +20,14 @@ pub const MAX_CREDENTIALS: usize = 4;
 
 const MAX_ISSUER_NAME_BYTES: usize = 128;
 
-// What an issuer hands an attempt, each written to a file of this name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Part {
-    Username,
-
-    Password,
-
-    // A connection URL with the username and password in it.
-    Url,
-}
-
-impl Part {
-    pub const ALL: [Self; 3] = [Self::Username, Self::Password, Self::Url];
-
-    pub fn file_name(self) -> &'static str {
-        match self {
-            Self::Username => "username",
-            Self::Password => "password",
-            Self::Url => "url",
-        }
+named_enum! {
+    // What an issuer hands an attempt, each written to a file of this name.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Part {
+        Username = "username",
+        Password = "password",
+        // A connection URL with the username and password in it.
+        Url = "url",
     }
 }
 
@@ -56,7 +44,7 @@ pub struct CredentialBinding {
 
 pub(crate) fn validate(credentials: &BTreeMap<String, CredentialBinding>) -> Result<()> {
     if credentials.len() > MAX_CREDENTIALS {
-        return Err(Error::Invalid("an attempt takes at most 4 credentials"));
+        return Err(Error::invalid("an attempt takes at most 4 credentials"));
     }
 
     for (name, binding) in credentials {
@@ -66,7 +54,7 @@ pub(crate) fn validate(credentials: &BTreeMap<String, CredentialBinding>) -> Res
             || issuer.len() > MAX_ISSUER_NAME_BYTES
             || issuer.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "a credential names an issuer of the project",
             ));
         }
@@ -119,8 +107,9 @@ impl CredentialValue {
 
 // A credential, so its `Debug` leaves the password and URL out.
 impl fmt::Debug for CredentialValue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CredentialValue")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CredentialValue")
             .field("username", &self.username)
             .field("valid_until_ms", &self.valid_until_ms)
             .finish_non_exhaustive()

@@ -1,18 +1,19 @@
-use capsid_authority::Transaction;
+use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
     ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId,
-    RunSpec, StartupStage,
+    RunSpec, StartupStage, Validate,
     api::Creation,
     execution::HISTORY_CAPACITY,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
-    restart::{Origin, Phase, Policy},
-    run::RunIntent,
+    restart::{self, Origin, Phase, Policy},
+    run::{self, RunIntent},
     time::UnixMillis,
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use capsid_protocol::copy;
+use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
@@ -21,17 +22,21 @@ use crate::{
         retention, workloads, workspaces,
     },
     named::{self, Named},
-    scope::Scope,
+    scope::{Scope, in_projects, in_scope},
 };
 
 pub(crate) const INSTANCE_BY_CREATION: &str =
     "SELECT record FROM instances WHERE creation_request = ?1";
 
-const LIVE_INSTANCES: &str = "
+const LIVE_INSTANCES: &str = concat!(
+    "
     SELECT record FROM instances
     WHERE name IS NOT NULL
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
 const OPERATION_BY_ID: &str = "SELECT record FROM operations WHERE id = ?1";
 
@@ -63,20 +68,62 @@ const TRIM_COMPLETION_LOGS: &str = "
         SELECT rowid FROM completion_logs ORDER BY rowid DESC LIMIT ?1
     )";
 
+const INSERT_COMPLETION_LOG: &str =
+    "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)";
+
+const RUN_INTENT_BY_REQUEST: &str = "SELECT record FROM run_intents WHERE request = ?1";
+
+const OPERATION_IN_SCOPE: &str = concat!(
+    "SELECT record FROM operations WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
+                SELECT 1 FROM instances WHERE instances.id = operations.instance
+                AND ",
+    in_projects!("instances.project", "?2"),
+    "))"
+);
+
+const ATTEMPT_HISTORY_BY_INSTANCE: &str =
+    "SELECT record FROM attempt_history WHERE instance = ?1 ORDER BY rowid";
+
+const APPLICATION_LOG: &str = "SELECT application FROM completion_logs WHERE instance = ?1";
+
+const SERIAL_LOG: &str = "SELECT serial FROM completion_logs WHERE instance = ?1";
+
+const DELETE_ATTEMPT_HISTORY_BY_INSTANCE: &str = "DELETE FROM attempt_history WHERE instance = ?1";
+
+const INSERT_ATTEMPT_HISTORY: &str =
+    "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)";
+
+const COPY_REQUEST_BY_REQUEST: &str =
+    "SELECT instance, action FROM copy_requests WHERE request = ?1";
+
+const COUNT_COPY_REQUESTS_BY_INSTANCE: &str =
+    "SELECT COUNT(*) FROM copy_requests WHERE instance = ?1";
+
+const INSERT_COPY_REQUEST: &str =
+    "INSERT INTO copy_requests (request, instance, action) VALUES (?1, ?2, ?3)";
+
 impl Named for Instance {
     type Id = InstanceId;
 
     const RESOURCE: Resource = Resource::Instance;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM instances
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM instances
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn live_name(instance: &Instance) -> Option<&str> {
@@ -89,9 +136,10 @@ pub(crate) fn insert_instance(
     request: RequestId,
     instance: &Instance,
 ) -> Result<()> {
-    connection
-        .prepare_cached(INSERT_INSTANCE)?
-        .execute(params![
+    records::execute(
+        connection,
+        INSERT_INSTANCE,
+        params![
             instance.id,
             live_name(instance),
             request,
@@ -99,8 +147,9 @@ pub(crate) fn insert_instance(
             instance.attempt,
             records::encode(instance)?,
             instance.project
-        ])?;
-    events::instance(connection, None, instance, UnixMillis::now())
+        ],
+    )?;
+    events::record(connection, None, instance, UnixMillis::now())
 }
 
 pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> Result<()> {
@@ -122,18 +171,20 @@ pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> R
         Resource::Instance,
         instance.id,
     )?;
-    events::instance(connection, before.as_ref(), instance, UnixMillis::now())
+    events::record(connection, before.as_ref(), instance, UnixMillis::now())
 }
 
 pub(crate) fn insert_operation(connection: &Connection, operation: &Operation) -> Result<()> {
-    connection
-        .prepare_cached(INSERT_OPERATION)?
-        .execute(params![
+    records::execute(
+        connection,
+        INSERT_OPERATION,
+        params![
             operation.id,
             operation.request,
             operation.instance,
             records::encode(operation)?
-        ])?;
+        ],
+    )?;
     Ok(())
 }
 
@@ -166,11 +217,12 @@ fn save_completion(
         application_end: application.end,
         serial_end: serial.end,
     });
-    connection.execute(
-        "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)",
+    records::execute(
+        connection,
+        INSERT_COMPLETION_LOG,
         params![instance.id, &application.bytes, &serial.bytes],
     )?;
-    connection.execute(TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION as i64])?;
+    records::execute(connection, TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION])?;
     update_instance(connection, instance)
 }
 
@@ -248,14 +300,14 @@ fn reused_creation() -> StoreError {
 }
 
 pub(crate) fn get_intent(connection: &Connection, request: RequestId) -> Result<Option<RunIntent>> {
-    records::get(
-        connection,
-        "SELECT record FROM run_intents WHERE request = ?1",
-        [request],
-    )
+    records::get(connection, RUN_INTENT_BY_REQUEST, [request])
 }
 
-pub(crate) fn find_instance(connection: &Connection, id: InstanceId) -> Result<Instance> {
+pub(crate) fn get(connection: &Connection, id: InstanceId) -> Result<Option<Instance>> {
+    named::get_id::<Instance>(connection, &id)
+}
+
+pub(crate) fn find(connection: &Connection, id: InstanceId) -> Result<Instance> {
     named::find_id::<Instance>(connection, &id)
 }
 
@@ -265,8 +317,7 @@ pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Resu
         return Ok(());
     }
 
-    let name = matches!(intent.state, capsid_model::run::State::Pending { .. })
-        .then_some(&intent.run.name);
+    let name = matches!(intent.state, run::State::Pending { .. }).then_some(&intent.run.name);
     records::update(
         connection,
         UPDATE_INTENT,
@@ -274,7 +325,7 @@ pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Resu
         Resource::Run,
         intent.request_id,
     )?;
-    events::run(connection, before.as_ref(), intent, UnixMillis::now())
+    events::record(connection, before.as_ref(), intent, UnixMillis::now())
 }
 
 impl ControllerStore {
@@ -282,7 +333,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         instance: InstanceId,
-        action: &capsid_protocol::copy::Action,
+        action: &copy::Action,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         bind_copy_in(&tx, request, instance, action)?;
@@ -311,9 +362,7 @@ impl ControllerStore {
     pub fn find_operation(&self, id: OperationId) -> Result<Operation> {
         records::find(
             &self.connection,
-            "SELECT record FROM operations WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
-                SELECT 1 FROM instances WHERE instances.id = operations.instance
-                AND instances.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))",
+            OPERATION_IN_SCOPE,
             params![id, self.scope.glob()],
             Resource::Operation,
             id,
@@ -358,7 +407,7 @@ impl ControllerStore {
         }
 
         if matches!(instance.observed, ObservedState::Removed) {
-            return Err(StoreError::not_found(
+            return Err(StoreError::missing(
                 Resource::Instance,
                 format!("{target} data has been removed"),
             ));
@@ -368,12 +417,9 @@ impl ControllerStore {
 
     pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         let tx = self.connection.snapshot()?;
-        let instance = find_instance(&tx, id)?;
-        let mut history: Vec<Attempt> = records::list(
-            &tx,
-            "SELECT record FROM attempt_history WHERE instance = ?1 ORDER BY rowid",
-            [instance.id],
-        )?;
+        let instance = find(&tx, id)?;
+        let mut history: Vec<Attempt> =
+            records::list(&tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
         history.push(Attempt {
             id: instance.attempt,
             instance: instance.id,
@@ -392,7 +438,7 @@ impl ControllerStore {
             .into_iter()
             .find(|record| record.id == attempt)
             .ok_or_else(|| {
-                StoreError::not_found(
+                StoreError::missing(
                     Resource::Attempt,
                     format!("{attempt} does not belong to instance {target} or is not retained"),
                 )
@@ -441,7 +487,7 @@ impl ControllerStore {
         serial: &RetainedLog,
         capture: Capture,
     ) -> Result<bool> {
-        let mut instance = find_instance(&self.connection, id)?;
+        let mut instance = find(&self.connection, id)?;
         if !capture.admits(&instance, attempt) {
             return Ok(false);
         }
@@ -468,24 +514,19 @@ impl ControllerStore {
         id: InstanceId,
         stream: LogStream,
     ) -> Result<Option<RetainedLog>> {
-        let instance = find_instance(&self.connection, id)?;
+        let tx = self.connection.snapshot()?;
+        let instance = find(&tx, id)?;
         let Some(completion) = instance.completion else {
             return Ok(None);
         };
         let (end, query) = match stream {
-            LogStream::Application => (
-                completion.application_end,
-                "SELECT application FROM completion_logs WHERE instance = ?1",
-            ),
-            LogStream::Serial => (
-                completion.serial_end,
-                "SELECT serial FROM completion_logs WHERE instance = ?1",
-            ),
+            LogStream::Application => (completion.application_end, APPLICATION_LOG),
+            LogStream::Serial => (completion.serial_end, SERIAL_LOG),
         };
-        let bytes = records::value::<Vec<u8>>(&self.connection, query, [id])?.unwrap_or_default();
+        let bytes = records::value::<Vec<u8>>(&tx, query, [id])?.unwrap_or_default();
         let start = end
-            .checked_sub(bytes.len() as u64)
-            .ok_or_else(|| StoreError::corrupt("completion log offsets"))?;
+            .checked_sub(len_u64(bytes.len()))
+            .ok_or_else(|| StoreError::corrupt("stored completion log offsets are corrupt"))?;
         let log = RetainedLog { start, end, bytes };
         log.validate()?;
         Ok(Some(log))
@@ -525,7 +566,7 @@ impl ControllerStore {
         instance.observed = observed;
         let tx = self.connection.write()?;
         if observation == ObservedState::Removed {
-            tx.execute("DELETE FROM attempt_history WHERE instance = ?1", [id])?;
+            records::execute(&tx, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
         }
 
         update_instance(&tx, &instance)?;
@@ -600,7 +641,7 @@ fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<O
 }
 
 pub(crate) fn request_in_transaction(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     home: Option<ProjectId>,
     id: InstanceId,
     request: RequestId,
@@ -612,7 +653,7 @@ pub(crate) fn request_in_transaction(
         return Ok(old);
     }
 
-    let mut instance = find_instance(tx, id)?;
+    let mut instance = find(tx, id)?;
     admit_owners(tx, &instance, action, origin)?;
     admit_execution(tx, home, &instance, action, origin)?;
     let stopped = check_lifecycle(&instance, action)?;
@@ -863,9 +904,7 @@ fn begin_attempt(
     let unknown_recovery = matches!(origin, Origin::Policy { .. })
         && instance.spec.restart == Policy::UnlessStopped
         && matches!(instance.observed, ObservedState::Unknown { .. });
-    if (!stopped && !unknown_recovery)
-        || (instance.desired != DesiredState::Stopped && !unknown_recovery)
-    {
+    if !unknown_recovery && (!stopped || instance.desired != DesiredState::Stopped) {
         return Err(StoreError::conflict(
             "start requires a stopped or failed instance; stop and confirm termination first",
         ));
@@ -886,11 +925,12 @@ fn begin_attempt(
         previous.observed = trigger.clone();
     }
 
-    tx.execute(
-        "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
+    records::execute(
+        tx,
+        INSERT_ATTEMPT_HISTORY,
         params![previous.id, id, records::encode(&previous)?],
     )?;
-    if !capsid_model::restart::unallocated_admission(instance) {
+    if !restart::unallocated_admission(instance) {
         instance.previous_attempt = Some(instance.attempt);
     }
 
@@ -903,10 +943,10 @@ fn begin_attempt(
     if !instance.spec.restart.is_never() {
         match origin {
             Origin::Operator | Origin::Rollout | Origin::Job { .. } => {
-                instance.restart.consecutive = 0
+                instance.restart.consecutive = 0;
             }
             Origin::Policy { .. } => {
-                instance.restart.restarts = instance.restart.restarts.saturating_add(1)
+                instance.restart.restarts = instance.restart.restarts.saturating_add(1);
             }
         }
 
@@ -918,7 +958,7 @@ fn begin_attempt(
 }
 
 fn apply_operation(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     instance: &mut Instance,
     operation: &Operation,
     origin: Origin<'_>,
@@ -948,15 +988,12 @@ pub(crate) fn bind_copy_in(
     connection: &Connection,
     request: RequestId,
     instance: InstanceId,
-    action: &capsid_protocol::copy::Action,
+    action: &copy::Action,
 ) -> Result<()> {
-    let old: Option<(InstanceId, String)> = connection
-        .query_row(
-            "SELECT instance, action FROM copy_requests WHERE request = ?1",
-            [request],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
+    let old: Option<(InstanceId, String)> =
+        records::row(connection, COPY_REQUEST_BY_REQUEST, [request], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     if let Some((target, original)) = old {
         if target != instance {
             return Err(StoreError::conflict(
@@ -964,7 +1001,7 @@ pub(crate) fn bind_copy_in(
             ));
         }
 
-        let original: capsid_protocol::copy::Action = records::decode(&original)?;
+        let original: copy::Action = records::decode(&original)?;
         if original != *action {
             return Err(StoreError::conflict(
                 "copy request ID was already bound to different contents or destination",
@@ -975,15 +1012,18 @@ pub(crate) fn bind_copy_in(
 
     records::ensure_capacity(
         connection,
-        "SELECT COUNT(*) FROM copy_requests WHERE instance = ?1",
+        COUNT_COPY_REQUESTS_BY_INSTANCE,
         [instance],
-        capsid_protocol::copy::MAX_HISTORY as u64,
-        StoreError::quota_exceeded(
-            "copy request history limit reached for this instance; existing receipts remain available",
-        ),
+        len_u64(copy::MAX_HISTORY),
+        || {
+            StoreError::quota_exceeded(
+                "copy request history limit reached for this instance; existing receipts remain available",
+            )
+        },
     )?;
-    connection.execute(
-        "INSERT INTO copy_requests (request, instance, action) VALUES (?1, ?2, ?3)",
+    records::execute(
+        connection,
+        INSERT_COPY_REQUEST,
         params![request, instance, records::encode(action)?],
     )?;
 

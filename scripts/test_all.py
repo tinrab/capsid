@@ -17,8 +17,8 @@ import time
 from pathlib import Path
 
 from acceptance_arguments import CAPSID
+from acceptance_suite import BLOCKED, REPO
 
-REPO = Path(__file__).resolve().parent.parent
 UNJAILED = "--diagnostic-unjailed"
 
 # (name, group, script, arguments); every suite defaults to the binaries and
@@ -209,8 +209,7 @@ ROOT = [
 ]
 
 
-# A suite exits 77 when the host cannot run it; that is incomplete verification, not a failure.
-BLOCKED = 77
+# A blocked suite is incomplete verification, not a failure.
 STATUS = {0: "PASS", BLOCKED: "BLOCKED"}
 
 

@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     ProjectId, RequestId, TokenId,
     access::{Object, Principal, Relationship, Subject, Token},
@@ -8,8 +9,6 @@ use capsid_model::{
 use capsid_store::{ControllerStore, Scope};
 
 use crate::tokens::Caller;
-
-pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 // The owner of the daemon's Unix socket, acting in the default project.
 pub(crate) fn root() -> Caller {

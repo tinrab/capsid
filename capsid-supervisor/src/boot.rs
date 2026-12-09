@@ -10,18 +10,21 @@ use std::{
 
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
-use capsid_checkpoint as checkpoint;
+use capsid_checkpoint::restore;
+use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims};
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{AttemptDir, FileLock, InstanceDir, StateLayout, secret::LaunchEnvironment};
+use capsid_host::{
+    AttemptDir, FileLock, InstanceDir, StateRoot, output, secret::LaunchEnvironment,
+};
 use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
-    logs::LogStream, mib, versions,
+    logs::LogStream, versions,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
-use capsid_protocol::{ErrorReport, network::PROXY_ADDRESS, reason};
+use capsid_protocol::{network::PROXY_ADDRESS, reason};
 use capsid_publication::TcpPorts;
 use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
@@ -29,7 +32,7 @@ use capsid_runtime::{
     firecracker::{self, VmmFiles},
 };
 use capsid_task::{Invocation, Task};
-use capsid_volume as volume;
+use rustix::process::geteuid;
 
 use crate::{files as management, host, monitor::Monitor, snapshot, startup};
 
@@ -49,7 +52,7 @@ impl From<Error> for Ending {
     }
 }
 
-pub fn run(state: &Path, attempt: AttemptId) -> Result<()> {
+pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let directory = state.attempt(attempt);
     let lock = lock(&directory)?;
     let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
@@ -132,7 +135,7 @@ fn validate_private_attachment(config: &SupervisorConfig) -> Result<()> {
     }
 }
 
-fn boot_files(state: &Path, config: &SupervisorConfig) -> Result<BootFiles> {
+fn boot_files(state: &StateRoot, config: &SupervisorConfig) -> Result<BootFiles> {
     let image = PreparedImage::open(state, &config.spec.image)?;
     // A file-management boot runs its own kernel and runtime instead of the image's.
     let (kernel, runtime) = match &config.purpose {
@@ -154,17 +157,17 @@ fn boot_files(state: &Path, config: &SupervisorConfig) -> Result<BootFiles> {
     })
 }
 
-fn volume_backings(state: &Path, config: &SupervisorConfig) -> Vec<PathBuf> {
+fn volume_backings(state: &StateRoot, config: &SupervisorConfig) -> Vec<PathBuf> {
     config
         .spec
         .mounts
         .iter()
-        .map(|mount| volume::data_file(state, mount.volume))
+        .map(|mount| state.volume(mount.volume).data())
         .collect()
 }
 
 fn format_private_disk(
-    state: &Path,
+    state: &StateRoot,
     config: &SupervisorConfig,
     claims: &mut DiskClaims,
     private: &InstanceDir,
@@ -268,7 +271,7 @@ impl Status {
 }
 
 pub(crate) struct Attempt<'a> {
-    pub state: &'a Path,
+    pub state: &'a StateRoot,
     pub directory: &'a AttemptDir,
     pub config: &'a SupervisorConfig,
     pub status: Status,
@@ -444,9 +447,9 @@ impl Attempt<'_> {
         let files = boot_files(state, config)?;
         let root = firecracker::stage(state, &launch, &files)?;
         let private = state.instance(config.instance);
-        capsid_host::private_directory(&private)?;
+        files::private_directory(&private)?;
         if config.restore.is_some() {
-            checkpoint::restore::prepare(state, config, &root)?;
+            restore::prepare(state, config, &root)?;
         }
 
         let disk = private.private_disk();
@@ -524,7 +527,7 @@ impl Attempt<'_> {
                 owner: capsid_host::NOBODY,
             },
             (RuntimeConfig::Firecracker(_), _) => GuestLink::Tap {
-                owner: rustix::process::geteuid().as_raw(),
+                owner: geteuid().as_raw(),
             },
         };
         let plan = NetworkPlan {
@@ -600,7 +603,7 @@ impl Attempt<'_> {
         environment: Option<LaunchEnvironment>,
     ) -> Result<()> {
         if self.config.restore.is_some() {
-            checkpoint::restore::load(self.config, root)?;
+            restore::load(self.config, root)?;
         }
 
         if let Some(clone) = &self.clone {
@@ -673,9 +676,7 @@ impl Attempt<'_> {
         }
 
         if let Some(serial) = launched.serial {
-            serial
-                .join()
-                .map_err(|_| Error::internal("serial capture thread failed"))??;
+            serial.join_named("serial capture thread")??;
         }
 
         self.status.write()?;
@@ -715,7 +716,7 @@ fn proxy_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironme
     Ok(Some(launch))
 }
 
-fn claim_disks(state: &Path, config: &SupervisorConfig) -> Result<Option<DiskClaims>> {
+fn claim_disks(state: &StateRoot, config: &SupervisorConfig) -> Result<Option<DiskClaims>> {
     match &config.runtime {
         RuntimeConfig::Firecracker(_) => {
             let disks = iter::once(Disk::Instance(config.instance))
@@ -750,7 +751,7 @@ fn capture_serial(
         .stderr
         .take()
         .ok_or_else(|| Error::internal("missing VMM stderr"))?;
-    Ok(Some(capsid_host::output::capture(
+    Ok(Some(output::capture(
         stdout,
         stderr,
         directory.log(LogStream::Serial),

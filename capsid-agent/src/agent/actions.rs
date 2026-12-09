@@ -3,11 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
+    ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
-    path,
+    path, reason,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
@@ -25,6 +26,7 @@ use crate::{
     lifecycle::Init,
     process::{LaunchContext, Sink, spawn, validate_command},
     sessions, volumes,
+    workspaces::Mounts,
 };
 
 const MAX_EXECS: usize = 256;
@@ -32,16 +34,16 @@ const MAX_EXECS: usize = 256;
 const MAX_FREEZE: Duration = Duration::from_secs(60);
 
 impl Agent {
-    fn mounts(&self) -> Result<&crate::workspaces::Mounts> {
+    fn mounts(&self) -> Result<&Mounts> {
         self.workspaces
             .as_ref()
-            .ok_or(Error::NotFound("guest runtime has no workspace client"))
+            .ok_or_else(|| Error::not_found("guest runtime has no workspace client"))
     }
 
-    fn mounts_mut(&mut self) -> Result<&mut crate::workspaces::Mounts> {
+    fn mounts_mut(&mut self) -> Result<&mut Mounts> {
         self.workspaces
             .as_mut()
-            .ok_or(Error::NotFound("guest runtime has no workspace client"))
+            .ok_or_else(|| Error::not_found("guest runtime has no workspace client"))
     }
 
     pub(crate) fn mount_workspace(&mut self, binding: Mount) -> Result<GuestResult> {
@@ -49,7 +51,7 @@ impl Agent {
             || self.stop_deadline.is_some()
             || !matches!(self.state(), GuestState::Ready | GuestState::Running { .. })
         {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "workspace mounts require an active application boot",
             ));
         }
@@ -87,7 +89,7 @@ impl Agent {
         }
 
         if !self.boot.is_management() || self.stop_deadline.is_some() {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "file management requires a dedicated active management boot",
             ));
         }
@@ -97,7 +99,7 @@ impl Agent {
             .file_owner()
             .is_some_and(|record| record.user != user)
         {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "file management user is immutable within a boot",
             ));
         }
@@ -118,7 +120,7 @@ impl Agent {
 
         if self.boot.is_management() || self.boot.launch().is_some() || self.stop_deadline.is_some()
         {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "staging files requires an application boot before launch",
             ));
         }
@@ -134,7 +136,7 @@ impl Agent {
     pub(crate) fn freeze_volume(&mut self, device: u8, thaw_after_ms: u64) -> Result<GuestResult> {
         self.volumes
             .as_mut()
-            .ok_or(Error::NotFound("this guest mounts no volumes"))?
+            .ok_or_else(|| Error::not_found("this guest mounts no volumes"))?
             .freeze(device, Duration::from_millis(thaw_after_ms).min(MAX_FREEZE))?;
         Ok(self.state_result())
     }
@@ -142,7 +144,7 @@ impl Agent {
     pub(crate) fn thaw_volume(&mut self, device: u8) -> Result<GuestResult> {
         self.volumes
             .as_mut()
-            .ok_or(Error::NotFound("this guest mounts no volumes"))?
+            .ok_or_else(|| Error::not_found("this guest mounts no volumes"))?
             .thaw(device)?;
         Ok(self.state_result())
     }
@@ -153,7 +155,7 @@ impl Agent {
                 .iter()
                 .any(|mount| path::overlap(&mount.target, workspace::GUEST_ROOT))
         {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "block volume target overlaps the reserved workspace tree",
             ));
         }
@@ -162,7 +164,7 @@ impl Agent {
             return if old.bindings == mounts {
                 Ok(self.state_result())
             } else {
-                Err(Error::Conflict(
+                Err(Error::conflict(
                     "volume bindings are immutable within a boot",
                 ))
             };
@@ -173,7 +175,7 @@ impl Agent {
             || self.stop_deadline.is_some()
             || self.mount_failure.is_some()
         {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "volumes must be mounted before application launch or file management",
             ));
         }
@@ -196,30 +198,8 @@ impl Agent {
     }
 
     pub(crate) fn launch(&mut self, request_id: String, launch: Launch) -> Result<GuestResult> {
-        if let Some(failure) = &self.mount_failure {
-            return Err(mount_failure(failure));
-        }
-
-        if self.boot.is_management() {
-            return Err(Error::Invalid(
-                "application launch is forbidden in a file-management boot",
-            ));
-        }
-
-        if let Some(accepted) = self.boot.launch() {
-            return if accepted.request_id == request_id && accepted.launch == launch {
-                Ok(self.state_result())
-            } else {
-                Err(Error::Conflict(
-                    "main application has already received a different launch request",
-                ))
-            };
-        }
-
-        if self.stop_deadline.is_some() {
-            return Err(Error::Conflict(
-                "application launch is forbidden after stop",
-            ));
+        if let Some(answer) = self.check_launch(&request_id, &launch)? {
+            return Ok(answer);
         }
 
         validate_command(&launch.argv, &launch.env)?;
@@ -237,36 +217,7 @@ impl Agent {
 
         // The application starts with its credentials and secrets already in
         // place.
-        let renews = !launch.identity.is_empty() && self.credentials.is_none();
-        let delivers = launch.secrets.bindings().next().is_some() && self.secrets.is_none();
-        let issues = !launch.secrets.credentials.is_empty() && self.issued.is_none();
-        if renews || delivers || issues {
-            let owner = self.root.resolve(&launch.settings.user)?;
-            if renews {
-                self.credentials = Some(Renewal::start(
-                    self.transport.clone(),
-                    launch.identity.clone(),
-                    &owner,
-                )?);
-            }
-
-            if delivers {
-                self.secrets = Some(Secrets::start(
-                    self.transport.clone(),
-                    launch.secrets.clone(),
-                    &owner,
-                )?);
-            }
-
-            if issues {
-                self.issued = Some(Issued::start(
-                    self.transport.clone(),
-                    launch.secrets.credentials.clone(),
-                    &owner,
-                )?);
-            }
-        }
-
+        self.start_deliveries(&launch)?;
         if let Some(message) = self
             .credentials
             .as_ref()
@@ -289,6 +240,74 @@ impl Agent {
         };
         self.advance_startup(Instant::now());
         Ok(self.state_result())
+    }
+
+    // Refuses a launch this boot cannot take, and answers a repeat of the
+    // launch it already accepted with the current state.
+    fn check_launch(&self, request_id: &str, launch: &Launch) -> Result<Option<GuestResult>> {
+        if let Some(failure) = &self.mount_failure {
+            return Err(mount_failure(failure));
+        }
+
+        if self.boot.is_management() {
+            return Err(Error::invalid(
+                "application launch is forbidden in a file-management boot",
+            ));
+        }
+
+        if let Some(accepted) = self.boot.launch() {
+            return if accepted.request_id == request_id && accepted.launch == *launch {
+                Ok(Some(self.state_result()))
+            } else {
+                Err(Error::conflict(
+                    "main application has already received a different launch request",
+                ))
+            };
+        }
+
+        if self.stop_deadline.is_some() {
+            return Err(Error::conflict(
+                "application launch is forbidden after stop",
+            ));
+        }
+        Ok(None)
+    }
+
+    // Starts the credential renewal, secret delivery, and credential issuing
+    // that the launch asks for and that are not running yet.
+    fn start_deliveries(&mut self, launch: &Launch) -> Result<()> {
+        let renews = !launch.identity.is_empty() && self.credentials.is_none();
+        let delivers = launch.secrets.bindings().next().is_some() && self.secrets.is_none();
+        let issues = !launch.secrets.credentials.is_empty() && self.issued.is_none();
+        if !(renews || delivers || issues) {
+            return Ok(());
+        }
+
+        let owner = self.root.resolve(&launch.settings.user)?;
+        if renews {
+            self.credentials = Some(Renewal::start(
+                self.transport.clone(),
+                launch.identity.clone(),
+                &owner,
+            )?);
+        }
+
+        if delivers {
+            self.secrets = Some(Secrets::start(
+                self.transport.clone(),
+                launch.secrets.clone(),
+                &owner,
+            )?);
+        }
+
+        if issues {
+            self.issued = Some(Issued::start(
+                self.transport.clone(),
+                launch.secrets.credentials.clone(),
+                &owner,
+            )?);
+        }
+        Ok(())
     }
 
     // The application's context, with its credentials and secrets, before
@@ -356,7 +375,7 @@ impl Agent {
         initial_size: Option<Size>,
     ) -> Result<GuestResult> {
         if self.execs.contains_key(&request_id) {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "exec request_id was already used for a noninteractive command",
             ));
         }
@@ -368,14 +387,14 @@ impl Agent {
             {
                 Ok(GuestResult::ExecSession { version: VERSION })
             } else {
-                Err(Error::Conflict(
+                Err(Error::conflict(
                     "exec request_id was already used with different command settings",
                 ))
             };
         }
 
         if !self.make_exec_room() {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "exec history limit reached; every retained command is still running",
             ));
         }
@@ -386,7 +405,7 @@ impl Agent {
         }
 
         if active >= session::MAX_ACTIVE {
-            return Err(Error::Conflict("streaming exec concurrency limit reached"));
+            return Err(Error::conflict("streaming exec concurrency limit reached"));
         }
 
         let context = self.exec_context(&argv, &overrides)?;
@@ -411,7 +430,7 @@ impl Agent {
         overrides: ExecOverrides,
     ) -> Result<GuestResult> {
         if self.sessions.contains_key(&request_id) {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "exec request_id was already used for a streaming command",
             ));
         }
@@ -422,25 +441,26 @@ impl Agent {
                     state: record.process.state(),
                 })
             } else {
-                Err(Error::Conflict(
+                Err(Error::conflict(
                     "exec request_id was already used with different arguments or process overrides",
                 ))
             };
         }
 
         if self.stop_deadline.is_some() || self.main.running().is_none() {
-            return Err(Error::Conflict("exec requires a running application"));
+            return Err(Error::conflict("exec requires a running application"));
         }
 
         if !self.make_exec_room() {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "exec history limit reached; every retained command is still running",
             ));
         }
 
         let context = self.exec_context(&argv, &overrides)?;
-        let process = spawn(&argv, &context, None)
-            .map_err(|error| Error::context("exec launch failed", error))?;
+        let process = spawn(&argv, &context, None).map_err(|error| {
+            Error::failure(error.category(), "exec launch failed").with_source(error)
+        })?;
         self.execs.insert(
             request_id,
             RetainedExec {
@@ -485,13 +505,13 @@ impl Agent {
         false
     }
 
-    pub(crate) fn exec_status(&self, exec_id: &str) -> Result<GuestResult> {
-        Ok(GuestResult::Exec {
+    pub(crate) fn exec_status(&self, exec_id: &str) -> GuestResult {
+        GuestResult::Exec {
             state: match self.execs.get(exec_id) {
                 Some(record) => record.process.state(),
                 None => ExecState::Unknown,
             },
-        })
+        }
     }
 
     // Runs the pre-stop hook, then signals the application, and kills what
@@ -525,10 +545,8 @@ impl Agent {
                 match hook {
                     Ok(hook) => self.pre_stop = Some(hook),
                     Err(error) => {
-                        Sink::named(&self.logs, PRE_STOP).note(&format!(
-                            "could not start: {}",
-                            capsid_guest::diagnostic(&error)
-                        ));
+                        Sink::named(&self.logs, PRE_STOP)
+                            .note(&format!("could not start: {}", reason::of(&error)));
                         self.signal_application()?;
                     }
                 }
@@ -546,7 +564,7 @@ impl Agent {
 
     pub(crate) fn acknowledge_exit(&mut self) -> Result<GuestResult> {
         if !self.is_terminal() {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "application has no terminal result to acknowledge",
             ));
         }
@@ -557,5 +575,5 @@ impl Agent {
 }
 
 fn mount_failure(failure: &Arc<Error>) -> Error {
-    Error::context("volume mounting failed", Arc::clone(failure))
+    Error::failure(failure.category(), "volume mounting failed").with_source(Arc::clone(failure))
 }

@@ -5,24 +5,24 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, Instance, InstanceId, RequestId,
+    AttemptId, Instance, InstanceId, RequestId, Selector,
     api::{ExecRequest, ExecSessionRequest, route},
     bundle,
 };
 use capsid_protocol::{ExecOverrides, ExecState, GuestResult, VERSION, session};
 use clap::Args;
 use serde::Serialize;
+use tokio::time::{self, Instant};
 
 use crate::{
-    cli::RequestArgs,
+    cli::{RequestArgs, parse},
     exit,
-    instance::{
-        create, path,
-        terminal::{self, Terminal},
-    },
-    output, wait,
+    instance::terminal::{self, Terminal},
+    output::{self, Output},
+    wait,
 };
 
 const STATUS_INTERVAL: Duration = Duration::from_millis(50);
@@ -32,7 +32,7 @@ const STATUS_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Args)]
 pub(crate) struct ExecArgs {
-    target: String,
+    target: Selector,
 
     #[arg(long)]
     attempt: Option<AttemptId>,
@@ -90,9 +90,9 @@ struct Detached {
     request: RequestId,
 }
 
-pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<ExitCode> {
-    let instance: Instance = client.get(&path(&args.target)?).await?;
-    if args.tty && json {
+pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Result<ExitCode> {
+    let instance: Instance = client.get(&route::instance(&args.target)).await?;
+    if args.tty && output.json {
         return Err(Error::invalid(
             "--json reports output as events and cannot use -t",
         ));
@@ -104,7 +104,7 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<E
             attempt: args.attempt.unwrap_or(instance.attempt),
             request,
         };
-        let terminal = Terminal::prepare(false, false)?.events(json);
+        let terminal = Terminal::prepare(false, false)?.events(output.json);
         return reattach(client, &selected, terminal, args.output_offset).await;
     }
 
@@ -114,14 +114,16 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<E
         environment: Default::default(),
     };
     overrides.validate()?;
-    overrides.environment = create::environment(args.environment)?;
+    overrides.environment = parse::pairs("--env", "NAME=VALUE", args.environment, |value| {
+        Ok(value.to_owned())
+    })?;
     let attempt = args.attempt.unwrap_or(instance.attempt);
     // A detached exec prints its request on stdout instead.
     let request = if args.detach {
         args.request.resolve()
     } else {
         args.request
-            .announce_with("exec", &format!("attempt {attempt}"), json)
+            .announce_with("exec", &format!("attempt {attempt}"), output)
     };
     let selected = Selected {
         instance: instance.id,
@@ -139,14 +141,14 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<E
         }
 
         bundle::Mount::validate_all(&args.bundles)?;
-        return captured(client, selected, args.argv, overrides, args.bundles, json).await;
+        return captured(client, selected, args.argv, overrides, args.bundles, output).await;
     }
 
     let options = session::Options {
         stdin: args.interactive,
         tty: args.tty,
     };
-    let terminal = Terminal::prepare(args.interactive, args.tty)?.events(json);
+    let terminal = Terminal::prepare(args.interactive, args.tty)?.events(output.json);
     let exec = Session {
         terminal,
         options,
@@ -159,7 +161,7 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<E
             attempt: selected.attempt,
             request: selected.request,
         };
-        output::show(json, &detached, |out| writeln!(out, "{}", detached.request))?;
+        output.show(&detached, |out| writeln!(out, "{}", detached.request))?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -186,7 +188,7 @@ async fn start(
         .await?;
     match result {
         GuestResult::ExecSession { version } if version == VERSION => Ok(()),
-        GuestResult::Error { message } => Err(Error::internal(message)),
+        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
         _ => Err(Error::unsupported(
             "unsupported streaming exec response; command was not rerun",
         )),
@@ -226,7 +228,7 @@ async fn captured(
     argv: Vec<String>,
     overrides: ExecOverrides,
     bundles: Vec<bundle::Mount>,
-    json: bool,
+    output: Output,
 ) -> Result<ExitCode> {
     let request = ExecRequest {
         expected_attempt: Some(selected.attempt),
@@ -243,7 +245,7 @@ async fn captured(
         route::instance_exec_status(selected.instance, selected.request),
         selected.attempt,
     );
-    finish(client, status, first, selected.request, json).await
+    finish(client, status, first, selected.request, output).await
 }
 
 // Follows a captured command from its first result to its exit, asking
@@ -254,23 +256,22 @@ pub(crate) async fn finish(
     status: String,
     first: GuestResult,
     request: RequestId,
-    json: bool,
+    output: Output,
 ) -> Result<ExitCode> {
-    let status = format!("{status}&wait_ms={}", STATUS_WAIT.as_millis());
+    let status = format!("{status}&wait_ms={}", millis(STATUS_WAIT));
     let mut observed = wait::Observed::new(client, status, first);
-    let mut asked = tokio::time::Instant::now();
+    let mut asked = Instant::now();
     loop {
         let result = observed.next().await?;
         // A daemon that answers at once, such as one relaying to a worker,
         // is asked again only after the interval.
-        let pause =
-            (asked + STATUS_INTERVAL).saturating_duration_since(tokio::time::Instant::now());
+        let pause = (asked + STATUS_INTERVAL).saturating_duration_since(Instant::now());
         match result {
             GuestResult::Exec {
                 state: ExecState::Running,
             } => {
-                tokio::time::sleep(pause).await;
-                asked = tokio::time::Instant::now();
+                time::sleep(pause).await;
+                asked = Instant::now();
             }
             GuestResult::Exec {
                 state:
@@ -281,7 +282,7 @@ pub(crate) async fn finish(
                         truncated,
                     },
             } => {
-                if json {
+                if output.json {
                     let mut out = output::stdout();
                     for (stderr, bytes) in [(false, stdout), (true, stderr)] {
                         if !bytes.is_empty() {
@@ -310,7 +311,9 @@ pub(crate) async fn finish(
                     "exec {request} outcome is unknown; it was not rerun"
                 )));
             }
-            GuestResult::Error { message } => return Err(Error::internal(message)),
+            GuestResult::Error { category, message } => {
+                return Err(Error::failure(category, message));
+            }
             _ => return Err(Error::internal("unexpected exec response")),
         }
     }

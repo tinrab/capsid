@@ -12,7 +12,7 @@ categories = ["virtualization"]
 include = ["src/**", "js/**", "/Cargo.toml", "/README.md"]
 
 [dependencies]
-capsid-guest.workspace = true
+capsid-core.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
 clap.workspace = true

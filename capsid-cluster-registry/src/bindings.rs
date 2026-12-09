@@ -1,16 +1,56 @@
 use capsid_cluster_protocol::{BindRequest, Binding, node_role};
+use capsid_core::len_u64;
+use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_identity::{MemberInfo, PeerDigest};
 use capsid_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis, versions};
 use capsid_p2p::PeerId;
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, params};
 
 use crate::{Registry, authorize, ensure_capacity};
 
-const MAX_RECEIPTS_PER_NODE: u32 = 32;
+const CERTIFIED_BINDING_BY_PEER: &str =
+    "SELECT p.record FROM peer_bindings p JOIN nodes n ON n.id = p.node JOIN
+            certificates c ON c.node = p.node WHERE p.peer = ?1 AND c.hash = ?2 AND
+            c.expires > ?3 AND n.revoked = 0";
 
-const MAX_BINDINGS: u32 = 4096;
+const PEER_BINDING_BY_PEER: &str = "SELECT record FROM peer_bindings WHERE peer = ?1";
+
+const PUT_PEER_BINDING: &str =
+    "INSERT INTO peer_bindings (node, peer, record) VALUES (?1, ?2, ?3) ON
+            CONFLICT(node) DO UPDATE SET peer = excluded.peer, record = excluded.record";
+
+const INSERT_PEER_BINDING_RECEIPT: &str =
+    "INSERT INTO peer_binding_receipts (request, node, hash, expires, record)
+            VALUES (?1, ?2, ?3, ?4, ?5)";
+
+const LIST_PEER_BINDINGS: &str = "SELECT p.record, n.revoked FROM peer_bindings p JOIN nodes n ON
+            n.id = p.node ORDER BY p.node LIMIT ?1";
+
+const RECEIPT_BY_REQUEST: &str =
+    "SELECT hash, record FROM peer_binding_receipts WHERE request = ?1";
+
+const DELETE_EXPIRED_RECEIPTS: &str = "DELETE FROM peer_binding_receipts WHERE expires <= ?1";
+
+const COUNT_PEER_BINDING_RECEIPTS_BY_NODE: &str =
+    "SELECT COUNT(*) FROM peer_binding_receipts WHERE node = ?1";
+
+const PEER_BINDING_BY_NODE: &str = "SELECT record FROM peer_bindings WHERE node = ?1";
+
+const COUNT_PEER_BINDINGS: &str = "SELECT COUNT(*) FROM peer_bindings";
+
+const COUNT_RETIRED_PEER_KEYS: &str = "SELECT COUNT(*) FROM retired_peer_keys";
+
+const INSERT_RETIRED_PEER_KEY: &str = "INSERT INTO retired_peer_keys (peer, node) VALUES (?1, ?2)";
+
+const PEER_KEY_RETIRED: &str = "SELECT EXISTS(SELECT 1 FROM retired_peer_keys WHERE peer = ?1)";
+
+const NODE_BY_PEER: &str = "SELECT node FROM peer_bindings WHERE peer = ?1";
+
+const MAX_RECEIPTS_PER_NODE: u64 = 32;
+
+const MAX_BINDINGS: u64 = 4096;
 
 pub fn authorize_peer(
     connection: &Connection,
@@ -19,15 +59,11 @@ pub fn authorize_peer(
     certificate: &PeerDigest,
     current: UnixMillis,
 ) -> Result<Binding> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT p.record FROM peer_bindings p JOIN nodes n ON n.id=p.node JOIN
-            certificates c ON c.node=p.node WHERE p.peer=?1 AND c.hash=?2 AND
-            c.expires>?3 AND n.revoked=0",
-            params![peer.to_string(), certificate, current],
-            |row| row.get(0),
-        )
-        .optional()?;
+    let record: Option<String> = records::value(
+        connection,
+        CERTIFIED_BINDING_BY_PEER,
+        params![peer.to_string(), certificate, current],
+    )?;
     let binding: Binding = serde_json::from_str(
         &record.ok_or_else(|| Error::denied("peer has no current enrollment binding"))?,
     )?;
@@ -62,14 +98,8 @@ impl Registry {
     }
 
     pub fn binding_for_peer(&self, peer: PeerId, current: UnixMillis) -> Result<Binding> {
-        let record: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT record FROM peer_bindings WHERE peer=?1",
-                [peer.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let record: Option<String> =
+            records::value(&self.connection, PEER_BINDING_BY_PEER, [peer.to_string()])?;
         let binding: Binding = serde_json::from_str(
             &record.ok_or_else(|| Error::denied("peer has no enrolled authority"))?,
         )?;
@@ -166,14 +196,14 @@ impl Registry {
             revoked: false,
         };
         let record = serde_json::to_string(&binding)?;
-        tx.execute(
-            "INSERT INTO peer_bindings(node,peer,record) VALUES(?1,?2,?3) ON
-            CONFLICT(node) DO UPDATE SET peer=excluded.peer,record=excluded.record",
+        records::execute(
+            &tx,
+            PUT_PEER_BINDING,
             params![member.node, binding.peer.to_string(), record],
         )?;
-        tx.execute(
-            "INSERT INTO peer_binding_receipts(request,node,hash,expires,record)
-            VALUES(?1,?2,?3,?4,?5)",
+        records::execute(
+            &tx,
+            INSERT_PEER_BINDING_RECEIPT,
             params![
                 request.request_id,
                 member.node,
@@ -187,41 +217,38 @@ impl Registry {
     }
 
     pub fn peer_bindings(&self) -> Result<Vec<Binding>> {
-        let mut statement = self.connection.prepare(
-            "SELECT p.record,n.revoked FROM peer_bindings p JOIN nodes n ON
-            n.id=p.node ORDER BY p.node LIMIT ?1",
-        )?;
         // One past the limit tells a full table from an overfull one.
-        let records = statement.query_map([MAX_BINDINGS + 1], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-        })?;
+        let rows = records::rows(
+            &self.connection,
+            LIST_PEER_BINDINGS,
+            [MAX_BINDINGS + 1],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )?;
         let mut bindings = Vec::new();
-        for record in records {
-            let (record, revoked) = record?;
+        for (record, revoked) in rows {
             let mut binding: Binding = serde_json::from_str(&record)?;
             binding.revoked |= revoked;
             bindings.push(binding);
         }
 
-        if bindings.len() > MAX_BINDINGS as usize {
-            return Err(Error::quota("peer binding inspection capacity exceeded"));
+        if len_u64(bindings.len()) > MAX_BINDINGS {
+            return Err(Error::quota_exceeded(
+                "peer binding inspection capacity exceeded",
+            ));
         }
         Ok(bindings)
     }
 }
 
 fn retained_receipt(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     request: &BindRequest,
     hash: &ContentDigest,
 ) -> Result<Option<Binding>> {
-    let retained: Option<(ContentDigest, String)> = tx
-        .query_row(
-            "SELECT hash,record FROM peer_binding_receipts WHERE request=?1",
-            [request.request_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
+    let retained: Option<(ContentDigest, String)> =
+        records::row(tx, RECEIPT_BY_REQUEST, [request.request_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     let Some((retained_hash, record)) = retained else {
         return Ok(None);
     };
@@ -233,35 +260,26 @@ fn retained_receipt(
     Ok(Some(serde_json::from_str(&record)?))
 }
 
-fn reserve_receipt(tx: &Transaction<'_>, node: NodeId, current: UnixMillis) -> Result<()> {
-    tx.execute(
-        "DELETE FROM peer_binding_receipts WHERE expires<=?1",
-        [current],
-    )?;
+fn reserve_receipt(tx: &Connection, node: NodeId, current: UnixMillis) -> Result<()> {
+    records::execute(tx, DELETE_EXPIRED_RECEIPTS, [current])?;
     ensure_capacity(
         tx,
-        "SELECT count(*) FROM peer_binding_receipts WHERE node=?1",
+        COUNT_PEER_BINDING_RECEIPTS_BY_NODE,
         [node],
         MAX_RECEIPTS_PER_NODE,
         "peer binding receipt capacity exhausted until certificate expiry",
     )
 }
 
-fn previous_binding(tx: &Transaction<'_>, node: NodeId) -> Result<Option<Binding>> {
-    let previous: Option<String> = tx
-        .query_row(
-            "SELECT record FROM peer_bindings WHERE node=?1",
-            [node],
-            |row| row.get(0),
-        )
-        .optional()?;
+fn previous_binding(tx: &Connection, node: NodeId) -> Result<Option<Binding>> {
+    let previous: Option<String> = records::value(tx, PEER_BINDING_BY_NODE, [node])?;
     if let Some(record) = previous {
         return Ok(Some(serde_json::from_str(&record)?));
     }
 
     ensure_capacity(
         tx,
-        "SELECT count(*) FROM peer_bindings",
+        COUNT_PEER_BINDINGS,
         [],
         MAX_BINDINGS,
         "peer binding capacity exhausted",
@@ -270,13 +288,13 @@ fn previous_binding(tx: &Transaction<'_>, node: NodeId) -> Result<Option<Binding
 }
 
 fn retire(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     previous: Option<&Binding>,
     expected: PeerId,
     request: &BindRequest,
     node: NodeId,
 ) -> Result<()> {
-    if !previous.is_some_and(|binding| binding.peer == expected) || expected == request.peer {
+    if previous.is_none_or(|binding| binding.peer != expected) || expected == request.peer {
         return Err(Error::denied(
             "peer replacement no longer matches the retained identity",
         ));
@@ -284,36 +302,27 @@ fn retire(
 
     ensure_capacity(
         tx,
-        "SELECT count(*) FROM retired_peer_keys",
+        COUNT_RETIRED_PEER_KEYS,
         [],
         MAX_BINDINGS,
         "retired peer key capacity exhausted",
     )?;
 
-    tx.execute(
-        "INSERT INTO retired_peer_keys(peer,node) VALUES(?1,?2)",
+    records::execute(
+        tx,
+        INSERT_RETIRED_PEER_KEY,
         params![expected.to_string(), node],
     )?;
     Ok(())
 }
 
-fn check_peer_key(tx: &Transaction<'_>, peer: PeerId, node: NodeId) -> Result<()> {
-    let retired: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM retired_peer_keys WHERE peer=?1)",
-        [peer.to_string()],
-        |row| row.get(0),
-    )?;
+fn check_peer_key(tx: &Connection, peer: PeerId, node: NodeId) -> Result<()> {
+    let retired: bool = records::exists(tx, PEER_KEY_RETIRED, [peer.to_string()])?;
     if retired {
         return Err(Error::denied("peer key has been retired"));
     }
 
-    let owner: Option<NodeId> = tx
-        .query_row(
-            "SELECT node FROM peer_bindings WHERE peer=?1",
-            [peer.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?;
+    let owner: Option<NodeId> = records::value(tx, NODE_BY_PEER, [peer.to_string()])?;
     if owner.is_some_and(|owner| owner != node) {
         return Err(Error::denied("peer key is already bound to another node"));
     }

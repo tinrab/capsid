@@ -3,7 +3,7 @@ use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, RequestId, Valid,
     job::group::{self, Inspection},
-    workload::{Placement, Spec},
+    workload::{self, Placement, Spec},
 };
 use capsid_network as network;
 use capsid_workload::inspect;
@@ -12,7 +12,7 @@ use crate::control::secrets::require_no_restart;
 
 pub(crate) struct Create {
     pub request_id: RequestId,
-    pub spec: Valid<group::Spec>,
+    pub spec: group::Spec,
 }
 
 impl Request for Create {
@@ -23,7 +23,8 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let group = context.store.create_job_group(self.request_id, self.spec)?;
+        let spec = Valid::create(self.spec)?;
+        let group = context.store.create_job_group(self.request_id, spec)?;
         Ok(context.store.inspect_job_group(group.id)?)
     }
 }
@@ -55,11 +56,11 @@ pub(crate) struct Submit {
 
     pub request_id: RequestId,
 
-    pub spec: Valid<Spec>,
+    pub spec: Spec,
 }
 
 impl Request for Submit {
-    type Reply = capsid_model::workload::Inspection;
+    type Reply = workload::Inspection;
 
     const ADMITS_RESOURCES: bool = true;
 
@@ -67,12 +68,13 @@ impl Request for Submit {
         Some(self.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<capsid_model::workload::Inspection> {
+    fn run(self, context: Context<'_>) -> Result<workload::Inspection> {
         let Self {
             target,
             request_id,
             spec,
         } = self;
+        let spec = Valid::create(spec)?;
         // Resolve accepted identities before consulting mutable live prerequisites.
         let workload = if let Some(workload) = context
             .store
@@ -101,7 +103,7 @@ impl Request for Submit {
                 .submit_group_job(&target, request_id, spec, context.wall)?
         };
         let (root, store) = (context.root, &*context.store);
-        let mut inspection = inspect(store, root, workload)?;
+        let mut inspection = inspect(root, store, workload)?;
         inspection.job_submission = store
             .get_job_submission(request_id)?
             .map(|id| store.find_job_run(inspection.workload.id, id))

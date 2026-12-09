@@ -1,4 +1,8 @@
-use capsid_error::find;
+use capsid_artifact::testing::manifest;
+use capsid_core::files;
+use capsid_membership::p2p;
+use capsid_model::job;
+use capsid_store::testing::image_id;
 
 use super::*;
 
@@ -6,7 +10,7 @@ use super::*;
 fn test_transient_admission_preserves_attempt_without_allocation_and_allows_cancellation() -> Result
 {
     let (root, mut worker, spec, _) = admission_fixture()?;
-    let mut store = open_store(&root.path().controller_db())?;
+    let mut store = open_store(&StateRoot::new(root.path()).controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -55,7 +59,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
 #[test]
 fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Result {
     let (root, mut worker, spec, path) = admission_fixture()?;
-    let mut store = open_store(&root.path().controller_db())?;
+    let mut store = open_store(&StateRoot::new(root.path()).controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -85,7 +89,7 @@ fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Resu
 #[test]
 fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen() -> Result {
     let (root, mut worker, spec, _) = admission_fixture()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = open_store(&path)?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -144,7 +148,7 @@ fn test_startup_rejection_category_survives_operation_completion_and_controller_
     assert!(matches!(store.find_operation(creation.operation.id)?.state,
         OperationState::Failed { category: Some(retained), .. } if retained == category));
     let retained = store.find_instance(instance.id)?;
-    assert!(matches!(capsid_model::job::known(&retained),
+    assert!(matches!(job::known(&retained),
         Some(Outcome::Failed { category: Some(retained), .. }) if retained == category));
     assert!(matches!(store.attempts(instance.id)?[0].observed,
         ObservedState::Failed { category: Some(retained), .. } if retained == category));
@@ -154,7 +158,7 @@ fn test_startup_rejection_category_survives_operation_completion_and_controller_
 #[test]
 fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reopen() -> Result {
     let (root, mut worker, mut spec, _) = admission_fixture()?;
-    let mut store = open_store(&root.path().controller_db())?;
+    let mut store = open_store(&StateRoot::new(root.path()).controller_db())?;
     spec.name = valid_name("queued-first");
     let first = store
         .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
@@ -166,7 +170,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     let queued = [first.clone(), second.clone()];
     assert_eq!(worker.reservations(&queued, None)?, Reservations::default());
     worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: host_memory()?.total_mib,
+        memory_mib: meminfo()?.total_mib,
         disk_bytes: 0,
     }));
     for instance in &queued {
@@ -230,7 +234,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
     );
     assert_eq!(worker.reserved_cpus(slice::from_ref(&failed), None)?, 0);
     let directory = worker.root.attempt(failed.attempt);
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     fs::write(directory.launch_intent(), "uncertain process creation")?;
     assert_eq!(
         worker.reserved_cpus(slice::from_ref(&failed), None)?,
@@ -270,10 +274,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
         .admit(&candidate, &all)
         .err()
         .ok_or("local CPU overcommit admitted")?;
-    assert_eq!(
-        find::<PendingReason>(&error).copied(),
-        Some(PendingReason::CpuCapacity)
-    );
+    assert_eq!(error.pending(), Some(PendingReason::CpuCapacity));
     for owner in &mut all[1..] {
         owner.observed = ObservedState::Stopped { outcome: None };
     }
@@ -306,7 +307,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .err()
         .ok_or("unknown reservations admitted")?;
     assert_eq!(
-        find::<PendingReason>(&error).copied(),
+        error.pending(),
         Some(PendingReason::ReservationsUnavailable)
     );
     assert_eq!(
@@ -318,17 +319,14 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
     );
     worker.reserve_auxiliary(Some(Reservations::default()));
     let full = Reservations {
-        memory_mib: host_memory()?.total_mib + 1,
+        memory_mib: meminfo()?.total_mib + 1,
         disk_bytes: 0,
     };
     let error = worker
         .admit_capacity(0, full, 0)
         .err()
         .ok_or("memory overcommit admitted")?;
-    assert_eq!(
-        find::<PendingReason>(&error).copied(),
-        Some(PendingReason::MemoryCapacity)
-    );
+    assert_eq!(error.pending(), Some(PendingReason::MemoryCapacity));
     assert_eq!(
         worker
             .admit_capacity(0, full, 0)
@@ -347,10 +345,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .admit_capacity(0, Reservations::default(), u64::MAX)
         .err()
         .ok_or("disk overcommit admitted")?;
-    assert_eq!(
-        find::<PendingReason>(&error).copied(),
-        Some(PendingReason::DiskCapacity)
-    );
+    assert_eq!(error.pending(), Some(PendingReason::DiskCapacity));
     let mut store = open_store(&worker.root.controller_db())?;
     spec.name = valid_name("capacity");
     let mut instance = store
@@ -378,10 +373,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .admit(&instance, &all)
         .err()
         .ok_or("CPU overcommit admitted")?;
-    assert_eq!(
-        find::<PendingReason>(&error).copied(),
-        Some(PendingReason::CpuCapacity)
-    );
+    assert_eq!(error.pending(), Some(PendingReason::CpuCapacity));
     Ok(())
 }
 
@@ -392,7 +384,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     let store = open_store(&worker.root.controller_db())?;
     let all = store.list_instances()?;
     let mut full = all.clone();
-    let total = host_memory()?.total_mib;
+    let total = meminfo()?.total_mib;
     full[0].spec.resources.memory_mib = u32::try_from(total.saturating_sub(640))?;
     let mut config = capsid_p2p::Config {
         network: "controller-memory".into(),
@@ -416,13 +408,13 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     assert_eq!(worker.admission.peer_network, None);
     assert!(!worker.root.peer().exists());
     worker.configure_peer_profile(&config, &all)?;
-    let expected = capsid_membership::p2p::normalize_peer_profile(&config)?.memory_reservation()?;
-    let retained = fs::read(worker.root.peer_config())?;
+    let expected = p2p::normalize_peer_profile(&config)?.memory_reservation()?;
+    let retained = fs::read(worker.root.peer().config())?;
     worker.configure_peer_profile(&config, &all)?;
     config.limits.connections += 1;
     assert!(worker.configure_peer_profile(&config, &all).is_err());
     assert_eq!(worker.admission.peer_network, Some(expected));
-    assert_eq!(fs::read(worker.root.peer_config())?, retained);
+    assert_eq!(fs::read(worker.root.peer().config())?, retained);
     let root = worker.root.clone();
     drop(worker);
     let reopened = testing::worker(&root)?;
@@ -441,7 +433,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
 fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_reservation() -> Result
 {
     let (_root, mut worker, _spec, _path) = admission_fixture()?;
-    let total = host_memory()?.total_mib;
+    let total = meminfo()?.total_mib;
     let full = Reservations {
         memory_mib: total.saturating_sub(512),
         disk_bytes: 0,
@@ -473,22 +465,14 @@ fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_res
 fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf)> {
     let (root, worker, instance, _) = uncreated_attempt(EgressPolicy::None)?;
     let mut spec = instance.spec;
-    spec.image = capsid_store::testing::image_id('a');
+    spec.image = image_id('a');
     spec.process.readiness = Some(serde_json::from_value(serde_json::json!({
         "kind":"http", "port":8080, "path":"/ready", "interval_ms":100,
         "timeout_ms":100, "success_threshold":1, "failure_threshold":1
     }))?);
     let path = worker.root.image(&spec.image).manifest();
     fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
-    fs::write(
-        &path,
-        capsid_artifact::testing::manifest(
-            "unopened.ext4",
-            &capsid_store::testing::image_id('0'),
-            1,
-            "/app",
-        )?,
-    )?;
+    fs::write(&path, manifest("unopened.ext4", &image_id('0'), 1, "/app")?)?;
     Ok((root, worker, spec, path))
 }
 

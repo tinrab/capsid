@@ -3,18 +3,19 @@ mod inspection;
 use std::fs;
 
 use capsid_authority::Authority;
+use capsid_core::{Category, testing::Result};
 use capsid_egress::{
     access::{BrokerRoute, Destination, Operation},
     grants::{Issue, OperationState, Outcome},
 };
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
 use crate::{
     NewInstance,
     controller::egress::grants::*,
     testing::{
-        self, Result,
+        self,
         egress::{Fixture, fixture},
     },
 };
@@ -92,11 +93,11 @@ fn test_exhausted_allowance_is_distinct_from_pending_cleanup_and_does_not_add_ch
             target()?,
             UnixMillis::from_ms(1000)
         ),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     assert!(matches!(
         store.reserve_egress_bytes(first, &handle, 21, UnixMillis::from_ms(1000)),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     assert_eq!(
         store.find_egress_grant(handle.grant)?.usage,
@@ -112,7 +113,7 @@ fn test_exhausted_allowance_is_distinct_from_pending_cleanup_and_does_not_add_ch
 #[test]
 fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_launch() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let Fixture {
         mut store, grant, ..
     } = fixture(&Authority::isolated(&path)?)?;
@@ -443,7 +444,7 @@ fn test_cancelled_admission_fences_late_delivery_and_tombstones_cannot_grow_past
     let count: i64 =
         store
             .connection
-            .query_row("SELECT count(*) FROM egress_operations", [], |row| {
+            .query_row("SELECT COUNT(*) FROM egress_operations", [], |row| {
                 row.get(0)
             })?;
     assert_eq!(count, 3);
@@ -485,7 +486,7 @@ fn test_cancellation_after_dispatch_retains_uncertainty_instead_of_claiming_no_e
 #[test]
 fn test_reconstruction_retains_dispatch_uncertainty_byte_credit_and_cleanup_ownership() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let Fixture {
         mut store,
         grant,
@@ -610,7 +611,9 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
-    } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
+    } = fixture(&Authority::isolated(
+        &StateRoot::new(root.path()).controller_db(),
+    )?)?;
     let key = testing::keyring(&mut store)?;
     let secret = store.put_secret(
         RequestId::new(),

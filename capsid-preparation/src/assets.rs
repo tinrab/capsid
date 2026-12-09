@@ -4,8 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
-use capsid_model::{ARCHITECTURE, MIB};
+use capsid_model::ARCHITECTURE;
 use capsid_protocol::{
     ContentDigest, builder,
     image::{FailureCategory, ImageFailure},

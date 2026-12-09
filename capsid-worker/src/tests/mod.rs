@@ -3,16 +3,22 @@ mod reconcile;
 mod remote_history;
 mod retention;
 
-use std::{path::Path, process::Command, slice, thread, time::Duration};
+use std::{
+    path::Path,
+    process::{self, Command},
+    slice, thread,
+    time::Duration,
+};
 
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_authority::Authority;
-use capsid_host::{StateLayout, host_memory};
+use capsid_core::{Category, files, procfs::meminfo, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
-    Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId,
-    NetworkId, ObservedState, OperationKind, OperationState, PendingReason, ProcessIdentity,
-    RequestId, Resources, Runtime as InstanceRuntime, StartupStage,
+    DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId, NetworkId,
+    ObservedState, OperationKind, OperationState, PendingReason, ProcessIdentity, RequestId,
+    Resources, Runtime as InstanceRuntime, StartupStage,
     job::Outcome,
     private_network::Attachment,
     versions,
@@ -21,7 +27,7 @@ use capsid_model::{
 use capsid_placement::reservation::Reservations;
 use capsid_store::{
     NewInstance,
-    testing::{Result, valid_name},
+    testing::{image_id, valid_name},
 };
 
 use super::*;
@@ -43,7 +49,7 @@ fn uncreated_attempt(
     egress: EgressPolicy,
 ) -> Result<(tempfile::TempDir, Worker, Instance, Snapshot)> {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("owned");
+    let root = StateRoot::new(temporary.path().join("owned"));
     let worker = testing::worker(&root)?;
     let mut store = open_store(&root.controller_db())?;
     let instance = store
@@ -68,7 +74,7 @@ fn uncreated_attempt(
                 script_host: false,
                 events: Default::default(),
                 name: valid_name("pre-spawn"),
-                image: capsid_store::testing::image_id('0'),
+                image: image_id('0'),
                 argv: vec!["/app".into()],
                 environment: Default::default(),
                 process: Default::default(),
@@ -81,14 +87,14 @@ fn uncreated_attempt(
         ))?
         .instance;
     let directory = root.attempt(instance.attempt);
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     fs::write(directory.launch_intent(), "supervisor was requested")?;
     let snapshot = Snapshot {
         schema_version: versions::STATE_RECORD,
         attempt: instance.attempt,
         host_boot_id: worker.boot.clone(),
         supervisor: ProcessIdentity {
-            pid: std::process::id(),
+            pid: process::id(),
             start_ticks: 0,
         },
         runtime: ProcessState::NotStarted,

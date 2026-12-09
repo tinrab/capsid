@@ -1,12 +1,12 @@
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, Query},
     routing::{get, post},
 };
 use capsid_error::Result;
 use capsid_identity::Identity;
 use capsid_model::{
-    access::{CreateTokenRequest, Created, Token, Whoami},
+    access::{CreateTokenRequest, Created, ObjectKind, Token, Whoami},
     api::route,
     keyring::ProjectKey,
     profile::{LimitsUpdate, Terms},
@@ -17,24 +17,19 @@ use capsid_model::{
 
 use crate::{
     ApiState,
+    access::{Access, Routes, collection},
     control::{cluster, projects as control, tokens},
 };
 
 async fn list(state: ApiState, Query(query): Query<ListQuery>) -> Result<Json<Vec<Project>>> {
     let caller = state.caller()?.clone();
     let selector = query.selector.as_deref().unwrap_or_default().parse()?;
-    state
-        .call(control::List { caller, selector })
-        .await
-        .map(Json)
+    state.reply(control::List { caller, selector }).await
 }
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Project>> {
     let caller = state.caller()?.clone();
-    state
-        .call(control::Create { caller, request })
-        .await
-        .map(Json)
+    state.reply(control::Create { caller, request }).await
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
@@ -52,13 +47,12 @@ async fn update(
 ) -> Result<Json<Project>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::Update {
+        .reply(control::Update {
             caller,
             target,
             update,
         })
         .await
-        .map(Json)
 }
 
 async fn remove(
@@ -68,45 +62,35 @@ async fn remove(
 ) -> Result<Json<Project>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::Remove {
+        .reply(control::Remove {
             caller,
             target,
             request,
         })
         .await
-        .map(Json)
 }
 
 async fn suspend(state: ApiState, Path(target): Path<String>) -> Result<Json<Transition>> {
     let caller = state.caller()?.clone();
-    state
-        .call(control::Suspend { caller, target })
-        .await
-        .map(Json)
+    state.reply(control::Suspend { caller, target }).await
 }
 
 async fn rotate_key(state: ApiState, Path(target): Path<String>) -> Result<Json<ProjectKey>> {
     let caller = state.caller()?.clone();
-    state
-        .call(control::RotateKey { caller, target })
-        .await
-        .map(Json)
+    state.reply(control::RotateKey { caller, target }).await
 }
 
 async fn resume(state: ApiState, Path(target): Path<String>) -> Result<Json<Transition>> {
     let caller = state.caller()?.clone();
-    state
-        .call(control::Resume { caller, target })
-        .await
-        .map(Json)
+    state.reply(control::Resume { caller, target }).await
 }
 
 async fn limits(state: ApiState) -> Result<Json<Terms>> {
-    state.call(control::Limits).await.map(Json)
+    state.reply(control::Limits).await
 }
 
 async fn restrict(state: ApiState, Json(update): Json<LimitsUpdate>) -> Result<Json<Terms>> {
-    state.call(control::Restrict { update }).await.map(Json)
+    state.reply(control::Restrict { update }).await
 }
 
 async fn whoami(state: ApiState) -> Result<Json<Whoami>> {
@@ -121,7 +105,7 @@ async fn whoami(state: ApiState) -> Result<Json<Whoami>> {
 
 async fn list_tokens(state: ApiState) -> Result<Json<Vec<Token>>> {
     let caller = state.caller()?.clone();
-    state.call(tokens::List { caller }).await.map(Json)
+    state.reply(tokens::List { caller }).await
 }
 
 async fn create_token(
@@ -129,36 +113,56 @@ async fn create_token(
     Json(request): Json<CreateTokenRequest>,
 ) -> Result<Json<Created>> {
     let caller = state.caller()?.clone();
-    state
-        .call(tokens::Create { caller, request })
-        .await
-        .map(Json)
+    state.reply(tokens::Create { caller, request }).await
 }
 
 async fn inspect_token(state: ApiState, Path(target): Path<String>) -> Result<Json<Token>> {
     let caller = state.caller()?.clone();
-    state.call(tokens::Get { caller, target }).await.map(Json)
+    state.reply(tokens::Get { caller, target }).await
 }
 
 async fn revoke_token(state: ApiState, Path(target): Path<String>) -> Result<Json<Token>> {
     let caller = state.caller()?.clone();
-    state
-        .call(tokens::Revoke { caller, target })
-        .await
-        .map(Json)
+    state.reply(tokens::Revoke { caller, target }).await
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::PROJECTS, get(list).post(create))
-        .route(route::PROJECT, get(inspect).post(update))
-        .route(route::PROJECT_REMOVE, post(remove))
-        .route(route::PROJECT_SUSPEND, post(suspend))
-        .route(route::PROJECT_RESUME, post(resume))
-        .route(route::PROJECT_ROTATE_KEY, post(rotate_key))
-        .route(route::RESTRICTION, get(limits).post(restrict))
-        .route(route::WHOAMI, get(whoami))
-        .route(route::TOKENS, get(list_tokens).post(create_token))
-        .route(route::TOKEN, get(inspect_token))
-        .route(route::TOKEN_REVOKE, post(revoke_token))
+// Projects check the project they hang from, tokens the objects they touch,
+// and lists show what the caller can see.
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::PROJECTS,
+            Access::Authenticated,
+            get(list).post(create),
+        )
+        .route(
+            route::PROJECT,
+            Access::Authenticated,
+            get(inspect).post(update),
+        )
+        .route(route::PROJECT_REMOVE, Access::Authenticated, post(remove))
+        .route(route::PROJECT_SUSPEND, Access::Authenticated, post(suspend))
+        .route(route::PROJECT_RESUME, Access::Authenticated, post(resume))
+        .route(
+            route::PROJECT_ROTATE_KEY,
+            Access::Authenticated,
+            post(rotate_key),
+        )
+        .route(
+            route::RESTRICTION,
+            collection(ObjectKind::Restriction),
+            get(limits).post(restrict),
+        )
+        .route(route::WHOAMI, Access::Authenticated, get(whoami))
+        .route(
+            route::TOKENS,
+            Access::Authenticated,
+            get(list_tokens).post(create_token),
+        )
+        .route(route::TOKEN, Access::Authenticated, get(inspect_token))
+        .route(
+            route::TOKEN_REVOKE,
+            Access::Authenticated,
+            post(revoke_token),
+        )
 }

@@ -3,8 +3,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_host::lock;
+use capsid_host::net;
 use capsid_model::{ProjectId, project::Limit};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -71,9 +72,7 @@ pub(crate) struct Permit {
 
 impl ApiState {
     pub(crate) fn session(&self, global: &Arc<Semaphore>, what: &str) -> Result<Permit> {
-        let global = Arc::clone(global)
-            .try_acquire_owned()
-            .map_err(|_| Error::busy(format!("{what} limit reached")))?;
+        let global = net::admit(global, what)?;
         // Callers across every project, and `default` without a session
         // quota, share only the daemon-wide limit.
         let caller = self.caller()?;
@@ -91,7 +90,7 @@ impl ApiState {
                 let slot = self.open_sessions.take(&levels).map_err(|full| {
                     let limit = levels[full].1.unwrap_or_default();
                     let who = terms.levels[full].label();
-                    Error::quota(format!("{who} has {limit} sessions open, its limit"))
+                    Error::quota_exceeded(format!("{who} has {limit} sessions open, its limit"))
                 })?;
                 Some(slot)
             }

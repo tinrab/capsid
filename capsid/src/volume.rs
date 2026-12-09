@@ -3,7 +3,7 @@ use std::{io::Write, process::ExitCode, time::Duration};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, NodeId, Runtime, Validate,
+    IdempotentRequest, NodeId, Runtime, Selector, Validate,
     api::route,
     relocation::MoveRequest,
     volume::{
@@ -16,8 +16,7 @@ use clap::{Args, Subcommand};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    output,
-    project::{self, ProjectNames},
+    output::{Output, Table},
     wait,
 };
 
@@ -30,12 +29,16 @@ pub(crate) struct CreateArgs {
     #[arg(long)]
     node: Option<NodeId>,
 
-    // A volume filled from a backup takes its size, owner, and filesystem.
-    #[arg(long, value_parser = parse_size, required_unless_present = "from_backup")]
+    #[arg(
+        long,
+        value_parser = parse_size,
+        required_unless_present = "from_backup",
+        help = "The volume's size, such as 10GiB; a volume filled from a backup takes its size, owner, and filesystem"
+    )]
     size: Option<u64>,
 
     #[arg(long, conflicts_with = "size")]
-    from_backup: Option<String>,
+    from_backup: Option<Selector>,
 
     #[arg(long, requires = "backup_keep")]
     backup_schedule: Option<String>,
@@ -68,15 +71,15 @@ pub(crate) enum Command {
     Inspect(TargetArgs),
 
     Rm {
-        target: String,
+        target: Selector,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
-    // Moves a volume that nothing references to another worker.
+    #[command(about = "Move a volume that nothing references to another worker")]
     Move {
-        target: String,
+        target: Selector,
 
         #[arg(long)]
         node: Option<NodeId>,
@@ -85,10 +88,11 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    // Replaces a volume's data with a backup's; instances that mount it must
-    // be stopped.
+    #[command(
+        about = "Replace a volume's data with a backup's; instances that mount it must be stopped"
+    )]
     Restore {
-        target: String,
+        target: Selector,
 
         #[arg(long)]
         backup: String,
@@ -107,7 +111,7 @@ pub(crate) enum Command {
 #[derive(Subcommand)]
 pub(crate) enum BackupCommand {
     Create {
-        volume: String,
+        volume: Selector,
 
         #[arg(long)]
         name: Option<String>,
@@ -117,21 +121,21 @@ pub(crate) enum BackupCommand {
     },
 
     Ls {
-        volume: Option<String>,
+        volume: Option<Selector>,
     },
 
     Inspect(TargetArgs),
 
     Rm {
-        target: String,
+        target: Selector,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
-    // Sets or clears the volume's backup schedule.
+    #[command(about = "Set or clear the volume's backup schedule")]
     Schedule {
-        volume: String,
+        volume: Selector,
 
         #[arg(long, requires = "keep", conflicts_with = "off")]
         schedule: Option<String>,
@@ -154,46 +158,44 @@ enum Goal {
     Removed,
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Create(args) => create(client, *args, json).await?,
-        Command::Ls => list(client, json).await?,
+        Command::Create(args) => create(client, *args, output).await?,
+        Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
-            let volume: Inspection = client
-                .get(&route::volume(route::selector(&args.target)?))
-                .await?;
-            output::describe(json, &volume)?;
+            let volume: Inspection = client.get(&route::volume(&args.target)).await?;
+            output.describe(&volume)?;
         }
         Command::Rm { target, request } => {
-            let path = route::volume_remove(route::selector(&target)?);
+            let path = route::volume_remove(&target);
             let request = IdempotentRequest {
-                request_id: request.announce("volume removal", json),
+                request_id: request.announce("volume removal", output),
             };
             let volume: Volume = client.post(&path, &request).await?;
             let removed = wait_for(client, &volume, Goal::Removed).await?;
-            output::show(json, &removed, |out| writeln!(out, "{}", removed.spec.name))?;
+            output.show(&removed, |out| writeln!(out, "{}", removed.spec.name))?;
         }
         Command::Move {
             target,
             node,
             request,
-        } => move_volume(client, &target, node, request, json).await?,
+        } => move_volume(client, &target, node, request, output).await?,
         Command::Restore {
             target,
             backup,
             node,
             request,
-        } => restore(client, &target, backup, node, request, json).await?,
-        Command::Backup(command) => run_backup(command, client, json).await?,
+        } => restore(client, &target, backup, node, request, output).await?,
+        Command::Backup(command) => run_backup(command, client, output).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
 
-async fn create(client: &Client, args: CreateArgs, json: bool) -> Result<()> {
-    let request_id = args.request.announce("volume", json);
+async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<()> {
+    let request_id = args.request.announce("volume", output);
     let spec = match &args.from_backup {
         Some(target) => {
-            let backup: Backup = client.get(&route::backup(route::selector(target)?)).await?;
+            let backup: Backup = client.get(&route::backup(target)).await?;
             Spec {
                 name: args.name.parse()?,
                 ..backup.spec
@@ -216,64 +218,54 @@ async fn create(client: &Client, args: CreateArgs, json: bool) -> Result<()> {
         request_id,
         spec,
         worker: args.node,
-        backup: args.from_backup,
+        backup: args.from_backup.as_ref().map(Selector::to_string),
         backups,
     };
     let volume: Volume = client.post(route::VOLUMES, &request).await?;
     let volume = wait_for(client, &volume, Goal::Ready).await?;
-    output::show(json, &volume, |out| writeln!(out, "{}", volume.spec.name))?;
+    output.show(&volume, |out| writeln!(out, "{}", volume.spec.name))?;
     Ok(())
 }
 
-async fn list(client: &Client, json: bool) -> Result<()> {
+async fn list(client: &Client, output: Output) -> Result<()> {
     let volumes: Vec<Volume> = client.get(route::VOLUMES).await?;
-    let projects = project::column(client).await?;
-    let projects = projects.as_ref();
-    output::show(json, &volumes, |out| {
-        writeln!(
-            out,
-            "{}NAME\tSIZE_MIB\tSTATE\tOWNER\tVOLUME",
-            ProjectNames::header(projects)
-        )?;
-        for volume in &volumes {
-            let owner = volume.owner.as_ref().map_or_else(
-                || "-".to_owned(),
-                |owner| format!("{}/{}", owner.workload, owner.ordinal),
-            );
-            writeln!(
-                out,
-                "{}{}\t{}\t{}\t{owner}\t{}",
-                ProjectNames::cell(projects, volume.project),
-                volume.spec.name,
-                volume.spec.size_mib,
-                volume.state,
-                volume.id
-            )?;
-        }
-        Ok(())
-    })?;
+    let mut table = Table::listing(client, "NAME\tSIZE_MIB\tSTATE\tOWNER\tVOLUME").await?;
+    for volume in &volumes {
+        let owner = volume.owner.as_ref().map_or_else(
+            || "-".to_owned(),
+            |owner| format!("{}/{}", owner.workload, owner.ordinal),
+        );
+        table.project_row(
+            volume.project,
+            format_args!(
+                "{}\t{}\t{}\t{owner}\t{}",
+                volume.spec.name, volume.spec.size_mib, volume.state, volume.id
+            ),
+        );
+    }
+
+    output.table(&volumes, table)?;
     Ok(())
 }
 
 async fn move_volume(
     client: &Client,
-    target: &str,
+    target: &Selector,
     node: Option<NodeId>,
     request: RequestArgs,
-    json: bool,
+    output: Output,
 ) -> Result<()> {
-    let selector = route::selector(target)?;
-    let old: Inspection = client.get(&route::volume(selector)).await?;
+    let old: Inspection = client.get(&route::volume(target)).await?;
     let request = MoveRequest {
-        request_id: request.announce("volume move", json),
+        request_id: request.announce("volume move", output),
         node,
         force: false,
     };
-    let new: Volume = client.post(&route::volume_move(selector), &request).await?;
+    let new: Volume = client.post(&route::volume_move(target), &request).await?;
     // The new allocation imports the data, then the old one is deleted.
     let moved = wait_for(client, &new, Goal::Ready).await?;
     wait_for(client, &old.volume, Goal::Removed).await?;
-    output::show(json, &moved, |out| {
+    output.show(&moved, |out| {
         writeln!(
             out,
             "{}\t{}",
@@ -288,28 +280,27 @@ async fn move_volume(
 
 async fn restore(
     client: &Client,
-    target: &str,
+    target: &Selector,
     backup: String,
     node: Option<NodeId>,
     request: RequestArgs,
-    json: bool,
+    output: Output,
 ) -> Result<()> {
-    let selector = route::selector(target)?;
-    let old: Inspection = client.get(&route::volume(selector)).await?;
+    let old: Inspection = client.get(&route::volume(target)).await?;
     let request = RestoreRequest {
-        request_id: request.announce("volume restore", json),
+        request_id: request.announce("volume restore", output),
         backup,
         node,
     };
     let new: Volume = client
-        .post(&route::volume_restore(selector), &request)
+        .post(&route::volume_restore(target), &request)
         .await?;
     let restored = wait_for(client, &new, Goal::Ready).await?;
     if old.volume.state != State::Lost {
         wait_for(client, &old.volume, Goal::Removed).await?;
     }
 
-    output::show(json, &restored, |out| {
+    output.show(&restored, |out| {
         writeln!(out, "{}\t{}", restored.spec.name, restored.id)
     })?;
     Ok(())
@@ -324,7 +315,7 @@ fn policy(schedule: Option<String>, keep: Option<u16>) -> Result<Option<Policy>>
     Ok(Some(policy))
 }
 
-async fn run_backup(command: BackupCommand, client: &Client, json: bool) -> Result<()> {
+async fn run_backup(command: BackupCommand, client: &Client, output: Output) -> Result<()> {
     match command {
         BackupCommand::Create {
             volume,
@@ -332,56 +323,48 @@ async fn run_backup(command: BackupCommand, client: &Client, json: bool) -> Resu
             request,
         } => {
             let request = backup::CreateRequest {
-                request_id: request.announce("volume backup", json),
+                request_id: request.announce("volume backup", output),
                 name,
             };
             let created: Backup = client
-                .post(&route::volume_backups(route::selector(&volume)?), &request)
+                .post(&route::volume_backups(&volume), &request)
                 .await?;
             let taken = wait_for_backup(client, &created).await?;
-            output::show(json, &taken, |out| writeln!(out, "{}", taken.id))?;
+            output.show(&taken, |out| writeln!(out, "{}", taken.id))?;
         }
         BackupCommand::Ls { volume } => {
             let backups: Vec<Backup> = match volume {
-                Some(volume) => {
-                    client
-                        .get(&route::volume_backups(route::selector(&volume)?))
-                        .await?
-                }
+                Some(volume) => client.get(&route::volume_backups(&volume)).await?,
                 None => client.get(route::BACKUPS).await?,
             };
-            output::show(json, &backups, |out| {
-                writeln!(out, "BACKUP\tNAME\tVOLUME\tSTATE\tTAKEN_AT")?;
-                for backup in &backups {
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}\t{}\t{}",
-                        backup.id,
-                        backup.name.as_deref().unwrap_or("-"),
-                        backup.volume_name,
-                        state_name(&backup.state),
-                        backup
-                            .taken_at
-                            .map_or_else(|| "-".to_owned(), |at| at.to_string())
-                    )?;
-                }
-                Ok(())
-            })?;
+            let mut table = Table::new("BACKUP\tNAME\tVOLUME\tSTATE\tTAKEN_AT");
+            for backup in &backups {
+                table.row(format_args!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    backup.id,
+                    backup.name.as_deref().unwrap_or("-"),
+                    backup.volume_name,
+                    backup.state.kind(),
+                    backup
+                        .taken_at
+                        .map_or_else(|| "-".to_owned(), |at| at.to_string())
+                ));
+            }
+
+            output.table(&backups, table)?;
         }
         BackupCommand::Inspect(args) => {
-            let backup: Backup = client
-                .get(&route::backup(route::selector(&args.target)?))
-                .await?;
-            output::describe(json, &backup)?;
+            let backup: Backup = client.get(&route::backup(&args.target)).await?;
+            output.describe(&backup)?;
         }
         BackupCommand::Rm { target, request } => {
             let request = IdempotentRequest {
-                request_id: request.announce("backup removal", json),
+                request_id: request.announce("backup removal", output),
             };
             let removed: Backup = client
-                .post(&route::backup_remove(route::selector(&target)?), &request)
+                .post(&route::backup_remove(&target), &request)
                 .await?;
-            output::show(json, &removed, |out| writeln!(out, "{}", removed.id))?;
+            output.show(&removed, |out| writeln!(out, "{}", removed.id))?;
         }
         BackupCommand::Schedule {
             volume,
@@ -391,27 +374,16 @@ async fn run_backup(command: BackupCommand, client: &Client, json: bool) -> Resu
             request,
         } => {
             let request = PolicyRequest {
-                request_id: request.announce("backup schedule", json),
+                request_id: request.announce("backup schedule", output),
                 policy: policy(schedule, keep)?,
             };
             let updated: Volume = client
-                .post(
-                    &route::volume_backup_policy(route::selector(&volume)?),
-                    &request,
-                )
+                .post(&route::volume_backup_policy(&volume), &request)
                 .await?;
-            output::show(json, &updated, |out| writeln!(out, "{}", updated.spec.name))?;
+            output.show(&updated, |out| writeln!(out, "{}", updated.spec.name))?;
         }
     }
     Ok(())
-}
-
-fn state_name(state: &backup::State) -> &'static str {
-    match state {
-        backup::State::Creating => "creating",
-        backup::State::Ready => "ready",
-        backup::State::Failed { .. } => "failed",
-    }
 }
 
 async fn wait_for_backup(client: &Client, backup: &Backup) -> Result<Backup> {

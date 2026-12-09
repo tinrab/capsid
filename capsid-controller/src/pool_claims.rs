@@ -6,6 +6,7 @@ use capsid_model::{
     pool::{Claim, ClaimState, End},
 };
 use capsid_store::ControllerStore;
+use tokio::sync::oneshot;
 
 use crate::Reply;
 
@@ -31,7 +32,7 @@ impl PoolClaimWaiters {
             .filter_map(|(request, replies)| {
                 replies
                     .iter()
-                    .all(|reply| reply.is_closed())
+                    .all(oneshot::Sender::is_closed)
                     .then_some(*request)
             })
             .collect()
@@ -72,8 +73,6 @@ impl PoolClaimWaiters {
 
 #[cfg(test)]
 mod tests {
-    use tokio::sync::oneshot;
-
     use super::*;
 
     #[test]
@@ -97,7 +96,7 @@ mod tests {
         pending.hold(request, first);
         pending.hold(request, second);
         drop(first_response);
-        assert!(pending.disconnected().is_empty());
+        assert_eq!(pending.disconnected(), [] as [RequestId; 0]);
         drop(second_response);
         assert_eq!(pending.disconnected(), vec![request]);
     }

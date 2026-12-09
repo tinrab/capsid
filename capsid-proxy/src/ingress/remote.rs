@@ -1,12 +1,8 @@
-use std::{
-    num::NonZeroU16,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{num::NonZeroU16, path::PathBuf, sync::Arc};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_identity::private_read;
 use capsid_membership::p2p;
 use capsid_model::{NodeId, WorkloadId, publication::PublicationTarget, time::UnixMillis};
@@ -21,7 +17,7 @@ pub struct Remotes;
 impl RemoteConnector for Remotes {
     fn open(
         &self,
-        root: &Path,
+        root: &StateRoot,
         workload: WorkloadId,
         target: &PublicationTarget,
         node: NodeId,
@@ -38,12 +34,12 @@ pub struct Remote {
     workload: WorkloadId,
     target: PublicationTarget,
     node: NodeId,
-    root: PathBuf,
+    root: StateRoot,
 }
 
 impl Remote {
     pub fn create(
-        root: &Path,
+        root: &StateRoot,
         workload: WorkloadId,
         target: &PublicationTarget,
         node: NodeId,

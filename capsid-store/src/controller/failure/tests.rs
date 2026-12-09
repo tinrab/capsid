@@ -1,7 +1,8 @@
 use std::{fs, slice};
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::{Category, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, Valid,
     time::UnixMillis,
@@ -11,7 +12,7 @@ use capsid_model::{
 use crate::{
     ClaimVolumes, NewInstance,
     controller::failure::*,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn worker(node: NodeId, online: bool) -> WorkerPresence {
@@ -49,7 +50,7 @@ fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_sus
     store.observe_worker_availability(3, &time("c", 0), slice::from_ref(&offline))?;
     assert_eq!(store.worker_unavailable(id)?, Some(unavailable));
     store.observe_worker_availability(3, &time("c", 1), &[worker(id, true)])?;
-    assert!(store.list_worker_losses()?.is_empty());
+    assert_eq!(store.list_worker_losses()?, []);
     Ok(())
 }
 
@@ -143,7 +144,7 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
 #[test]
 fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_ownership() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let id = NodeId::new();
     let spec: Spec = serde_json::from_value(
@@ -269,7 +270,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
 #[test]
 fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let id = NodeId::new();
     let spec: Spec = serde_json::from_value(serde_json::json!({
@@ -367,7 +368,7 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
             Valid::create(replacement.clone())?,
             UnixMillis::now()
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     let changed = store.deploy_workload(
         RequestId::new(),
@@ -537,7 +538,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     }
     let (stateful, replica) = services.remove(0);
     let (web, _) = services.remove(0);
-    assert!(store.recovery_moves()?.is_empty());
+    assert_eq!(store.recovery_moves()?, []);
 
     store.forget_worker(lost, RequestId::new(), UnixMillis::from_ms(3))?;
     // A stateless replica is replaced right away; the stateful one waits for
@@ -572,7 +573,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     assert_eq!(record.workload, Some(stateful.id));
     assert_eq!(record.name, "stateful");
     assert_eq!(record.state, relocation::State::Stopping);
-    assert!(store.recovery_moves()?.is_empty());
+    assert_eq!(store.recovery_moves()?, []);
 
     let restored = store.restore_volume(
         data.id.to_string(),

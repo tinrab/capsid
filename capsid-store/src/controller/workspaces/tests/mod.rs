@@ -3,16 +3,19 @@ mod declarations;
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
-use capsid_model::workspace::{
-    Access, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota,
+use capsid_core::{Category, testing::Result};
+use capsid_host::StateRoot;
+use capsid_model::{
+    checkpoint,
+    workspace::{Access, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota},
 };
+use capsid_protocol::workspace::RequiredMount;
 
 use crate::{
     NewInstance,
     controller::workspaces::*,
     scope::Scope,
-    testing::{Result, valid_name, workspace::Fixture},
+    testing::{valid_name, workspace::Fixture},
 };
 
 #[test]
@@ -23,7 +26,7 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
     let value = f
         .store
         .attach_workspace("shared", f.input(Access::ReadOnly)?)?;
-    assert!(f.client.startup_workspaces.is_empty());
+    assert_eq!(f.client.startup_workspaces, []);
     f.store
         .request_operation(f.client.id, RequestId::new(), OperationKind::Stop)?;
     f.store.observe_instance(
@@ -37,7 +40,7 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
     assert_ne!(current.attempt, f.client.attempt);
     assert_eq!(
         current.startup_workspaces,
-        vec![capsid_protocol::workspace::RequiredMount {
+        vec![RequiredMount {
             attachment: value.id,
             target: value.target,
             access: Access::ReadOnly,
@@ -79,7 +82,7 @@ fn test_guest_unmount_cannot_release_writer_admission() -> Result {
     next.target = "/workspaces/replacement".into();
     assert!(matches!(
         f.store.attach_workspace("shared", next.clone()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(f.store.observe_workspace_grant(
         value.id,
@@ -126,7 +129,7 @@ fn test_revocation_allows_replacement_while_busy_mount_still_protects_deletion()
     )?;
     assert!(matches!(
         f.store.remove_workspace("shared", RequestId::new()),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     let mut next = f.input(Access::ReadWrite)?;
     next.target = "/workspaces/replacement".into();
@@ -217,7 +220,7 @@ fn test_create_and_remove_replay_survive_reopen_and_name_reuse() -> Result {
     let replacement = f.store.create_workspace(replacement)?;
     assert_ne!(replacement.id, f.workspace.id);
     assert_ne!(replacement.uid, f.workspace.uid);
-    let path = f.root.path().controller_db();
+    let path = StateRoot::new(f.root.path()).controller_db();
     drop(f.store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.create_workspace(input)?.id, f.workspace.id);
@@ -241,7 +244,7 @@ fn test_quota_rejection_rolls_back_uid_and_name_reservations() -> Result {
     let first = f.store.create_workspace(make("large", 64 * 1024 * 1024))?;
     assert!(matches!(
         f.store.create_workspace(make("another", 64 * 1024 * 1024)),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let next = f.store.create_workspace(make("another", 64 * 1024))?;
     assert_eq!(next.uid, first.uid + 1);
@@ -273,7 +276,7 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
     next.target = "/workspaces/another".into();
     assert!(matches!(
         f.store.attach_workspace("shared", next),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     f.store.detach_workspace(
         value.id,
@@ -329,7 +332,7 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
     assert!(matches!(
         f.store
             .request_operation(f.storage.id, RequestId::new(), OperationKind::Remove),
-        Err(StoreError::Busy(_))
+        Err(ref error) if error.is_busy()
     ));
     assert!(
         f.store
@@ -360,7 +363,7 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
 fn test_authority_recovers_workspace_and_writer_ownership_after_database_loss() -> Result {
     let mut f = Fixture::create()?;
     let binding = f.mount()?;
-    let path = f.root.path().controller_db();
+    let path = StateRoot::new(f.root.path()).controller_db();
     drop(f.store);
     fs::remove_file(&path)?;
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;
@@ -455,10 +458,10 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
     )?;
     f.store
         .observe_workspace_termination(f.storage.id, f.storage.attempt)?;
-    assert!(startup_mounts(&f.store.connection, f.client.id)?.is_empty());
+    assert_eq!(startup_mounts(&f.store.connection, f.client.id)?, []);
     let error = f
         .store
-        .create_checkpoint(&capsid_model::checkpoint::CreateRequest {
+        .create_checkpoint(&checkpoint::CreateRequest {
             request_id: RequestId::new(),
             instance: f.client.id.to_string(),
             name: None,
@@ -466,7 +469,7 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
         .err()
         .ok_or("unreleased mount must prevent checkpoint acceptance")?;
     assert!(error.to_string().contains("cleanup"));
-    assert!(f.store.list_checkpoints()?.is_empty());
+    assert_eq!(f.store.list_checkpoints()?, []);
     assert_eq!(
         f.store.find_instance("parent")?.desired,
         DesiredState::Running

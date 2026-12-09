@@ -1,25 +1,26 @@
-use std::{fs, io, path::Path};
+use std::fs;
 
-use capsid_attempt::{ProcessState, Snapshot};
+use capsid_attempt::Snapshot;
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, units::MIB};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateRoot;
 use capsid_model::{
-    Attempt, MIB, versions,
+    Attempt, versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
+use rustix::fs::statvfs;
 
 use crate::Worker;
 
 pub(crate) const METADATA_HEADROOM: u64 = 16 * MIB;
 
-pub fn admit_metadata(root: &Path) -> Result<()> {
+pub fn admit_metadata(root: &StateRoot) -> Result<()> {
     for path in [root.controller_db(), root.worker_db()] {
-        let space = rustix::fs::statvfs(path.as_path())?;
+        let space = statvfs(path.as_path())?;
         if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
             return Err(Error::busy(
                 "insufficient metadata disk headroom; free storage before starting another attempt",
@@ -74,7 +75,7 @@ impl Worker {
             {
                 Ok(()) => {}
                 Err(error) => {
-                    diagnostic::error!("remote attempt history {}: {}", attempt.id, error.report())
+                    diagnostic::error!("remote attempt history {}: {}", attempt.id, error.report());
                 }
             }
         }
@@ -100,14 +101,10 @@ impl Worker {
                     "historical snapshot identity or version mismatch",
                 ));
             }
-            if snapshot.host_boot_id == self.boot {
-                let runtime_live = match &snapshot.runtime {
-                    ProcessState::Running { process } => capsid_host::process_is_live(process)?,
-                    _ => false,
-                };
-                if capsid_host::process_is_live(&snapshot.supervisor)? || runtime_live {
-                    return Err(Error::busy("historical execution is still live"));
-                }
+            if snapshot.host_boot_id == self.boot
+                && (snapshot.live(&self.boot)? || snapshot.runtime.is_live()?)
+            {
+                return Err(Error::busy("historical execution is still live"));
             }
         }
 
@@ -115,15 +112,14 @@ impl Worker {
         disk::collect_attempt(&self.root, attempt.id)?;
         for parent in [self.root.attempts(), self.root.firecracker_jails()] {
             let path = parent.join(attempt.id.to_string());
-            match fs::remove_dir_all(&path) {
-                Ok(()) => capsid_host::sync_directory(&parent)?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::remove_dir_all(&path).ignore_not_found()? {
+                Some(()) => capsid_host::sync_directory(&parent)?,
+                None => {
                     // A prior deletion may have crashed before syncing its parent.
                     if parent.exists() {
                         capsid_host::sync_directory(&parent)?;
                     }
                 }
-                Err(error) => return Err(error.into()),
             }
         }
 
@@ -136,14 +132,16 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::process::{self, Command};
 
+    use capsid_attempt::ProcessState;
+    use capsid_core::{files, testing::Result};
     use capsid_model::{
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
         execution::HISTORY_CAPACITY,
     };
     use capsid_runtime::{Drivers, Firecracker};
-    use capsid_store::{NewInstance, testing::Result};
+    use capsid_store::NewInstance;
 
     use super::*;
     use crate::{Host, WorkerConfig, tests::open_store};
@@ -153,11 +151,11 @@ mod tests {
     -> Result {
         let directory = tempfile::tempdir()?;
         let state = directory.path().join("state");
-        capsid_host::private_directory(&state)?;
-        let root = state.as_path();
+        files::private_directory(&state)?;
+        let root = StateRoot::new(state.as_path());
         let mut store = open_store(&root.controller_db())?;
         let mut worker = Worker::open(WorkerConfig::new(Host::new(
-            root.to_owned(),
+            root.clone(),
             RuntimeMode::DiagnosticUnjailed,
             Drivers {
                 executable: "unused".into(),
@@ -203,7 +201,7 @@ mod tests {
             schema_version: versions::STATE_RECORD,
             attempt: attempt.id,
             host_boot_id: worker.boot.clone(),
-            supervisor: capsid_host::process_identity(std::process::id())?,
+            supervisor: capsid_host::process_identity(process::id())?,
             runtime: ProcessState::NotStarted,
             disk_claims: capsid_attempt::DiskClaimState::Unclaimed,
             observed: ObservedState::Stopped { outcome: None },
@@ -212,7 +210,7 @@ mod tests {
         assert!(worker.collect_attempt(&mut store, &attempt).is_err());
         assert!(path.join("sentinel").exists());
         snapshot.supervisor = ProcessIdentity {
-            pid: std::process::id(),
+            pid: process::id(),
             start_ticks: 0,
         };
         let mut child = Command::new("sleep").arg("30").spawn()?;

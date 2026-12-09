@@ -10,14 +10,9 @@ mod log;
 mod network;
 mod snapshot;
 
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
-use capsid_protocol::duration_ms;
+use capsid_core::millis;
 pub use command::{Command, Outcome};
 pub use database::{
     Restored, applied_index, backup, backup_index, caught_up, replicated_tables, restore, seed,
@@ -27,6 +22,7 @@ pub use log::LogStore;
 pub use network::{Request, Response, Transport, serve};
 pub use openraft::{BasicNode, ChangeMembers, ServerState};
 use openraft::{Config, SnapshotPolicy};
+use tokio::fs::File;
 
 use crate::{database::DatabaseStore, network::Network};
 
@@ -34,7 +30,7 @@ openraft::declare_raft_types!(
     pub TypeConfig:
         D = Command,
         R = Outcome,
-        SnapshotData = tokio::fs::File,
+        SnapshotData = File,
 );
 
 pub type MemberId = u64;
@@ -50,12 +46,6 @@ pub struct Timing {
     pub snapshot_entries: u64,
 }
 
-// A holder that panicked leaves the guarded connection or state consistent
-// between statements, so later callers continue with it.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 pub async fn start<T: Transport>(
     id: MemberId,
     log: &Path,
@@ -64,10 +54,10 @@ pub async fn start<T: Transport>(
     timing: Timing,
 ) -> Result<Raft> {
     let store = DatabaseStore::open(databases, log)?;
-    let election = duration_ms(timing.election);
+    let election = millis(timing.election);
     let config = Config {
         cluster_name: "capsid".into(),
-        heartbeat_interval: duration_ms(timing.heartbeat),
+        heartbeat_interval: millis(timing.heartbeat),
         election_timeout_min: election,
         election_timeout_max: election.saturating_mul(2),
         snapshot_policy: SnapshotPolicy::LogsSinceLast(timing.snapshot_entries),
@@ -117,7 +107,7 @@ pub async fn read_index<T: Transport>(raft: &Raft, transport: &T) -> Result<()> 
 
     let index = match transport.call(leader, &node, Request::ReadIndex).await? {
         Response::ReadIndex(result) => result?,
-        _ => return Err(Error::MismatchedResponse),
+        _ => return Err(Error::internal("raft peer returned a mismatched response")),
     };
     if index.is_some() {
         raft.wait(None)

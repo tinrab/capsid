@@ -10,11 +10,10 @@ import time
 import uuid
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import process, terminal, terminate_owned
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from committed_image import (
     WHEEL_SHA256,
@@ -26,12 +25,9 @@ from committed_image import (
     write_definition,
 )
 from guest_images import digest
-from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 from prepared_queue import SERVER, TASK, Coordinator, PreparedQueue, definition
 from registry_fixture import RegistryFixture
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 class Queue(PreparedQueue):
@@ -69,40 +65,18 @@ def main():
     )
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    assert digest(args.wheel) == WHEEL_SHA256
-    assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="qz", default_dir="/var/tmp"))
-    registry = RegistryFixture(REPO / "fixtures/oci/hello")
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-        daemon_args=("--registry-http-loopback", registry.authority),
-    )
-    lab = Fixture(session)
-    observer = NodeObserver(session)
-    limits = ResourceLimits()
-    queue = Queue(session, root)
-    checks = []
-    report = Report(
-        output,
-        capsid=session.capsid,
-        root=str(root),
+    with suite(
+        args,
+        "qz",
         faults=args.faults,
-        checks=checks,
-        results=queue.results,
-        transitions=queue.transitions,
-        decisions=queue.decisions,
         native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
         assets_sha256=digest(args.assets),
         dependency_sha256=digest(args.wheel),
-        helper_sha256={
+    ) as report:
+        assert digest(args.wheel) == WHEEL_SHA256
+        assert shutil.disk_usage(REPO).free >= 20 * 1024**3
+        root, output = report.root, report.directory
+        report["helper_sha256"] = {
             name: digest(REPO / "scripts" / name)
             for name in (
                 "committed_image.py",
@@ -111,106 +85,158 @@ def main():
                 "node_observer.py",
                 "registry_fixture.py",
             )
-        },
-    )
-    (output / "driver.py").write_bytes(Path(__file__).read_bytes())
-    capacity = root / "faults/service_capacity_busy"
-    port = unused_port()
-
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
-
-    def wait(predicate, *, reports=True, timeout=90, coordinator=None):
-        owner = coordinator or queue
-        return session.wait(
-            lambda: predicate(owner.tick(reports=reports)), timeout=timeout
+        }
+        (output / "driver.py").write_bytes(Path(__file__).read_bytes())
+        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        report.defer(registry.close)
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
+        lab = Fixture(session)
+        observer = NodeObserver(session)
+        limits = ResourceLimits()
 
-    def hold(seconds, predicate, *, reports=True):
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            assert predicate(queue.tick(reports=reports))
-            time.sleep(0.15)
-
-    def live_vmms():
-        return [
-            value["runtime"]["process"]
-            for category in ("attempts", "preparations", "management")
-            for path in (root / category).glob("*/status.json")
-            for value in [json.loads(path.read_text())]
-            if value.get("runtime", {}).get("kind") == "running"
-            and process(value["runtime"]["process"])
-        ]
-
-    def asleep(value):
-        return (
-            value
-            if value["workload"]["desired_replicas"] == 0
-            and value["autoscale"]["queue_lifecycle"]["kind"] == "asleep"
-            and not live_vmms()
-            else None
-        )
-
-    def deploy(spec, request=None):
-        request = request or str(uuid.uuid4())
-        flat = copy.deepcopy(spec)
-        source = flat["autoscale"].pop("source")
-        path = write_definition(root, flat)
-        with path.open("a") as file:
-            file.write("\n[autoscale.source]\n")
-            file.writelines(
-                f"{key} = {json.dumps(value)}\n" for key, value in source.items()
+        @report.defer
+        def end_owned_processes():
+            identities = observer.stop()
+            forced, remaining = terminate_owned(identities)
+            limits.stop()
+            report.update(
+                processes=identities,
+                forced_cleanup=forced,
+                all_processes_terminal=not remaining,
+                peak_vmm_count=limits.peak_vmm_count,
+                minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
+                disk_free_bytes=shutil.disk_usage(REPO).free,
             )
-        return request, session.json(
-            "deploy", path, "--request-id", request, "--detach"
-        )
+            assert not forced and not remaining, "owned processes outlived cleanup"
+            assert limits.valid(), "the run exceeded its resource limits"
 
-    def collect(instance):
-        task = dict(queue.active[instance])
-        queue.release(instance)
-        wait(lambda value: task["id"] in queue.completed)
-        data = json.loads(
-            lab.exec(
-                session.inspect(instance), "/bin/cat", f"/work/result-{task['id']}.json"
-            )
+        queue = Queue(session, root)
+        report.update(
+            results=queue.results,
+            transitions=queue.transitions,
+            decisions=queue.decisions,
         )
-        assert data["task"] == task["id"]
-        assert data["dependency"] == "1.17.0"
-        queue.results.append(data)
-        return data
+        capacity = root / "faults/service_capacity_busy"
 
-    def remove(owner=queue):
-        target = owner.inspect()["workload"]["id"]
-        session.command("--json", "workload", "rm", target)
-        session.wait(
-            lambda: (
-                lab.request("GET", f"/v1/workloads/{target}")["workload"]["state"][
-                    "kind"
-                ]
-                == "removed"
-            ),
-            timeout=60,
-        )
-        session.wait(lambda: terminal(root), timeout=45)
-        return target
-
-    def no_connection_wake():
-        # Publications keep their bound socket, with the existing empty-route behavior.
-        with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
-            connection.settimeout(2)
+        @report.defer
+        def stop():
+            if session.daemon is None or session.daemon.poll() is not None:
+                return
             try:
-                connection.sendall(b"GET / HTTP/1.0\r\n\r\n")
-                data = connection.recv(4096)
-                assert not data, data
-            except (ConnectionResetError, BrokenPipeError):
-                pass
+                for value in lab.request("GET", "/v1/workloads"):
+                    session.command("--json", "workload", "rm", value["id"])
+                session.wait(
+                    lambda: not lab.request("GET", "/v1/workloads"), timeout=60
+                )
+                capacity.unlink(missing_ok=True)
+                for instance in session.json("ps"):
+                    if instance["observed"]["kind"] != "removed":
+                        session.command("stop", instance["id"], timeout=45)
+                        session.command("rm", instance["id"], timeout=45)
+                session.wait(lambda: terminal(root), timeout=45)
+            finally:
+                session.stop_daemon()
 
-    def fresh_after_restart(value):
-        observed = value["autoscale"]["queue"]["observation"]
-        return observed and observed["observer"] == value["autoscale"]["observer"]
+        port = unused_port()
 
-    try:
+        def wait(predicate, *, reports=True, timeout=90, coordinator=None):
+            owner = coordinator or queue
+            return session.wait(
+                lambda: predicate(owner.tick(reports=reports)), timeout=timeout
+            )
+
+        def hold(seconds, predicate, *, reports=True):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                assert predicate(queue.tick(reports=reports))
+                time.sleep(0.15)
+
+        def live_vmms():
+            return [
+                value["runtime"]["process"]
+                for category in ("attempts", "preparations", "management")
+                for path in (root / category).glob("*/status.json")
+                for value in [json.loads(path.read_text())]
+                if value.get("runtime", {}).get("kind") == "running"
+                and process(value["runtime"]["process"])
+            ]
+
+        def asleep(value):
+            return (
+                value
+                if value["workload"]["desired_replicas"] == 0
+                and value["autoscale"]["queue_lifecycle"]["kind"] == "asleep"
+                and not live_vmms()
+                else None
+            )
+
+        def deploy(spec, request=None):
+            request = request or str(uuid.uuid4())
+            flat = copy.deepcopy(spec)
+            source = flat["autoscale"].pop("source")
+            path = write_definition(root, flat)
+            with path.open("a") as file:
+                file.write("\n[autoscale.source]\n")
+                file.writelines(
+                    f"{key} = {json.dumps(value)}\n" for key, value in source.items()
+                )
+            return request, session.json(
+                "deploy", path, "--request-id", request, "--detach"
+            )
+
+        def collect(instance):
+            task = dict(queue.active[instance])
+            queue.release(instance)
+            wait(lambda value: task["id"] in queue.completed)
+            data = json.loads(
+                lab.exec(
+                    session.inspect(instance),
+                    "/bin/cat",
+                    f"/work/result-{task['id']}.json",
+                )
+            )
+            assert data["task"] == task["id"]
+            assert data["dependency"] == "1.17.0"
+            queue.results.append(data)
+            return data
+
+        def remove(owner=queue):
+            target = owner.inspect()["workload"]["id"]
+            session.command("--json", "workload", "rm", target)
+            session.wait(
+                lambda: (
+                    lab.request("GET", f"/v1/workloads/{target}")["workload"]["state"][
+                        "kind"
+                    ]
+                    == "removed"
+                ),
+                timeout=60,
+            )
+            session.wait(lambda: terminal(root), timeout=45)
+            return target
+
+        def no_connection_wake():
+            # Publications keep their bound socket, with the existing empty-route behavior.
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
+                connection.settimeout(2)
+                try:
+                    connection.sendall(b"GET / HTTP/1.0\r\n\r\n")
+                    data = connection.recv(4096)
+                    assert not data, data
+                except (ConnectionResetError, BrokenPipeError):
+                    pass
+
+        def fresh_after_restart(value):
+            observed = value["autoscale"]["queue"]["observation"]
+            return observed and observed["observer"] == value["autoscale"]["observer"]
+
         session.start()
         import_python(session, args.python_layout)
         project = root / "project"
@@ -225,7 +251,9 @@ def main():
         disk_digest = digest(disk)
         lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
-        check("the committed image's source is removed before the queue workflow")
+        report.check(
+            "the committed image's source is removed before the queue workflow"
+        )
         spec = definition(port, "python")
         spec["replicas"] = 0
         spec["autoscale"]["min_replicas"] = 0
@@ -238,7 +266,7 @@ def main():
         queue.register()
         wait(lambda value: asleep(value) and fresh_after_restart(value))
         report["initial"] = queue.inspect()
-        check(
+        report.check(
             "zero workers accept reporter registration and fresh complete empty-worker reports",
             not live_vmms(),
         )
@@ -259,12 +287,14 @@ def main():
             {**queue.last_report, "sequence": queue.sequence + 1, "active": 1},
             expected=1,
         )
-        check(
+        report.check(
             "connection-based zero minimum and inconsistent zero-worker activity are rejected"
         )
         no_connection_wake()
         hold(1.2, lambda value: bool(asleep(value)))
-        check("a bound publication at zero does not buffer requests or wake workers")
+        report.check(
+            "a bound publication at zero does not buffer requests or wake workers"
+        )
         if args.faults:
             capacity.parent.mkdir(exist_ok=True)
             capacity.touch()
@@ -281,7 +311,7 @@ def main():
             )
             launch = blocked["replicas"][0]["replica"]["run_request"]
             decision = blocked["autoscale"]["last_decision"]["request_id"]
-            check(
+            report.check(
                 "capacity pressure leaves one durable activation without an instance or VMM",
                 blocked["replicas"][0]["instance"] is None
                 and not live_vmms()
@@ -298,7 +328,7 @@ def main():
                 ),
             )
             recovered = queue.inspect()
-            check(
+            report.check(
                 "daemon recovery and repeated reports retain the same capacity-blocked activation",
                 recovered["autoscale"]["last_decision"]["request_id"] == decision,
             )
@@ -316,7 +346,7 @@ def main():
         )
         first_targets = queue.ready(scaled)
         report["scaled"] = scaled
-        check(
+        report.check(
             "queued demand activates one worker and scales to two from the pinned image",
             scaled["source"]["state"]["resolved"]["image"] == image
             and any(
@@ -329,14 +359,14 @@ def main():
         wait(lambda value: not queue.pending and len(queue.active) == 2)
         report["first_task_seconds"] = time.monotonic() - started
         hold(4.5, lambda value: value["workload"]["desired_replicas"] == 2)
-        check("an empty queue does not retire workers with active tasks")
+        report.check("an empty queue does not retire workers with active tasks")
         idle = next(iter(queue.active))
         collect(idle)
         operation = wait(lambda value: queue.retirement(value, "quiescing"))
         assert operation["target"]["instance"] == idle
         queue.enqueue()
         cancelling = wait(lambda value: queue.retirement(value, "cancelling"))
-        check(
+        report.check(
             "new demand cancels quiescence while the selected worker keeps its claim barrier",
             idle not in queue.active and len(queue.pending) == 1,
         )
@@ -352,7 +382,7 @@ def main():
         )
         queue.acknowledge(operation, "acknowledge_idle", expected=1)
         busy = next(iter(queue.active))
-        check(
+        report.check(
             "only the acknowledged idle worker retires and its busy sibling continues",
             busy != idle and queue.task_state(queue.active[busy])["kind"] == "running",
         )
@@ -367,14 +397,14 @@ def main():
         recovered = queue.inspect()
         assert recovered["autoscale"]["queue"]["retirement"]["id"] == final["id"]
         wait(fresh_after_restart)
-        check(
+        report.check(
             "final retirement recovers its exact identity after daemon restart",
             recovered["source"] == before,
         )
         queue.acknowledge(final, "acknowledge_idle")
         sleeping = wait(asleep)
         report["first_sleep"] = sleeping
-        check(
+        report.check(
             "the final acknowledged worker reaches zero only after VMM termination and cleanup",
             not live_vmms()
             and len(queue.results) == 5
@@ -385,7 +415,7 @@ def main():
         updated_spec["environment"]["APP_REVISION"] = "updated-while-asleep"
         _, updated = deploy(updated_spec)
         updated_revision = updated["workload"]["revision"]
-        check(
+        report.check(
             "an asleep service accepts a new pinned revision without creating a worker",
             updated_revision != original_revision and bool(asleep(queue.inspect())),
         )
@@ -396,7 +426,7 @@ def main():
         queue.enqueue()
         hold(1.2, lambda value: bool(asleep(value)), reports=False)
         current = queue.inspect()
-        check(
+        report.check(
             "expired observations and identical report retries cannot wake a worker or refresh freshness",
             current["autoscale"]["queue"]["observation"]["received_at"] == receipt
             and current["autoscale"]["progress"]["kind"] == "blocked",
@@ -416,7 +446,7 @@ def main():
         report["second_task_seconds"] = time.monotonic() - second_started
         report["second_ready"] = second
         queue.acknowledge(final, "acknowledge_idle", expected=1)
-        check(
+        report.check(
             "a second batch wakes a fresh worker from the updated revision despite cache pruning",
             second["workload"]["revision"] == updated_revision
             and second["source"]["state"]["resolved"]["image"] == image
@@ -456,18 +486,18 @@ def main():
             ),
             reports=False,
         )
-        check(
+        report.check(
             "manual zero stays paused and rejects reports from the old policy authority"
         )
         session.command("--json", "workload", "rollback", "workers", original_revision)
-        check(
+        report.check(
             "rollback while asleep preserves zero and selects the original pinned source",
             queue.inspect()["workload"]["revision"] == original_revision
             and not live_vmms(),
         )
         if args.faults:
             capacity.touch()
-        check(
+        report.check(
             "worker tasks leave the committed image's disk unchanged",
             digest(disk) == disk_digest,
         )
@@ -487,14 +517,14 @@ def main():
             report["removed_activation"] = pending
             target = remove()
             capacity.unlink()
-            check(
+            report.check(
                 "removal cancels a pending activation without executing its retained application task",
                 queue.pending == removed_pending and not live_vmms(),
             )
         else:
             wait(lambda value: len(queue.ready(value)) == 1 and len(queue.active) == 1)
             collect(next(iter(queue.active)))
-            check(
+            report.check(
                 "explicit resume and renewed reporter authority wake the rolled-back revision",
                 queue.inspect()["workload"]["revision"] == original_revision,
             )
@@ -505,7 +535,7 @@ def main():
             queue.last_report,
             expected=409,
         )
-        check("workload removal rejects later reports")
+        report.check("workload removal rejects later reports")
         report["wake_timing_note"] = (
             "First-batch timings include controlled task holds and optional injected capacity wait. Second-batch timings start when fresh demand reporting resumes."
         )
@@ -541,7 +571,7 @@ def main():
         image_queue.enqueue()
         wait(lambda value: len(image_queue.active) == 1, coordinator=image_queue)
         image_second = image_queue.inspect()
-        check(
+        report.check(
             "registry image workers acquire lazily, sleep, and wake from their retained image pin",
             image_second["source"] == pinned_image
             and image_second["replicas"][0]["instance"]["id"]
@@ -556,46 +586,12 @@ def main():
             "elapsed_seconds": time.monotonic() - image_started,
         }
         remove(image_queue)
-        check(
+        report.check(
             "all source types finish without retaining application VMMs",
             not live_vmms(),
         )
         report.succeed()
-    finally:
-        if session.daemon is not None and session.daemon.poll() is None:
-            try:
-                for value in lab.request("GET", "/v1/workloads"):
-                    session.command("--json", "workload", "rm", value["id"])
-                session.wait(
-                    lambda: not lab.request("GET", "/v1/workloads"), timeout=60
-                )
-                capacity.unlink(missing_ok=True)
-                for instance in session.json("ps"):
-                    if instance["observed"]["kind"] != "removed":
-                        session.command("stop", instance["id"], timeout=45)
-                        session.command("rm", instance["id"], timeout=45)
-                session.wait(lambda: terminal(root), timeout=45)
-            except (AssertionError, RuntimeError, TimeoutError) as error:
-                report["cleanup_error"] = str(error)
-            session.stop_daemon()
-        registry.close()
-        identities = observer.stop()
-        forced, remaining = terminate_owned(identities)
-        limits.stop()
-        report.update(
-            processes=identities,
-            forced_cleanup=forced,
-            all_processes_terminal=not remaining,
-            peak_vmm_count=limits.peak_vmm_count,
-            minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
-            disk_free_bytes=shutil.disk_usage(REPO).free,
-        )
-        if forced or remaining or not limits.valid() or "cleanup_error" in report:
-            report.fail()
-        report.save()
-        print(output, flush=True)
-    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

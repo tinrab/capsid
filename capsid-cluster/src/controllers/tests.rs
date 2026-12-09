@@ -6,8 +6,9 @@ use std::{
 };
 
 use capsid_authority::Authority;
+use capsid_core::{Category, testing::Result, thread::JoinExt as _};
 use capsid_database::StoreError;
-use capsid_host::{StateLayout, testing::free_address};
+use capsid_host::{StateRoot, testing::free_address};
 use capsid_model::{
     InstanceSpec, LeaseToken, RequestId, Valid,
     ledger::{AppendRequest, LeaseRequest, Query, Spec, Writer},
@@ -15,9 +16,10 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, NewInstance, testing::valid_name};
 use serde_json::json;
+use tokio::time;
 
 use super::*;
-use crate::{Service, testing::Result};
+use crate::{Service, conversion::to_u32};
 
 fn address() -> Result<SocketAddr> {
     Ok(free_address()?)
@@ -38,13 +40,13 @@ struct Controller {
 
 impl Controller {
     fn start(root: tempfile::TempDir) -> Result<Self> {
-        let connections = Arc::new(ControllerConnections::new(root.path()));
+        let connections = Arc::new(ControllerConnections::new(&StateRoot::new(root.path())));
         let authority = Authority::start(
-            &root.path().controller_db(),
+            &StateRoot::new(root.path()).controller_db(),
             RaftPeers(Arc::clone(&connections)),
         )?;
         let running = Running {
-            service: Service::new(root.path().to_owned(), authority.clone()),
+            service: Service::new(StateRoot::new(root.path()), authority.clone()),
             store: ControllerStore::open(&authority)?,
             connections,
         };
@@ -94,7 +96,7 @@ async fn join(leader: &Controller) -> Result<Controller> {
     let grant = leader.service()?.token(Role::Controller, 600).await?;
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
-    join_cluster(root.path(), &grant, node, address()?, None).await?;
+    join_cluster(&StateRoot::new(root.path()), &grant, node, address()?, None).await?;
     let controller = Controller::start(root)?;
     controller.service()?.resume(node).await?;
     Ok(controller)
@@ -105,7 +107,7 @@ async fn wait(mut probe: impl FnMut() -> Result<bool>) -> Result {
         if probe()? {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        time::sleep(Duration::from_millis(50)).await;
     }
     Err("condition was not reached within 15 seconds".into())
 }
@@ -224,7 +226,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     // The old leader restarts from its own state and rejoins as a follower.
     let mut a = Controller::start(a.root)?;
     let node = Identity::clone(&private_read::<Identity>(
-        &a.root.path().cluster_identity(),
+        &StateRoot::new(a.root.path()).cluster().identity(),
     )?)
     .node;
     a.service()?.resume(node).await?;
@@ -246,7 +248,9 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
 }
 
 fn identity(controller: &Controller) -> Result<Identity> {
-    Ok(private_read(&controller.root.path().cluster_identity())?)
+    Ok(private_read(
+        &StateRoot::new(controller.root.path()).cluster().identity(),
+    )?)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -269,9 +273,9 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
         3
     );
 
-    remove(a.root.path(), a.store()?, 3)?;
+    remove(&StateRoot::new(a.root.path()), a.store()?, 3)?;
     // Repeating an interrupted removal completes it without error.
-    remove(a.root.path(), a.store()?, 3)?;
+    remove(&StateRoot::new(a.root.path()), a.store()?, 3)?;
     assert_eq!(a.store()?.controllers().voters, [1, 2]);
     assert_eq!(
         Registry::open(&authority, Arc::clone(&leader))?
@@ -337,7 +341,7 @@ async fn test_local_execution_and_more_controllers_exclude_each_other() -> Resul
     let refused = a
         .store_mut()?
         .create_instance(NewInstance::new(RequestId::new(), local_spec()?));
-    assert!(matches!(refused, Err(StoreError::Conflict(_))));
+    assert!(matches!(refused, Err(ref error) if error.category() == Category::Conflict));
     for controller in [&mut a, &mut b] {
         controller.stop().await;
     }
@@ -363,7 +367,7 @@ fn load(authority: &Authority, writers: usize, each: usize) -> Result<(Duration,
         .collect();
     let mut slowest = Duration::ZERO;
     for thread in threads {
-        slowest = slowest.max(thread.join().map_err(|_| "writer panicked")??);
+        slowest = slowest.max(thread.join_named("writer")??);
     }
     Ok((started.elapsed(), slowest))
 }
@@ -385,7 +389,7 @@ async fn test_commit_latency_with_one_and_three_controllers() -> Result {
     println!(
         "one controller: {} appends in {total:?} ({:?} each), slowest {slowest:?}",
         writers * each,
-        total / (writers * each) as u32
+        total / to_u32(writers * each, "appends")?
     );
     let mut b = join(&a).await?;
     let mut c = join(&a).await?;
@@ -398,7 +402,7 @@ async fn test_commit_latency_with_one_and_three_controllers() -> Result {
     println!(
         "three controllers: {} appends in {total:?} ({:?} each), slowest {slowest:?}",
         writers * each,
-        total / (writers * each) as u32
+        total / to_u32(writers * each, "appends")?
     );
     drop(authority);
     for controller in [&mut a, &mut b, &mut c] {

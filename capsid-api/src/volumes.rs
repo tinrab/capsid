@@ -1,11 +1,12 @@
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, Query},
     routing::{get, post},
 };
 use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest,
+    access::ObjectKind,
     api::route,
     relocation::MoveRequest,
     volume::{
@@ -15,60 +16,51 @@ use capsid_model::{
 };
 use serde::Deserialize;
 
-use crate::{ApiState, control::volumes as control};
+use crate::{
+    ApiState,
+    access::{Routes, collection, record},
+    control::volumes as control,
+};
 
-pub(crate) async fn create(
-    state: ApiState,
-    Json(request): Json<CreateRequest>,
-) -> Result<Json<Volume>> {
-    state.call(control::Create { request }).await.map(Json)
+async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Volume>> {
+    state.reply(control::Create { request }).await
 }
 
-pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Volume>>> {
-    state.call(control::List).await.map(Json)
+async fn list(state: ApiState) -> Result<Json<Vec<Volume>>> {
+    state.reply(control::List).await
 }
 
-pub(crate) async fn inspect(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Inspection>> {
-    state.call(control::Get { target }).await.map(Json)
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
+    state.reply(control::Get { target }).await
 }
 
-pub(crate) async fn remove(
+async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Volume>> {
     state
-        .call(control::Remove {
+        .reply(control::Remove {
             target,
             request_id: request.request_id,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn relocate(
+async fn relocate(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<MoveRequest>,
 ) -> Result<Json<Volume>> {
-    state
-        .call(control::Move { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Move { target, request }).await
 }
 
-pub(crate) async fn create_backup(
+async fn create_backup(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<backup::CreateRequest>,
 ) -> Result<Json<Backup>> {
-    state
-        .call(control::CreateBackup { target, request })
-        .await
-        .map(Json)
+    state.reply(control::CreateBackup { target, request }).await
 }
 
 #[derive(Deserialize)]
@@ -77,86 +69,104 @@ pub(crate) struct BackupQuery {
     volume: Option<String>,
 }
 
-pub(crate) async fn list_backups(
+async fn list_backups(
     state: ApiState,
     Query(query): Query<BackupQuery>,
 ) -> Result<Json<Vec<Backup>>> {
     state
-        .call(control::ListBackups {
+        .reply(control::ListBackups {
             volume: query.volume,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn volume_backups(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Vec<Backup>>> {
+async fn volume_backups(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Backup>>> {
     state
-        .call(control::ListBackups {
+        .reply(control::ListBackups {
             volume: Some(target),
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn inspect_backup(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Backup>> {
-    state.call(control::GetBackup { target }).await.map(Json)
+async fn inspect_backup(state: ApiState, Path(target): Path<String>) -> Result<Json<Backup>> {
+    state.reply(control::GetBackup { target }).await
 }
 
-pub(crate) async fn remove_backup(
+async fn remove_backup(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Backup>> {
     state
-        .call(control::RemoveBackup {
+        .reply(control::RemoveBackup {
             target,
             request_id: request.request_id,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn restore(
+async fn restore(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<RestoreRequest>,
 ) -> Result<Json<Volume>> {
-    state
-        .call(control::Restore { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Restore { target, request }).await
 }
 
-pub(crate) async fn backup_policy(
+async fn backup_policy(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<PolicyRequest>,
 ) -> Result<Json<Volume>> {
-    state
-        .call(control::SetPolicy { target, request })
-        .await
-        .map(Json)
+    state.reply(control::SetPolicy { target, request }).await
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::VOLUMES, get(list).post(create))
-        .route(route::VOLUME, get(inspect))
-        .route(route::VOLUME_REMOVE, post(remove))
-        .route(route::VOLUME_MOVE, post(relocate))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::VOLUMES,
+            collection(ObjectKind::Volume),
+            get(list).post(create),
+        )
+        .route(route::VOLUME, record(ObjectKind::Volume), get(inspect))
+        .route(
+            route::VOLUME_REMOVE,
+            record(ObjectKind::Volume),
+            post(remove),
+        )
+        .route(
+            route::VOLUME_MOVE,
+            record(ObjectKind::Volume),
+            post(relocate),
+        )
         .route(
             route::VOLUME_BACKUPS,
+            record(ObjectKind::Volume),
             get(volume_backups).post(create_backup),
         )
-        .route(route::VOLUME_RESTORE, post(restore))
-        .route(route::VOLUME_BACKUP_POLICY, post(backup_policy))
-        .route(route::BACKUPS, get(list_backups))
-        .route(route::BACKUP, get(inspect_backup))
-        .route(route::BACKUP_REMOVE, post(remove_backup))
+        .route(
+            route::VOLUME_RESTORE,
+            record(ObjectKind::Volume),
+            post(restore),
+        )
+        .route(
+            route::VOLUME_BACKUP_POLICY,
+            record(ObjectKind::Volume),
+            post(backup_policy),
+        )
+        .route(
+            route::BACKUPS,
+            collection(ObjectKind::Backup),
+            get(list_backups),
+        )
+        .route(
+            route::BACKUP,
+            record(ObjectKind::Backup),
+            get(inspect_backup),
+        )
+        .route(
+            route::BACKUP_REMOVE,
+            record(ObjectKind::Backup),
+            post(remove_backup),
+        )
 }

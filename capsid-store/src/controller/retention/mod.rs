@@ -7,7 +7,7 @@ use rusqlite::params;
 
 use crate::controller::{
     ControllerStore,
-    instances::{find_instance, update_instance},
+    instances::{self, update_instance},
     workspaces,
 };
 
@@ -62,13 +62,15 @@ const PRUNABLE_OPERATIONS: &str = "
         AND json_extract(record, '$.attempt') = ?2
         AND json_extract(record, '$.source') IN ('restart', 'job')";
 
-pub(crate) fn history_count(connection: &rusqlite::Connection, id: InstanceId) -> Result<usize> {
-    let count = records::count(
-        connection,
-        "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1",
-        [id],
-    )?;
-    usize::try_from(count).map_err(|_| StoreError::corrupt("historical attempt count"))
+const COUNT_ATTEMPT_HISTORY_BY_INSTANCE: &str =
+    "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1";
+
+const DELETE_ATTEMPT_HISTORY: &str = "DELETE FROM attempt_history WHERE id = ?1 AND instance = ?2";
+
+const DELETE_OPERATION: &str = "DELETE FROM operations WHERE id = ?1";
+
+pub(crate) fn history_count(connection: &rusqlite::Connection, id: InstanceId) -> Result<u64> {
+    records::count(connection, COUNT_ATTEMPT_HISTORY_BY_INSTANCE, [id])
 }
 
 pub(crate) fn remote_candidates(
@@ -82,15 +84,15 @@ pub(crate) fn remote_candidates(
             instance.id,
             instance.attempt,
             instance.previous_attempt,
-            (HISTORY_CAPACITY - 1) as i64,
-            COLLECTION_BATCH as i64
+            HISTORY_CAPACITY - 1,
+            COLLECTION_BATCH
         ],
     )
 }
 
 impl ControllerStore {
     #[cfg(any(test, feature = "testing"))]
-    pub fn history_count(&self, id: InstanceId) -> Result<usize> {
+    pub fn history_count(&self, id: InstanceId) -> Result<u64> {
         history_count(&self.connection, id)
     }
 
@@ -102,22 +104,21 @@ impl ControllerStore {
         records::list(
             &self.connection,
             HISTORY_CANDIDATES,
-            params![
-                (HISTORY_CAPACITY - 1) as i64,
-                COLLECTION_BATCH as i64,
-                after
-            ],
+            params![HISTORY_CAPACITY - 1, COLLECTION_BATCH, after],
         )
     }
 
     pub fn retains_attempt(&self, id: AttemptId) -> Result<bool> {
-        Ok(workspaces::references_attempt(&self.connection, id)?
-            || records::exists(&self.connection, RETAINS_ATTEMPT, [id])?)
+        let tx = self.connection.snapshot()?;
+        Ok(
+            workspaces::references_attempt(&tx, id)?
+                || records::exists(&tx, RETAINS_ATTEMPT, [id])?,
+        )
     }
 
     pub fn prune_attempt(&mut self, attempt: &Attempt) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut instance = find_instance(&tx, attempt.instance)?;
+        let mut instance = instances::find(&tx, attempt.instance)?;
         if instance.attempt == attempt.id || instance.previous_attempt == Some(attempt.id) {
             return Err(StoreError::conflict(
                 "attempt is still a current predecessor",
@@ -130,8 +131,9 @@ impl ControllerStore {
             ));
         }
 
-        let removed = tx.execute(
-            "DELETE FROM attempt_history WHERE id = ?1 AND instance = ?2",
+        let removed = records::execute(
+            &tx,
+            DELETE_ATTEMPT_HISTORY,
             params![attempt.id, attempt.instance],
         )?;
         if removed != 0 {
@@ -144,7 +146,7 @@ impl ControllerStore {
                 // An operator's operation is the receipt of its request ID, so
                 // it stays until the reaper ends the receipt window.
                 if operation.request.is_internal() {
-                    tx.execute("DELETE FROM operations WHERE id = ?1", [operation.id])?;
+                    records::execute(&tx, DELETE_OPERATION, [operation.id])?;
                 }
             }
 

@@ -155,8 +155,6 @@ impl Intent {
 }
 
 impl Validate for Intent {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.id == self.source_attempt
             || self.request.is_internal()

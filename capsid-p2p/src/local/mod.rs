@@ -7,24 +7,28 @@ use std::{
         unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    result,
     time::Duration,
 };
 
-use capsid_protocol::{ErrorReport, FRAME_HEADER_BYTES, encoding, frame_length};
-use rustix::event::{PollFd, PollFlags, Timespec};
+use capsid_core::{ErrorReport, IgnoreNotFound, encoding};
+use rustix::{
+    event::{self, PollFd, PollFlags, Timespec},
+    process,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite},
     net::{UnixListener, UnixStream, unix::SocketAddr},
     task::JoinSet,
-    time::error::Elapsed,
+    time::{self, error::Elapsed},
 };
 use tokio_util::sync::CancellationToken;
 pub use tunnel::Tunnel;
 
 use crate::{
     Error, Event, GossipMessage, Handle, IdentityStore, LOCAL_API_VERSION, PeerId, Result, Status,
-    VERSION, config::StreamClass,
+    VERSION, config::StreamClass, frame,
 };
 
 pub(crate) const MAX_LOCAL_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -168,7 +172,7 @@ impl LocalServer {
                 accepted = self.endpoint.application.listener.accept() => {
                     application.admit(accepted, &self.handle, deadline)
                 }
-                accepted = accept_control(&self.endpoint.control) => {
+                accepted = accept_control(self.endpoint.control.as_ref()) => {
                     control.admit(accepted, &self.handle, deadline)
                 }
                 Some(result) = application.tasks.join_next(), if !application.tasks.is_empty() => {
@@ -192,7 +196,7 @@ impl LocalServer {
     }
 }
 
-type ClientResult = std::result::Result<Result<()>, Elapsed>;
+type ClientResult = result::Result<Result<()>, Elapsed>;
 
 struct Clients {
     access: Access,
@@ -229,15 +233,14 @@ impl Clients {
 
         let handle = handle.clone();
         let access = self.access;
-        self.tasks.spawn(async move {
-            tokio::time::timeout(deadline, client(stream, handle, access)).await
-        });
+        self.tasks
+            .spawn(async move { time::timeout(deadline, client(stream, handle, access)).await });
         Ok(())
     }
 }
 
 async fn client(mut stream: UnixStream, handle: Handle, access: Access) -> Result<()> {
-    let request: LocalRequest = tokio::time::timeout(REQUEST_TIMEOUT, receive_local(&mut stream))
+    let request: LocalRequest = time::timeout(REQUEST_TIMEOUT, receive_local(&mut stream))
         .await
         .map_err(|_| Error::Timeout)
         .and_then(|result| result)
@@ -274,7 +277,7 @@ async fn client_closed(descriptor: OwnedFd) -> Result<()> {
         // A write half-close still permits a response. Wait for full hangup so
         // quiet subscriptions and unanswered requests cancel without losing it.
         let mut events = [PollFd::new(&descriptor, hangup)];
-        rustix::event::poll(
+        event::poll(
             &mut events,
             Some(&Timespec {
                 tv_sec: 0,
@@ -286,7 +289,7 @@ async fn client_closed(descriptor: OwnedFd) -> Result<()> {
             return Ok(());
         }
 
-        tokio::time::sleep(HANGUP_POLL).await;
+        time::sleep(HANGUP_POLL).await;
     }
 }
 
@@ -349,7 +352,7 @@ async fn subscribe(stream: &mut UnixStream, handle: &Handle, topic: String) -> R
         let event = events
             .recv()
             .await
-            .map_err(|_| Error::Protocol("subscriber lagged or runtime closed"))?;
+            .map_err(|_| Error::internal("subscriber lagged or runtime closed"))?;
         if let Event::Gossip(message) = event
             && message.topic == topic
         {
@@ -381,34 +384,22 @@ async fn connect_socket(path: PathBuf, request: &LocalRequest) -> Result<UnixStr
     Ok(stream)
 }
 
-fn encoded_length(length: usize) -> Result<u32> {
-    if length == 0 || length > MAX_LOCAL_FRAME_BYTES {
-        return Err(Error::Protocol("local frame is empty or exceeds limit"));
-    }
-    Ok(length as u32)
-}
-
 async fn send<T: Serialize>(stream: &mut (impl AsyncWrite + Unpin), value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(&Envelope {
         version: LOCAL_API_VERSION,
         body: value,
     })?;
-    stream.write_u32(encoded_length(bytes.len())?).await?;
-    stream.write_all(&bytes).await?;
-    stream.flush().await?;
+    frame::write_prefixed(stream, &bytes, MAX_LOCAL_FRAME_BYTES).await?;
     Ok(())
 }
 
 pub async fn receive_local<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> Result<T> {
-    let mut header = [0; FRAME_HEADER_BYTES];
-    stream.read_exact(&mut header).await?;
-    let mut bytes = vec![0; frame_length(header, MAX_LOCAL_FRAME_BYTES)?];
-    stream.read_exact(&mut bytes).await?;
+    let bytes = frame::read_prefixed(stream, MAX_LOCAL_FRAME_BYTES).await?;
     let envelope: Envelope<T> = serde_json::from_slice(&bytes)?;
     if envelope.version != LOCAL_API_VERSION {
-        return Err(Error::Protocol("unsupported local API version"));
+        return Err(Error::unsupported("unsupported local API version"));
     }
     Ok(envelope.body)
 }
@@ -439,9 +430,9 @@ impl Endpoint {
 
     fn bind(directory: &Path, handle: &Handle) -> Result<Self> {
         let metadata = fs::symlink_metadata(directory)?;
-        let user = rustix::process::getuid().as_raw();
+        let user = process::getuid().as_raw();
         if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
-            return Err(Error::Invalid("local peer directory must be private"));
+            return Err(Error::invalid("local peer directory must be private"));
         }
 
         let lock = IdentityStore::open(directory)?;
@@ -460,18 +451,17 @@ impl Endpoint {
 
 impl Socket {
     fn bind(path: PathBuf, user: u32) -> io::Result<Self> {
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == user => {
-                fs::remove_file(&path)?
+        match fs::symlink_metadata(&path).ignore_not_found()? {
+            Some(metadata) if metadata.file_type().is_socket() && metadata.uid() == user => {
+                fs::remove_file(&path)?;
             }
-            Ok(_) => {
+            Some(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     Error::SocketNotOwned,
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            None => {}
         }
 
         let listener = UnixListener::bind(&path)?;
@@ -488,13 +478,9 @@ impl Socket {
     }
 
     fn remove(&mut self) -> io::Result<()> {
-        let metadata = match fs::symlink_metadata(&self.path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.removed = true;
-                return Ok(());
-            }
-            Err(error) => return Err(error),
+        let Some(metadata) = fs::symlink_metadata(&self.path).ignore_not_found()? else {
+            self.removed = true;
+            return Ok(());
         };
         if !metadata.file_type().is_socket()
             || metadata.dev() != self.device
@@ -524,10 +510,10 @@ impl Drop for Socket {
 fn same_user(stream: &UnixStream) -> bool {
     stream
         .peer_cred()
-        .is_ok_and(|credentials| credentials.uid() == rustix::process::getuid().as_raw())
+        .is_ok_and(|credentials| credentials.uid() == process::getuid().as_raw())
 }
 
-async fn accept_control(socket: &Option<Socket>) -> io::Result<(UnixStream, SocketAddr)> {
+async fn accept_control(socket: Option<&Socket>) -> io::Result<(UnixStream, SocketAddr)> {
     match socket {
         Some(socket) => socket.listener.accept().await,
         None => future::pending().await,

@@ -1,9 +1,11 @@
+use capsid_core::Category;
+
 use super::*;
 
 #[test]
 fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let request = RequestId::new();
     let input = named("original")?;
@@ -47,20 +49,20 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> R
     different.launch.user = Some("0".to_owned());
     assert!(matches!(
         reopened.replay_create_run(request, &different),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         reopened.replay_create_instance(request, &original.instance.spec),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
-    assert!(reopened.list_instances()?.is_empty());
+    assert_eq!(reopened.list_instances()?, []);
     Ok(())
 }
 
 #[test]
 fn test_creation_retry_survives_database_reopen_without_allocating_another_attempt() -> Result {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().controller_db();
+    let path = StateRoot::new(dir.path()).controller_db();
     let request = RequestId::new();
     let first = ControllerStore::open(&Authority::isolated(&path)?)?
         .create_instance(NewInstance::new(request, spec("hello")))?;
@@ -81,7 +83,7 @@ fn test_creation_retry_survives_database_reopen_without_allocating_another_attem
     assert_eq!(reopened.list_instances()?.len(), 1);
     assert!(matches!(
         reopened.create_instance(NewInstance::new(request, spec("other"))),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }

@@ -4,12 +4,10 @@
 import json
 import shutil
 import uuid
-from pathlib import Path
 
-import scratch
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_process import terminal, terminate_owned
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from committed_image import (
     WHEEL_SHA256,
@@ -21,10 +19,8 @@ from committed_image import (
     write_definition,
 )
 from guest_images import digest
-from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 
-REPO = Path(__file__).resolve().parent.parent
 TASK = """import json, os, pathlib, sys, time
 sys.path.insert(0, '/work/deps')
 import six
@@ -150,41 +146,82 @@ def main():
         python_layout=PYTHON_LAYOUT,
     )
     args = parser.parse_args()
-    if reason := prerequisites(args.diagnostic_unjailed):
-        return block(reason)
-    assert digest(args.wheel) == WHEEL_SHA256
-    assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-    output = args.report_dir.resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="ij", default_dir="/var/tmp"))
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        output,
-        args.diagnostic_unjailed,
-        args.assets.resolve(),
-    )
-    observer = NodeObserver(session)
-    limits = ResourceLimits()
-    lab = Jobs(session)
-    groups = []
-    checks = []
-    report = Report(
-        output,
-        capsid=session.capsid,
-        root=str(root),
-        checks=checks,
-        helpers_sha256=digest(REPO / "scripts/committed_image.py"),
-        assets_sha256=digest(args.assets),
-        dependency_sha256=digest(args.wheel),
+    with suite(
+        args,
+        "ij",
         native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-    )
+    ) as report:
+        assert digest(args.wheel) == WHEEL_SHA256
+        assert shutil.disk_usage(REPO).free >= 20 * 1024**3
+        root, output = report.root, report.directory
+        report["root"] = str(root)
+        report["helpers_sha256"] = digest(REPO / "scripts/committed_image.py")
+        report["assets_sha256"] = digest(args.assets)
+        report["dependency_sha256"] = digest(args.wheel)
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+        )
+        observer = NodeObserver(session)
+        limits = ResourceLimits()
+        lab = Jobs(session)
+        groups = []
 
-    def check(name, condition=True):
-        assert condition, name
-        report.checked(name)
+        @report.defer
+        def stop_everything():
+            identities = observer.stop()
+            limits.stop()
+            forced, remaining = terminate_owned(identities)
+            report.update(
+                processes=identities,
+                all_processes_terminal=not remaining,
+                forced_cleanup=forced,
+                peak_vmm_count=limits.peak_vmm_count,
+                minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
+                disk_free_bytes=shutil.disk_usage(REPO).free,
+            )
+            assert not forced and not remaining, "owned processes outlived cleanup"
+            assert limits.valid(), "VMM count or free storage left local limits"
 
-    try:
+        @report.defer
+        def remove_everything():
+            if session.daemon is not None and session.daemon.poll() is None:
+                try:
+                    for group in groups:
+                        state = lab.group(group)
+                        if state["group"]["state"] not in ("removed", "removing"):
+                            session.command("--json", "job-group", "cancel", group)
+                            session.wait(
+                                lambda: (
+                                    lab.group(group)["progress"]
+                                    in ("cancelled", "succeeded", "failed")
+                                ),
+                                timeout=60,
+                            )
+                            lab.remove_group(group)
+                    for value in session.json("workload", "ls"):
+                        target = (
+                            value["workload"]["id"]
+                            if "workload" in value
+                            else value["id"]
+                        )
+                        session.command("--json", "workload", "rm", target)
+                    for instance in session.json("ps"):
+                        session.command("stop", instance["id"], timeout=40)
+                        session.command("rm", instance["id"], timeout=40)
+                    session.wait(
+                        lambda: terminal(
+                            root, ["attempts", "management", "preparations"]
+                        ),
+                        timeout=45,
+                    )
+                except (AssertionError, RuntimeError, TimeoutError) as error:
+                    report["cleanup_error"] = str(error)
+                session.stop_daemon()
+
         session.start()
         import_python(session, args.python_layout)
         project = root / "project"
@@ -199,7 +236,7 @@ def main():
         disk_digest = digest(disk)
         lab.remove(source)
         session.command("--json", "image", "prune", timeout=120)
-        check(
+        report.check(
             "the committed Python image survives source removal and cache pruning",
             disk.is_file(),
         )
@@ -219,7 +256,7 @@ def main():
             ),
             timeout=60,
         )
-        check(
+        report.check(
             "cancellation stops active work and never allocates the queued member",
             all(
                 m["run"]["state"]["result"]["kind"] == "cancelled"
@@ -244,7 +281,7 @@ def main():
             ),
             timeout=45,
         )
-        check(
+        report.check(
             "a local job records a confirmed timeout without retry",
             timed_result["job"]["state"]["result"]["kind"] == "timed_out"
             and timed_result["job"]["attempts"] == 1,
@@ -273,18 +310,18 @@ def main():
             },
             expected=409,
         )
-        check(
+        report.check(
             "conflicting submission replay leaves the accepted batch unchanged",
             len(lab.group(group)["members"]) == 4,
         )
-        check(
+        report.check(
             "two of four accepted jobs hold slots while the other two wait",
             before["occupied"] == 2 and before["queued"] == 2,
         )
         # A queued job resolves its image when it starts.
         active_pins = [lab.pinned(member["workload"]) for member in active]
         report["active_pins"] = active_pins
-        check(
+        report.check(
             "active jobs pin the committed image and its manifest",
             all(pinned == image and manifest for pinned, manifest in active_pins),
         )
@@ -295,14 +332,14 @@ def main():
         first, second = [session.inspect(member["instance"]) for member in active]
         lab.exec(first, "/bin/touch", "/work/only-first")
         lab.exec(second, "/bin/sh", "-c", "test ! -e /work/only-first")
-        check(
+        report.check(
             "active jobs own independent writable disks and leave the image's disk unchanged",
             digest(disk) == disk_digest,
         )
         session.crash_daemon()
         session.start()
         resumed = lab.group(group)
-        check(
+        report.check(
             "daemon restart preserves queued membership and the same active attempts",
             resumed["queued"] == 2
             and identities
@@ -334,7 +371,8 @@ def main():
                     instance = session.inspect(member["instance"])
                     if instance["observed"]["kind"] == "running":
                         # The job exits within one poll of the release file, and the
-                        # guest can stop before the exec status is read back.
+                        # guest can stop before the exec status is read back, or
+                        # before it answers the exec request itself.
                         result = session.execute(
                             "exec",
                             instance["id"],
@@ -348,6 +386,7 @@ def main():
                         assert (
                             result.returncode == 0
                             or "outcome is unknown" in result.stderr
+                            or "unexpected end of file" in result.stderr
                         ), result.stderr
                         released.add(member["attempt"])
             return False
@@ -355,11 +394,11 @@ def main():
         session.wait(batch_finished, timeout=120)
         pins = [lab.pinned(value[2]["workload"]["id"]) for value in submissions]
         report["pins"] = pins
-        check(
+        report.check(
             "queued jobs pin the same committed image once they start",
             all(pinned == image and manifest for pinned, manifest in pins),
         )
-        final = session.json("job-group", "wait", group, "--timeout-seconds", "30")
+        final = session.json("job-group", "wait", group, "--timeout", "30s")
         report["batch"] = final
         session.wait(lambda: terminal(root, ["attempts", "management"]), timeout=40)
         results = []
@@ -372,18 +411,18 @@ def main():
             results.append(json.loads(destination.read_text()))
             assert session.command("logs", member["instance"]).strip()
         report["results"] = results
-        check(
+        report.check(
             "all four tasks use saved dependencies and return their own results",
             [r["result"] for r in results] == [4, 9, 16, 25]
             and all(r["dependency"] == "1.17.0" for r in results),
         )
-        check(
+        report.check(
             "known-failure retry retains its disk marker and initial machine identity",
             [r["executions"] for r in results] == [1, 1, 2, 1]
             and all(r["machine_id"] == r["initial_machine_id"] for r in results)
             and len({r["machine_id"] for r in results}) == 4,
         )
-        check(
+        report.check(
             "successful jobs stop retrying and leave the image's disk unchanged",
             [
                 m["run"]["attempts"]
@@ -429,7 +468,7 @@ def main():
             retry_request,
             "--detach",
         )
-        check(
+        report.check(
             "explicit rerun and its replay retain the original disk and image",
             completed["instance"]["id"] == retained["instance"]
             and completed["instance"]["attempt"] != retained["attempt"]
@@ -450,55 +489,12 @@ def main():
             )
             assert replay["workload"]["id"] == value["workload"]["id"]
             assert replay["source"]["state"]["resolved"]["image"] == image
-        check("submission replay returns original removed jobs without new execution")
-        report.succeed()
-    finally:
-        if session.daemon is not None and session.daemon.poll() is None:
-            try:
-                for group in groups:
-                    state = lab.group(group)
-                    if state["group"]["state"] not in ("removed", "removing"):
-                        session.command("--json", "job-group", "cancel", group)
-                        session.wait(
-                            lambda: (
-                                lab.group(group)["progress"]
-                                in ("cancelled", "succeeded", "failed")
-                            ),
-                            timeout=60,
-                        )
-                        lab.remove_group(group)
-                for value in session.json("workload", "ls"):
-                    target = (
-                        value["workload"]["id"] if "workload" in value else value["id"]
-                    )
-                    session.command("--json", "workload", "rm", target)
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"], timeout=40)
-                    session.command("rm", instance["id"], timeout=40)
-                session.wait(
-                    lambda: terminal(root, ["attempts", "management", "preparations"]),
-                    timeout=45,
-                )
-            except (AssertionError, RuntimeError, TimeoutError) as error:
-                report["cleanup_error"] = str(error)
-            session.stop_daemon()
-        identities = observer.stop()
-        limits.stop()
-        forced, remaining = terminate_owned(identities)
-        report.update(
-            processes=identities,
-            all_processes_terminal=not remaining,
-            forced_cleanup=forced,
-            peak_vmm_count=limits.peak_vmm_count,
-            minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
-            disk_free_bytes=shutil.disk_usage(REPO).free,
+        report.check(
+            "submission replay returns original removed jobs without new execution"
         )
-        if remaining or forced or not limits.valid():
-            report.fail()
-        report.save()
-        print(output, flush=True)
-    return 0 if report.passed else 1
+        report.succeed()
+        print(report.directory, flush=True)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

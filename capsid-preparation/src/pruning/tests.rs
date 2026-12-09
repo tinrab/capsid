@@ -8,37 +8,40 @@ use capsid_artifact::{
     testing::{configure, publish_image},
 };
 use capsid_authority::Authority;
+use capsid_core::{Category, files, testing::Result, units::MIB};
+use capsid_host::StateRoot;
 use capsid_model::{
-    Category, InstanceSpec, MIB, ObservedState, Runtime, RuntimeMode, TransferId,
+    InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId,
     image::{ConversionKey, ObjectSpec},
 };
 use capsid_protocol::image::ImageDefaults;
-use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
+use capsid_runtime::{Firecracker, Purpose, RuntimeConfig, testing};
 use capsid_store::{NewInstance, testing::valid_name};
 
 use super::*;
-use crate::{BuilderConcurrency, testing::Result};
+use crate::BuilderConcurrency;
 
 fn setup() -> Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;
-    for directory in [root.path().attempts(), root.path().conversions()] {
-        capsid_host::private_directory(&directory)?;
+    let state = StateRoot::new(root.path());
+    for directory in [state.attempts(), state.conversions()] {
+        files::private_directory(&directory)?;
     }
-    let cache = configure(root.path(), Some(MIB))?;
+    let cache = configure(&state, Some(MIB))?;
     Ok((root, cache))
 }
 
-fn image(root: &Path, cache: &ArtifactCache) -> Result<(ContentDigest, ObjectSpec)> {
+fn image(root: &StateRoot, cache: &ArtifactCache) -> Result<(ContentDigest, ObjectSpec)> {
     let published = publish_image(root, cache, b"fake disk bytes", "/app")?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 8192);
     Ok(published)
 }
 
-fn catalog(root: &Path) -> Result<Controller> {
+fn catalog(root: &StateRoot) -> Result<Controller> {
     Ok(Controller::open(
         root,
         RuntimeMode::DiagnosticUnjailed,
-        capsid_runtime::testing::drivers(),
+        testing::drivers(),
         None,
         BuilderConcurrency::default(),
     )?)
@@ -47,8 +50,9 @@ fn catalog(root: &Path) -> Result<Controller> {
 #[test]
 fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> Result {
     let (root, cache) = setup()?;
-    let (id, object) = image(root.path(), &cache)?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let state_root = StateRoot::new(root.path());
+    let (id, object) = image(&state_root, &cache)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&state_root.controller_db())?)?;
     let created = store.create_instance(NewInstance::new(
         RequestId::new(),
         InstanceSpec {
@@ -86,8 +90,8 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
         created.instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    let mut images = catalog(root.path())?;
-    let mut pruner = Pruner::open(root.path())?;
+    let mut images = catalog(&state_root)?;
+    let mut pruner = Pruner::open(&state_root)?;
     let request = PruneRequest {
         request_id: RequestId::new(),
         all: true,
@@ -110,8 +114,8 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             reclaimed_bytes: 0
         }
     ));
-    assert!(root.path().image(&id).exists());
-    assert!(root.path().artifact(&object.digest).exists());
+    assert!(state_root.image(&id).exists());
+    assert!(state_root.artifact(&object.digest).exists());
     assert!(
         pruner
             .start(
@@ -131,8 +135,8 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
 
     // An independently owned attempt is also a root without a controller row.
     let attempt = AttemptId::new();
-    let directory = root.path().attempt(attempt);
-    capsid_host::private_directory(&directory)?;
+    let directory = state_root.attempt(attempt);
+    files::private_directory(&directory)?;
     capsid_host::atomic_json(
         &directory.supervisor(),
         &SupervisorConfig {
@@ -155,23 +159,24 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
         },
     )?;
     let prepared = prepare(
-        root.path(),
+        &state_root,
         cache.lock()?,
         Roots::default(),
         RequestId::new(),
     )?;
-    assert!(prepared.plan.images.is_empty());
-    assert!(prepared.plan.artifacts.is_empty());
+    assert_eq!(prepared.plan.images, [] as [ContentDigest; 0]);
+    assert_eq!(prepared.plan.artifacts, [] as [ContentDigest; 0]);
     Ok(())
 }
 
 #[test]
 fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     let (root, cache) = setup()?;
-    let (id, object) = image(root.path(), &cache)?;
+    let state_root = StateRoot::new(root.path());
+    let (id, object) = image(&state_root, &cache)?;
     let key = ConversionKey::create(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
-    let directory = root.path().conversion(&key);
-    capsid_host::private_directory(&directory)?;
+    let directory = state_root.conversion(&key);
+    files::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -198,13 +203,13 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
         },
     )?;
     let prepared = prepare(
-        root.path(),
+        &state_root,
         cache.lock()?,
         Roots::default(),
         RequestId::new(),
     )?;
-    assert!(prepared.plan.images.is_empty());
-    assert!(prepared.plan.artifacts.is_empty());
+    assert_eq!(prepared.plan.images, [] as [ContentDigest; 0]);
+    assert_eq!(prepared.plan.artifacts, [] as [ContentDigest; 0]);
     assert_eq!(
         cache.try_lock().err().map(|error| error.category()),
         Some(Category::Busy)
@@ -219,24 +224,24 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
         WriterKind::Transfer,
     )?;
     let prepared = prepare(
-        root.path(),
+        &state_root,
         cache.lock()?,
         Roots::default(),
         RequestId::new(),
     )?;
     assert_eq!(prepared.plan.images, vec![id.clone()]);
-    assert!(prepared.plan.artifacts.is_empty());
-    delete(root.path(), prepared)?;
+    assert_eq!(prepared.plan.artifacts, [] as [ContentDigest; 0]);
+    delete(&state_root, prepared)?;
     assert!(!directory.join(READY_RECORD).exists());
     assert_eq!(fs::metadata(directory.join(OWNER_LOCK))?.ino(), inode);
-    assert!(!root.path().image(&id).exists());
-    assert!(root.path().artifact(&object.digest).exists());
+    assert!(!state_root.image(&id).exists());
+    assert!(state_root.artifact(&object.digest).exists());
     let receipt = writer.finish()?;
     cache.lock()?.consume(receipt.transfer)?;
     let state = delete(
-        root.path(),
+        &state_root,
         prepare(
-            root.path(),
+            &state_root,
             cache.lock()?,
             Roots::default(),
             RequestId::new(),
@@ -256,12 +261,13 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
 #[test]
 fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> Result {
     let (root, cache) = setup()?;
-    let (id, object) = image(root.path(), &cache)?;
-    let store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    let mut images = catalog(root.path())?;
-    let pruner = Pruner::open(root.path())?;
+    let state_root = StateRoot::new(root.path());
+    let (id, object) = image(&state_root, &cache)?;
+    let store = ControllerStore::open(&Authority::isolated(&state_root.controller_db())?)?;
+    let mut images = catalog(&state_root)?;
+    let pruner = Pruner::open(&state_root)?;
     let prepared = prepare(
-        root.path(),
+        &state_root,
         cache.lock()?,
         Roots::default(),
         RequestId::new(),
@@ -279,7 +285,7 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> 
         },
         Some(&prepared.plan),
     )?;
-    fs::remove_dir_all(root.path().image(&id))?;
+    fs::remove_dir_all(state_root.image(&id))?;
     drop(prepared);
     drop(pruner);
     // An independent writer acquired a new reference after the daemon died.
@@ -289,9 +295,9 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> 
         None,
         WriterKind::Transfer,
     )?;
-    let mut reopened = Pruner::open(root.path())?;
+    let mut reopened = Pruner::open(&state_root)?;
     reopened.recover(&store, &mut images)?;
-    assert!(root.path().artifact(&object.digest).exists());
+    assert!(state_root.artifact(&object.digest).exists());
     assert!(matches!(
         reopened.find(request.request_id)?.state,
         State::Complete { .. }

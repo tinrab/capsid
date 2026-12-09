@@ -8,18 +8,21 @@ use std::{
 };
 
 use capsid_authority::Commits;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, RequestId, Valid,
-    event::{Kind, Query},
+    event::{self, Kind, Query},
     private_network::{DnsLabel, ServiceView},
     project::CreateRequest,
     time::UnixMillis,
 };
 use capsid_store::{
     NewInstance, Scope,
-    testing::{Result, keyring, spec, store},
+    testing::{keyring, spec, store},
 };
 use serde_json::json;
+use tokio::time;
 
 use super::*;
 
@@ -74,7 +77,7 @@ fn test_a_guest_reads_only_its_projects_events_of_the_kinds_it_declares() -> Res
             operation: GuestOperation::Events(query),
         };
         Ok(execute(
-            root.path(),
+            &StateRoot::new(root.path()),
             &mut store,
             &key,
             None,
@@ -86,7 +89,7 @@ fn test_a_guest_reads_only_its_projects_events_of_the_kinds_it_declares() -> Res
     let GuestReply::Events(page) = reader(&[Kind::Workload], Query::default())? else {
         return Err("expected events".into());
     };
-    assert!(!page.events.is_empty());
+    assert_ne!(page.events, [] as [event::Event; 0]);
     assert!(page.events.iter().all(|event| event.kind == Kind::Workload));
     assert!(
         page.events
@@ -102,7 +105,7 @@ fn test_a_guest_reads_only_its_projects_events_of_the_kinds_it_declares() -> Res
     let GuestReply::Events(page) = reader(&[Kind::Workload], narrowed)? else {
         return Err("expected events".into());
     };
-    assert!(page.events.is_empty());
+    assert_eq!(page.events, [] as [event::Event; 0]);
 
     assert!(reader(&[], Query::default()).is_err());
     Ok(())
@@ -127,9 +130,9 @@ async fn test_a_service_read_waits_until_its_ready_set_changes() -> Result {
         let (commits, changed) = (Arc::clone(&commits), Arc::clone(&changed));
         tokio::spawn(async move {
             // A commit that changes nothing the reader sees wakes it once.
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
             commits.changed();
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
             changed.store(true, Ordering::SeqCst);
             commits.changed();
         })

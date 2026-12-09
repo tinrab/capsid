@@ -8,10 +8,11 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_host::{lock, net};
+use capsid_host::net;
 use capsid_model::{
-    AttemptId, PublishedPort,
+    AttemptId, PublishedPort, Validate,
     publication::{Failure, Http, HttpInspection},
 };
 use capsid_protocol::forwarding;
@@ -21,11 +22,12 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
-    time::Instant,
+    time::{self, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    conversion::{to_u32, to_usize},
     listener::{self, ServerThread},
     routing::{Endpoint, Routing},
 };
@@ -38,7 +40,7 @@ const DEADLINE_CHECK_INTERVAL: Duration = Duration::from_millis(20);
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Policy {
-    pub version: u32,
+    pub schema_version: u32,
     pub generation: u64,
     pub accepting: bool,
 }
@@ -53,9 +55,29 @@ pub(crate) struct HttpPorts {
 struct Shared {
     cursor: AtomicUsize,
     limits: Http,
+    sizes: Sizes,
     counts: Mutex<HttpInspection>,
     bodies: Arc<Semaphore>,
     routing: Routing,
+}
+
+// The limits that size buffers and semaphores, converted once.
+struct Sizes {
+    header_bytes: usize,
+    body_bytes: usize,
+    connections: usize,
+    target_connections: u32,
+}
+
+impl Sizes {
+    fn of(limits: &Http) -> Result<Self> {
+        Ok(Self {
+            header_bytes: to_usize(limits.header_bytes, "HTTP header limit")?,
+            body_bytes: to_usize(limits.body_bytes, "HTTP body limit")?,
+            connections: to_usize(limits.max_connections, "HTTP connection limit")?,
+            target_connections: to_u32(forwarding::MAX_CONNECTIONS, "target connection limit")?,
+        })
+    }
 }
 
 impl Shared {
@@ -133,7 +155,7 @@ impl Admission {
             .into_iter()
             .find(|(endpoint, _)| {
                 counts.active.get(&endpoint.attempt).copied().unwrap_or(0)
-                    < forwarding::MAX_CONNECTIONS as u32
+                    < self.shared.sizes.target_connections
             });
         let Some((endpoint, port)) = selected else {
             return Ok(None);
@@ -150,8 +172,7 @@ impl Drop for Admission {
     fn drop(&mut self) {
         if let Some(clock) = &self.clock {
             let mut deadline = lock(clock);
-            *deadline = (*deadline)
-                .min(Instant::now() + Duration::from_millis(self.shared.limits.header_timeout_ms));
+            *deadline = (*deadline).min(Instant::now() + self.shared.limits.header_timeout());
         }
 
         let mut counts = self.shared.counts();
@@ -176,6 +197,7 @@ impl HttpPorts {
         let shared = Arc::new(Shared {
             cursor: AtomicUsize::new(0),
             limits: limits.clone(),
+            sizes: Sizes::of(limits)?,
             counts: Mutex::new(HttpInspection {
                 limits: limits.clone(),
                 policy_generation: 0,
@@ -185,7 +207,10 @@ impl HttpPorts {
                 failures: BTreeMap::new(),
                 last_error: None,
             }),
-            bodies: Arc::new(Semaphore::new(limits.buffer_bytes as usize)),
+            bodies: Arc::new(Semaphore::new(to_usize(
+                limits.buffer_bytes,
+                "HTTP buffer limit",
+            )?)),
             routing,
         });
         let owner = Arc::clone(&shared);
@@ -215,7 +240,7 @@ async fn serve(
     shared: Arc<Shared>,
     stop: CancellationToken,
 ) -> Result<()> {
-    let connections = Arc::new(Semaphore::new(shared.limits.max_connections as usize));
+    let connections = Arc::new(Semaphore::new(shared.sizes.connections));
     listener::serve_ports(listeners, |listener, binding| {
         serve_port(
             listener,
@@ -260,7 +285,7 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, binding: PublishedPo
         return;
     }
 
-    let header_timeout = Duration::from_millis(shared.limits.header_timeout_ms);
+    let header_timeout = shared.limits.header_timeout();
     let clock: Clock = Arc::new(Mutex::new(Instant::now() + header_timeout));
     let service = service_fn(|request| {
         forward::request(
@@ -275,11 +300,11 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, binding: PublishedPo
         .timer(TokioTimer::new())
         .header_read_timeout(header_timeout)
         .max_headers(MAX_HEADERS)
-        .max_buf_size(shared.limits.header_bytes as usize)
+        .max_buf_size(shared.sizes.header_bytes)
         .half_close(false);
     let serving = builder.serve_connection(TokioIo::new(stream), service);
     tokio::pin!(serving);
-    let mut timer = tokio::time::interval(DEADLINE_CHECK_INTERVAL);
+    let mut timer = time::interval(DEADLINE_CHECK_INTERVAL);
     loop {
         tokio::select! {
             result = &mut serving => {

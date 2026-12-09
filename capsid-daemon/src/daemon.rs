@@ -15,14 +15,19 @@ use capsid_cluster::{
     controllers::{ControllerConnections, RaftPeers},
 };
 use capsid_controller::{Channel, Core};
+use capsid_core::{thread::JoinExt as _, throttle::Every, units::MIB};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway as guest;
+use capsid_guest_gateway::gateway::{Endpoint as GuestEndpoint, Service as GuestGateway};
 use capsid_host::{
-    FileLock, Shutdown, StateLayout,
+    FileLock, Shutdown, StateRoot,
     secret::{Keyring, SealingKey},
 };
 use capsid_model::RuntimeMode;
-use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
+use capsid_preparation::{
+    self as preparation, BuilderConcurrency,
+    pruning::Pruner,
+    pull::{self, Puller},
+};
 use capsid_recovery as recovery;
 use capsid_registry::RegistryOptions;
 use capsid_runtime::Drivers;
@@ -32,44 +37,65 @@ use capsid_worker::{
     Host, PrivateGateway, Worker, WorkerConfig,
     management::{self, Disposal},
 };
-use capsid_workload as workload;
-use capsid_workspace_host as workspace;
-use tokio::sync::Semaphore;
+use capsid_workload::{autoscale, publishers::Publishers};
+use capsid_workspace_host::{
+    self as workspace,
+    gateway::{Endpoint as WorkspaceEndpoint, Service as WorkspaceGateway},
+};
+use tokio::{runtime, sync::Semaphore};
 
-use crate::{actor::Actor, keyring};
+use crate::{
+    actor::{Actor, DURABLE_INTERVAL, PURGE_INTERVAL, REAP_INTERVAL},
+    conversion::to_usize,
+    host::{Runtime, RuntimeOptions},
+    keyring,
+};
 
-// What every host process, controller daemon or enrolled worker, starts from.
+// What a controller daemon starts from.
 pub struct Config {
-    pub host: Host,
+    pub state_dir: StateRoot,
+
+    pub runtime: RuntimeOptions,
 
     pub socket: PathBuf,
 
     pub seal_file: Option<PathBuf>,
 
-    pub guest_assets: Option<PathBuf>,
-
-    pub cache_limit_bytes: Option<u64>,
+    pub cache_limit_mib: Option<u64>,
 
     pub builder_concurrency: BuilderConcurrency,
 
-    pub registry: RegistryOptions,
+    // Registries pulled over plain HTTP on loopback, and extra CA files.
+    pub registry_http_loopback: Vec<String>,
+
+    pub registry_ca: Vec<PathBuf>,
 
     pub api_listen: Option<SocketAddr>,
 }
 
 pub async fn serve(config: Config) -> Result<()> {
     let Config {
-        host,
+        state_dir,
+        runtime,
         socket,
         seal_file,
-        guest_assets,
-        cache_limit_bytes,
+        cache_limit_mib,
         builder_concurrency,
-        registry,
+        registry_http_loopback,
+        registry_ca,
         api_listen,
     } = config;
+    let Runtime { host, guest_assets } = runtime.resolve(state_dir)?;
+    let cache_limit_bytes = cache_limit_mib
+        .map(|mib| {
+            mib.checked_mul(MIB)
+                .filter(|bytes| *bytes > 0)
+                .ok_or_else(|| Error::invalid("invalid cache limit"))
+        })
+        .transpose()?;
+    let registry = pull::registry_options(registry_http_loopback, &registry_ca)?;
     let lock = lock_state(&host.root)?;
-    let root = fs::canonicalize(&host.root)?;
+    let root = StateRoot::new(fs::canonicalize(&host.root)?);
     let mode = host.mode;
     let seal_file = load_seal_file(seal_file.as_deref(), &root)?;
     check_state(&root)?;
@@ -117,7 +143,10 @@ pub async fn serve(config: Config) -> Result<()> {
     cluster.attach_execution(controller.execution(Arc::clone(&commits)));
     let actor = controllers.into_actor(root.clone(), store, worker, keyring.clone(), &cluster);
     let actor = thread::spawn(move || actor.run(receiver));
-    let uploads = Arc::new(Semaphore::new(api::UPLOAD_CONCURRENCY as usize));
+    let uploads = Arc::new(Semaphore::new(to_usize(
+        api::UPLOAD_CONCURRENCY,
+        "upload concurrency",
+    )?));
     let result = api::serve(
         listener,
         api::Config {
@@ -144,22 +173,22 @@ pub async fn serve(config: Config) -> Result<()> {
 }
 
 struct Gateways {
-    workspace: workspace::gateway::Service,
-    guest: guest::gateway::Service,
+    workspace: WorkspaceGateway,
+    guest: GuestGateway,
 }
 
 impl Gateways {
-    fn start(root: &Path, mode: RuntimeMode, socket: &Path) -> Self {
+    fn start(root: &StateRoot, mode: RuntimeMode, socket: &Path) -> Self {
         Self {
-            workspace: workspace::gateway::Service::start(
+            workspace: WorkspaceGateway::start(
                 root.to_owned(),
                 mode,
-                workspace::gateway::Endpoint::Local(socket.to_owned()),
+                WorkspaceEndpoint::Local(socket.to_owned()),
             ),
-            guest: guest::gateway::Service::start(
+            guest: GuestGateway::start(
                 root.to_owned(),
                 mode,
-                guest::gateway::Endpoint::Local(socket.to_owned()),
+                GuestEndpoint::Local(socket.to_owned()),
             ),
         }
     }
@@ -194,7 +223,7 @@ fn open_worker(
 struct Controllers {
     images: preparation::Controller,
     management: management::Controller,
-    publishers: workload::publishers::Publishers,
+    publishers: Publishers,
     volumes: volume::Controller,
     pulls: Puller,
     pruner: Pruner,
@@ -202,7 +231,7 @@ struct Controllers {
 
 impl Controllers {
     fn open(
-        root: &Path,
+        root: &StateRoot,
         mode: RuntimeMode,
         drivers: Drivers,
         guest_assets: Option<&Path>,
@@ -223,7 +252,7 @@ impl Controllers {
             images.management_runtime(),
             Disposal::Release,
         )?;
-        let publishers = workload::publishers::Publishers::open(root, drivers.executable.clone())?;
+        let publishers = Publishers::open(root, drivers.executable.clone())?;
         let volumes = volume::Controller::open(root, mode, drivers)?;
         let pulls = Puller::open(root, registry)?;
         let pruner = Pruner::open(root)?;
@@ -244,14 +273,14 @@ impl Controllers {
 
     fn into_actor(
         self,
-        root: PathBuf,
+        root: StateRoot,
         store: ControllerStore,
         worker: Worker,
         keyring: Keyring,
         cluster: &Service,
     ) -> Actor {
         let workspaces = workspace::Controller::new(
-            tokio::runtime::Handle::current(),
+            runtime::Handle::current(),
             Arc::clone(&cluster.attachments),
         );
         Actor {
@@ -269,19 +298,19 @@ impl Controllers {
             publishers: self.publishers,
             volumes: self.volumes,
             workspaces,
-            autoscale: workload::autoscale::Controller::new(),
+            autoscale: autoscale::Controller::new(),
             sealing: Default::default(),
             leading: false,
-            bundles_swept: None,
-            reaped: None,
-            purged: None,
-            durables: None,
+            bundles_swept: Every::new(capsid_bundle::SWEEP_INTERVAL),
+            reaped: Every::new(REAP_INTERVAL),
+            purged: Every::new(PURGE_INTERVAL),
+            durables: Every::new(DURABLE_INTERVAL),
             issuers: Default::default(),
         }
     }
 }
 
-fn check_state(root: &Path) -> Result<()> {
+fn check_state(root: &StateRoot) -> Result<()> {
     recovery::check(root)?;
     cluster::check_standalone(root)?;
     Ok(capsid_worker_journal::check_controller_binding(root)?)
@@ -307,17 +336,15 @@ async fn drain(
         .await
         .map_err(|_| Error::internal("upload admission stopped before shutdown drain"))?;
     let _ = fs::remove_file(socket);
-    actor
-        .join()
-        .map_err(|_| Error::internal("control worker panicked"))
+    Ok(actor.join_named("control worker")?)
 }
 
-fn lock_state(root: &Path) -> Result<FileLock> {
+fn lock_state(root: &StateRoot) -> Result<FileLock> {
     capsid_host::lock_state(root)?
         .ok_or_else(|| Error::busy("another daemon owns this state directory"))
 }
 
-fn load_seal_file(path: Option<&Path>, root: &Path) -> Result<Option<SealingKey>> {
+fn load_seal_file(path: Option<&Path>, root: &StateRoot) -> Result<Option<SealingKey>> {
     let Some(path) = path else {
         return Ok(None);
     };

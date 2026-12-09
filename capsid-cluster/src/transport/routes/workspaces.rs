@@ -2,19 +2,21 @@ use std::sync::Arc;
 
 use capsid_cluster_protocol::Route;
 use capsid_error::Result;
+use capsid_host::net;
 use capsid_identity::PeerDigest;
 use capsid_workspace_host::data;
 use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
     http::{Request, Response},
+    upgrade,
 };
 
 use crate::{
     dispatch::WorkspaceDataCheck,
     transport::{
         Connection,
-        routes::{body, parse, submit, switching_protocols},
+        routes::{body, parse, submit},
     },
     workspaces::WorkspaceDataRequest,
 };
@@ -27,7 +29,7 @@ pub(crate) async fn open(
     let route = Route::WorkspaceData;
     let peer = connection.admit(route, peer).await?;
     data::require_upgrade(request.headers())?;
-    let upgrade = hyper::upgrade::on(&mut request);
+    let upgrade = upgrade::on(&mut request);
     let input: WorkspaceDataRequest = parse(
         &body(request, route).await?,
         "invalid workspace data request",
@@ -46,5 +48,5 @@ pub(crate) async fn open(
         let connection = connection.clone();
         async move { connection.call(check).await }
     });
-    switching_protocols(data::PROTOCOL)
+    Ok(net::switching_protocols(data::PROTOCOL))
 }

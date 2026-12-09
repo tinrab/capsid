@@ -6,6 +6,7 @@ pub mod autoscale;
 pub mod bundle;
 pub mod checkpoint;
 pub mod cluster;
+mod conversion;
 pub mod drain;
 pub mod durable;
 mod egress;
@@ -14,6 +15,7 @@ pub mod event;
 pub mod execution;
 pub mod failure;
 pub mod identity;
+mod ids;
 pub mod image;
 mod instance;
 pub mod issuer;
@@ -42,8 +44,8 @@ pub mod script;
 mod secrets;
 pub mod snapshot;
 mod spec;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod time;
 pub mod usage;
 mod valid;
@@ -56,20 +58,24 @@ pub mod workspace;
 use serde::{Deserialize, Serialize};
 
 pub use capsid_protocol::{
-    AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, CredentialId, DiskStagingId,
-    DurableClassId, DurableId, EgressGrantId, HookId, InstanceId, IssuerId, JobGroupId, JobRunId,
-    LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, ObserverId, OperationId, PoolId,
-    PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RequestId,
-    RevisionId, ScriptId, ServiceId, TicketId, TokenId, TransferId, VolumeId, WorkloadId,
-    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    AttemptId, CheckpointId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
+    WorkspaceId,
 };
-pub use egress::{EgressPolicy, PolicyReference};
-pub use error::{Category, Error, Result};
+pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
+pub use error::{Error, Result};
+pub use ids::{
+    AgentId, AgentTag, BackupId, ClusterId, CredentialId, DiskStagingId, DurableClassId, DurableId,
+    EgressGrantId, HookId, IssuerId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
+    NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId, ProjectId, RelocationId,
+    ReplicaId, ReporterEpoch, ReporterId, RevisionId, ScriptId, ServiceId, TicketId, TokenId,
+    TransferId, VolumeId, WorkloadId,
+};
 pub use instance::{
-    Attempt, Completion, DesiredState, Instance, ObservedState, PendingReason, StartupStage,
+    Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason,
+    StartupStage,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
-pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR};
+pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR, SecretName, Selector};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;
@@ -83,21 +89,6 @@ pub use spec::{
     ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, process_defaults,
 };
 pub use valid::{Valid, Validate};
-
-pub const MIB: u64 = 1024 * 1024;
-
-// Bytes in `count` mebibytes, saturating at `u64::MAX`.
-pub fn mib(count: u64) -> u64 {
-    count.saturating_mul(MIB)
-}
-
-pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
-}
-
-pub(crate) fn one<T: From<u8>>() -> T {
-    T::from(1)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -2,10 +2,11 @@ pub mod queue;
 
 use std::fmt;
 
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ObserverId, ProcessIdentity, RequestId, WorkloadId,
+    ObserverId, ProcessIdentity, RequestId, Validate, WorkloadId,
     error::{Error, Result},
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
     time::BootTime,
@@ -42,8 +43,8 @@ impl Default for Policy {
     }
 }
 
-impl Policy {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Policy {
+    fn validate(&self) -> Result<()> {
         if self.max_replicas == 0 || self.min_replicas > self.max_replicas {
             return Err(Error::invalid(REPLICA_BOUNDS));
         }
@@ -103,7 +104,7 @@ impl Default for Source {
     }
 }
 
-impl Source {
+impl Validate for Source {
     fn validate(&self) -> Result<()> {
         match self {
             Self::Http {
@@ -144,20 +145,11 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Direction {
-    Up,
-
-    Down,
-}
-
-impl fmt::Display for Direction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Up => "up",
-            Self::Down => "down",
-        })
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Direction {
+        Up = "up",
+        Down = "down",
     }
 }
 
@@ -242,15 +234,15 @@ pub enum Progress {
 }
 
 impl fmt::Display for Progress {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Paused => f.write_str("paused"),
-            Self::Blocked { reason } => write!(f, "blocked: {reason}"),
-            Self::Observing => f.write_str("observing"),
-            Self::Cooldown => f.write_str("cooldown"),
-            Self::Balanced => f.write_str("balanced"),
-            Self::AtLimit { direction } => write!(f, "at limit ({direction})"),
-            Self::Scaling => f.write_str("scaling"),
+            Self::Paused => formatter.write_str("paused"),
+            Self::Blocked { reason } => write!(formatter, "blocked: {reason}"),
+            Self::Observing => formatter.write_str("observing"),
+            Self::Cooldown => formatter.write_str("cooldown"),
+            Self::Balanced => formatter.write_str("balanced"),
+            Self::AtLimit { direction } => write!(formatter, "at limit ({direction})"),
+            Self::Scaling => formatter.write_str("scaling"),
         }
     }
 }
@@ -326,21 +318,21 @@ pub enum ExecutionLifecycle {
 }
 
 impl fmt::Display for ExecutionLifecycle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Paused => f.write_str("paused"),
-            Self::Removing => f.write_str("removing"),
-            Self::Removed => f.write_str("removed"),
-            Self::Quiescing => f.write_str("quiescing"),
-            Self::Cancelling => f.write_str("cancelling"),
-            Self::Retiring => f.write_str("retiring"),
-            Self::Draining => f.write_str("draining"),
-            Self::Asleep => f.write_str("asleep"),
-            Self::Waking { blocked: None } => f.write_str("waking"),
+            Self::Paused => formatter.write_str("paused"),
+            Self::Removing => formatter.write_str("removing"),
+            Self::Removed => formatter.write_str("removed"),
+            Self::Quiescing => formatter.write_str("quiescing"),
+            Self::Cancelling => formatter.write_str("cancelling"),
+            Self::Retiring => formatter.write_str("retiring"),
+            Self::Draining => formatter.write_str("draining"),
+            Self::Asleep => formatter.write_str("asleep"),
+            Self::Waking { blocked: None } => formatter.write_str("waking"),
             Self::Waking {
                 blocked: Some(reason),
-            } => write!(f, "waking: {reason}"),
-            Self::Running => f.write_str("running"),
+            } => write!(formatter, "waking: {reason}"),
+            Self::Running => formatter.write_str("running"),
         }
     }
 }

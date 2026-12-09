@@ -3,7 +3,7 @@ use std::{env::consts::ARCH, fs, path::Path};
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
     checkpoint::{Compatibility, Manifest},
@@ -35,7 +35,7 @@ const CPU_FIELDS: [&str; 10] = [
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureFailure {
-    pub version: u32,
+    pub schema_version: u32,
     pub checkpoint: CheckpointId,
     pub source_resumed: bool,
     pub error: String,
@@ -44,7 +44,7 @@ pub struct CaptureFailure {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureIntent {
-    pub version: u32,
+    pub schema_version: u32,
     pub id: CheckpointId,
     pub instance: InstanceId,
     pub source_attempt: AttemptId,
@@ -52,7 +52,7 @@ pub struct CaptureIntent {
     pub in_place: bool,
 }
 
-pub fn verify_manifest(manifest: &Manifest, root: &Path, firecracker: &Path) -> Result<()> {
+pub fn verify_manifest(manifest: &Manifest, root: &StateRoot, firecracker: &Path) -> Result<()> {
     if manifest.version != versions::STATE_RECORD
         || manifest.compatibility != compatibility(firecracker)?
     {

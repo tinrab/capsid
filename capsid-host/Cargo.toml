@@ -16,6 +16,7 @@ include.workspace = true
 testing = []
 
 [dependencies]
+capsid-core.workspace = true
 aws-lc-rs.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true

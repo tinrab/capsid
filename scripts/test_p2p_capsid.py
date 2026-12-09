@@ -15,20 +15,29 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready, unused_port
 from acceptance_network import command, host_namespace, namespaced
 from acceptance_process import process, resources, terminal, terminate_owned
-from acceptance_report import Report
+from acceptance_suite import REPO, suite
 from cli_session import CliSession, UnixHTTP
 from committed_image import ResourceLimits
 from guest_images import digest
+from host_prerequisites import prerequisites
 from node_observer import NodeObserver
 from p2p_operations import PeerCopy, PrivateService, stopped_copy, wait
 from service_programs import PROGRAM
 
-REPO = Path(__file__).resolve().parent.parent
+# The native workflow keeps several guest images, checkpoints, and transfers on disk.
+FREE_DISK_BYTES = 20 * 1024**3
+
+
+def host_capacity(unjailed):
+    if reason := prerequisites(unjailed):
+        return reason
+    if shutil.disk_usage(REPO).free < FREE_DISK_BYTES:
+        return f"the native workflow needs {FREE_DISK_BYTES} free bytes beside the checkout"
+    return None
 
 
 def main():
@@ -96,53 +105,10 @@ def main():
         os.execvpe(argv[0], argv, env)
     assert original != os.readlink("/proc/self/ns/net")
     command("ip", "link", "set", "lo", "up")
-    assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-    output = args.report_dir.resolve()
-    output.mkdir(parents=True, mode=0o700, exist_ok=False)
-    binary = output / "capsid"
-    shutil.copy2(args.capsid.resolve(strict=True), binary)
-    (output / "driver.py").write_bytes(Path(__file__).read_bytes())
-    root = Path(scratch.mkdtemp(prefix="pc", default_dir="/var/tmp"))
-    controller, worker, relay = (root / name for name in ("c", "w", "r"))
-    proxy, service_proxy = root / "p", root / "s"
-    roles = {"controller": controller, "worker": worker}
-    worker_roles = {"worker"}
-    if args.private_services:
-        roles["client_worker"] = root / "v"
-        worker_roles.add("client_worker")
-    if args.proxy:
-        roles.update(proxy=proxy, service_proxy=service_proxy)
-    directories = {**roles, "relay": relay}
-    if args.replace_peer:
-        directories["replacement"] = root / "k"
-    for directory in directories.values():
-        directory.mkdir(mode=0o700)
-    environment = {
-        **os.environ,
-        "CAPSID_CONFIG_DIR": str(root / "client"),
-        "CAPSID_EGRESS": "none",
-    }
-    session = CliSession(
-        binary, controller, output, True, args.assets.resolve(), environment=environment
-    )
-    worker_session = SimpleNamespace(root=worker, daemon=None)
-    role_sessions = {"worker": worker_session}
-    observers = [NodeObserver(session), NodeObserver(worker_session)]
-    if args.private_services:
-        role_sessions["client_worker"] = SimpleNamespace(
-            root=roles["client_worker"], daemon=None
-        )
-        observers.append(NodeObserver(role_sessions["client_worker"]))
-    role_nodes = {}
-    files = private = None
-    limits = ResourceLimits()
-    children = []
-    expected_child_exits = {}
-    report = Report(
-        output,
-        capsid=binary,
-        state_root=str(root),
-        assets_sha256=digest(args.assets),
+    with suite(
+        args,
+        "pc",
+        requires=host_capacity,
         relay_selected=args.relay,
         control_transport="tcp" if args.tcp_control else "libp2p",
         data_transport="tcp" if args.tcp_data else "libp2p",
@@ -154,126 +120,262 @@ def main():
         private_services_selected=args.private_services,
         peer_replacement_selected=args.replace_peer,
         scope="One kernel, disposable user and network namespace, unjailed application evidence. No physical-host containment or internet NAT qualification.",
-        source={
-            str(path.relative_to(REPO)): digest(path)
-            for path in [
-                REPO / "Cargo.toml",
-                REPO / "Cargo.lock",
-                REPO / "justfile",
-                *sorted(REPO.glob("capsid*/Cargo.toml")),
-                *sorted(REPO.glob("capsid*/src/**/*.rs")),
-                *sorted(REPO.glob("capsid*/tests/**/*.rs")),
-                *sorted(REPO.glob("scripts/*.py")),
-            ]
-        },
-        dependencies={
-            package["name"]: package["version"]
-            for package in tomllib.loads((REPO / "Cargo.lock").read_text())["package"]
-            if package["name"].startswith("libp2p")
-            or package["name"] in ("yamux", "multiaddr", "tokio")
-        },
-        guest_assets=json.loads(args.assets.read_bytes()),
-    )
-    started = time.monotonic()
-    allocated_ports = set()
+    ) as report:
+        root, output = report.root, report.directory
+        started = time.monotonic()
+        limits = ResourceLimits()
 
-    def allocate_port():
-        while True:
-            port = unused_port()
-            if port not in allocated_ports:
-                allocated_ports.add(port)
-                return port
+        @report.defer
+        def resources_used():
+            report["seconds"] = time.monotonic() - started
+            limits.stop()
+            report["resources"] = {
+                "peak_vmm_count": limits.peak_vmm_count,
+                "minimum_disk_free_bytes": limits.minimum_disk_free_bytes,
+            }
+            assert limits.valid(), "native resource budget exceeded"
 
-    def local(*argv, timeout=60):
-        result = subprocess.run(
-            [str(binary), *map(str, argv)],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=environment,
+        report.update(
+            assets_sha256=digest(args.assets),
+            source={
+                str(path.relative_to(REPO)): digest(path)
+                for path in [
+                    REPO / "Cargo.toml",
+                    REPO / "Cargo.lock",
+                    REPO / "justfile",
+                    *sorted(REPO.glob("capsid*/Cargo.toml")),
+                    *sorted(REPO.glob("capsid*/src/**/*.rs")),
+                    *sorted(REPO.glob("capsid*/tests/**/*.rs")),
+                    *sorted(REPO.glob("scripts/*.py")),
+                ]
+            },
+            dependencies={
+                package["name"]: package["version"]
+                for package in tomllib.loads((REPO / "Cargo.lock").read_text())[
+                    "package"
+                ]
+                if package["name"].startswith("libp2p")
+                or package["name"] in ("yamux", "multiaddr", "tokio")
+            },
+            guest_assets=json.loads(args.assets.read_bytes()),
         )
-        if result.returncode:
-            raise RuntimeError(result.stderr)
-        return result.stdout
+        (output / "driver.py").write_bytes(Path(__file__).read_bytes())
+        controller, worker, relay = (root / name for name in ("c", "w", "r"))
+        proxy, service_proxy = root / "p", root / "s"
+        roles = {"controller": controller, "worker": worker}
+        worker_roles = {"worker"}
+        if args.private_services:
+            roles["client_worker"] = root / "v"
+            worker_roles.add("client_worker")
+        if args.proxy:
+            roles.update(proxy=proxy, service_proxy=service_proxy)
+        directories = {**roles, "relay": relay}
+        if args.replace_peer:
+            directories["replacement"] = root / "k"
+        for directory in directories.values():
+            directory.mkdir(mode=0o700)
+        environment = {
+            **os.environ,
+            "CAPSID_CONFIG_DIR": str(root / "client"),
+            "CAPSID_EGRESS": "none",
+        }
+        session = CliSession(
+            args.capsid.resolve(strict=True),
+            controller,
+            output,
+            True,
+            args.assets.resolve(),
+            environment=environment,
+        )
+        binary = session.capsid
+        worker_session = SimpleNamespace(root=worker, daemon=None)
+        role_sessions = {"worker": worker_session}
+        observers = [NodeObserver(session), NodeObserver(worker_session)]
+        if args.private_services:
+            role_sessions["client_worker"] = SimpleNamespace(
+                root=roles["client_worker"], daemon=None
+            )
+            observers.append(NodeObserver(role_sessions["client_worker"]))
+        role_nodes = {}
+        files = private = None
+        children = []
+        expected_child_exits = {}
 
-    def run(*argv, timeout=60):
-        return json.loads(local("--json", *argv, timeout=timeout))
+        @report.defer
+        def collect_owned():
+            identities, errors = [], []
+            for observer in observers:
+                try:
+                    identities.extend(observer.stop())
+                except Exception:
+                    identities.extend(list(observer.identities.values()))
+                    errors.append(traceback.format_exc())
+            if errors:
+                report["observer_error"] = "\n".join(errors)
+            forced, live = terminate_owned(identities)
+            sockets = [
+                str(path)
+                for directory in directories.values()
+                for path in (directory / "peer").glob("*.sock")
+            ]
+            report["cleanup"] = {
+                "forced": forced,
+                "live": live,
+                "peer_sockets": sockets,
+                "observed_processes": len(identities),
+                "children": [
+                    {
+                        "pid": child.pid,
+                        "exit_code": child.poll(),
+                        "expected_exit_code": expected_child_exits.get(child, 0),
+                    }
+                    for child in children
+                ],
+            }
+            assert (
+                not errors
+                and not forced
+                and not live
+                and not sockets
+                and all(not process(record) for record in identities)
+                and all(
+                    child.poll() == expected_child_exits.get(child, 0)
+                    for child in children
+                )
+            ), report["cleanup"]
 
-    def checked(label):
-        assert limits.valid(), "native resource budget exceeded"
-        report.checked(label)
+        report.defer(session.stop_daemon)
 
-    def start(label, argv):
-        with (output / f"{label}.log").open("wb") as log:
-            child = subprocess.Popen(
+        @report.defer
+        def stop_children():
+            killed = []
+            for child in reversed(children):
+                if child.poll() is None:
+                    child.send_signal(signal.SIGTERM)
+                    try:
+                        child.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait(timeout=10)
+                        killed.append(child.pid)
+            assert not killed, f"children ignored SIGTERM: {killed}"
+
+        allocated_ports = set()
+
+        def allocate_port():
+            while True:
+                port = unused_port()
+                if port not in allocated_ports:
+                    allocated_ports.add(port)
+                    return port
+
+        def local(*argv, timeout=60):
+            result = subprocess.run(
                 [str(binary), *map(str, argv)],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
                 env=environment,
             )
-        children.append(child)
-        child.capsid_log = output / f"{label}.log"
-        return child
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+            return result.stdout
 
-    def profile(name, peers, port, relays=(), relay_server=None):
-        value = {
-            "network": "capsid-native",
-            "listen": [f"/ip4/127.0.0.1/tcp/{port}"],
-            "advertise": [f"/ip4/127.0.0.1/tcp/{port}"]
-            if relay_server is not None
-            else [],
-            "peers": peers,
-            "protocols": [],
-            "topics": [],
-            "relays": list(relays),
-            "relay_server": relay_server,
-            "limits": {"operation_timeout_ms": 600_000},
-        }
-        path = root / f"{name}.json"
-        path.write_text(json.dumps(value))
-        (output / path.name).write_text(json.dumps(value, indent=2) + "\n")
-        return path
+        def run(*argv, timeout=60):
+            return json.loads(local("--json", *argv, timeout=timeout))
 
-    def permission(peer, addresses=(), management=True):
-        return {
-            "id": peer,
-            "addresses": list(addresses),
-            "protocols": ["capsid-control-v1", "capsid-bulk-v1", "capsid-data-v1"]
-            if management
-            else [],
-            "gossip": False,
-        }
+        def checked(label):
+            assert limits.valid(), "native resource budget exceeded"
+            report.check(label)
 
-    def online(node, role="worker"):
-        if role_sessions[role].daemon.poll() is not None:
-            raise RuntimeError("worker exited")
-        nodes = session.json("cluster", "nodes")
-        return next(
-            (
-                item
-                for item in nodes
-                if item["id"] == node
-                and item["availability"] == "online"
-                and item.get("report", {}).get("ingress", {}).get("kind")
-                == ("direct" if args.tcp_data else "libp2p")
-            ),
-            None,
-        )
+        def start(label, argv):
+            with (output / f"{label}.log").open("wb") as log:
+                child = subprocess.Popen(
+                    [str(binary), *map(str, argv)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
+                    env=environment,
+                )
+            children.append(child)
+            child.capsid_log = output / f"{label}.log"
+            return child
 
-    def running():
-        value = session.json("workload", "inspect", "peer-web")
-        return next(
-            (
-                item["instance"]
-                for item in value["replicas"]
-                if item["instance"]
-                and item["instance"]["observed"]["kind"] == "running"
-            ),
-            None,
-        )
+        def profile(name, peers, port, relays=(), relay_server=None):
+            value = {
+                "network": "capsid-native",
+                "listen": [f"/ip4/127.0.0.1/tcp/{port}"],
+                "advertise": [f"/ip4/127.0.0.1/tcp/{port}"]
+                if relay_server is not None
+                else [],
+                "peers": peers,
+                "protocols": [],
+                "topics": [],
+                "relays": list(relays),
+                "relay_server": relay_server,
+                "limits": {"operation_timeout_ms": 600_000},
+            }
+            path = root / f"{name}.json"
+            path.write_text(json.dumps(value))
+            (output / path.name).write_text(json.dumps(value, indent=2) + "\n")
+            return path
 
-    try:
+        def permission(peer, addresses=(), management=True):
+            return {
+                "id": peer,
+                "addresses": list(addresses),
+                "protocols": ["capsid-control-v1", "capsid-bulk-v1", "capsid-data-v1"]
+                if management
+                else [],
+                "gossip": False,
+            }
+
+        def online(node, role="worker"):
+            if role_sessions[role].daemon.poll() is not None:
+                raise RuntimeError("worker exited")
+            nodes = session.json("cluster", "nodes")
+            return next(
+                (
+                    item
+                    for item in nodes
+                    if item["id"] == node
+                    and item["availability"] == "online"
+                    and item.get("report", {}).get("ingress", {}).get("kind")
+                    == ("direct" if args.tcp_data else "libp2p")
+                ),
+                None,
+            )
+
+        def running():
+            value = session.json("workload", "inspect", "peer-web")
+            return next(
+                (
+                    item["instance"]
+                    for item in value["replicas"]
+                    if item["instance"]
+                    and item["instance"]["observed"]["kind"] == "running"
+                ),
+                None,
+            )
+
+        @report.defer
+        def failure_peers():
+            if report.passed:
+                return
+            report["failure_peers"] = {}
+            for name, directory in directories.items():
+                if (directory / "peer/peer.sock").exists():
+                    try:
+                        report["failure_peers"][name] = run(
+                            "peer",
+                            "inspect",
+                            "--state-dir",
+                            directory / "peer",
+                            timeout=3,
+                        )
+                    except Exception as error:
+                        report["failure_peers"][name] = {"error": str(error)}
+
         identities = {
             name: run("peer", "init", "--state-dir", directory / "peer")["peer"]
             for name, directory in directories.items()
@@ -1279,96 +1381,7 @@ def main():
             for name, expected in report["source"].items()
         ), "source changed during the workflow"
         report.succeed(diagnostic=True)
-    except Exception:
-        report["error"] = traceback.format_exc()
-        report["failure_peers"] = {}
-        for name, directory in directories.items():
-            if (directory / "peer/peer.sock").exists():
-                try:
-                    report["failure_peers"][name] = run(
-                        "peer", "inspect", "--state-dir", directory / "peer", timeout=3
-                    )
-                except Exception as error:
-                    report["failure_peers"][name] = {"error": str(error)}
-    finally:
-        for child in reversed(children):
-            if child.poll() is None:
-                child.send_signal(signal.SIGTERM)
-                try:
-                    child.wait(timeout=20)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=10)
-                    report.fail()
-        try:
-            session.stop_daemon()
-        except Exception:
-            report["daemon_cleanup_error"] = traceback.format_exc()
-            report.fail()
-        try:
-            identities = []
-            for observer in observers:
-                try:
-                    identities.extend(observer.stop())
-                except Exception:
-                    identities.extend(list(observer.identities.values()))
-                    report["observer_error"] = traceback.format_exc()
-                    report.fail()
-            forced, live = terminate_owned(identities)
-            sockets = [
-                str(path)
-                for directory in directories.values()
-                for path in (directory / "peer").glob("*.sock")
-            ]
-            report["cleanup"] = {
-                "forced": forced,
-                "live": live,
-                "peer_sockets": sockets,
-                "observed_processes": len(identities),
-                "children": [
-                    {
-                        "pid": child.pid,
-                        "exit_code": child.poll(),
-                        "expected_exit_code": expected_child_exits.get(child, 0),
-                    }
-                    for child in children
-                ],
-            }
-            assert (
-                not forced
-                and not live
-                and not sockets
-                and all(not process(record) for record in identities)
-                and all(
-                    child.poll() == expected_child_exits.get(child, 0)
-                    for child in children
-                )
-            )
-            shutil.rmtree(root)
-            report["state_removed"] = True
-        except Exception:
-            report["cleanup_error"] = traceback.format_exc()
-            report.fail()
-        try:
-            limits.stop()
-        except Exception:
-            report["resource_error"] = traceback.format_exc()
-            report.fail()
-        report["resources"] = {
-            "peak_vmm_count": limits.peak_vmm_count,
-            "minimum_disk_free_bytes": limits.minimum_disk_free_bytes,
-        }
-        if not limits.valid():
-            report.fail()
-        report["seconds"] = time.monotonic() - started
-        report.save()
-    if not report.passed:
-        print(
-            report.get("error", report.get("cleanup_error", "native workflow failed"))
-        )
-        return 1
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

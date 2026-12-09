@@ -2,25 +2,42 @@ use std::{
     collections::{BTreeMap, VecDeque},
     ffi::{CStr, CString},
     io::{self, Read},
+    mem,
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread,
 };
 
+use capsid_core::{len_u64, sync::lock};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecState, ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK,
     ProcessSettings, boot::Platform, validate_process_input,
 };
-use nix::unistd::{Pid, chdir, chroot, setgid, setgroups, setuid};
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::{Pid, chdir, chroot, setgid, setgroups, setuid},
+};
 
-use crate::{identity::Identity, platform};
+use crate::{
+    conversion::{to_i32, to_usize},
+    identity::Identity,
+    platform,
+};
+
+// Kills every process but PID 1 and the caller, which kill(-1) excludes. The
+// PID-1 guard in main keeps this from ever running on a host.
+pub(crate) fn kill_all() {
+    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+}
+
+pub(crate) fn to_signal(number: i32) -> Result<Signal> {
+    Signal::try_from(number).map_err(|_| Error::invalid(format!("unknown signal {number}")))
+}
 
 pub(crate) fn child_pid(child: &Child) -> Result<Pid> {
-    i32::try_from(child.id())
-        .map(Pid::from_raw)
-        .map_err(|_| Error::Corrupt("child PID out of range"))
+    Ok(Pid::from_raw(to_i32(child.id(), "child PID")?))
 }
 
 const CAPTURE_BUFFER_BYTES: usize = 4096;
@@ -62,7 +79,7 @@ impl Process {
     }
 
     pub(crate) fn state(&self) -> ExecState {
-        let output = capsid_guest::lock(&self.output);
+        let output = lock(&self.output);
         match (self.outcome, output.drained) {
             (Some(outcome), 2) => ExecState::Exited {
                 outcome,
@@ -110,7 +127,7 @@ impl Sink {
             Some(prefix) => format!("[{prefix}] {message}\n"),
             None => format!("{message}\n"),
         };
-        capsid_guest::lock(&self.buffer).append(line.as_bytes());
+        lock(&self.buffer).append(line.as_bytes());
     }
 }
 
@@ -141,19 +158,19 @@ impl Lines {
     fn line_end(&self) -> Option<usize> {
         let newline = self.pending.iter().position(|&byte| byte == b'\n');
         let full = self.pending.len() >= MAX_LOG_CHUNK;
-        newline.or(full.then_some(MAX_LOG_CHUNK - 1))
+        newline.or_else(|| full.then_some(MAX_LOG_CHUNK - 1))
     }
 
     fn finish(&mut self, buffer: &Mutex<LogBuffer>) {
         if !self.pending.is_empty() {
-            let mut line = std::mem::take(&mut self.pending);
+            let mut line = mem::take(&mut self.pending);
             line.push(b'\n');
             self.write(&line, buffer);
         }
     }
 
     fn write(&self, line: &[u8], buffer: &Mutex<LogBuffer>) {
-        let mut buffer = capsid_guest::lock(buffer);
+        let mut buffer = lock(buffer);
         buffer.append(&self.prefix);
         buffer.append(line);
     }
@@ -169,25 +186,25 @@ impl LogBuffer {
             self.bytes.push_back(byte);
         }
 
-        self.end += bytes.len() as u64;
+        self.end += len_u64(bytes.len());
     }
 
-    pub(crate) fn read(&self, requested: u64) -> GuestResult {
-        let start = self.end - self.bytes.len() as u64;
+    pub(crate) fn read(&self, requested: u64) -> Result<GuestResult> {
+        let start = self.end - len_u64(self.bytes.len());
         let offset = requested.clamp(start, self.end);
         let bytes: Vec<_> = self
             .bytes
             .iter()
-            .skip((offset - start) as usize)
+            .skip(to_usize(offset - start, "log offset")?)
             .take(MAX_LOG_CHUNK)
             .copied()
             .collect();
-        GuestResult::Logs {
+        Ok(GuestResult::Logs {
             offset,
-            next_offset: offset + bytes.len() as u64,
+            next_offset: offset + len_u64(bytes.len()),
             truncated: requested < start,
             bytes,
-        }
+        })
     }
 }
 
@@ -213,7 +230,7 @@ impl Confinement {
     pub(crate) fn create(context: &LaunchContext) -> Result<Self> {
         let host = platform::current() == Platform::Host;
         if host && (!context.identity.uid.is_root() || context.identity.gid.as_raw() != 0) {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "the host runtime maps only root into its namespace; run the process as user 0",
             ));
         }
@@ -223,7 +240,7 @@ impl Confinement {
             identity: context.identity.clone(),
             switch: !host,
             directory: CString::new(context.settings.working_directory.as_str())
-                .map_err(|_| Error::Invalid("working directory contains NUL"))?,
+                .map_err(|_| Error::invalid("working directory contains NUL"))?,
         })
     }
 
@@ -245,7 +262,7 @@ impl Confinement {
 
 pub(crate) fn validate_command(argv: &[String], env: &BTreeMap<String, String>) -> Result<()> {
     if argv.first().is_none_or(String::is_empty) {
-        return Err(Error::Invalid("command requires an executable"));
+        return Err(Error::invalid("command requires an executable"));
     }
 
     validate_process_input(argv, env)?;
@@ -278,7 +295,7 @@ pub(crate) fn spawn(
     let mut child = command.spawn()?;
     let pid = child_pid(&child)?;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        return Err(Error::Internal("missing child output pipes"));
+        return Err(Error::internal("missing child output pipes"));
     };
     let output = Arc::new(Mutex::new(Output::default()));
     capture(stdout, false, Arc::clone(&output), logs.clone());
@@ -314,11 +331,11 @@ fn capture(
             if let Some(sink) = &logs {
                 match &mut lines {
                     Some(lines) => lines.push(bytes, &sink.buffer),
-                    None => capsid_guest::lock(&sink.buffer).append(bytes),
+                    None => lock(&sink.buffer).append(bytes),
                 }
             }
 
-            let mut output = capsid_guest::lock(&output);
+            let mut output = lock(&output);
             let target = if stderr {
                 &mut output.stderr
             } else {
@@ -335,6 +352,6 @@ fn capture(
             lines.finish(&sink.buffer);
         }
 
-        capsid_guest::lock(&output).drained += 1;
+        lock(&output).drained += 1;
     });
 }

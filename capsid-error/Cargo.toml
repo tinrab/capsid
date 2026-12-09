@@ -13,6 +13,7 @@ categories = ["rust-patterns"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 axum.workspace = true
 capsid-client.workspace = true
 capsid-database.workspace = true
@@ -28,7 +29,7 @@ capsid-raft.workspace = true
 capsid-registry.workspace = true
 capsid-runtime.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
-rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+rusqlite.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 serde_json.workspace = true

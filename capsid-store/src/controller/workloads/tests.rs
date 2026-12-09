@@ -1,10 +1,12 @@
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
+use capsid_core::{Category, len_u64, testing::Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
     OperationKind, PreparationId, ReplicaId, Valid,
-    run::{RunSource, RunStage},
+    run::{self, RunSource, RunStage},
     time::UnixMillis,
+    volume,
     workload::{
         AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase, UpdateStrategy,
     },
@@ -15,7 +17,7 @@ use serde_json::Value;
 use crate::{
     ClaimVolumes, NewInstance,
     controller::workloads::{rollout::insert_launch, scaling::desired, *},
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 #[test]
@@ -23,16 +25,16 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     let mut store = testing::store()?;
     let local = store.create_volume(
         RequestId::new(),
-        Valid::create(capsid_model::volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: capsid_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: valid_name("local"),
             size_mib: 32,
             uid: 0,
             gid: 0,
         })?,
     )?;
-    store.observe_volume(local.id, capsid_model::volume::State::Ready)?;
+    store.observe_volume(local.id, volume::State::Ready)?;
     let mut definition = spec()?;
     definition.template.placement = Placement::Cluster(Default::default());
     definition.template.launch.mounts = vec![capsid_model::VolumeMountRequest {
@@ -46,18 +48,18 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
             Valid::create(definition.clone())?,
             UnixMillis::now()
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     let remote = store.create_volume_on(
         RequestId::new(),
-        Valid::create(capsid_model::volume::Spec {
+        Valid::create(volume::Spec {
             name: valid_name("remote"),
             ..local.spec
         })?,
         Some(NodeId::new()),
     )?;
-    store.observe_volume(remote.id, capsid_model::volume::State::Ready)?;
+    store.observe_volume(remote.id, volume::State::Ready)?;
     definition.template.launch.mounts[0].volume = remote.id.to_string();
     definition.template.placement = Placement::Local;
     assert!(matches!(
@@ -66,9 +68,9 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
             Valid::create(definition.clone())?,
             UnixMillis::now()
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     definition.template.placement = Placement::Cluster(Default::default());
     store.deploy_workload(
         RequestId::new(),
@@ -82,7 +84,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
 #[test]
 fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let mut workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
@@ -155,7 +157,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
                 .get_run_intent(replica.run_request)?
                 .ok_or("missing intent")?
                 .state,
-            capsid_model::run::State::Cancelled
+            run::State::Cancelled
         ));
         store.observe_replica(
             workload.id,
@@ -179,7 +181,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
         vec![first.id, second.id]
     );
     let record: String = store.connection.query_row(
-        "SELECT record FROM workloads WHERE id=?1",
+        "SELECT record FROM workloads WHERE id = ?1",
         [workload.id],
         |row| row.get(0),
     )?;
@@ -196,7 +198,7 @@ fn spec() -> Result<Spec, serde_json::Error> {
 
 fn launch(store: &ControllerStore, revision: RevisionId) -> capsid_database::Result<RequestId> {
     let request: String = store.connection.query_row(
-        "SELECT request FROM workload_launches WHERE revision=?1 ORDER BY rowid DESC LIMIT 1",
+        "SELECT request FROM workload_launches WHERE revision = ?1 ORDER BY rowid DESC LIMIT 1",
         [revision],
         |row| row.get(0),
     )?;
@@ -263,7 +265,7 @@ fn test_operator_removal_without_a_serialized_source_preserves_its_operation_sou
         return Err("missing deletion".into());
     };
     store.connection.execute_unreplicated(
-        "UPDATE operations SET record=json_remove(record,'$.source') WHERE request=?1",
+        "UPDATE operations SET record = json_remove(record, '$.source') WHERE request = ?1",
         [stop.to_string()],
     )?;
     assert_eq!(
@@ -303,7 +305,7 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
     changed.template.launch.argv = vec!["new".into()];
     assert!(matches!(
         store.deploy_workload(RequestId::new(), Valid::create(changed)?, UnixMillis::now()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.list_workload_revisions("web")?.len(), 1);
     store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;
@@ -385,7 +387,7 @@ fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop(
 #[test]
 fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_launch() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first_request = RequestId::new();
     let first = store.deploy_workload(first_request, Valid::create(spec()?)?, UnixMillis::now())?;
@@ -491,7 +493,7 @@ fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_
     assert!(store.list_workload_images()?.contains(&old.spec.image));
     assert!(matches!(
         store.request_operation(old.id, RequestId::new(), OperationKind::Start),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
 }
@@ -553,9 +555,9 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
             .get_run_intent(selection.run_request)?
             .ok_or("intent missing")?
             .state,
-        capsid_model::run::State::Cancelled
+        run::State::Cancelled
     );
-    assert!(store.list_pending_runs()?.is_empty());
+    assert_eq!(store.list_pending_runs()?, []);
     assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Stopped);
     Ok(())
 }
@@ -612,7 +614,7 @@ fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Resul
 #[test]
 fn test_equivalent_reapply_and_lost_response_survive_reopen_without_new_revision() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let id = RequestId::new();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first = store.deploy_workload(id, Valid::create(spec()?)?, UnixMillis::now())?;
@@ -646,11 +648,11 @@ fn test_changed_input_and_action_conflicts_preserve_the_original_definition() ->
     changed.template.launch.image = "other".into();
     assert!(matches!(
         store.deploy_workload(id, Valid::create(changed.clone())?, UnixMillis::now()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
         store.remove_workload("web", id, false, UnixMillis::now(), &testing::boot()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_workload("web")?, first);
     let updated =
@@ -707,7 +709,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     let request = RequestId::new();
     assert!(matches!(
         store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now()),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let deleting = store.remove_workload(
         "service-0",
@@ -718,7 +720,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     )?;
     assert!(matches!(
         store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now()),
-        Err(StoreError::QuotaExceeded(_))
+        Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     store.observe_replica(
         deleting.id,
@@ -729,7 +731,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     )?;
     store.finish_workload_removal(deleting.id, UnixMillis::now())?;
     let accepted = store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now())?;
-    assert_eq!(store.list_workloads()?.len(), MAX_WORKLOADS);
+    assert_eq!(len_u64(store.list_workloads()?.len()), MAX_WORKLOADS);
     assert_eq!(
         store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now())?,
         accepted
@@ -740,7 +742,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
 #[test]
 fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation() -> Result {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().controller_db();
+    let path = StateRoot::new(directory.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
@@ -764,8 +766,8 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
     let intent = store
         .get_run_intent(launch(&store, revision.id)?)?
         .ok_or("pending child disappeared")?;
-    assert_eq!(intent.state, capsid_model::run::State::Cancelled);
-    assert!(store.list_pending_runs()?.is_empty());
+    assert_eq!(intent.state, run::State::Cancelled);
+    assert_eq!(store.list_pending_runs()?, []);
     Ok(())
 }
 
@@ -893,7 +895,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
         ClaimVolumes::Waiting(_)
     ));
 
-    store.observe_volume(volume.id, capsid_model::volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready)?;
     let ClaimVolumes::Ready(mounts) = store.replica_volumes(&workload, &revision.spec, 1)? else {
         return Err("the claim's volume is not ready".into());
     };
@@ -902,7 +904,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     assert_eq!(mounts[0].target, "/data");
     assert!(matches!(
         store.remove_volume(volume.id, RequestId::new()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
 
     store.remove_workload(
@@ -914,10 +916,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     )?;
     remove_replicas(&mut store, workload.id)?;
     store.finish_workload_removal(workload.id, UnixMillis::now())?;
-    assert_eq!(
-        store.find_volume(volume.id)?.state,
-        capsid_model::volume::State::Ready
-    );
+    assert_eq!(store.find_volume(volume.id)?.state, volume::State::Ready);
 
     let again = store.deploy_workload(
         RequestId::new(),
@@ -939,10 +938,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     )?;
     remove_replicas(&mut store, again.id)?;
     store.finish_workload_removal(again.id, UnixMillis::now())?;
-    assert_eq!(
-        store.find_volume(volume.id)?.state,
-        capsid_model::volume::State::Deleting
-    );
+    assert_eq!(store.find_volume(volume.id)?.state, volume::State::Deleting);
     Ok(())
 }
 
@@ -951,9 +947,9 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
     let mut store = testing::store()?;
     let foreign = store.create_volume(
         RequestId::new(),
-        Valid::create(capsid_model::volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: capsid_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: valid_name("db-data-1"),
             size_mib: 64,
             uid: 0,
@@ -966,7 +962,7 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
             Valid::create(stateful(2)?)?,
             UnixMillis::now()
         ),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
 
     let workload = store.deploy_workload(
@@ -976,7 +972,7 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
     )?;
     assert!(matches!(
         store.scale_workload("db", RequestId::new(), 2, UnixMillis::now()),
-        Err(StoreError::Conflict(_))
+        Err(ref error) if error.category() == Category::Conflict
     ));
 
     // A volume made between the deploy and the replica's start blocks it.
@@ -1014,7 +1010,7 @@ fn test_a_stateful_workload_scales_down_from_its_highest_ordinal() -> Result {
 
 fn remove_replicas(store: &mut ControllerStore, id: WorkloadId) -> Result {
     let tx = store.connection.write()?;
-    let mut workload = find_by_id(&tx, id)?;
+    let mut workload = find(&tx, id)?;
     for replica in &mut workload.replicas {
         replica.state = State::Removed;
     }
@@ -1041,7 +1037,8 @@ fn test_an_update_cannot_resize_a_volume_claim() -> Result {
     claim.size_mib = 128;
     assert!(matches!(
         store.deploy_workload(RequestId::new(), Valid::create(resized)?, UnixMillis::now()),
-        Err(StoreError::Conflict(message)) if message.contains("size cannot change")
+        Err(ref error) if error.category() == Category::Conflict
+            && error.to_string().contains("size cannot change")
     ));
     Ok(())
 }

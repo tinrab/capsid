@@ -1,0 +1,31 @@
+[package]
+name = "capsid-core"
+description = "Macros, errors, and small utilities that every Capsid crate shares, the guest programs included."
+version = "0.1.0-alpha.2"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-core"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "utilities", "macros"]
+categories = ["development-tools"]
+include.workspace = true
+
+[features]
+sql = ["dep:rusqlite"]
+
+[dependencies]
+base64.workspace = true
+rusqlite = { workspace = true, optional = true }
+rustix = { workspace = true, features = ["fs", "process"] }
+serde.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

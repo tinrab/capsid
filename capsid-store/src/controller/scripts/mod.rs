@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_core::units::MINUTE_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::Keyring;
 use capsid_model::{
@@ -23,7 +24,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Scope, in_scope},
 };
 
 const INSERT_SCRIPT: &str =
@@ -31,11 +32,15 @@ const INSERT_SCRIPT: &str =
 
 const UPDATE_SCRIPT: &str = "UPDATE scripts SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
-const SCRIPTS: &str = "
+const SCRIPTS: &str = concat!(
+    "
     SELECT record FROM scripts
     WHERE state <> 'removed'
-        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
-    ORDER BY name";
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY name"
+);
 
 const INSERT_VERSION: &str = "
     INSERT INTO script_versions (script, id, number, state, record, modules)
@@ -70,7 +75,7 @@ const PRUNE_REPORTED: &str = "DELETE FROM script_meter_reports WHERE reported_at
 
 // How far in the future a cron claim may be, for a script host's clock that
 // runs ahead of the controller's.
-const CLAIM_SKEW_MS: u64 = 60_000;
+const CLAIM_SKEW_MS: u64 = MINUTE_MS;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,15 +92,23 @@ impl Named for Script {
 
     const RESOURCE: Resource = Resource::Script;
 
-    const BY_ID: &'static str = "
+    const BY_ID: &'static str = concat!(
+        "
         SELECT record FROM scripts
         WHERE id = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 
-    const BY_NAME: &'static str = "
+    const BY_NAME: &'static str = concat!(
+        "
         SELECT record FROM scripts
         WHERE name = ?1
-            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+            AND (",
+        in_scope!("?2"),
+        ")"
+    );
 }
 
 fn save(connection: &Connection, script: &Script) -> Result<()> {
@@ -150,7 +163,7 @@ fn version_owner(
     id: &ContentDigest,
 ) -> Result<Script> {
     let script: ScriptId = records::value(connection, PROJECT_VERSION, params![id, project])?
-        .ok_or_else(|| StoreError::not_found(Resource::Script, format!("version {id}")))?;
+        .ok_or_else(|| StoreError::missing(Resource::Script, format!("version {id}")))?;
     named::find_id(connection, &script)
 }
 
@@ -170,9 +183,7 @@ fn prune(connection: &Connection, script: &Script) -> Result<()> {
         .filter(|version| script.active.as_ref() != Some(&version.id))
         .take(excess)
     {
-        connection
-            .prepare_cached(DROP_VERSION)?
-            .execute(params![script.id, version.id])?;
+        records::execute(connection, DROP_VERSION, params![script.id, version.id])?;
     }
     Ok(())
 }
@@ -248,75 +259,81 @@ impl ControllerStore {
 
         let name = Target::Name(spec.name.as_str().to_owned());
         let existing: Option<Script> = named::get_named(&tx, Scope::Project(project), &name)?;
-        let mut script = match existing {
-            Some(script) => script,
-            None => {
-                quota::admit_record(&tx, self.home, project, Limit::Scripts)?;
-                let script = Script {
-                    created_by: self.actor.clone(),
-                    id: ScriptId::new(),
-                    project,
-                    name: spec.name.clone(),
-                    active: None,
-                    next_version: 1,
-                    cron_slots: Vec::new(),
-                    state: ScriptState::Active,
-                    created_at: now,
-                };
-                tx.prepare_cached(INSERT_SCRIPT)?.execute(params![
+        let mut script = if let Some(script) = existing {
+            script
+        } else {
+            quota::admit_record(&tx, self.home, project, Limit::Scripts)?;
+            let script = Script {
+                created_by: self.actor.clone(),
+                id: ScriptId::new(),
+                project,
+                name: spec.name.clone(),
+                active: None,
+                next_version: 1,
+                cron_slots: Vec::new(),
+                state: ScriptState::Active,
+                created_at: now,
+            };
+            records::execute(
+                &tx,
+                INSERT_SCRIPT,
+                params![
                     script.id,
                     project,
                     script.name,
                     script.state.as_str(),
                     records::encode(&script)?
-                ])?;
-                script
-            }
+                ],
+            )?;
+            script
         };
 
-        let version = match records::get::<Version>(&tx, VERSION, params![script.id, id])? {
-            Some(mut version) => {
-                match version.state {
-                    // A failed load may have been the host's; try again.
-                    VersionState::Failed => {
-                        version.state = VersionState::Validating;
-                        version.error = None;
-                        save_version(&tx, &version)?;
-                    }
-                    VersionState::Ready if script.active.as_ref() != Some(&version.id) => {
-                        activate(&mut script, &version, now);
-                        save(&tx, &script)?;
-                    }
-                    VersionState::Ready | VersionState::Validating => {}
+        let version = if let Some(mut version) =
+            records::get::<Version>(&tx, VERSION, params![script.id, id])?
+        {
+            match version.state {
+                // A failed load may have been the host's; try again.
+                VersionState::Failed => {
+                    version.state = VersionState::Validating;
+                    version.error = None;
+                    save_version(&tx, &version)?;
                 }
-                version
+                VersionState::Ready if script.active.as_ref() != Some(&version.id) => {
+                    activate(&mut script, &version, now);
+                    save(&tx, &script)?;
+                }
+                VersionState::Ready | VersionState::Validating => {}
             }
-            None => {
-                let limits = spec.limits.resolve(&projects::terms(&tx, project)?)?;
-                let version = Version {
-                    id,
-                    script: script.id,
-                    number: script.next_version,
-                    spec,
-                    limits,
-                    modules: script::manifest(&modules),
-                    state: VersionState::Validating,
-                    error: None,
-                    created_at: now,
-                };
-                tx.prepare_cached(INSERT_VERSION)?.execute(params![
+            version
+        } else {
+            let limits = spec.limits.resolve(&projects::terms(&tx, project)?)?;
+            let version = Version {
+                id,
+                script: script.id,
+                number: script.next_version,
+                spec,
+                limits,
+                modules: script::manifest(&modules),
+                state: VersionState::Validating,
+                error: None,
+                created_at: now,
+            };
+            records::execute(
+                &tx,
+                INSERT_VERSION,
+                params![
                     script.id,
                     version.id,
-                    records::signed(version.number)?,
+                    version.number,
                     version.state.as_str(),
                     records::encode(&version)?,
                     records::encode(&modules)?
-                ])?;
-                script.next_version += 1;
-                save(&tx, &script)?;
-                prune(&tx, &script)?;
-                version
-            }
+                ],
+            )?;
+            script.next_version += 1;
+            save(&tx, &script)?;
+            prune(&tx, &script)?;
+            version
         };
         let receipt = Receipt {
             script: script.id,
@@ -348,7 +365,7 @@ impl ControllerStore {
                 .iter()
                 .find(|candidate| candidate.number == number)
                 .ok_or_else(|| {
-                    StoreError::not_found(Resource::Script, format!("{target} version {number}"))
+                    StoreError::missing(Resource::Script, format!("{target} version {number}"))
                 })?,
             None => all
                 .iter()
@@ -383,7 +400,7 @@ impl ControllerStore {
             script.state = ScriptState::Removed;
             script.active = None;
             save(&tx, &script)?;
-            tx.prepare_cached(DROP_VERSIONS)?.execute([script.id])?;
+            records::execute(&tx, DROP_VERSIONS, [script.id])?;
         }
 
         tx.commit()?;
@@ -404,12 +421,8 @@ impl ControllerStore {
             view.push(HostScript {
                 name: script.name.clone(),
                 active: script.active.clone(),
-                routes: active
-                    .map(|version| version.spec.routes.clone())
-                    .unwrap_or_default(),
-                crons: active
-                    .map(|version| version.spec.crons.clone())
-                    .unwrap_or_default(),
+                routes: active.map_or_default(|version| version.spec.routes.clone()),
+                crons: active.map_or_default(|version| version.spec.crons.clone()),
                 cron_slots: script.cron_slots.clone(),
                 validating: all
                     .iter()
@@ -440,9 +453,8 @@ impl ControllerStore {
     ) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let sequence = records::signed(report.sequence)?;
-        let last: Option<i64> = records::value(&tx, REPORTED, [attempt])?;
-        if last.is_some_and(|last| last >= sequence) {
+        let last: Option<u64> = records::value(&tx, REPORTED, [attempt])?;
+        if last.is_some_and(|last| last >= report.sequence) {
             return Ok(());
         }
 
@@ -474,10 +486,9 @@ impl ControllerStore {
             }
         }
 
-        tx.prepare_cached(PUT_REPORTED)?
-            .execute(params![attempt, sequence, now])?;
-        let expired = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
-        tx.prepare_cached(PRUNE_REPORTED)?.execute([expired])?;
+        records::execute(&tx, PUT_REPORTED, params![attempt, report.sequence, now])?;
+        let expired = now.before(RETENTION_MS);
+        records::execute(&tx, PRUNE_REPORTED, [expired])?;
         tx.commit()?;
         Ok(())
     }
@@ -488,12 +499,12 @@ impl ControllerStore {
         keyring: &Keyring,
         id: ContentDigest,
     ) -> Result<LoadedVersion> {
+        let tx = self.connection.snapshot()?;
         let project = self.project();
-        let script = version_owner(&self.connection, project, &id)?;
-        let version = find_version(&self.connection, script.id, &id)?;
-        let encoded: String =
-            records::value(&self.connection, VERSION_MODULES, params![script.id, id])?
-                .ok_or_else(|| StoreError::not_found(Resource::Script, id.to_string()))?;
+        let script = version_owner(&tx, project, &id)?;
+        let version = find_version(&tx, script.id, &id)?;
+        let encoded: String = records::value(&tx, VERSION_MODULES, params![script.id, id])?
+            .ok_or_else(|| StoreError::missing(Resource::Script, id.to_string()))?;
         let modules: Vec<Module> = records::decode(&encoded)?;
         let mut env: BTreeMap<String, String> = self
             .secret_values(keyring, project, &version.spec.secrets, &version.spec.vars)?
@@ -506,9 +517,7 @@ impl ControllerStore {
             main: version.spec.main,
             modules,
             env,
-            limits: version
-                .limits
-                .within(&projects::terms(&self.connection, project)?),
+            limits: version.limits.within(&projects::terms(&tx, project)?),
         })
     }
 
@@ -528,21 +537,18 @@ impl ControllerStore {
             return Ok(());
         }
 
-        match error {
-            Some(error) => {
-                version.state = VersionState::Failed;
-                version.error = Some(error);
-            }
-            None => {
-                version.state = VersionState::Ready;
-                let newer = match &script.active {
-                    None => true,
-                    Some(active) => find_version(&tx, script.id, active)?.number < version.number,
-                };
-                if newer {
-                    activate(&mut script, &version, now);
-                    save(&tx, &script)?;
-                }
+        if let Some(error) = error {
+            version.state = VersionState::Failed;
+            version.error = Some(error);
+        } else {
+            version.state = VersionState::Ready;
+            let newer = match &script.active {
+                None => true,
+                Some(active) => find_version(&tx, script.id, active)?.number < version.number,
+            };
+            if newer {
+                activate(&mut script, &version, now);
+                save(&tx, &script)?;
             }
         }
 

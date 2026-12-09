@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     fn test_crate_paths_in_bodies_are_reported() {
-        let code = r#"fn run() {
+        let code = r"fn run() {
     let store = crate::store::Store::open();
     let limit: crate::limits::Limit = store.limit();
 }
@@ -83,13 +83,13 @@ impl Worker {
 trait Probe {
     fn probe(&self) -> bool { crate::health::check() }
 }
-"#;
+";
         assert_eq!(findings(check, code).len(), 4);
     }
 
     #[test]
     fn test_signatures_imports_short_paths_and_tests_are_accepted() {
-        let code = r#"use crate::store::Store;
+        let code = r"use crate::store::Store;
 
 fn run(store: crate::store::Store) -> crate::store::Limit {
     use crate::limits::Limit;
@@ -101,7 +101,7 @@ fn run(store: crate::store::Store) -> crate::store::Limit {
 mod tests {
     fn fake() { crate::store::Store::open(); }
 }
-"#;
-        assert!(findings(check, code).is_empty());
+";
+        assert_eq!(findings(check, code), [] as [String; 0]);
     }
 }

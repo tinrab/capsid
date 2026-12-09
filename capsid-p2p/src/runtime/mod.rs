@@ -9,14 +9,15 @@ use std::{
 };
 
 use libp2p::{
-    Multiaddr, PeerId, StreamProtocol, Swarm, core::transport::ListenerId, swarm::ConnectionId,
+    Multiaddr, PeerId, StreamProtocol, Swarm, core::transport, gossipsub::MessageId,
+    swarm::ConnectionId,
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncWriteExt,
     sync::{broadcast, mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
-    time::Instant,
+    time::{self, Instant},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -52,7 +53,7 @@ pub struct GossipMessage {
 
     pub id: String,
 
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub data: Vec<u8>,
 }
 
@@ -280,7 +281,7 @@ impl Handle {
             StreamClass::Application => queue(&self.commands, command)?,
             StreamClass::Bulk | StreamClass::Priority => queue(&self.priority, command)?,
         }
-        tokio::time::timeout_at(deadline, response)
+        time::timeout_at(deadline, response)
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::Closed)?
@@ -289,7 +290,7 @@ impl Handle {
     pub async fn request(&self, peer: PeerId, protocol: &str, bytes: &[u8]) -> Result<Vec<u8>> {
         if bytes.len() > self.config.config.limits.frame_bytes {
             self.failures.record(FailureKind::Protocol);
-            return Err(Error::Protocol("request exceeds frame limit"));
+            return Err(Error::invalid("request exceeds frame limit"));
         }
 
         let mut stream = self.open(peer, protocol).await?;
@@ -330,7 +331,7 @@ impl Handle {
 
         if bytes.len() > self.config.config.limits.gossip_bytes {
             self.failures.record(FailureKind::Protocol);
-            return Err(Error::Protocol("gossip payload exceeds limit"));
+            return Err(Error::invalid("gossip payload exceeds limit"));
         }
 
         let (reply, response) = oneshot::channel();
@@ -370,7 +371,7 @@ impl Runtime {
         let validated = Arc::new(config.validated()?);
         let peer = identity.peer_id();
         if validated.peers.contains_key(&peer) {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "local identity cannot be a configured remote peer",
             ));
         }
@@ -450,7 +451,7 @@ impl Runtime {
     pub fn take_incoming(&mut self) -> Result<mpsc::Receiver<Incoming>> {
         self.incoming
             .take()
-            .ok_or(Error::Protocol("incoming handler already taken"))
+            .ok_or_else(|| Error::conflict("incoming handler already taken"))
     }
 
     pub async fn shutdown(mut self) -> Result<()> {
@@ -537,13 +538,13 @@ impl Retry {
 }
 
 struct RelayListener {
-    id: Option<ListenerId>,
+    id: Option<transport::ListenerId>,
     retry: Retry,
 }
 
 struct Validation {
     message: GossipMessage,
-    id: libp2p::gossipsub::MessageId,
+    id: MessageId,
     via: PeerId,
     accepted: bool,
 }

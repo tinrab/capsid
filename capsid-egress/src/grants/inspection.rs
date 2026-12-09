@@ -1,11 +1,11 @@
-use std::{collections::BTreeMap, fmt, str::FromStr};
+use std::collections::BTreeMap;
 
+use capsid_core::named_enum;
 use capsid_model::{PolicyReference, RequestId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     access::{BrokerRoute, Policy},
-    error::Error,
     grants::{Grant, Reservation, Usage},
 };
 
@@ -63,43 +63,14 @@ pub struct Inspection {
     pub open_operations: Vec<Reservation>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OperationFilter {
-    #[default]
-    All,
-
-    Open,
-
-    Closed,
-
-    Uncertain,
-}
-
-impl fmt::Display for OperationFilter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::All => "all",
-            Self::Open => "open",
-            Self::Closed => "closed",
-            Self::Uncertain => "uncertain",
-        })
-    }
-}
-
-impl FromStr for OperationFilter {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Error> {
-        match value {
-            "all" => Ok(Self::All),
-            "open" => Ok(Self::Open),
-            "closed" => Ok(Self::Closed),
-            "uncertain" => Ok(Self::Uncertain),
-            _ => Err(Error::invalid(
-                "operation state must be all, open, closed, or uncertain",
-            )),
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum OperationFilter {
+        #[default]
+        All = "all",
+        Open = "open",
+        Closed = "closed",
+        Uncertain = "uncertain",
     }
 }
 

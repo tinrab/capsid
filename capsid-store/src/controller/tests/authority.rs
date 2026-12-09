@@ -1,20 +1,18 @@
 use std::{
-    fs,
+    env, fs,
     path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
 
 use capsid_authority::{Authority, log_path};
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
-use capsid_host::StateLayout;
+use capsid_host::StateRoot;
 use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
 use rusqlite::{Connection as Sqlite, backup::Backup};
 
-use crate::{
-    ControllerStore, NewInstance,
-    testing::{Result, spec},
-};
+use crate::{ControllerStore, NewInstance, testing::spec};
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {
     let mut destination = Sqlite::open(path)?;
@@ -33,7 +31,7 @@ fn restore_database(saved: &Path, path: &Path) -> Result {
 #[test]
 fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let saved = root.path().join("old.db");
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let create = RequestId::new();
@@ -77,7 +75,7 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
 #[test]
 fn test_missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let created = store.create_instance(NewInstance::new(RequestId::new(), spec("retained")))?;
     drop(store);
@@ -97,7 +95,7 @@ fn test_missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Resul
 #[test]
 fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     store.connection.execute_batch_unreplicated(
         "CREATE TRIGGER deny_apply BEFORE UPDATE ON raft_applied
@@ -127,7 +125,7 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
 
 #[test]
 fn test_second_owner_child() -> Result {
-    let Some(path) = std::env::var_os("CAPSID_OWNER_TEST_PATH") else {
+    let Some(path) = env::var_os("CAPSID_OWNER_TEST_PATH") else {
         return Ok(());
     };
     match Authority::isolated(Path::new(&path)) {
@@ -140,7 +138,7 @@ fn test_second_owner_child() -> Result {
 #[test]
 fn test_stores_share_one_authority_and_another_owner_is_refused() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
+    let path = StateRoot::new(root.path()).controller_db();
     let mut first = ControllerStore::open(&Authority::isolated(&path)?)?;
     let second = ControllerStore::open(&first.authority())?;
     assert!(matches!(
@@ -150,7 +148,7 @@ fn test_stores_share_one_authority_and_another_owner_is_refused() -> Result {
     assert_eq!(first.authority_epoch()?, second.authority_epoch()?);
     first.create_instance(NewInstance::new(RequestId::new(), spec("shared")))?;
     assert_eq!(second.find_instance("shared")?.spec.name, "shared");
-    let status = Command::new(std::env::current_exe()?)
+    let status = Command::new(env::current_exe()?)
         .args([
             "--exact",
             "controller::tests::authority::test_second_owner_child",

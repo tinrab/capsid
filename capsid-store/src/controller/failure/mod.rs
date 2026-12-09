@@ -24,6 +24,25 @@ const PUT_LOSS: &str = "
     INSERT INTO worker_losses (node, record) VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
+const WORKER_LOSS_BY_NODE: &str = "SELECT record FROM worker_losses WHERE node = ?1";
+
+const LOST_WORKER_EXISTS_BY_NODE: &str =
+    "SELECT EXISTS(SELECT 1 FROM lost_workers WHERE node = ?1)";
+
+const LIST_LOST_WORKERS: &str = "SELECT record FROM lost_workers ORDER BY node";
+
+const INSERT_LOST_WORKER: &str = "INSERT INTO lost_workers (node, record) VALUES (?1, ?2)";
+
+const DELETE_WORKER_LOSS_BY_NODE: &str = "DELETE FROM worker_losses WHERE node = ?1";
+
+const FAIL_VOLUME_BACKUP: &str =
+    "UPDATE volume_backups SET state = 'failed', record = ?2 WHERE id = ?1";
+
+const DELETING_VOLUMES_ON_WORKER: &str =
+    "SELECT record FROM volumes WHERE worker = ?1 AND state = 'deleting'";
+
+const LIST_WORKER_LOSSES: &str = "SELECT record FROM worker_losses ORDER BY node";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerPresence {
     pub node: NodeId,
@@ -32,11 +51,7 @@ pub struct WorkerPresence {
 }
 
 pub(crate) fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>> {
-    records::get(
-        connection,
-        "SELECT record FROM worker_losses WHERE node = ?1",
-        [node],
-    )
+    records::get(connection, WORKER_LOSS_BY_NODE, [node])
 }
 
 // A worker that the loss detector found unavailable, or that the operator
@@ -61,11 +76,7 @@ pub(crate) fn unavailable(
 }
 
 pub(crate) fn lost(connection: &Connection, node: NodeId) -> Result<bool> {
-    records::exists(
-        connection,
-        "SELECT EXISTS(SELECT 1 FROM lost_workers WHERE node = ?1)",
-        [node],
-    )
+    records::exists(connection, LOST_WORKER_EXISTS_BY_NODE, [node])
 }
 
 pub(crate) fn admit(connection: &Connection, node: NodeId) -> Result<()> {
@@ -89,11 +100,7 @@ impl ControllerStore {
     }
 
     pub fn list_lost_workers(&self) -> Result<Vec<LostWorker>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM lost_workers ORDER BY node",
-            [],
-        )
+        records::list(&self.connection, LIST_LOST_WORKERS, [])
     }
 
     // Declares a worker gone: its executions count as terminated, its volumes
@@ -123,13 +130,14 @@ impl ControllerStore {
                 .collect(),
             volumes: volumes.iter().map(|volume| volume.id).collect(),
         };
-        tx.execute(
-            "INSERT INTO lost_workers (node, record) VALUES (?1, ?2)",
+        records::execute(
+            &tx,
+            INSERT_LOST_WORKER,
             params![node, records::encode(&record)?],
         )?;
         // A lost worker is not merely unavailable; nothing waits for it to
         // come back.
-        tx.execute("DELETE FROM worker_losses WHERE node = ?1", [node])?;
+        records::execute(&tx, DELETE_WORKER_LOSS_BY_NODE, [node])?;
         for mut volume in volumes {
             volume.state = match volume.state {
                 volume::State::Deleting => volume::State::Removed,
@@ -144,8 +152,9 @@ impl ControllerStore {
             pending.state = backup::State::Failed {
                 reason: WORKER_LOST.into(),
             };
-            tx.execute(
-                "UPDATE volume_backups SET state = 'failed', record = ?2 WHERE id = ?1",
+            records::execute(
+                &tx,
+                FAIL_VOLUME_BACKUP,
                 params![pending.id, records::encode(&pending)?],
             )?;
         }
@@ -184,11 +193,8 @@ impl ControllerStore {
                 }
             }
 
-            let deleting: Vec<Volume> = records::list(
-                &self.connection,
-                "SELECT record FROM volumes WHERE worker = ?1 AND state = 'deleting'",
-                [worker.node],
-            )?;
+            let deleting: Vec<Volume> =
+                records::list(&self.connection, DELETING_VOLUMES_ON_WORKER, [worker.node])?;
             if deleting.is_empty() {
                 continue;
             }
@@ -205,11 +211,7 @@ impl ControllerStore {
     }
 
     pub fn list_worker_losses(&self) -> Result<Vec<Loss>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM worker_losses ORDER BY node",
-            [],
-        )
+        records::list(&self.connection, LIST_WORKER_LOSSES, [])
     }
 
     pub fn worker_unavailable(&self, node: NodeId) -> Result<Option<failure::Retirement>> {
@@ -228,7 +230,7 @@ impl ControllerStore {
             let current = loss(&tx, worker.node)?;
             if worker.online {
                 if current.is_some() {
-                    tx.execute("DELETE FROM worker_losses WHERE node = ?1", [worker.node])?;
+                    records::execute(&tx, DELETE_WORKER_LOSS_BY_NODE, [worker.node])?;
                     changed = true;
                 }
 
@@ -259,7 +261,7 @@ impl ControllerStore {
                 next.phase = Phase::Unavailable;
             }
             if current.as_ref() != Some(&next) {
-                tx.execute(PUT_LOSS, params![worker.node, records::encode(&next)?])?;
+                records::execute(&tx, PUT_LOSS, params![worker.node, records::encode(&next)?])?;
                 changed = true;
             }
         }

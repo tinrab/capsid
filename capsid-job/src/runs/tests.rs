@@ -1,26 +1,23 @@
-use std::path::Path;
+use std::{fs, io};
 
-use capsid_database::StoreError;
-use capsid_host::StateLayout;
+use capsid_artifact::testing::manifest;
+use capsid_controller::testing;
+use capsid_core::{procfs, testing::Result};
+use capsid_host::StateRoot;
 use capsid_image_catalog::ImageCatalog;
 use capsid_model::{InstanceSpec, PreparationId, ProjectId, Runtime};
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::ContentDigest;
-use capsid_store::testing::{Result, valid_name};
+use capsid_store::testing::{image_id, valid_name};
 use capsid_worker::reserved_memory_mib;
 
 use super::*;
 
-fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {
-    std::fs::create_dir_all(root.image(id))?;
-    std::fs::write(
+fn prepared_metadata(root: &StateRoot, id: &ContentDigest) -> io::Result<()> {
+    fs::create_dir_all(root.image(id))?;
+    fs::write(
         root.image(id).manifest(),
-        capsid_artifact::testing::manifest(
-            "unopened.ext4",
-            &capsid_store::testing::image_id('0'),
-            1,
-            "/app",
-        )?,
+        manifest("unopened.ext4", &image_id('0'), 1, "/app")?,
     )?;
     Ok(())
 }
@@ -30,9 +27,9 @@ fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {
 fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Result {
     let temporary = tempfile::tempdir()?;
     let state = temporary.path().join("node");
-    let root = state.as_path();
-    let mut core = capsid_controller::testing::core(root)?;
-    let image = capsid_store::testing::image_id('a');
+    let root = &StateRoot::new(state.as_path());
+    let mut core = testing::core(root)?;
+    let image = image_id('a');
     prepared_metadata(root, &image)?;
     let id = PreparationId::new();
     let prepared = serde_json::json!({
@@ -53,7 +50,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     transaction.put_name(ProjectId::DEFAULT, "cached", Runtime::Firecracker, id)?;
     transaction.commit()?;
     core.worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: capsid_host::host_memory()?.total_mib,
+        memory_mib: procfs::meminfo()?.total_mib,
         disk_bytes: 0,
     }));
     let request = RequestId::new();
@@ -79,7 +76,10 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         }
     ));
     assert_eq!(retained.source, RunSource::Preparation { preparation: id });
-    assert!(core.store.list_instances()?.is_empty());
+    assert_eq!(
+        core.store.list_instances()?,
+        [] as [capsid_model::Instance; 0]
+    );
     let cancelled = RequestId::new();
     let mut other = run.clone();
     other.name = valid_name("cancelled");
@@ -88,7 +88,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let transaction = catalog.transaction()?;
     transaction.remove_names(id)?;
     transaction.commit()?;
-    capsid_controller::testing::reopen_store(&mut core)?;
+    testing::reopen_store(&mut core)?;
     assert!(matches!(
         start(&mut core.context()?, request, run, target)?,
         RunResponse::Pending(_)
@@ -109,7 +109,10 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         assert!(core.store.get_creation(cancelled)?.is_none());
         cancel(&mut core.store, request)?;
         poll(&mut core.context()?)?;
-        assert!(core.store.list_instances()?.is_empty());
+        assert_eq!(
+            core.store.list_instances()?,
+            [] as [capsid_model::Instance; 0]
+        );
         return Ok(());
     }
     let created = core
@@ -132,7 +135,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
             .memory_mib,
         reserved_memory_mib(&created.instance.spec)?
     );
-    assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
+    assert_eq!(fs::read_dir(root.attempts())?.count(), 0);
     Ok(())
 }
 
@@ -159,8 +162,8 @@ fn test_queued_image_run_for_an_offline_target_stays_pending() -> Result {
 #[test]
 fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("node");
-    let mut core = capsid_controller::testing::core(&root)?;
+    let root = StateRoot::new(temporary.path().join("node"));
+    let mut core = testing::core(&root)?;
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"member", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/sh"], "environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -182,11 +185,11 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
     )?;
     // Charge all host RAM to another accepted owner. No large VM is started.
     core.worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: capsid_host::host_memory()?.total_mib,
+        memory_mib: procfs::meminfo()?.total_mib,
         disk_bytes: 0,
     }));
     poll(&mut core.context()?)?;
-    capsid_controller::testing::reopen_store(&mut core)?;
+    testing::reopen_store(&mut core)?;
     poll(&mut core.context()?)?;
     let intent = core
         .store
@@ -201,13 +204,16 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
     ));
     assert!(matches!(intent.source, RunSource::Resolved { .. }));
     assert!(core.store.get_creation(request)?.is_none());
-    assert!(core.store.list_instances()?.is_empty());
-    assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
+    assert_eq!(
+        core.store.list_instances()?,
+        [] as [capsid_model::Instance; 0]
+    );
+    assert_eq!(fs::read_dir(root.attempts())?.count(), 0);
     let mut conflicting = run;
     conflicting.name = valid_name("other");
     assert!(matches!(
         start(&mut core.context()?, request, conflicting, None),
-        Err(Error::Store(StoreError::Conflict(_)))
+        Err(Error::Store(ref error)) if error.category() == Category::Conflict
     ));
     Ok(())
 }
