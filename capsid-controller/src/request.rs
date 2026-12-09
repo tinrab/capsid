@@ -1,6 +1,7 @@
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_model::RequestId;
+use capsid_preparation::pull::AcquisitionAdmission as _;
 use capsid_store::{PoolAccess, Requester};
 use tokio::sync::oneshot;
 

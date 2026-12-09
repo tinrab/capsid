@@ -22,7 +22,7 @@ use capsid_preparation::{
     self as preparation,
     acquisition::{self, Selection},
     pruning::Pruner,
-    pull::Puller,
+    pull::{AcquisitionAdmission as _, Puller},
 };
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;

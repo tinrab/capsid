@@ -17,7 +17,6 @@ use capsid_model::{
         Availability, ImportRequest, ObjectSpec, State as PreparationState,
         pull::{Pinned, PullOperation, PullRequest, State},
     },
-    project::queue_refusal,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::image::{FailureCategory, ImageFailure};
@@ -31,7 +30,7 @@ use crate::{
         ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED,
         acquire::acquire, find, registry_login,
     },
-    turns::in_turns,
+    turns::{admit, in_turns},
 };
 
 fn owner(request: &PullRequest) -> ProjectId {
@@ -145,21 +144,13 @@ impl Puller {
         }
 
         images.require_assets()?;
-        let queued = self.queued()?;
-        let project = owner(&request);
-        let held = queued
-            .iter()
-            .filter(|job| owner(&job.request) == project)
-            .count();
-        if let Some(refusal) = queue_refusal(
+        admit(
             "registry pull queue",
-            MAX_QUEUED as u64,
-            project,
-            held as u64,
-            queued.len() as u64,
-        ) {
-            return Err(Error::busy(refusal));
-        }
+            MAX_QUEUED,
+            owner(&request),
+            &self.queued()?,
+            |job| owner(&job.request),
+        )?;
 
         let _guard = ArtifactCache::open(&self.root).try_lock()?;
         let operation = PullOperation {

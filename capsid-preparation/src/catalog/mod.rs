@@ -15,7 +15,7 @@ use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
     AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
     image::{Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, State},
-    project::{Lineage, Share, queue_refusal},
+    project::{Lineage, Share},
     time::BootId,
     versions,
     worker::CleanupState,
@@ -27,7 +27,11 @@ use capsid_protocol::{
 use capsid_runtime::{Drivers, ManagementRuntime};
 
 use crate::{
-    assets::Assets, builds::BuilderConcurrency, executor::Config, inspection, pull, turns::in_turns,
+    assets::Assets,
+    builds::BuilderConcurrency,
+    executor::Config,
+    inspection, pull,
+    turns::{admit, in_turns},
 };
 
 const MAX_REFERENCE_BYTES: usize = 128;
@@ -425,17 +429,13 @@ impl Controller {
             .into_iter()
             .filter(|job| matches!(job.state, State::Queued))
             .collect();
-        let held = queued.iter().filter(|job| job.project == project).count();
-        match queue_refusal(
+        admit(
             "image build queue",
             MAX_QUEUED_BUILDS,
             project,
-            held as u64,
-            queued.len() as u64,
-        ) {
-            Some(refusal) => Err(Error::busy(refusal)),
-            None => Ok(()),
-        }
+            &queued,
+            |job| job.project,
+        )
     }
 
     pub(crate) fn save(&self, job: &Preparation) -> Result<()> {

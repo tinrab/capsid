@@ -11,7 +11,7 @@ use capsid_error::{Error, Result};
 use capsid_guest_gateway::children;
 use capsid_job::{self as job, runs};
 use capsid_placement::reservation::Reservations;
-use capsid_preparation::pull;
+use capsid_preparation::pull::{self, AcquisitionAdmission as _};
 use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::Requester;
 use capsid_supervisor::snapshot;

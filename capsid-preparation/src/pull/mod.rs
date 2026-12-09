@@ -33,7 +33,7 @@ const SOURCE_LIMIT: u64 = MAX_SOURCE_BYTES;
 
 const MAX_ACQUISITIONS: usize = 2;
 
-const MAX_QUEUED: usize = 128;
+const MAX_QUEUED: u64 = 128;
 
 const MAX_PENDING_EVENTS: usize = 2;
 

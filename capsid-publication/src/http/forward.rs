@@ -256,23 +256,19 @@ async fn select_target(
     binding: &PublishedPort,
     lease: &mut Admission,
 ) -> Result<(Endpoint, NonZeroU16), Rejection> {
-    let deadline = Instant::now() + shared.limits.activation_timeout();
     let mut cursor = shared.cursor.fetch_add(1, Ordering::Relaxed);
-    loop {
-        match lease.select(binding, &mut cursor) {
-            Ok(Some(target)) => return Ok(target),
-            Err(_) => {
-                return Err((StatusCode::SERVICE_UNAVAILABLE, Failure::ServiceUnavailable));
-            }
-            Ok(None) => {}
-        }
-
-        if Instant::now() >= deadline {
-            return Err((StatusCode::GATEWAY_TIMEOUT, Failure::ActivationTimeout));
-        }
-
-        tokio::time::sleep(ACTIVATION_POLL_INTERVAL).await;
-    }
+    capsid_host::poll_until_async(
+        shared.limits.activation_timeout(),
+        ACTIVATION_POLL_INTERVAL,
+        || {
+            let selected = lease
+                .select(binding, &mut cursor)
+                .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, Failure::ServiceUnavailable));
+            async move { selected }
+        },
+    )
+    .await?
+    .ok_or((StatusCode::GATEWAY_TIMEOUT, Failure::ActivationTimeout))
 }
 
 async fn collect(

@@ -22,11 +22,39 @@ use crate::{
 
 impl AcquisitionAdmission for Worker {
     fn reserve_acquisitions(&mut self, reservations: Reservations) {
-        Worker::reserve_acquisitions(self, reservations);
+        self.admission.acquisitions = reservations;
     }
 
-    fn acquisition_wait(&self, instances: &[Instance]) -> Result<Option<PendingReason>> {
-        Worker::acquisition_wait(self, instances)
+    fn acquisition_wait(&self, all: &[Instance]) -> Result<Option<PendingReason>> {
+        let Some(auxiliary) = self.auxiliary() else {
+            return Ok(Some(PendingReason::ReservationsUnavailable));
+        };
+        let shared = self.reservations(all, None)?
+            + auxiliary
+            + Reservations {
+                memory_mib: self.admission.publication_memory_mib,
+                disk_bytes: 0,
+            };
+        let needed = ACQUISITION_RESERVATION;
+        let procfs::Meminfo {
+            total_mib: total,
+            available_mib: available,
+        } = procfs::meminfo()?;
+        let disk = rustix::fs::statvfs(&self.root)?;
+        Ok(
+            if !shared.fits_memory(total, needed.memory_mib)
+                || !Reservations::default().fits_memory(available, needed.memory_mib)
+            {
+                Some(PendingReason::MemoryCapacity)
+            } else if !shared.fits_disk(
+                disk.f_bavail.saturating_mul(disk.f_frsize),
+                needed.disk_bytes,
+            ) {
+                Some(PendingReason::DiskCapacity)
+            } else {
+                None
+            },
+        )
     }
 }
 
@@ -42,10 +70,6 @@ impl Worker {
 
     pub fn reserve_publications(&mut self, memory_mib: u64) {
         self.admission.publication_memory_mib = memory_mib;
-    }
-
-    pub fn reserve_acquisitions(&mut self, reservations: Reservations) {
-        self.admission.acquisitions = reservations;
     }
 
     pub fn auxiliary(&self) -> Option<Reservations> {
@@ -119,38 +143,6 @@ impl Worker {
             return Err(error);
         }
         Ok(())
-    }
-
-    pub fn acquisition_wait(&self, all: &[Instance]) -> Result<Option<PendingReason>> {
-        let Some(auxiliary) = self.auxiliary() else {
-            return Ok(Some(PendingReason::ReservationsUnavailable));
-        };
-        let shared = self.reservations(all, None)?
-            + auxiliary
-            + Reservations {
-                memory_mib: self.admission.publication_memory_mib,
-                disk_bytes: 0,
-            };
-        let needed = ACQUISITION_RESERVATION;
-        let procfs::Meminfo {
-            total_mib: total,
-            available_mib: available,
-        } = procfs::meminfo()?;
-        let disk = rustix::fs::statvfs(&self.root)?;
-        Ok(
-            if !shared.fits_memory(total, needed.memory_mib)
-                || !Reservations::default().fits_memory(available, needed.memory_mib)
-            {
-                Some(PendingReason::MemoryCapacity)
-            } else if !shared.fits_disk(
-                disk.f_bavail.saturating_mul(disk.f_frsize),
-                needed.disk_bytes,
-            ) {
-                Some(PendingReason::DiskCapacity)
-            } else {
-                None
-            },
-        )
     }
 
     pub fn admit_replacement(&self, footprint: Footprint<'_>, all: &[Instance]) -> Result<()> {
