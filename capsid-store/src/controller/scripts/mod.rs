@@ -493,7 +493,7 @@ impl ControllerStore {
         }
 
         records::execute(&tx, PUT_REPORTED, params![attempt, report.sequence, now])?;
-        let expired = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
+        let expired = now.before(RETENTION_MS);
         records::execute(&tx, PRUNE_REPORTED, [expired])?;
         tx.commit()?;
         Ok(())

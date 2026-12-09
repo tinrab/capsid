@@ -459,9 +459,7 @@ impl ControllerStore {
             ));
         }
 
-        let released: u64 = tx
-            .prepare_cached(RELEASED_THROUGH)?
-            .query_row(params![ledger, request.index], |row| row.get(0))?;
+        let released: u64 = records::one(&tx, RELEASED_THROUGH, params![ledger, request.index])?;
         records::execute(&tx, DELETE_THROUGH, params![ledger, request.index])?;
         let snapshot = Snapshot {
             index: request.index,
@@ -546,13 +544,12 @@ impl ControllerStore {
         let limit = query.limit.clamp(1, MAX_READ_ENTRIES);
         // No entry lies past the tail, so a later start reads nothing either way.
         let start = from.min(current.next);
-        let rows = self
-            .connection
-            .prepare_cached(READ_ENTRIES)?
-            .query_map(params![ledger, start, limit], |row| {
-                Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = records::rows(
+            &self.connection,
+            READ_ENTRIES,
+            params![ledger, start, limit],
+            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
+        )?;
         let mut entries = Vec::new();
         let mut bytes = 0;
         for (size, record) in rows {

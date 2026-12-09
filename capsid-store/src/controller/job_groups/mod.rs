@@ -9,7 +9,7 @@ use capsid_model::{
     time::UnixMillis,
     workload::{Spec, Workload},
 };
-use rusqlite::{Connection, OptionalExtension, Params, Row, params};
+use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -236,10 +236,12 @@ fn read_members(
     filter: &str,
     parameters: impl Params,
 ) -> Result<Vec<Membership>> {
-    Ok(connection
-        .prepare_cached(&format!("{MEMBERS} {filter} ORDER BY queue_order"))?
-        .query_map(parameters, member)?
-        .collect::<Result<_, _>>()?)
+    Ok(records::rows(
+        connection,
+        &format!("{MEMBERS} {filter} ORDER BY queue_order"),
+        parameters,
+        member,
+    )?)
 }
 
 pub(crate) fn members(
@@ -266,11 +268,10 @@ pub(crate) fn membership(
 }
 
 pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<bool> {
-    let row: Option<(JobGroupId, Option<JobRunId>)> = connection
-        .query_row(MEMBERSHIP_BY_WORKLOAD, [workload], |row| {
+    let row: Option<(JobGroupId, Option<JobRunId>)> =
+        records::row(connection, MEMBERSHIP_BY_WORKLOAD, [workload], |row| {
             Ok((row.get(0)?, row.get(1)?))
-        })
-        .optional()?;
+        })?;
     let Some((group, slot)) = row else {
         return Ok(true);
     };
@@ -376,7 +377,7 @@ pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId
 }
 
 fn next_order(connection: &Connection) -> Result<u64> {
-    let last: u64 = connection.query_row(LAST_QUEUE_ORDER, [], |row| row.get(0))?;
+    let last: u64 = records::one(connection, LAST_QUEUE_ORDER, [])?;
     records::next_sequence(last, "job-group queue order")
 }
 

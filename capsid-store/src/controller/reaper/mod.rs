@@ -280,7 +280,7 @@ impl ControllerStore {
             records::execute(&tx, stamp, [now])?;
         }
 
-        let horizon = UnixMillis::from_ms(now.as_ms().saturating_sub(REMOVED_RETENTION_MS));
+        let horizon = now.before(REMOVED_RETENTION_MS);
         let mut reaped = 0;
         for kind in &KINDS {
             reaped += reap(&tx, kind, horizon)?;
@@ -294,10 +294,7 @@ impl ControllerStore {
 }
 
 fn reap(connection: &Connection, kind: &Kind, horizon: UnixMillis) -> Result<u64> {
-    let ids: Vec<String> = connection
-        .prepare_cached(kind.expired)?
-        .query_map(params![horizon, REAP_BATCH], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    let ids: Vec<String> = records::values(connection, kind.expired, params![horizon, REAP_BATCH])?;
     for id in &ids {
         for child in kind.children {
             records::execute(connection, child, [id])?;

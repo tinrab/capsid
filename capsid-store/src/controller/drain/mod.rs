@@ -9,7 +9,7 @@ use capsid_model::{
     workload::{Lifecycle, Migration, Placement, UpdatePhase, Workload},
 };
 use capsid_protocol::reason;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -257,12 +257,10 @@ impl ControllerStore {
             });
         }
 
-        let owner: Option<(WorkloadId, RequestId)> = self
-            .connection
-            .query_row(LAUNCH_OWNER, [instance.id], |row| {
+        let owner: Option<(WorkloadId, RequestId)> =
+            records::row(&self.connection, LAUNCH_OWNER, [instance.id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()?;
+            })?;
         let Some((id, launch)) = owner else {
             if relocations::drain_pending(&self.connection, instance, drain.request)? {
                 return Ok(Blocker::Moving {

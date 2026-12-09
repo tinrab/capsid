@@ -89,7 +89,7 @@ fn worker_volumes(connection: &Connection) -> Result<Vec<Volume>> {
 }
 
 fn head(connection: &Connection) -> Result<Option<Snapshot>> {
-    let head: Option<String> = connection.query_row(HEAD, [], |row| row.get(0))?;
+    let head: Option<String> = records::one(connection, HEAD, [])?;
     head.map(|head| records::decode(&head)).transpose()
 }
 

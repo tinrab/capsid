@@ -621,12 +621,12 @@ impl ControllerStore {
         query: &str,
         target: &str,
     ) -> Result<Resolved> {
-        let mut statement = self.connection.prepare_cached(query)?;
-        let found: Vec<(String, ProjectId, Option<String>)> = statement
-            .query_map(params![target, self.scope.glob()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let found: Vec<(String, ProjectId, Option<String>)> = records::rows(
+            &self.connection,
+            query,
+            params![target, self.scope.glob()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
         match found.as_slice() {
             [] => Err(StoreError::missing(resource, target)),
             [(id, project, name)] => Ok(Resolved {
@@ -649,12 +649,12 @@ impl ControllerStore {
             Err(_) => TOKEN_BY_NAME,
         };
         let scope = self.scope;
-        let mut statement = self.connection.prepare_cached(query)?;
-        let found: Vec<(TokenId, String)> = statement
-            .query_map(params![target.name, scope.glob()], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let found: Vec<(TokenId, String)> = records::rows(
+            &self.connection,
+            query,
+            params![target.name, scope.glob()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         match found.as_slice() {
             [] => Err(StoreError::missing(Resource::Token, target.name.clone())),
             [(id, name)] => Ok((Subject::Token { id: *id }, name.clone())),

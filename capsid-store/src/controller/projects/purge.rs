@@ -295,10 +295,9 @@ fn ids<T: FromSql>(connection: &Connection, sql: &str, project: ProjectId) -> Re
 }
 
 fn egress_policies(connection: &Connection, project: ProjectId) -> Result<Vec<PolicyReference>> {
-    let rows: Vec<(String, u64)> = connection
-        .prepare_cached(EGRESS)?
-        .query_map([project], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(String, u64)> = records::rows(connection, EGRESS, [project], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
     rows.into_iter()
         .map(|(id, revision)| {
             let id = Uuid::parse_str(&id)

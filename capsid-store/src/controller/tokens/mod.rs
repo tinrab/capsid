@@ -5,7 +5,7 @@ use capsid_model::{
     project::Limit,
     time::UnixMillis,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
@@ -115,11 +115,9 @@ impl ControllerStore {
         secret_sha256: &str,
         now: UnixMillis,
     ) -> Result<Option<Token>> {
-        let row: Option<(String, String)> = self
-            .connection
-            .prepare_cached(DIGEST)?
-            .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
+        let row: Option<(String, String)> = records::row(&self.connection, DIGEST, [id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
         let Some((digest, record)) = row else {
             return Ok(None);
         };

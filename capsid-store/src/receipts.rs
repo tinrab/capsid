@@ -1,7 +1,7 @@
 use capsid_core::{named_enum, sql_text, units::DAY_MS};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{ProjectId, RequestId, time::UnixMillis};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::scope::Scope;
@@ -90,7 +90,7 @@ impl RequestKind {
 
 // Receipts older than this are expired.
 pub(crate) fn horizon() -> UnixMillis {
-    UnixMillis::from_ms(UnixMillis::now().as_ms().saturating_sub(RETENTION_MS))
+    UnixMillis::now().before(RETENTION_MS)
 }
 
 // Without a scope a record goes to `default`, as `ControllerStore::project`
@@ -108,12 +108,12 @@ pub(crate) fn get<T: DeserializeOwned>(
     kind: RequestKind,
     request: RequestId,
 ) -> Result<Option<T>> {
-    let row = connection
-        .prepare_cached(SELECT)?
-        .query_row(params![kind, request, horizon()], |row| {
-            Ok((row.get::<_, ProjectId>(0)?, row.get::<_, String>(1)?))
-        })
-        .optional()?;
+    let row = records::row(
+        connection,
+        SELECT,
+        params![kind, request, horizon()],
+        |row| Ok((row.get::<_, ProjectId>(0)?, row.get::<_, String>(1)?)),
+    )?;
     let Some((owner, record)) = row else {
         return Ok(None);
     };
@@ -138,7 +138,7 @@ pub(crate) fn replay<R: DeserializeOwned, T>(
 
 // Deletes a batch of receipts whose window ended before `now`.
 pub(crate) fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
-    let horizon = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
+    let horizon = now.before(RETENTION_MS);
     records::execute(connection, PRUNE, params![horizon, PRUNE_BATCH])?;
     Ok(())
 }

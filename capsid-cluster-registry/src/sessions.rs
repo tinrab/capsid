@@ -5,6 +5,7 @@ use capsid_cluster_protocol::{
     sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
 };
 use capsid_core::Category;
+use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_identity::{Identity, MemberInfo, PeerDigest};
 use capsid_model::{
@@ -15,7 +16,7 @@ use capsid_model::{
 };
 use capsid_placement::node::{Capability, Ingress, Report};
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -23,6 +24,17 @@ use crate::{
     poll::{self, generation_fits},
     relay,
 };
+
+const WORKER_SESSION_BY_NODE: &str = "SELECT record FROM worker_sessions WHERE node = ?1";
+
+const PUT_WORKER_SESSION: &str =
+    "INSERT INTO worker_sessions VALUES (?1, ?2) ON CONFLICT(node) DO UPDATE
+        SET record = excluded.record";
+
+const UPDATE_CONTROLLER_EPOCH: &str = "UPDATE controller_epoch SET generation = ?1 WHERE id = 1";
+
+const LIST_MEMBERS: &str =
+    "SELECT id, role, revoked FROM nodes WHERE role <> 'controller' ORDER BY id";
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
@@ -64,20 +76,14 @@ fn execution_pending(error: Error) -> Error {
 }
 
 fn load(connection: &Connection, node: NodeId) -> Result<Option<Stored>> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT record FROM worker_sessions WHERE node=?1",
-            [node],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let record: Option<String> = records::value(connection, WORKER_SESSION_BY_NODE, [node])?;
     Ok(record.map(|v| serde_json::from_str(&v)).transpose()?)
 }
 
 fn save(connection: &Connection, node: NodeId, stored: &Stored) -> Result<()> {
-    connection.execute(
-        "INSERT INTO worker_sessions VALUES(?1,?2) ON CONFLICT(node) DO UPDATE
-        SET record=excluded.record",
+    records::execute(
+        connection,
+        PUT_WORKER_SESSION,
         params![node, serde_json::to_string(stored)?],
     )?;
     Ok(())
@@ -196,10 +202,7 @@ impl Registry {
             .filter(|epoch| i64::try_from(*epoch).is_ok())
             .and_then(NonZeroU64::new)
             .ok_or_else(|| Error::internal("controller incarnation counter exhausted"))?;
-        tx.execute(
-            "UPDATE controller_epoch SET generation=?1 WHERE id=1",
-            [epoch],
-        )?;
+        records::execute(&tx, UPDATE_CONTROLLER_EPOCH, [epoch])?;
         tx.commit()?;
         Ok(epoch)
     }
@@ -414,10 +417,7 @@ impl Registry {
     }
 
     fn nodes_at(&self, epoch: NonZeroU64, current_ms: u64) -> Result<Vec<Node>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT id,role,revoked FROM nodes WHERE role<>'controller' ORDER BY id")?;
-        let records = statement.query_map([], |r| {
+        let members = records::rows(&self.connection, LIST_MEMBERS, [], |r| {
             Ok((
                 r.get::<_, NodeId>(0)?,
                 r.get::<_, Role>(1)?,
@@ -425,8 +425,7 @@ impl Registry {
             ))
         })?;
         let mut result = Vec::new();
-        for row in records {
-            let (id, role, revoked) = row?;
+        for (id, role, revoked) in members {
             let mut node = Node {
                 loss: None,
                 draining: false,

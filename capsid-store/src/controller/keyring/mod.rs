@@ -5,7 +5,7 @@ use capsid_model::{
     keyring::{Seal, SealKind, Status, Term},
     time::UnixMillis,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use crate::{controller::ControllerStore, conversion::to_u8};
@@ -152,13 +152,13 @@ pub(crate) fn project_key(
     project: ProjectId,
     generation: u64,
 ) -> Result<SealingKey> {
-    let (term, envelope) = connection
-        .prepare_cached(PROJECT_KEY)?
-        .query_row(params![project, generation], |row| {
-            Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })
-        .optional()?
-        .ok_or_else(|| StoreError::corrupt("stored project key is corrupt"))?;
+    let (term, envelope) = records::row(
+        connection,
+        PROJECT_KEY,
+        params![project, generation],
+        |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+    )?
+    .ok_or_else(|| StoreError::corrupt("stored project key is corrupt"))?;
     Ok(term_key(connection, root, authority, term)?.open_key(
         Context::project_key(authority, project.as_uuid(), generation, term)?,
         &envelope,
@@ -248,29 +248,21 @@ impl ControllerStore {
 
     // The keyring as this controller sees it, with `keyring` its own handle.
     pub fn keyring_status(&self, keyring: &Keyring) -> Result<Status> {
-        let seals = self
-            .connection
-            .prepare_cached(SEALS)?
-            .query_map([], |row| {
-                Ok(Seal {
-                    kind: row.get(0)?,
-                    threshold: row.get(1)?,
-                    shares: row.get(2)?,
-                    created_at: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let terms = self
-            .connection
-            .prepare_cached(TERMS)?
-            .query_map([], |row| {
-                Ok(Term {
-                    number: row.get(0)?,
-                    created_at: row.get(1)?,
-                    project_keys: row.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let seals = records::rows(&self.connection, SEALS, [], |row| {
+            Ok(Seal {
+                kind: row.get(0)?,
+                threshold: row.get(1)?,
+                shares: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
+        let terms = records::rows(&self.connection, TERMS, [], |row| {
+            Ok(Term {
+                number: row.get(0)?,
+                created_at: row.get(1)?,
+                project_keys: row.get(2)?,
+            })
+        })?;
         Ok(Status {
             sealed: keyring.is_sealed(),
             shares_held: to_u8(keyring.shares_held(), "keyring shares held")?,
@@ -420,12 +412,12 @@ impl ControllerStore {
             return Ok(0);
         };
         let mut moved = 0;
-        let stale: Vec<(ProjectId, u64, u64, Vec<u8>)> = tx
-            .prepare_cached(STALE_PROJECT_KEYS)?
-            .query_map(params![newest, REWRAP_BATCH], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let stale: Vec<(ProjectId, u64, u64, Vec<u8>)> = records::rows(
+            &tx,
+            STALE_PROJECT_KEYS,
+            params![newest, REWRAP_BATCH],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
         if !stale.is_empty() {
             let sealer = term_key(&tx, root, authority, newest)?;
             for (project, generation, term, envelope) in stale {
@@ -446,9 +438,8 @@ impl ControllerStore {
             }
         }
 
-        let values: Vec<(ProjectId, String, u64, u64, Vec<u8>)> = tx
-            .prepare_cached(STALE_VALUES)?
-            .query_map([REWRAP_BATCH], |row| {
+        let values: Vec<(ProjectId, String, u64, u64, Vec<u8>)> =
+            records::rows(&tx, STALE_VALUES, [REWRAP_BATCH], |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
@@ -456,8 +447,7 @@ impl ControllerStore {
                     row.get(3)?,
                     row.get(4)?,
                 ))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+            })?;
         for (project, secret, revision, generation, envelope) in values {
             let id = Uuid::parse_str(&secret)
                 .map_err(|_| StoreError::corrupt("stored secret identity is corrupt"))?;

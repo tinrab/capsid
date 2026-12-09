@@ -11,7 +11,7 @@ use std::{num::NonZeroU64, path::Path};
 
 use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema, sql::Transactions};
 use capsid_model::{AttemptId, InstanceId, worker::WorkerRecord};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 pub use agent::StartedAgent;
 pub use binding::check_controller_binding;
@@ -153,9 +153,7 @@ pub(crate) fn next(current: u64, counter: &str) -> Result<NonZeroU64> {
 
 pub(crate) fn authority(connection: &Connection) -> Result<Option<AuthorityEpoch>> {
     let missing = || StoreError::authority("worker authority binding is missing");
-    connection
-        .query_row(AUTHORITY, [], |row| row.get::<_, Option<String>>(0))
-        .optional()
+    records::value::<Option<String>>(connection, AUTHORITY, [])
         .map_err(|_| missing())?
         .ok_or_else(missing)?
         .map(|value| value.parse())

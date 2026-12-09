@@ -193,9 +193,11 @@ fn buckets(
     from: UnixMillis,
     to: UnixMillis,
 ) -> Result<Vec<Bucket>> {
-    let mut statement = connection.prepare_cached(BUCKETS)?;
-    let rows = statement
-        .query_map(params![scope.glob(), from, to], |row| {
+    let rows = records::rows(
+        connection,
+        BUCKETS,
+        params![scope.glob(), from, to],
+        |row| {
             Ok((
                 row.get::<_, UnixMillis>(0)?,
                 row.get::<_, ProjectId>(1)?,
@@ -204,8 +206,8 @@ fn buckets(
                 row.get::<_, String>(4)?,
                 row.get::<_, u64>(5)?,
             ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        },
+    )?;
     rows.into_iter()
         .map(|(hour, project, meter, resource, name, milli)| {
             Ok(Bucket {
@@ -231,25 +233,28 @@ impl ControllerStore {
         }
 
         if let Some(last) = last {
-            let from = last.as_ms().max(now.as_ms().saturating_sub(MAX_GAP_MS));
+            let from = last.max(now.before(MAX_GAP_MS)).as_ms();
             let readings = measure(&tx)?;
-            let mut add = tx.prepare_cached(ADD)?;
             for (start, end) in hours(from, now.as_ms()) {
                 let hour = hour_of(UnixMillis::from_ms(start));
                 for reading in &readings {
-                    add.execute(params![
-                        hour,
-                        reading.project,
-                        reading.meter.as_str(),
-                        reading.resource,
-                        reading.name,
-                        reading.units.saturating_mul(end - start)
-                    ])?;
+                    records::execute(
+                        &tx,
+                        ADD,
+                        params![
+                            hour,
+                            reading.project,
+                            reading.meter.as_str(),
+                            reading.resource,
+                            reading.name,
+                            reading.units.saturating_mul(end - start)
+                        ],
+                    )?;
                 }
             }
         }
 
-        let expired = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
+        let expired = now.before(RETENTION_MS);
         records::execute(&tx, PRUNE, [hour_of(expired)])?;
         records::execute(&tx, SET_CLOCK, [now])?;
         tx.commit()?;

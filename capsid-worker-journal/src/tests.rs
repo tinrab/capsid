@@ -642,7 +642,7 @@ fn test_damaged_modern_agent_history_is_not_reinitialized() -> Result {
     for damage in [
         "DROP TABLE agent_state",
         "DELETE FROM agent_state",
-        "UPDATE agent_state SET generation=1,agent='invalid'",
+        "UPDATE agent_state SET generation = 1, agent = 'invalid'",
     ] {
         let root = tempfile::tempdir()?;
         let path = root.path().worker_db();
@@ -706,7 +706,7 @@ fn test_modern_missing_or_malformed_identity_is_not_regenerated() -> Result {
     for damage in [
         "DROP TABLE node_identity",
         "DELETE FROM node_identity",
-        "UPDATE node_identity SET node='not-a-node-id'",
+        "UPDATE node_identity SET node = 'not-a-node-id'",
     ] {
         let root = tempfile::tempdir()?;
         let path = root.path().worker_db();

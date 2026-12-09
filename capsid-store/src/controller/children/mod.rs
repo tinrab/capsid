@@ -93,12 +93,9 @@ fn workload_name(parent: InstanceId, name: &str) -> String {
 }
 
 fn current(connection: &Connection, parent: InstanceId) -> Result<Vec<Child>> {
-    let rows = connection
-        .prepare_cached(CHILDREN)?
-        .query_map([parent], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let rows = records::rows(connection, CHILDREN, [parent], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut children = Vec::new();
     for (name, record) in rows {
         let workload: Workload = records::decode(&record)?;
@@ -291,16 +288,12 @@ impl ControllerStore {
     }
 
     pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>> {
-        let rows = self
-            .connection
-            .prepare_cached(ACTIVE_CHILDREN)?
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, WorkloadId>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = records::rows(&self.connection, ACTIVE_CHILDREN, [], |row| {
+            Ok((
+                row.get::<_, WorkloadId>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })?;
         let mut orphaned = BTreeSet::new();
         for (workload, parent) in rows {
             let ended = match parent {

@@ -181,7 +181,7 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
     let count: i64 =
         store
             .connection
-            .query_row("SELECT count(*) FROM managed_secret_revisions", [], |row| {
+            .query_row("SELECT COUNT(*) FROM managed_secret_revisions", [], |row| {
                 row.get(0)
             })?;
     assert_eq!(count, 2);
@@ -309,7 +309,7 @@ fn test_tampered_ciphertext_and_missing_keyring_fail_closed() -> Result {
         UnixMillis::now(),
     )?;
     store.connection.execute_unreplicated(
-        "UPDATE managed_secret_revisions SET envelope=zeroblob(41)",
+        "UPDATE managed_secret_revisions SET envelope = zeroblob(41)",
         [],
     )?;
     assert!(
@@ -382,7 +382,7 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -
     let count: i64 =
         store
             .connection
-            .query_row("SELECT count(*) FROM project_keys", [], |row| row.get(0))?;
+            .query_row("SELECT COUNT(*) FROM project_keys", [], |row| row.get(0))?;
     assert_eq!(count, 0);
     assert_eq!(store.get_secret("credential")?, None);
     Ok(())
@@ -421,7 +421,7 @@ fn test_failed_database_write_rolls_back_project_key_revision_and_receipt() -> R
         let count: i64 =
             store
                 .connection
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                     row.get(0)
                 })?;
         assert_eq!(count, 0, "{table}");

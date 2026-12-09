@@ -13,7 +13,7 @@ use capsid_model::{
     workload::WORKLOAD_ENVIRONMENT,
 };
 use capsid_protocol::identity::{Certificate, CertificateRequest, Token, TokenRequest};
-use rusqlite::{Connection, OptionalExtension, params, types::Type};
+use rusqlite::{Connection, params, types::Type};
 use uuid::Uuid;
 
 use crate::controller::{ControllerStore, projects};
@@ -76,19 +76,16 @@ fn key_id(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
 }
 
 fn rows(connection: &Connection) -> Result<Vec<Row>> {
-    let rows = connection
-        .prepare_cached(KEYS)?
-        .query_map([], |row| {
-            Ok(Row {
-                id: key_id(row, 0)?,
-                kind: row.get(1)?,
-                state: row.get(2)?,
-                created_at: row.get(3)?,
-                changed_at: row.get(4)?,
-                until: row.get(5)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let rows = records::rows(connection, KEYS, [], |row| {
+        Ok(Row {
+            id: key_id(row, 0)?,
+            kind: row.get(1)?,
+            state: row.get(2)?,
+            created_at: row.get(3)?,
+            changed_at: row.get(4)?,
+            until: row.get(5)?,
+        })
+    })?;
     Ok(rows)
 }
 
@@ -98,10 +95,9 @@ fn settings(connection: &Connection, authority: Uuid) -> Result<Settings> {
 }
 
 fn published(connection: &Connection, kind: KeyKind) -> Result<Vec<(Uuid, Vec<u8>)>> {
-    let keys = connection
-        .prepare_cached(PUBLISHED)?
-        .query_map([kind], |row| Ok((key_id(row, 0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+    let keys = records::rows(connection, PUBLISHED, [kind], |row| {
+        Ok((key_id(row, 0)?, row.get(1)?))
+    })?;
     Ok(keys)
 }
 
@@ -134,12 +130,10 @@ fn signer(
     authority: Uuid,
     kind: KeyKind,
 ) -> Result<Signer> {
-    let (id, public, envelope): (Uuid, Vec<u8>, Vec<u8>) = connection
-        .prepare_cached(ACTIVE)?
-        .query_row([kind], |row| {
+    let (id, public, envelope): (Uuid, Vec<u8>, Vec<u8>) =
+        records::row(connection, ACTIVE, [kind], |row| {
             Ok((key_id(row, 0)?, row.get(1)?, row.get(2)?))
-        })
-        .optional()?
+        })?
         .ok_or_else(|| StoreError::busy("workload identity keys are not created yet"))?;
     let private = root
         .open(Context::identity_key(authority, id)?, &envelope)

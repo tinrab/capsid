@@ -70,7 +70,7 @@ impl ControllerStore {
             &tx,
             PRUNE_ACTIVITY,
             params![
-                UnixMillis::from_ms(entry.at.as_ms().saturating_sub(RETENTION_MS)),
+                entry.at.before(RETENTION_MS),
                 sequence.saturating_sub(MAX_ENTRIES),
             ],
         )?;
@@ -81,8 +81,9 @@ impl ControllerStore {
     // The newest entries that match, oldest first.
     pub fn list_activity(&self, filter: &Filter) -> Result<Vec<Entry>> {
         let principal = filter.principal.as_ref().map(encode).transpose()?;
-        let mut statement = self.connection.prepare_cached(LIST_ACTIVITY)?;
-        let rows = statement.query_map(
+        let rows = records::rows(
+            &self.connection,
+            LIST_ACTIVITY,
             params![
                 filter.scope.glob(),
                 filter.token,
@@ -100,8 +101,8 @@ impl ControllerStore {
         )?;
         let home = self.home_path()?;
         let mut entries = rows
-            .map(|row| {
-                let (sequence, record, path) = row?;
+            .into_iter()
+            .map(|(sequence, record, path)| {
                 let mut entry: Entry = decode(&record)?;
                 entry.sequence = sequence;
                 entry.project_name = path.and_then(|path| projects::shown(&path, home.as_deref()));

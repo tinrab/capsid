@@ -32,7 +32,7 @@ const LIST_VOLUMES: &str = concat!(
             ORDER BY name"
 );
 
-const LIST_VOLUMES_2: &str =
+const UNPLACED_VOLUMES: &str =
     "SELECT record FROM volumes WHERE worker IS NULL AND state != 'removed' ORDER BY rowid";
 
 #[derive(Serialize, Deserialize)]
@@ -173,7 +173,7 @@ impl ControllerStore {
     // Allocations on the controller's own host, including unnamed old ones
     // that a move or restore deletes.
     pub fn list_local_volumes(&self) -> Result<Vec<Volume>> {
-        records::list(&self.connection, LIST_VOLUMES_2, [])
+        records::list(&self.connection, UNPLACED_VOLUMES, [])
     }
 
     pub fn replay_create_volume(

@@ -360,7 +360,7 @@ fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding
         assert_eq!(
             f.source
                 .connection
-                .query_row("SELECT count(*) FROM copy_requests", [], |row| row
+                .query_row("SELECT COUNT(*) FROM copy_requests", [], |row| row
                     .get::<_, i64>(0))?,
             0
         );
@@ -516,7 +516,7 @@ fn test_stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_up
     assert_eq!(
         f.source
             .connection
-            .query_row("SELECT count(*) FROM copy_requests", [], |row| row
+            .query_row("SELECT COUNT(*) FROM copy_requests", [], |row| row
                 .get::<_, i64>(0))?,
         0
     );
@@ -588,14 +588,14 @@ fn test_missing_current_launch_marker_is_refused_without_silently_repairing_owne
     let (_, lease) = f.grant()?;
     f.worker.start_management(lease.intent.id)?;
     f.worker.connection.execute(
-        "UPDATE execution_management SET record=json_remove(record,'$.started')",
+        "UPDATE execution_management SET record = json_remove(record, '$.started')",
         [],
     )?;
     drop(f.worker);
     assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
     let raw = Connection::open(f.root.path().worker_db())?;
     assert!(raw.query_row(
-        "SELECT json_type(record,'$.started') IS NULL FROM execution_management",
+        "SELECT json_type(record, '$.started') IS NULL FROM execution_management",
         [],
         |row| row.get::<_, bool>(0)
     )?);

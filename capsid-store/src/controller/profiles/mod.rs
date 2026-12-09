@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     ProjectId,
@@ -117,14 +115,13 @@ impl ControllerStore {
         }
 
         profiles.sort_by(|first, second| first.name.cmp(&second.name));
-        let projects = self
-            .connection
-            .prepare_cached(USERS)?
-            .query_map([owner_column(owner)], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
-            })?
-            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-        Ok(ProfileList { profiles, projects })
+        let projects = records::rows(&self.connection, USERS, [owner_column(owner)], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+        })?;
+        Ok(ProfileList {
+            profiles,
+            projects: projects.into_iter().collect(),
+        })
     }
 
     // Changes a profile, or creates it from `default` as Capsid ships it.

@@ -13,7 +13,7 @@ use capsid_model::{
 use capsid_protocol::secrets::{
     SecretBinding, SecretValue, SecretValues, SecretsRequest, validate_environment_value,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -174,12 +174,9 @@ pub(crate) fn metadata(
     project: ProjectId,
     name: &str,
 ) -> Result<Option<SecretMetadata>> {
-    let row = connection
-        .prepare_cached(METADATA)?
-        .query_row(params![name, project], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
-        })
-        .optional()?;
+    let row = records::row(connection, METADATA, params![name, project], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+    })?;
     row.map(|(id, revision)| stored_metadata(project, name.to_owned(), id, revision))
         .transpose()
 }
@@ -210,20 +207,19 @@ fn resolve(
     scope: Scope,
     reference: SecretReference,
 ) -> Result<Value> {
-    let (project, generation, envelope) = connection
-        .prepare_cached(REVISION_ENVELOPE)?
-        .query_row(
-            params![reference.id.to_string(), reference.revision, scope.glob()],
-            |row| {
-                Ok((
-                    row.get::<_, ProjectId>(0)?,
-                    row.get::<_, u64>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
+    let (project, generation, envelope) = records::row(
+        connection,
+        REVISION_ENVELOPE,
+        params![reference.id.to_string(), reference.revision, scope.glob()],
+        |row| {
+            Ok((
+                row.get::<_, ProjectId>(0)?,
+                row.get::<_, u64>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        },
+    )?
+    .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
     let context = Context::value(
         authority,
         project.as_uuid(),
@@ -396,18 +392,14 @@ impl ControllerStore {
     }
 
     pub fn list_secrets(&self) -> Result<Vec<SecretMetadata>> {
-        let rows = self
-            .connection
-            .prepare_cached(LIST)?
-            .query_map([self.scope.glob()], |row| {
-                Ok((
-                    row.get::<_, ProjectId>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, u64>(3)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = records::rows(&self.connection, LIST, [self.scope.glob()], |row| {
+            Ok((
+                row.get::<_, ProjectId>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, u64>(3)?,
+            ))
+        })?;
         rows.into_iter()
             .map(|(project, name, id, revision)| stored_metadata(project, name, id, revision))
             .collect()

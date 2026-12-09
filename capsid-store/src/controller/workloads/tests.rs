@@ -180,7 +180,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
         vec![first.id, second.id]
     );
     let record: String = store.connection.query_row(
-        "SELECT record FROM workloads WHERE id=?1",
+        "SELECT record FROM workloads WHERE id = ?1",
         [workload.id],
         |row| row.get(0),
     )?;
@@ -197,7 +197,7 @@ fn spec() -> Result<Spec, serde_json::Error> {
 
 fn launch(store: &ControllerStore, revision: RevisionId) -> capsid_database::Result<RequestId> {
     let request: String = store.connection.query_row(
-        "SELECT request FROM workload_launches WHERE revision=?1 ORDER BY rowid DESC LIMIT 1",
+        "SELECT request FROM workload_launches WHERE revision = ?1 ORDER BY rowid DESC LIMIT 1",
         [revision],
         |row| row.get(0),
     )?;
@@ -264,7 +264,7 @@ fn test_operator_removal_without_a_serialized_source_preserves_its_operation_sou
         return Err("missing deletion".into());
     };
     store.connection.execute_unreplicated(
-        "UPDATE operations SET record=json_remove(record,'$.source') WHERE request=?1",
+        "UPDATE operations SET record = json_remove(record, '$.source') WHERE request = ?1",
         [stop.to_string()],
     )?;
     assert_eq!(

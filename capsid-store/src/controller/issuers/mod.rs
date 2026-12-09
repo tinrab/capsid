@@ -209,9 +209,10 @@ fn open_password(
     authority: Uuid,
     credential: &Credential,
 ) -> Result<Value> {
-    let (generation, envelope): (Option<u64>, Option<Vec<u8>>) = connection
-        .prepare_cached(ENVELOPE)?
-        .query_row([credential.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (generation, envelope): (Option<u64>, Option<Vec<u8>>) =
+        records::one_row(connection, ENVELOPE, [credential.id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     let (Some(generation), Some(envelope)) = (generation, envelope) else {
         return Err(StoreError::conflict("the credential's password is gone"));
     };
@@ -448,7 +449,7 @@ impl ControllerStore {
             }
         }
 
-        let horizon = UnixMillis::from_ms(wall.as_ms().saturating_sub(REVOKED_RETENTION_MS));
+        let horizon = wall.before(REVOKED_RETENTION_MS);
         changed += records::execute(&tx, REAP, [horizon])?;
         tx.commit()?;
         Ok(changed)
@@ -531,9 +532,9 @@ impl ControllerStore {
     // gone and its attempt still runs. A user whose attempt stopped running
     // expires on its own if revocation never comes.
     fn renews(&self, credential: &Credential, wall: UnixMillis) -> Result<bool> {
-        let renew_at = credential.valid_until.map(|until| {
-            UnixMillis::from_ms(until.as_ms().saturating_sub(credential.lease_ms / 2))
-        });
+        let renew_at = credential
+            .valid_until
+            .map(|until| until.before(credential.lease_ms / 2));
         if renew_at.is_none_or(|at| at > wall) {
             return Ok(false);
         }

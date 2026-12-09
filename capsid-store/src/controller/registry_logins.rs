@@ -1,7 +1,7 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Keyring, Value};
 use capsid_model::{ProjectId, SECRET_NAME, api::RegistryLogin};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use crate::{
     controller::{ControllerStore, secrets::metadata},
@@ -62,15 +62,18 @@ impl ControllerStore {
     }
 
     pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>> {
-        let mut statement = self.connection.prepare(LIST_REGISTRY_LOGINS)?;
-        let rows = statement.query_map([self.scope.glob()], |row| {
-            Ok(RegistryLogin {
-                registry: row.get(0)?,
-                username: row.get(1)?,
-                secret: row.get(2)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        records::rows(
+            &self.connection,
+            LIST_REGISTRY_LOGINS,
+            [self.scope.glob()],
+            |row| {
+                Ok(RegistryLogin {
+                    registry: row.get(0)?,
+                    username: row.get(1)?,
+                    secret: row.get(2)?,
+                })
+            },
+        )
     }
 
     pub fn resolve_registry_login(
@@ -79,14 +82,12 @@ impl ControllerStore {
         project: ProjectId,
         registry: &str,
     ) -> Result<Option<(String, Value)>> {
-        let login = self
-            .connection
-            .query_row(
-                REGISTRY_LOGIN_BY_REGISTRY,
-                params![registry, project],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?;
+        let login = records::row(
+            &self.connection,
+            REGISTRY_LOGIN_BY_REGISTRY,
+            params![registry, project],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
         let Some((username, secret)) = login else {
             return Ok(None);
         };

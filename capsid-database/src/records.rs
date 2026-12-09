@@ -83,6 +83,16 @@ pub fn row<T>(
         .optional()?)
 }
 
+// The one row a query always returns, such as an aggregate.
+pub fn one_row<T>(
+    connection: &Connection,
+    sql: &str,
+    params: impl Params,
+    map: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<T> {
+    Ok(connection.prepare_cached(sql)?.query_row(params, map)?)
+}
+
 pub fn rows<T>(
     connection: &Connection,
     sql: &str,
@@ -99,10 +109,15 @@ pub fn execute(connection: &Connection, sql: &str, params: impl Params) -> Resul
     Ok(connection.prepare_cached(sql)?.execute(params)?)
 }
 
-pub fn count(connection: &Connection, sql: &str, params: impl Params) -> Result<u64> {
+// The one value a query always returns.
+pub fn one<T: FromSql>(connection: &Connection, sql: &str, params: impl Params) -> Result<T> {
     Ok(connection
         .prepare_cached(sql)?
         .query_row(params, |row| row.get(0))?)
+}
+
+pub fn count(connection: &Connection, sql: &str, params: impl Params) -> Result<u64> {
+    one(connection, sql, params)
 }
 
 // Records read with the primary key beside them, for recovery, which refuses
@@ -144,7 +159,7 @@ pub fn update(
     resource: Resource,
     name: impl Display,
 ) -> Result<()> {
-    match connection.prepare_cached(sql)?.execute(params)? {
+    match execute(connection, sql, params)? {
         1 => Ok(()),
         0 => Err(StoreError::missing(resource, name.to_string())),
         _ => Err(StoreError::corrupt("an update matched several records")),
@@ -152,9 +167,7 @@ pub fn update(
 }
 
 pub fn exists(connection: &Connection, sql: &str, params: impl Params) -> Result<bool> {
-    Ok(connection
-        .prepare_cached(sql)?
-        .query_row(params, |row| row.get(0))?)
+    one(connection, sql, params)
 }
 
 pub fn ensure_capacity(

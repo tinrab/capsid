@@ -4,7 +4,7 @@ use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
 use capsid_host::StateLayout;
 use capsid_model::{ClusterId, NodeId, cluster::Role};
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::{WorkerJournal, authority};
 
@@ -34,13 +34,14 @@ pub(crate) fn create_identity(connection: &Connection) -> Result<()> {
 }
 
 pub(crate) fn find_role(connection: &Connection) -> Result<Role> {
-    Ok(connection.query_row(ROLE, [], |row| row.get(0))?)
+    Ok(records::one(connection, ROLE, [])?)
 }
 
 pub(crate) fn get_cluster(connection: &Connection) -> Result<Option<(ClusterId, ContentDigest)>> {
-    let record: Option<(Option<ClusterId>, Option<ContentDigest>)> = connection
-        .query_row(CLUSTER, [], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
+    let record: Option<(Option<ClusterId>, Option<ContentDigest>)> =
+        records::row(connection, CLUSTER, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     match record {
         Some((None, None)) => Ok(None),
         Some((Some(cluster), Some(ca))) => Ok(Some((cluster, ca))),

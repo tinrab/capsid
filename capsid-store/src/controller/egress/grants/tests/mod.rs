@@ -444,7 +444,7 @@ fn test_cancelled_admission_fences_late_delivery_and_tombstones_cannot_grow_past
     let count: i64 =
         store
             .connection
-            .query_row("SELECT count(*) FROM egress_operations", [], |row| {
+            .query_row("SELECT COUNT(*) FROM egress_operations", [], |row| {
                 row.get(0)
             })?;
     assert_eq!(count, 3);

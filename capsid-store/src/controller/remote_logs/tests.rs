@@ -72,7 +72,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     assert!(store.remote_completion_ready(&first)?);
     store.worker_observation(node, &observed)?;
     let record: String = store.connection.query_row(
-        "SELECT record FROM execution_assignments WHERE instance=?1",
+        "SELECT record FROM execution_assignments WHERE instance = ?1",
         [first.id],
         |r| r.get(0),
     )?;
@@ -173,7 +173,7 @@ fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> R
     let count: usize =
         store
             .connection
-            .query_row("SELECT count(*) FROM remote_attempt_logs", [], |r| r.get(0))?;
+            .query_row("SELECT COUNT(*) FROM remote_attempt_logs", [], |r| r.get(0))?;
     assert_eq!(count, COMPLETION_RETENTION);
     let invalid = Completion {
         application: RetainedLog {

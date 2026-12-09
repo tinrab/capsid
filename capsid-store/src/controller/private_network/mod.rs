@@ -14,7 +14,7 @@ use capsid_model::{
     workload::{Lifecycle, State, UpdatePhase, UpdateStatus, Workload},
 };
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -287,12 +287,10 @@ fn admitted<'a>(
 
 impl ControllerStore {
     fn private_role(&self, instance: &Instance) -> Result<PrivateRole> {
-        let owner: Option<(String, RequestId)> = self
-            .connection
-            .query_row(WORKLOAD_OWNER, [instance.id], |row| {
+        let owner: Option<(String, RequestId)> =
+            records::row(&self.connection, WORKLOAD_OWNER, [instance.id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()?;
+            })?;
         let Some((record, request)) = owner else {
             return Ok(PrivateRole {
                 may_call: instance.publisher.is_none(),

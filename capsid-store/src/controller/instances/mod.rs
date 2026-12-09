@@ -13,7 +13,7 @@ use capsid_model::{
     time::UnixMillis,
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
@@ -73,7 +73,7 @@ const INSERT_COMPLETION_LOG: &str =
 
 const RUN_INTENT_BY_REQUEST: &str = "SELECT record FROM run_intents WHERE request = ?1";
 
-const OPERATION_BY_ID_2: &str = concat!(
+const OPERATION_IN_SCOPE: &str = concat!(
     "SELECT record FROM operations WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
                 SELECT 1 FROM instances WHERE instances.id = operations.instance
                 AND ",
@@ -359,7 +359,7 @@ impl ControllerStore {
     pub fn find_operation(&self, id: OperationId) -> Result<Operation> {
         records::find(
             &self.connection,
-            OPERATION_BY_ID_2,
+            OPERATION_IN_SCOPE,
             params![id, self.scope.glob()],
             Resource::Operation,
             id,
@@ -988,11 +988,10 @@ pub(crate) fn bind_copy_in(
     instance: InstanceId,
     action: &capsid_protocol::copy::Action,
 ) -> Result<()> {
-    let old: Option<(InstanceId, String)> = connection
-        .query_row(COPY_REQUEST_BY_REQUEST, [request], |row| {
+    let old: Option<(InstanceId, String)> =
+        records::row(connection, COPY_REQUEST_BY_REQUEST, [request], |row| {
             Ok((row.get(0)?, row.get(1)?))
-        })
-        .optional()?;
+        })?;
     if let Some((target, original)) = old {
         if target != instance {
             return Err(StoreError::conflict(

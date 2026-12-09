@@ -148,7 +148,8 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume>
 }
 
 fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Result<()> {
-    let (reserved, inodes): (u64, u64) = connection.query_row(
+    let (reserved, inodes): (u64, u64) = records::one_row(
+        connection,
         VOLUME_RESERVATIONS,
         params![volume.id, workspace::METADATA_BYTES],
         |row| Ok((row.get(0)?, row.get(1)?)),
@@ -173,7 +174,7 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
         RESERVE_UIDS,
         params![volume.id, storage.id, MIN_STORAGE_UID],
     )?;
-    let owner: String = connection.query_row(STORAGE_BY_VOLUME, [volume.id], |row| row.get(0))?;
+    let owner: String = records::one(connection, STORAGE_BY_VOLUME, [volume.id])?;
     if owner != storage.id.to_string() {
         if records::exists(connection, VOLUME_RETAINED, [volume.id])? {
             return Err(StoreError::conflict(
@@ -184,7 +185,7 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
         records::execute(connection, UPDATE_STORAGE, params![storage.id, volume.id])?;
     }
 
-    let uid: u32 = connection.query_row(NEXT_UID_BY_VOLUME, [volume.id], |row| row.get(0))?;
+    let uid: u32 = records::one(connection, NEXT_UID_BY_VOLUME, [volume.id])?;
     if !is_storage_uid(uid) {
         return Err(StoreError::quota_exceeded(
             "workspace storage identities are exhausted",

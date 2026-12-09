@@ -17,7 +17,7 @@ use capsid_placement::{
     self as placement, Candidate, Demand, Inputs, Node, Preemption, Request, Resident, Standing,
     node::Report,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -108,11 +108,12 @@ impl Subject<'_> {
         let tolerate = policy::tolerations(connection, self.project)?.under(&self.rules.tolerate);
         let mut avoid = Vec::with_capacity(self.rules.avoid.len());
         for name in &self.rules.avoid {
-            let id: Option<WorkloadId> = connection
-                .query_row(WORKLOAD_ID, params![self.project, name.as_str()], |row| {
-                    row.get(0)
-                })
-                .optional()?;
+            let id: Option<WorkloadId> = records::row(
+                connection,
+                WORKLOAD_ID,
+                params![self.project, name.as_str()],
+                |row| row.get(0),
+            )?;
             avoid.extend(id);
         }
         Ok(Prepared {
@@ -501,11 +502,7 @@ fn gather<'a>(
         })
         .collect::<Result<Vec<_>>>()?;
     let on_candidate = |worker: NodeId| nodes.iter().any(|node| node.candidate.node == worker);
-    let mut statement = connection.prepare(LIST_INSTANCES)?;
-    let instances = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .map(|record| Ok(serde_json::from_str::<Instance>(&record?)?))
-        .collect::<Result<Vec<_>>>()?;
+    let instances: Vec<Instance> = records::list(connection, LIST_INSTANCES, [])?;
     let mut residents = Vec::new();
     let mut spare = BTreeMap::new();
     for instance in instances {

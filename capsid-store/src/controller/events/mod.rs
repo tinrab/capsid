@@ -264,9 +264,9 @@ pub(crate) fn job_run(
     after: &Run,
     at: UnixMillis,
 ) -> Result<()> {
-    let (project, name) = connection
-        .prepare_cached(JOB_WORKLOAD)?
-        .query_row([after.workload], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (project, name) = records::one_row(connection, JOB_WORKLOAD, [after.workload], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
     let mut details = Vec::new();
     if before.is_some_and(|before| before.attempts != after.attempts) {
         details.push(Detail::Attempts {
@@ -479,7 +479,7 @@ fn append(
         connection,
         TRIM,
         params![
-            UnixMillis::from_ms(event.at.as_ms().saturating_sub(RETENTION_MS)),
+            event.at.before(RETENTION_MS),
             sequence.saturating_sub(MAX_EVENTS),
         ],
     )?;
@@ -648,10 +648,10 @@ impl ControllerStore {
     // passes every event this read considered, so a reader that filters
     // most events out still moves forward.
     pub fn list_events(&self, filter: &EventFilter) -> Result<Page> {
-        let (first, last): (Option<u64>, Option<u64>) = self
-            .connection
-            .prepare_cached(BOUNDS)?
-            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let (first, last): (Option<u64>, Option<u64>) =
+            records::one_row(&self.connection, BOUNDS, [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
         let last = last.unwrap_or(0);
         let after = filter.after.unwrap_or(0);
         let truncated =
@@ -663,8 +663,9 @@ impl ControllerStore {
                 .map(|kind| kind.as_str())
                 .collect::<Vec<_>>(),
         )?;
-        let mut statement = self.connection.prepare_cached(PAGE)?;
-        let rows = statement.query_map(
+        let rows = records::rows(
+            &self.connection,
+            PAGE,
             // A cursor past the newest event reads nothing either way, and
             // the caller's cursor may not fit an SQLite integer.
             params![
@@ -684,8 +685,7 @@ impl ControllerStore {
             },
         )?;
         let mut events = Vec::new();
-        for row in rows {
-            let (sequence, record, path) = row?;
+        for (sequence, record, path) in rows {
             let mut event: Event = decode(&record)?;
             event.sequence = sequence;
             event.project_name = path;

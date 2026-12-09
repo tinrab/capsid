@@ -105,7 +105,7 @@ pub(crate) fn get_receipt(connection: &Connection) -> Result<Option<Receipt>> {
     }
 
     let (sequence, digest): (u64, Option<ContentDigest>) =
-        connection.query_row(HEAD, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        records::one_row(connection, HEAD, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
     match (NonZeroU64::new(sequence), digest) {
         (None, None) => Ok(None),
         (Some(sequence), Some(digest)) => Ok(Some(Receipt { sequence, digest })),
