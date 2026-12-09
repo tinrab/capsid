@@ -8,7 +8,7 @@ use std::{
     str::FromStr,
 };
 
-use capsid_core::range;
+use capsid_core::{range, string_newtype};
 use capsid_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 
@@ -27,20 +27,15 @@ pub const MAX_PORTS: usize = 16;
 
 pub const MAX_CALLERS: usize = 16;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct DnsLabel(String);
-
-impl DnsLabel {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+string_newtype! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct DnsLabel(String);
+    error = Error;
 }
 
-impl FromStr for DnsLabel {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
+impl DnsLabel {
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
         let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
         if value.is_empty()
             || value.len() > 63
@@ -55,27 +50,7 @@ impl FromStr for DnsLabel {
                 "private names must be lowercase DNS labels, excluding numeric labels, UUIDs, and localhost",
             ));
         }
-        Ok(Self(value.to_owned()))
-    }
-}
-
-impl fmt::Display for DnsLabel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl TryFrom<String> for DnsLabel {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<DnsLabel> for String {
-    fn from(value: DnsLabel) -> Self {
-        value.0
+        Ok(Self(value))
     }
 }
 

@@ -5,23 +5,39 @@ pub use models::{ErrorInfo, ErrorResponse, TagList};
 pub use reference::{Reference, Registry, RepositoryName, Selector, Tag};
 
 use crate::{
-    ValidationError,
+    Validate, ValidationError,
     validation::{identifier, invalid, missing},
 };
 
 pub const SPEC_VERSION: &str = "1.1.1";
 
-crate::string_enum! {
-
-    ErrorCode {
-        BlobUnknown => "BLOB_UNKNOWN", BlobUploadInvalid => "BLOB_UPLOAD_INVALID",
-        BlobUploadUnknown => "BLOB_UPLOAD_UNKNOWN", DigestInvalid => "DIGEST_INVALID",
-        ManifestBlobUnknown => "MANIFEST_BLOB_UNKNOWN", ManifestInvalid => "MANIFEST_INVALID",
-        ManifestUnknown => "MANIFEST_UNKNOWN", NameInvalid => "NAME_INVALID", NameUnknown => "NAME_UNKNOWN",
-        SizeInvalid => "SIZE_INVALID", Unauthorized => "UNAUTHORIZED", Denied => "DENIED",
-        Unsupported => "UNSUPPORTED", TooManyRequests => "TOOMANYREQUESTS",
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub enum ErrorCode {
+        BlobUnknown = "BLOB_UNKNOWN",
+        BlobUploadInvalid = "BLOB_UPLOAD_INVALID",
+        BlobUploadUnknown = "BLOB_UPLOAD_UNKNOWN",
+        DigestInvalid = "DIGEST_INVALID",
+        ManifestBlobUnknown = "MANIFEST_BLOB_UNKNOWN",
+        ManifestInvalid = "MANIFEST_INVALID",
+        ManifestUnknown = "MANIFEST_UNKNOWN",
+        NameInvalid = "NAME_INVALID",
+        NameUnknown = "NAME_UNKNOWN",
+        SizeInvalid = "SIZE_INVALID",
+        Unauthorized = "UNAUTHORIZED",
+        Denied = "DENIED",
+        Unsupported = "UNSUPPORTED",
+        TooManyRequests = "TOOMANYREQUESTS",
+        _ => Other(String),
     }
     check = code_valid;
+    error = ValidationError;
+}
+
+impl Validate for ErrorCode {
+    fn validate(&self) -> Result<(), ValidationError> {
+        code_valid(self.as_str())
+    }
 }
 
 fn code_valid(value: &str) -> Result<(), ValidationError> {

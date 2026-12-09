@@ -13,7 +13,7 @@ categories = ["cryptography", "authentication"]
 include.workspace = true
 
 [features]
-sql = ["dep:rusqlite"]
+sql = ["capsid-core/sql"]
 
 [dependencies]
 capsid-core.workspace = true
@@ -24,7 +24,6 @@ capsid-model.workspace = true
 capsid-p2p.workspace = true
 capsid-protocol.workspace = true
 rcgen = { workspace = true, features = ["aws_lc_rs", "pem", "x509-parser"] }
-rusqlite = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs", "process"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true

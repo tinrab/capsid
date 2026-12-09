@@ -4,6 +4,7 @@ use std::{
     num::NonZeroU16,
 };
 
+use capsid_core::string_newtype;
 use capsid_host::net::hop;
 use capsid_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
 use serde::{Deserialize, Serialize};
@@ -38,12 +39,15 @@ const MAX_PATHS: usize = 64;
 
 const MAX_PATH_BYTES: usize = 2048;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Hostname(String);
+string_newtype! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct Hostname(String);
+    error = Error;
+}
 
 impl Hostname {
-    pub fn parse(value: &str) -> Result<Self> {
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let mut value = value.into();
         if value.len() > MAX_HOSTNAME_BYTES || !value.is_ascii() || !value.contains('.') {
             return Err(Error::invalid("expected an exact ASCII DNS hostname"));
         }
@@ -70,25 +74,9 @@ impl Hostname {
         {
             return Err(Error::invalid("IP destinations are not hostname policies"));
         }
-        Ok(Self(value.to_ascii_lowercase()))
-    }
 
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for Hostname {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        Self::parse(&value)
-    }
-}
-
-impl From<Hostname> for String {
-    fn from(value: Hostname) -> Self {
-        value.0
+        value.make_ascii_lowercase();
+        Ok(Self(value))
     }
 }
 
@@ -118,7 +106,7 @@ impl Destination {
             ),
         };
         Ok(Self {
-            host: Hostname::parse(host)?,
+            host: Hostname::create(host)?,
             port,
         })
     }

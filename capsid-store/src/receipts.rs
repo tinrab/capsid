@@ -1,11 +1,8 @@
-use capsid_core::units::DAY_MS;
+use capsid_core::{named_enum, sql_text, units::DAY_MS};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{ProjectId, RequestId, time::UnixMillis};
-use rusqlite::{
-    Connection, OptionalExtension, ToSql, params,
-    types::{ToSqlOutput, ValueRef},
-};
-use serde::{Serialize, de::DeserializeOwned};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::scope::Scope;
 
@@ -33,52 +30,33 @@ const PRUNE: &str = "
     DELETE FROM requests WHERE rowid IN (
         SELECT rowid FROM requests WHERE created < ?1 ORDER BY created LIMIT ?2)";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RequestKind {
-    Access,
-    Admission,
-    Checkpoint,
-    Durable,
-    Egress,
-    EgressGrant,
-    JobGroup,
-    Ledger,
-    ManagedSecret,
-    NodePolicy,
-    Pool,
-    PrivateNetwork,
-    Project,
-    Script,
-    Token,
-    Volume,
-    Workload,
-    Workspace,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub(crate) enum RequestKind {
+        Access = "access",
+        Admission = "admission",
+        Checkpoint = "checkpoint",
+        Durable = "durable",
+        Egress = "egress",
+        EgressGrant = "egress_grant",
+        JobGroup = "job_group",
+        Ledger = "ledger",
+        ManagedSecret = "managed_secret",
+        NodePolicy = "node_policy",
+        Pool = "pool",
+        PrivateNetwork = "private_network",
+        Project = "project",
+        Script = "script",
+        Token = "token",
+        Volume = "volume",
+        Workload = "workload",
+        Workspace = "workspace",
+    }
 }
 
-impl RequestKind {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Access => "access",
-            Self::Admission => "admission",
-            Self::Checkpoint => "checkpoint",
-            Self::Durable => "durable",
-            Self::Egress => "egress",
-            Self::EgressGrant => "egress_grant",
-            Self::JobGroup => "job_group",
-            Self::Ledger => "ledger",
-            Self::ManagedSecret => "managed_secret",
-            Self::NodePolicy => "node_policy",
-            Self::Pool => "pool",
-            Self::PrivateNetwork => "private_network",
-            Self::Project => "project",
-            Self::Script => "script",
-            Self::Token => "token",
-            Self::Volume => "volume",
-            Self::Workload => "workload",
-            Self::Workspace => "workspace",
-        }
-    }
+sql_text!(RequestKind);
 
+impl RequestKind {
     fn noun(self) -> &'static str {
         match self {
             Self::Access => "grant",
@@ -107,14 +85,6 @@ impl RequestKind {
             "request ID was already used for a different {} request",
             self.noun()
         ))
-    }
-}
-
-impl ToSql for RequestKind {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::Borrowed(ValueRef::Text(
-            self.as_str().as_bytes(),
-        )))
     }
 }
 

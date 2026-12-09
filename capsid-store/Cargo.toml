@@ -16,7 +16,7 @@ include.workspace = true
 testing = ["capsid-authority/testing", "dep:tempfile"]
 
 [dependencies]
-capsid-core.workspace = true
+capsid-core = { workspace = true, features = ["sql"] }
 capsid-authority.workspace = true
 capsid-database.workspace = true
 capsid-egress.workspace = true

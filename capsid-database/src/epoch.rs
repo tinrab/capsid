@@ -1,9 +1,6 @@
 use std::{fmt, str::FromStr};
 
-use rusqlite::{
-    ToSql,
-    types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef},
-};
+use capsid_core::sql_text;
 
 use crate::{Result, StoreError};
 
@@ -36,16 +33,4 @@ impl FromStr for AuthorityEpoch {
     }
 }
 
-impl ToSql for AuthorityEpoch {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::from(self.0.to_string()))
-    }
-}
-
-impl FromSql for AuthorityEpoch {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        uuid::Uuid::parse_str(value.as_str()?)
-            .map(Self)
-            .map_err(|error| FromSqlError::Other(Box::new(error)))
-    }
-}
+sql_text!(AuthorityEpoch);

@@ -18,6 +18,9 @@ named_enum! {
     }
 }
 
+#[cfg(feature = "sql")]
+capsid_core::sql_text!(Runtime);
+
 // What a launch or an instance asks of its runtime.
 pub struct Demand<'a> {
     pub isolation: Isolation,
@@ -90,23 +93,6 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::ToSql for Runtime {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for Runtime {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-    }
 }
 
 named_enum! {

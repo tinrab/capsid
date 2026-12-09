@@ -14,11 +14,12 @@ include.workspace = true
 
 [features]
 default = ["image", "distribution"]
-image = ["dep:base64", "dep:fluent-uri", "dep:time"]
-distribution = []
+image = ["dep:base64", "dep:capsid-core", "dep:fluent-uri", "dep:time"]
+distribution = ["dep:capsid-core"]
 
 [dependencies]
 base64 = { workspace = true, optional = true }
+capsid-core = { workspace = true, optional = true }
 fluent-uri = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

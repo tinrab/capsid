@@ -1,6 +1,6 @@
-use std::{borrow::Borrow, fmt, str::FromStr};
+use std::borrow::Borrow;
 
-use serde::{Deserialize, Serialize};
+use capsid_core::string_newtype;
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
@@ -96,9 +96,14 @@ pub const IMAGE_ALIAS: NameRule = NameRule {
     message: "image aliases require 1 to 128 letters, digits, dots, colons, or hyphens and start with a letter or digit",
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Name(String);
+string_newtype! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Name(String);
+    error = Error;
+}
+
+#[cfg(feature = "sql")]
+capsid_core::sql_text!(Name);
 
 impl Name {
     pub fn create(value: impl Into<String>) -> Result<Self> {
@@ -109,38 +114,6 @@ impl Name {
 
     pub fn workload_run(id: Uuid) -> Self {
         Self(format!("wl-{id}"))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for Name {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        Self::create(value)
-    }
-}
-
-impl From<Name> for String {
-    fn from(name: Name) -> Self {
-        name.0
-    }
-}
-
-impl FromStr for Name {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::create(value)
-    }
-}
-
-impl AsRef<str> for Name {
-    fn as_ref(&self) -> &str {
-        &self.0
     }
 }
 
@@ -177,29 +150,6 @@ impl PartialEq<Name> for String {
 impl PartialEq<Name> for &str {
     fn eq(&self, other: &Name) -> bool {
         *self == other.0
-    }
-}
-
-impl fmt::Display for Name {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::ToSql for Name {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        self.0.to_sql()
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for Name {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
     }
 }
 

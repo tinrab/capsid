@@ -94,21 +94,7 @@ impl<'de> Deserialize<'de> for ContentDigest {
 
 // Columns hold the `sha256:<hex>` form, like JSON.
 #[cfg(feature = "sql")]
-impl rusqlite::ToSql for ContentDigest {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::from(self.to_string()))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for ContentDigest {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-    }
-}
+capsid_core::sql_text!(ContentDigest);
 
 #[derive(Clone, Default)]
 pub struct Hasher {
