@@ -2,7 +2,10 @@ use std::{num::NonZeroU16, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, Error, Result, VERSION};
+use crate::{
+    AttemptId, Error, Result, VERSION,
+    conversion::{to_u32, to_usize},
+};
 
 pub const MAX_PORTS: usize = 16;
 
@@ -25,12 +28,12 @@ pub fn data_header(count: usize) -> Result<[u8; DATA_HEADER_BYTES]> {
             "TCP data frame exceeds {MAX_DATA_BYTES} bytes"
         )));
     }
-    Ok((count as u32).to_be_bytes())
+    Ok(to_u32(count, "TCP data frame length")?.to_be_bytes())
 }
 
 // The length a data frame header announces; `None` ends the stream.
 pub fn data_length(header: [u8; DATA_HEADER_BYTES]) -> Result<Option<usize>> {
-    match u32::from_be_bytes(header) as usize {
+    match to_usize(u32::from_be_bytes(header), "TCP data frame length")? {
         0 => Ok(None),
         count if count > MAX_DATA_BYTES => Err(Error::invalid(format!(
             "TCP data frame exceeds {MAX_DATA_BYTES} bytes"
@@ -109,7 +112,7 @@ mod tests {
             Some(MAX_DATA_BYTES)
         );
         assert!(data_header(MAX_DATA_BYTES + 1).is_err());
-        assert!(data_length(((MAX_DATA_BYTES + 1) as u32).to_be_bytes()).is_err());
+        assert!(data_length(to_u32(MAX_DATA_BYTES + 1, "length")?.to_be_bytes()).is_err());
         assert!(verify_receipt(*RECEIPT).is_ok());
         assert!(verify_receipt(*b"DONT").is_err());
         Ok(())

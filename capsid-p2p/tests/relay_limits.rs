@@ -173,8 +173,8 @@ async fn test_relay_transit_bandwidth_is_shared_across_independent_circuits() ->
     );
     let started = Instant::now();
     let mut work = JoinSet::new();
-    for (index, (mut sending, mut receiving)) in pairs.into_iter().enumerate() {
-        let expected = vec![index as u8 + 1; 16 * 1024];
+    for (fill, (mut sending, mut receiving)) in (1u8..).zip(pairs) {
+        let expected = vec![fill; 16 * 1024];
         let bytes = expected.clone();
         work.spawn(async move {
             sending.write_all(&bytes).await?;

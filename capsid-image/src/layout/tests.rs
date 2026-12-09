@@ -1,4 +1,4 @@
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, len_u64, testing::Result};
 
 use super::*;
 
@@ -64,7 +64,7 @@ fn test_diff_id_and_expansion_budget_include_bytes_after_the_end_marker() -> Res
     );
     verify(&bytes)?;
     let limits = ImageLimits {
-        expanded_bytes: bytes.len() as u64 - 1,
+        expanded_bytes: len_u64(bytes.len()) - 1,
         ..ImageLimits::default()
     };
     let digest = ContentDigest::of(&bytes);

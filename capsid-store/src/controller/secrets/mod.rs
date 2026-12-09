@@ -6,7 +6,7 @@ use capsid_host::secret::{
 };
 use capsid_model::{
     Instance, ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, WorkloadId,
-    api::{SecretInspection, SecretMetadata, SecretUse},
+    api::{Dependents, SecretInspection, SecretMetadata},
     time::UnixMillis,
     validate_secret_bindings,
 };
@@ -272,7 +272,7 @@ fn bound(
     }
 }
 
-fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<SecretUse>> {
+fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<Dependents>> {
     let id = secret.reference.id.to_string();
     let queries = USERS
         .iter()
@@ -282,7 +282,7 @@ fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<SecretU
     for (kind, query, key) in queries {
         let names: Vec<String> = records::values(connection, query, params![secret.project, key])?;
         if !names.is_empty() {
-            users.push(SecretUse {
+            users.push(Dependents {
                 kind: kind.to_owned(),
                 names,
             });

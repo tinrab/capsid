@@ -12,7 +12,7 @@ use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    AttemptId, PublishedPort,
+    AttemptId, PublishedPort, Validate,
     publication::{Failure, Http, HttpInspection},
 };
 use capsid_protocol::forwarding;
@@ -151,8 +151,7 @@ impl Drop for Admission {
     fn drop(&mut self) {
         if let Some(clock) = &self.clock {
             let mut deadline = lock(clock);
-            *deadline = (*deadline)
-                .min(Instant::now() + Duration::from_millis(self.shared.limits.header_timeout_ms));
+            *deadline = (*deadline).min(Instant::now() + self.shared.limits.header_timeout());
         }
 
         let mut counts = self.shared.counts();
@@ -261,7 +260,7 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, binding: PublishedPo
         return;
     }
 
-    let header_timeout = Duration::from_millis(shared.limits.header_timeout_ms);
+    let header_timeout = shared.limits.header_timeout();
     let clock: Clock = Arc::new(Mutex::new(Instant::now() + header_timeout));
     let service = service_fn(|request| {
         forward::request(

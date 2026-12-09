@@ -1,6 +1,6 @@
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    HookId, ProjectId, RequestId,
+    HookId, ProjectId, RequestId, Validate,
     admission::{
         Admitted, Decision, Hook, HookFailure, HookSpec, MAX_HOOKS, Mode, Operation, Outcome,
         bounded_reason, validate_hook_name,

@@ -13,6 +13,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, ChildBudget, EgressPolicy, InstanceId, LeaseToken, NodeId, RequestId, Resources,
+    Validate,
     event::{Page as EventPage, Query as EventQuery},
     ledger::{
         Access, AppendRequest, Binding, Lease, LeaseRequest, LedgerOperation, LedgerReply,

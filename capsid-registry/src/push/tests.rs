@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use capsid_core::len_u64;
 use capsid_model::RegistryReference;
 use capsid_oci_spec::image::MediaType;
 use capsid_protocol::ContentDigest;
@@ -164,7 +165,7 @@ async fn test_a_push_skips_present_blobs_and_asks_for_a_push_token() -> Result {
         let path = directory.path().join(ContentDigest::of(blob).hex());
         std::fs::write(&path, blob)?;
         session
-            .push_blob(&ContentDigest::of(blob), &path, blob.len() as u64)
+            .push_blob(&ContentDigest::of(blob), &path, len_u64(blob.len()))
             .await?;
     }
     let manifest = br#"{"schemaVersion":2}"#;

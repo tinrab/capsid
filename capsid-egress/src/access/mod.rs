@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU16,
 };
 
-use capsid_core::string_newtype;
+use capsid_core::{Failure, string_newtype};
 use capsid_host::net::hop;
 use capsid_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
 use serde::{Deserialize, Serialize};
@@ -168,14 +168,15 @@ pub enum Definition {
     Broker(BrokerRoute),
 }
 
+// The model's `Valid` holds a definition, so its error crosses as a failure
+// that keeps the egress error's category and message.
 impl Validate for Definition {
-    type Error = Error;
-
-    fn validate(&self) -> Result<()> {
+    fn validate(&self) -> capsid_model::Result<()> {
         match self {
             Self::Policy(policy) => policy.validate(),
             Self::Broker(route) => route.validate(),
         }
+        .map_err(|error| capsid_model::Error::Failure(Failure::wrap(error)))
     }
 }
 

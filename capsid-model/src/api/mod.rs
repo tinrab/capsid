@@ -177,13 +177,15 @@ pub struct SecretInspection {
     pub metadata: SecretMetadata,
 
     // What binds the secret, which keeps it from being removed.
-    pub users: Vec<SecretUse>,
+    pub users: Vec<Dependents>,
 }
 
-// Up to ten records of one kind, such as instances or workloads, by name.
+// Up to ten records of one kind, such as instances or workloads, by name,
+// that keep another record, such as a secret or a project, from being
+// removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SecretUse {
+pub struct Dependents {
     pub kind: String,
 
     pub names: Vec<String>,

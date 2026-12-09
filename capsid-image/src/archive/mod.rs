@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
 };
 
-use crate::Error;
+use crate::{Error, conversion::to_usize};
 
 pub(crate) const MAX_HEADER_BYTES: u64 = 1024 * 1024;
 const BLOCK: u64 = 512;
@@ -79,7 +79,7 @@ pub(crate) fn visit(
             }
 
             // The ceiling is checked before allocating or reading the payload.
-            let mut bytes = vec![0; size as usize];
+            let mut bytes = vec![0; to_usize(size, "tar extension header size")?];
             source.read_exact(&mut bytes).map_err(Error::input)?;
             drain(source, (BLOCK - size % BLOCK) % BLOCK)?;
             offset = next_offset(offset, size)?;

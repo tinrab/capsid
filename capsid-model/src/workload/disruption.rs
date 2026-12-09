@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    Validate,
     error::{Error, Result},
     workload::MAX_REPLICAS,
 };
@@ -20,15 +21,17 @@ pub enum Budget {
     MaxUnavailable(u16),
 }
 
-impl Budget {
-    pub fn validate(self) -> Result<()> {
-        let (Self::MinReady(count) | Self::MaxUnavailable(count)) = self;
+impl Validate for Budget {
+    fn validate(&self) -> Result<()> {
+        let (Self::MinReady(count) | Self::MaxUnavailable(count)) = *self;
         if count > MAX_REPLICAS {
             return Err(Error::invalid("disruption budget counts must be 0..16"));
         }
         Ok(())
     }
+}
 
+impl Budget {
     // The replicas that must stay ready while `desired` are asked for.
     pub fn required(self, desired: u16) -> u16 {
         match self {

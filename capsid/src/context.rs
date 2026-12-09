@@ -14,6 +14,7 @@ use capsid_client::{Client, Credentials, DEFAULT_SOCKET, ssh};
 use capsid_core::{IgnoreNotFound, files::atomic_write};
 use capsid_error::{Error, Result};
 use capsid_host::lock_file;
+use capsid_model::NAME;
 use capsid_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -152,17 +153,7 @@ struct Listing<'a> {
 }
 
 fn name(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > 63
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-    {
-        return Err(Error::invalid(
-            "context name requires 1..63 letters, digits, '-' or '_'",
-        ));
-    }
-    Ok(())
+    Ok(NAME.validate(value)?)
 }
 
 fn directory() -> Result<PathBuf> {

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Name,
+    Name, Validate,
     error::{Error, Result},
     private_network::{Caller, ServicePort},
 };
@@ -130,7 +130,27 @@ impl HttpRule {
         Ok(rule)
     }
 
-    pub fn validate(&self) -> Result<()> {
+    fn admits_path(&self, path: &str) -> bool {
+        match self.path.strip_suffix('*') {
+            Some(prefix) => path.starts_with(prefix) || path == &prefix[..prefix.len() - 1],
+            None => path == self.path,
+        }
+    }
+
+    // Whether this rule admits `request` from `caller`.
+    pub fn admits(&self, request: &HttpRequest<'_>, caller: &Identity) -> bool {
+        self.admits_path(request.path)
+            && (self.methods.is_empty() || self.methods.iter().any(|m| m == request.method))
+            && (self.callers.is_empty() || self.callers.iter().any(|c| caller.is(c)))
+            && (!request.upgrade || self.upgrade)
+            && self.headers.iter().all(|(name, wanted)| {
+                (request.header)(name).is_some_and(|value| wanted == "*" || value == wanted)
+            })
+    }
+}
+
+impl Validate for HttpRule {
+    fn validate(&self) -> Result<()> {
         // A prefix keeps its slash: `/v1/*` matches below `/v1/`.
         let pattern = self.path.strip_suffix('*').unwrap_or(&self.path);
         if self.path.len() > MAX_PATH_BYTES
@@ -174,24 +194,6 @@ impl HttpRule {
         }
         Ok(())
     }
-
-    fn admits_path(&self, path: &str) -> bool {
-        match self.path.strip_suffix('*') {
-            Some(prefix) => path.starts_with(prefix) || path == &prefix[..prefix.len() - 1],
-            None => path == self.path,
-        }
-    }
-
-    // Whether this rule admits `request` from `caller`.
-    pub fn admits(&self, request: &HttpRequest<'_>, caller: &Identity) -> bool {
-        self.admits_path(request.path)
-            && (self.methods.is_empty() || self.methods.iter().any(|m| m == request.method))
-            && (self.callers.is_empty() || self.callers.iter().any(|c| caller.is(c)))
-            && (!request.upgrade || self.upgrade)
-            && self.headers.iter().all(|(name, wanted)| {
-                (request.header)(name).is_some_and(|value| wanted == "*" || value == wanted)
-            })
-    }
 }
 
 fn unreserved(byte: u8) -> bool {
@@ -199,9 +201,12 @@ fn unreserved(byte: u8) -> bool {
 }
 
 fn hex(byte: u8) -> Option<u8> {
-    char::from(byte)
-        .to_digit(16)
-        .and_then(|value| u8::try_from(value).ok())
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 // A request path as rules match it and the backend receives it: encoded

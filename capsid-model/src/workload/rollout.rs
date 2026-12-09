@@ -2,7 +2,7 @@ use capsid_core::{named_enum, one, range, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, NodeId, RequestId, RevisionId,
+    InstanceId, NodeId, RequestId, RevisionId, Validate,
     error::{Error, Result},
     publication::{SPLIT_PERCENT, Split},
     time::{BootTime, UnixMillis},
@@ -76,8 +76,8 @@ impl Default for UpdateSettings {
     }
 }
 
-impl UpdateSettings {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for UpdateSettings {
+    fn validate(&self) -> Result<()> {
         range::check(
             "update ready_timeout_ms",
             self.ready_timeout_ms,

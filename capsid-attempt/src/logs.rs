@@ -3,7 +3,7 @@ use std::path::Path;
 use capsid_error::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId,
+    AttemptId, Validate,
     logs::{LogStream, RetainedLog},
 };
 use capsid_protocol::GuestResult;

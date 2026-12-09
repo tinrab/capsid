@@ -8,7 +8,7 @@ use capsid_core::millis;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Error, Result};
+use crate::{Error, Result, Validate};
 
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -42,11 +42,20 @@ impl UnixMillis {
         self.0 / 1000
     }
 
+    // The instant as a calendar time; `None` past what `jiff` represents.
+    pub fn to_jiff(self) -> Option<jiff::Timestamp> {
+        let ms = i64::try_from(self.0).ok()?;
+        jiff::Timestamp::from_millisecond(ms).ok()
+    }
+
+    // `None` for a time before the epoch.
+    pub fn from_jiff(time: jiff::Timestamp) -> Option<Self> {
+        u64::try_from(time.as_millisecond()).ok().map(Self)
+    }
+
     // RFC 3339 in UTC, to the second.
     pub fn timestamp(self) -> String {
-        i64::try_from(self.0)
-            .ok()
-            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        self.to_jiff()
             .map_or_else(|| self.0.to_string(), |time| format!("{time:.0}"))
     }
 
@@ -107,9 +116,11 @@ impl BootId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
 
+impl Validate for BootId {
     // A kernel boot ID is the UUID in /proc/sys/kernel/random/boot_id.
-    pub fn validate(&self) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         Uuid::parse_str(&self.0)
             .map(|_| ())
             .map_err(|_| Error::invalid("invalid kernel boot identity"))

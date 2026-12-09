@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Valid, WorkloadId,
+    DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Valid, Validate,
+    WorkloadId,
     ledger::Access,
     placement::Rules,
     time::UnixMillis,

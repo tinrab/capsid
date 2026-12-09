@@ -8,7 +8,7 @@ use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_identity::{Identity, MemberInfo, PeerDigest};
 use capsid_model::{
-    AgentTag, NodeId,
+    AgentTag, NodeId, Validate,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,

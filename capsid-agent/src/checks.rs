@@ -46,16 +46,16 @@ impl Check {
                     port: http.port.get(),
                     path: http.path.clone(),
                 },
-                http.timing(),
+                http.timing,
             )?),
             Probe::Tcp(tcp) => Self::Port(Monitor::start(
                 Target::Tcp {
                     port: tcp.port.get(),
                 },
-                tcp.timing(),
+                tcp.timing,
             )?),
             Probe::Command(command) => {
-                Self::Command(CommandCheck::new(command.argv.clone(), command.timing()))
+                Self::Command(CommandCheck::new(command.argv.clone(), command.timing))
             }
         })
     }
@@ -470,7 +470,7 @@ mod tests {
             port,
             path: "/".into(),
         };
-        let monitor = Monitor::start(target, probe.timing())?;
+        let monitor = Monitor::start(target, probe.timing)?;
         let first = receive
             .recv_timeout(Duration::from_secs(2))
             .map_err(io::Error::other)?;

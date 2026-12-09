@@ -8,7 +8,7 @@ use capsid_core::units::DAY_MS;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_model::{
-    AttemptId, CredentialId, Instance, InstanceId, IssuerId, ObservedState, ProjectId,
+    AttemptId, CredentialId, Instance, InstanceId, IssuerId, ObservedState, ProjectId, Validate,
     issuer::{
         Credential, CredentialState, Issuer, IssuerInspection, IssuerSpec, MAX_ISSUERS,
         PostgresUrl, validate_issuer_name,

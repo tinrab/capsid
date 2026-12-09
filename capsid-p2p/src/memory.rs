@@ -1,4 +1,4 @@
-use capsid_core::units::MIB;
+use capsid_core::{len_u64, units::MIB};
 use serde::{Deserialize, Serialize};
 
 use crate::{Config, MEMORY_RESERVATION_VERSION, Result, local::MAX_LOCAL_FRAME_BYTES};
@@ -32,36 +32,38 @@ impl Config {
 
 pub(crate) fn reservation(config: &Config) -> MemoryReservation {
     let limits = &config.limits;
-    let streams = (limits.streams + limits.management_streams) as u64;
+    let streams = len_u64(limits.streams + limits.management_streams);
+    let frame_bytes = len_u64(limits.frame_bytes);
+    let commands = len_u64(limits.commands);
+    let events = len_u64(limits.events);
+    let gossip_bytes = len_u64(limits.gossip_bytes);
     // Every established connection can hold a full bounded Yamux receive window.
     // Allow a second copy for decoding and two MiB of connection/socket overhead.
-    let window = (streams + INTERNAL_STREAMS as u64) * STREAM_WINDOW_BYTES as u64;
+    let window = (streams + len_u64(INTERNAL_STREAMS)) * len_u64(STREAM_WINDOW_BYTES);
     let connections = u64::from(limits.connections) * (2 * window + 2 * MIB);
     // Pending inbound and outbound Noise negotiations each have their own budget.
     let handshakes = 2 * u64::from(limits.connections) * MIB;
     // Local JSON bytes, decoded values, serialization and frame copies can coexist.
-    let clients = limits.commands
+    let clients = commands
         + if config.management.is_some() {
-            limits.management_streams
+            len_u64(limits.management_streams)
         } else {
             0
         };
-    let local = clients as u64 * MAX_LOCAL_FRAME_BYTES as u64 * 4;
-    let frames = streams * (2 * limits.frame_bytes as u64 + MIB);
-    let commands = limits.commands as u64 * limits.gossip_bytes as u64;
+    let local = clients * len_u64(MAX_LOCAL_FRAME_BYTES) * 4;
+    let frames = streams * (2 * frame_bytes + MIB);
+    let publications = commands * gossip_bytes;
     // Both incoming gossip and local publication have a separate global rate.
     // Retain 30 seconds for the duplicate cache plus queued events and validation.
-    let gossip_cache = (60 * u64::from(limits.gossip_per_second)
-        + limits.events as u64
-        + limits.validations as u64 * 2)
-        * (limits.gossip_bytes as u64 + 1024)
-        * 4;
+    let gossip_cache =
+        (60 * u64::from(limits.gossip_per_second) + events + len_u64(limits.validations) * 2)
+            * (gossip_bytes + 1024)
+            * 4;
     // Gossipsub 0.50.1 also has a fixed 20,000-entry control queue per peer.
     // Include that queue, our configured data queue, and initial topic notices.
-    let gossip_queues = config.peers.len() as u64
-        * (20_000 + limits.commands as u64 + config.topics.len() as u64)
-        * ((limits.gossip_bytes as u64 + 1024).max(GOSSIP_CONTROL_BYTES as u64)
-            + limits.events as u64 * 32)
+    let gossip_queues = len_u64(config.peers.len())
+        * (20_000 + commands + len_u64(config.topics.len()))
+        * ((gossip_bytes + 1024).max(len_u64(GOSSIP_CONTROL_BYTES)) + events * 32)
         * 4;
     let gossip = if config.topics.is_empty() {
         0
@@ -69,11 +71,12 @@ pub(crate) fn reservation(config: &Config) -> MemoryReservation {
         gossip_cache + gossip_queues
     };
     let relay = config.relay_server.as_ref().map_or(0, |limits| {
-        (limits.circuits + limits.reservations) as u64 * MIB
+        len_u64(limits.circuits + limits.reservations) * MIB
     });
     MemoryReservation {
         version: MEMORY_RESERVATION_VERSION,
         memory_mib: RUNTIME_MIB
-            + (connections + handshakes + local + frames + commands + gossip + relay).div_ceil(MIB),
+            + (connections + handshakes + local + frames + publications + gossip + relay)
+                .div_ceil(MIB),
     }
 }

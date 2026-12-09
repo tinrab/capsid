@@ -64,8 +64,6 @@ impl Rules {
 }
 
 impl Validate for Rules {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.prefer.len() > MAX_PREFERENCES
             || self.prefer.iter().any(|preference| {

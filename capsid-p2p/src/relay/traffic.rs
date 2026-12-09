@@ -1,14 +1,21 @@
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
+use capsid_core::len_u64;
 use tokio::time::Instant;
 
 use crate::{
     Error, Result,
-    traffic::{IO_CHUNK, QUANTUM},
+    traffic::{IO_CHUNK, QUANTUM, grant, quantum_bytes},
 };
+
+// A completed write cannot reserve a share forever while its owner waits for
+// application data, so a direction stays live this long across refill
+// wakeups.
+const DEMAND_GRACE: Duration = QUANTUM.saturating_mul(4);
 
 pub(crate) struct Traffic {
     capacity: u64,
@@ -29,9 +36,15 @@ struct Demand {
     used: u64,
 }
 
+impl Demand {
+    fn is_live(&self, now: Instant) -> bool {
+        self.active && now.duration_since(self.seen) <= DEMAND_GRACE
+    }
+}
+
 impl Traffic {
     pub(crate) fn new(bytes_per_second: u64) -> Self {
-        let capacity = bytes_per_second / 50;
+        let capacity = quantum_bytes(bytes_per_second);
         Self {
             capacity,
             state: Mutex::new(State {
@@ -93,13 +106,13 @@ impl Ticket {
             .ok_or_else(|| Error::internal("relay I/O lease lost"))?;
         demand.active = true;
         demand.seen = now;
-        // A completed write cannot reserve a share forever while its owner waits
-        // for application data. Keep a short grace period across refill wakeups.
-        let active = state
-            .directions
-            .values()
-            .filter(|demand| demand.active && now.duration_since(demand.seen) <= QUANTUM * 4)
-            .count() as u64;
+        let active = len_u64(
+            state
+                .directions
+                .values()
+                .filter(|demand| demand.is_live(now))
+                .count(),
+        );
         let share = if self.traffic.capacity >= active {
             self.traffic.capacity / active.max(1)
         } else {
@@ -108,33 +121,31 @@ impl Ticket {
             let rank = state
                 .directions
                 .iter()
-                .filter(|(_, demand)| {
-                    demand.active && now.duration_since(demand.seen) <= QUANTUM * 4
-                })
+                .filter(|(_, demand)| demand.is_live(now))
                 .position(|(id, _)| *id == self.id)
-                .ok_or_else(|| Error::internal("relay I/O demand lost"))?
-                as u64;
+                .map(len_u64)
+                .ok_or_else(|| Error::internal("relay I/O demand lost"))?;
             u64::from((rank + active - state.turn % active) % active < self.traffic.capacity)
         };
         let demand = state
             .directions
             .get(&self.id)
             .ok_or_else(|| Error::internal("relay I/O lease lost"))?;
-        let count = share
-            .saturating_sub(demand.used)
-            .min(state.remaining)
-            .min(maximum.min(IO_CHUNK) as u64);
-        state.remaining -= count;
+        let count = grant(
+            share.saturating_sub(demand.used).min(state.remaining),
+            maximum.min(IO_CHUNK),
+        );
+        state.remaining -= len_u64(count);
         if let Some(demand) = state.directions.get_mut(&self.id) {
-            demand.used += count;
+            demand.used += len_u64(count);
         }
-        Ok((count as usize, state.next))
+        Ok((count, state.next))
     }
 
     pub(crate) fn complete(&self, granted: usize, used: usize, epoch: Instant, pending: bool) {
         let mut state = self.traffic.lock();
         if state.next == epoch {
-            let unused = (granted - used) as u64;
+            let unused = len_u64(granted - used);
             state.remaining = (state.remaining + unused).min(self.traffic.capacity);
             if let Some(demand) = state.directions.get_mut(&self.id) {
                 demand.used = demand.used.saturating_sub(unused);
@@ -179,7 +190,7 @@ mod tests {
             }
         }
         for _ in 0..6 {
-            tokio::time::sleep(QUANTUM + std::time::Duration::from_millis(5)).await;
+            tokio::time::sleep(QUANTUM + Duration::from_millis(5)).await;
             for (index, ticket) in tickets.iter().enumerate() {
                 let (bytes, epoch) = ticket.take(1)?;
                 counts[index] += bytes;

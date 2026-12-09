@@ -6,7 +6,10 @@ use std::{
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
-use crate::Error;
+use crate::{
+    Error,
+    conversion::{to_u32, to_usize},
+};
 
 const CHUNK: usize = 16 * 1024;
 const DATA: u8 = 1;
@@ -42,12 +45,16 @@ impl Reader {
 
             self.header_read += buffer.filled().len();
             if self.header_read == 5 {
-                let length = u32::from_be_bytes([
-                    self.header[1],
-                    self.header[2],
-                    self.header[3],
-                    self.header[4],
-                ]) as usize;
+                let length = to_usize(
+                    u32::from_be_bytes([
+                        self.header[1],
+                        self.header[2],
+                        self.header[3],
+                        self.header[4],
+                    ]),
+                    "local stream frame length",
+                )
+                .map_err(invalid_data)?;
                 let valid = match self.header[0] {
                     DATA => (1..=CHUNK).contains(&length),
                     FIN | COMPLETE => length == 0,
@@ -140,12 +147,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
         }
     }
 
-    fn queue(&mut self, kind: u8, bytes: &[u8]) {
+    fn queue(&mut self, kind: u8, bytes: &[u8]) -> io::Result<()> {
+        let length = frame_length(bytes)?;
         self.write_bytes.clear();
         self.write_bytes.push(kind);
-        self.write_bytes.extend((bytes.len() as u32).to_be_bytes());
+        self.write_bytes.extend(length.to_be_bytes());
         self.write_bytes.extend(bytes);
         self.written = 0;
+        Ok(())
     }
 
     fn poll_pending(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -227,7 +236,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
         }
 
         let count = bytes.len().min(CHUNK);
-        this.queue(DATA, &bytes[..count]);
+        this.queue(DATA, &bytes[..count])?;
         Poll::Ready(Ok(count))
     }
 
@@ -245,7 +254,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
 
         ready!(this.poll_pending(cx))?;
         if !this.fin_queued {
-            this.queue(FIN, &[]);
+            this.queue(FIN, &[])?;
             this.fin_queued = true;
         }
 
@@ -257,13 +266,21 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
     }
 }
 
+fn invalid_data(error: Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+fn frame_length(bytes: &[u8]) -> io::Result<u32> {
+    to_u32(bytes.len(), "local stream frame length").map_err(invalid_data)
+}
+
 fn failed() -> io::Error {
     io::Error::new(io::ErrorKind::ConnectionAborted, Error::StreamFailed)
 }
 
 async fn send(writer: &mut (impl AsyncWrite + Unpin), kind: u8, bytes: &[u8]) -> io::Result<()> {
     writer.write_u8(kind).await?;
-    writer.write_u32(bytes.len() as u32).await?;
+    writer.write_u32(frame_length(bytes)?).await?;
     writer.write_all(bytes).await?;
     writer.flush().await
 }

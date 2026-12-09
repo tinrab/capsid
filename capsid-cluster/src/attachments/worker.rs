@@ -22,7 +22,7 @@ use capsid_host::{
 };
 use capsid_membership::load_membership;
 use capsid_model::{
-    AttemptId, DesiredState, Instance, RequestId, TicketId,
+    AttemptId, DesiredState, Instance, RequestId, TicketId, Validate,
     cluster::{Role, WorkerSession},
     logs::RetainedLog,
     management as remote,

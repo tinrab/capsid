@@ -1,6 +1,7 @@
 use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use capsid_core::len_u64;
 use capsid_image::Limit;
 use capsid_model::RegistryReference;
 use capsid_oci_spec::image::MediaType;
@@ -172,7 +173,7 @@ impl Payload<'_> {
         Ok(match self {
             Self::Bytes(bytes, media) => (
                 Body::from(bytes.to_vec()),
-                bytes.len() as u64,
+                len_u64(bytes.len()),
                 (*media).to_owned(),
             ),
             Self::File(path, size) => {
@@ -564,7 +565,7 @@ impl RegistrySession {
         let mut body = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = self.next_chunk(&mut stream).await? {
-            if body.len() as u64 + chunk.len() as u64 > maximum {
+            if len_u64(body.len() + chunk.len()) > maximum {
                 return Err(Error::Limit(Limit::ResponseBytes));
             }
 

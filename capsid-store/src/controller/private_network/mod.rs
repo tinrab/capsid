@@ -16,7 +16,6 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     controller::{ControllerStore, projects::quota},
@@ -467,7 +466,7 @@ impl ControllerStore {
         let canary = canary(&backends);
         let backends = publication::ordered(
             backends,
-            Uuid::new_v4().as_u128() as usize,
+            publication::random_turn(),
             canary.as_ref().map(|canary| canary.percent),
             |backend| {
                 canary

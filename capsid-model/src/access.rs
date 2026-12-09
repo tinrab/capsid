@@ -361,8 +361,6 @@ pub struct PutRoleRequest {
 }
 
 impl Validate for PutRoleRequest {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         NAME.validate(&self.name)?;
         if self.actions.is_empty() || self.actions.len() > MAX_ROLE_ACTIONS {
@@ -603,8 +601,6 @@ pub struct GrantRequest {
 }
 
 impl Validate for GrantRequest {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         NAME.validate(&self.role)?;
         if self
@@ -740,8 +736,6 @@ pub struct CreateTokenRequest {
 }
 
 impl Validate for CreateTokenRequest {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         NAME.validate(&self.name)?;
         if self.ttl_ms == 0 || self.ttl_ms > MAX_TOKEN_TTL_MS {

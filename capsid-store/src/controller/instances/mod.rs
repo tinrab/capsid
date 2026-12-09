@@ -4,7 +4,7 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
     ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId,
-    RunSpec, StartupStage,
+    RunSpec, StartupStage, Validate,
     api::Creation,
     execution::HISTORY_CAPACITY,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},

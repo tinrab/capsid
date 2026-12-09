@@ -8,6 +8,7 @@ use std::{
     },
 };
 
+use capsid_core::len_u64;
 use capsid_file::{Durability, Entry, Node, Result, Root, Snapshot, Tree};
 use capsid_protocol::{
     ContentDigest, VERSION,
@@ -220,7 +221,7 @@ fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> Result<()> 
     assert_eq!(fs::read_dir(receiver_scratch.path())?.count(), 0);
     let mut damaged = Vec::new();
     let mut cursor = Cursor::new(&bytes);
-    while cursor.position() < bytes.len() as u64 {
+    while cursor.position() < len_u64(bytes.len()) {
         let mut packet: serde_json::Value = read_frame(&mut cursor)?;
         if packet["kind"] == "data"
             && let Some(encoded) = packet["bytes"].as_str()

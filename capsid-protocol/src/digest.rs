@@ -4,6 +4,7 @@ use std::{
     str::FromStr,
 };
 
+use capsid_core::len_u64;
 use capsid_oci_spec::{Digest as OciDigest, DigestAlgorithm};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -106,7 +107,7 @@ pub struct Hasher {
 impl Hasher {
     pub fn update(&mut self, bytes: &[u8]) {
         self.state.update(bytes);
-        self.bytes += bytes.len() as u64;
+        self.bytes += len_u64(bytes.len());
     }
 
     pub fn length(&self) -> u64 {

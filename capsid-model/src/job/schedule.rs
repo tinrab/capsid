@@ -3,7 +3,7 @@ use croner::{
     Cron,
     parser::{CronParser, Seconds},
 };
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 use crate::{error::Result, time::UnixMillis};
@@ -66,25 +66,23 @@ impl Schedule {
     }
 
     pub fn next_after(&self, after: UnixMillis) -> Option<UnixMillis> {
-        let start = Timestamp::from_millisecond(i64::try_from(after.as_ms()).ok()?).ok()?;
+        let start = after.to_jiff()?;
         let next = self
             .cron
             .find_next_occurrence(&start.to_zoned_datetime(self.zone.clone()), false)
             .ok()?;
-        u64::try_from(next.timestamp().as_millisecond())
-            .ok()
-            .map(UnixMillis::from_ms)
+        UnixMillis::from_jiff(next.timestamp())
     }
 
     // The latest slot after `last` that is not after `now`; missed slots
     // collapse into it, so an outage starts one run, not one per slot.
     pub fn due(&self, last: UnixMillis, now: UnixMillis) -> Option<UnixMillis> {
-        let start = Timestamp::from_millisecond(i64::try_from(now.as_ms()).ok()?).ok()?;
+        let start = now.to_jiff()?;
         let previous = self
             .cron
             .find_previous_occurrence(&start.to_zoned_datetime(self.zone.clone()), true)
             .ok()?;
-        let slot = UnixMillis::from_ms(u64::try_from(previous.timestamp().as_millisecond()).ok()?);
+        let slot = UnixMillis::from_jiff(previous.timestamp())?;
         (slot > last).then_some(slot)
     }
 }

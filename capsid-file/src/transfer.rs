@@ -3,7 +3,7 @@ use std::{
     path::Path,
 };
 
-use capsid_core::{encoding, truncate};
+use capsid_core::{encoding, len_u64, truncate};
 use capsid_protocol::{
     ContentDigest, HashingReader, HashingWriter, VERSION, read_frame, write_frame,
 };
@@ -164,7 +164,7 @@ impl Snapshot {
                     index: actual,
                     bytes,
                 } if actual == index && !bytes.is_empty() && bytes.len() <= CHUNK => {
-                    if output.length().saturating_add(bytes.len() as u64) > length {
+                    if output.length().saturating_add(len_u64(bytes.len())) > length {
                         return Err(Error::invalid("copy payload exceeds declared length"));
                     }
 

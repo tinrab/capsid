@@ -45,7 +45,8 @@ fn test_a_refusal_is_summed_up_by_its_most_hopeful_reason() {
 #[test]
 fn test_a_blocked_record_keeps_a_bounded_list_of_workers() {
     let refusal = Refusal::new(
-        (0..=u8::try_from(MAX_LISTED_WORKERS).unwrap_or(u8::MAX))
+        (0..=u8::MAX)
+            .take(MAX_LISTED_WORKERS + 1)
             .map(|byte| WorkerRejection {
                 node: node(byte),
                 rejection: Rejection::Unavailable,

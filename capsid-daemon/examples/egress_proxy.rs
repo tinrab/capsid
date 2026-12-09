@@ -195,7 +195,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
                 brokers: Default::default(),
                 limits: config.limits,
             }))
-            .map_err(capsid_egress::Error::into_io)?,
+            .map_err(io::Error::other)?,
         )
         .map_err(io::Error::other)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({

@@ -7,7 +7,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::{
-    HookId, NAME, ProjectId, RequestId,
+    HookId, NAME, ProjectId, RequestId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -76,19 +76,19 @@ pub struct HookSpec {
     #[serde(default)]
     pub mode: Mode,
 
-    #[serde(default = "default_timeout")]
+    #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u32,
 
     #[serde(default)]
     pub failure: Failure,
 }
 
-fn default_timeout() -> u32 {
+fn default_timeout_ms() -> u32 {
     DEFAULT_TIMEOUT_MS
 }
 
-impl HookSpec {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for HookSpec {
+    fn validate(&self) -> Result<()> {
         if self.operations.is_empty() {
             return Err(Error::invalid(
                 "a hook applies to at least one of deploy, create, and run",

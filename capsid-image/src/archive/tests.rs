@@ -3,7 +3,10 @@
     reason = "in-memory test fixtures must be well formed"
 )]
 
+use capsid_core::len_u64;
+
 use super::*;
+use crate::conversion::to_usize;
 
 fn header(kind: u8, size: u64) -> tar::Header {
     let mut header = tar::Header::new_gnu();
@@ -18,7 +21,7 @@ fn header(kind: u8, size: u64) -> tar::Header {
 }
 
 fn append(bytes: &mut Vec<u8>, kind: u8, body: &[u8]) {
-    bytes.extend_from_slice(header(kind, body.len() as u64).as_bytes());
+    bytes.extend_from_slice(header(kind, len_u64(body.len())).as_bytes());
     bytes.extend_from_slice(body);
     bytes.resize(bytes.len().next_multiple_of(512), 0);
 }
@@ -29,9 +32,13 @@ fn pax(records: &[(&str, &[u8])]) -> Vec<u8> {
         .append_pax_extensions(records.iter().copied())
         .unwrap();
     let bytes = builder.into_inner().unwrap();
-    let size = tar::Header::from_byte_slice(&bytes[..512])
-        .entry_size()
-        .unwrap() as usize;
+    let size = to_usize(
+        tar::Header::from_byte_slice(&bytes[..512])
+            .entry_size()
+            .unwrap(),
+        "pax size",
+    )
+    .unwrap();
     bytes[512..512 + size].to_vec()
 }
 

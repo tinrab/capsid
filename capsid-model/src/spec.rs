@@ -46,8 +46,10 @@ pub struct ChildBudget {
 
 impl ChildBudget {
     pub const MAX_CHILDREN: u16 = 256;
+}
 
-    pub fn validate(&self) -> Result<()> {
+impl Validate for ChildBudget {
+    fn validate(&self) -> Result<()> {
         if self.max == 0
             || self.max > Self::MAX_CHILDREN
             || self.vcpus == 0
@@ -279,8 +281,6 @@ impl Launch {
 }
 
 impl Validate for Launch {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.runtime.validate(&self.demand())?;
         validate_image(&self.image)?;
@@ -428,8 +428,6 @@ impl RunSpec {
 }
 
 impl Validate for RunSpec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.launch.restart.validate(self.auto_remove)?;
         self.launch.validate()
@@ -572,8 +570,6 @@ impl InstanceSpec {
 }
 
 impl Validate for InstanceSpec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.runtime.validate(&self.demand())?;
         self.resources.validate()?;

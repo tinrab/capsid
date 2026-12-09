@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::thread::JoinExt as _;
+use capsid_core::{millis, thread::JoinExt as _};
 use capsid_protocol::{
     Error as ProtocolError,
     forwarding::{
@@ -145,7 +145,7 @@ struct Activity {
 impl Activity {
     fn touch(&self) {
         self.last
-            .fetch_max(self.origin.elapsed().as_millis() as u64, Ordering::Relaxed);
+            .fetch_max(millis(self.origin.elapsed()), Ordering::Relaxed);
     }
 
     fn fail(&self) {

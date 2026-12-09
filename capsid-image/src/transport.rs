@@ -6,6 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use capsid_core::len_u64;
 use capsid_protocol::ContentDigest;
 use rustix::{
     fd::{AsFd, OwnedFd},
@@ -33,7 +34,7 @@ pub fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<()> {
             continue;
         }
 
-        if names.len() as u64 >= ImageLimits::default().files - 2 {
+        if len_u64(names.len()) >= ImageLimits::default().files - 2 {
             return Err(Error::Limit(Limit::LayoutFiles));
         }
 
@@ -115,13 +116,13 @@ struct BoundedWriter<'a> {
 
 impl Write for BoundedWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() as u64 > self.remaining {
+        if len_u64(bytes.len()) > self.remaining {
             self.exceeded = true;
             return Err(io::ErrorKind::FileTooLarge.into());
         }
 
         let count = self.output.write(bytes)?;
-        self.remaining -= count as u64;
+        self.remaining -= len_u64(count);
         Ok(count)
     }
 
@@ -288,7 +289,7 @@ mod tests {
         header.set_cksum();
         writer.append_data(&mut header, "index.json", &b"x"[..])?;
         let mut bytes = writer.into_inner()?;
-        let limit = bytes.len() as u64;
+        let limit = len_u64(bytes.len());
         bytes.extend_from_slice(b"over budget");
         let root = tempfile::tempdir()?;
         let limits = ImageLimits {

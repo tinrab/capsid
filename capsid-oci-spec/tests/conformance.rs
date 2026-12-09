@@ -44,10 +44,12 @@ fn test_checked_digest_and_size_boundaries() {
     }
     assert_eq!(DescriptorSize::try_from(0).unwrap().get(), 0);
     assert_eq!(
-        DescriptorSize::try_from(i64::MAX as u64).unwrap().get(),
-        i64::MAX as u64
+        DescriptorSize::try_from(i64::MAX.unsigned_abs())
+            .unwrap()
+            .get(),
+        i64::MAX.unsigned_abs()
     );
-    assert!(DescriptorSize::try_from(i64::MAX as u64 + 1).is_err());
+    assert!(DescriptorSize::try_from(i64::MAX.unsigned_abs() + 1).is_err());
     assert!(serde_json::from_str::<DescriptorSize>("-1").is_err());
 }
 

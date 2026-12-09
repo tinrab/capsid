@@ -19,11 +19,11 @@ pub struct WorkspaceMountRequest {
 
     pub target: String,
 
-    #[serde(default = "read_only")]
+    #[serde(default = "default_access")]
     pub access: Access,
 }
 
-fn read_only() -> Access {
+fn default_access() -> Access {
     Access::ReadOnly
 }
 

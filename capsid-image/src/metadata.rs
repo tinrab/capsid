@@ -5,6 +5,7 @@ use tar::{EntryType, Header};
 use crate::{
     Error, Result,
     archive::{Entry, decimal},
+    conversion::to_u32,
 };
 
 const MIN_TIME_NS: i128 = -2_147_483_648_000_000_000;
@@ -176,7 +177,7 @@ fn timestamp(value: &[u8]) -> Result<()> {
         decimal(digits.as_bytes())?
     };
     let magnitude = i128::from(seconds) * 1_000_000_000
-        + i128::from(nanoseconds) * 10_i128.pow(9 - digits.len() as u32);
+        + i128::from(nanoseconds) * 10_i128.pow(to_u32(9 - digits.len(), "timestamp precision")?);
     time_range(if negative { -magnitude } else { magnitude })
 }
 

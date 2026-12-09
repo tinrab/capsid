@@ -28,7 +28,6 @@ use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 use tokio::net::UnixStream;
-use uuid::Uuid;
 
 // How long one backend's worker may take to accept a connection before the
 // caller's worker tries the next; all of them share `CONNECT_TIMEOUT`.
@@ -188,7 +187,7 @@ async fn connect(
     let canary = route.canary.as_ref();
     let backends = publication::ordered(
         route.backends.clone(),
-        Uuid::new_v4().as_u128() as usize,
+        publication::random_turn(),
         canary.map(|canary| canary.percent),
         |backend| canary.is_some_and(|canary| canary.backends.contains(&backend.instance)),
     );

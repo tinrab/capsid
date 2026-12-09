@@ -4,6 +4,7 @@ pub mod builder;
 pub mod check;
 pub mod checkpoint;
 pub mod console;
+mod conversion;
 pub mod copy;
 mod digest;
 mod error;

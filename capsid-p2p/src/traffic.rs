@@ -1,9 +1,25 @@
 use std::{sync::Mutex, time::Duration};
 
+use capsid_core::{len_u64, units::SECOND_MS};
 use tokio::time::Instant;
 
-pub(crate) const QUANTUM: Duration = Duration::from_millis(20);
+// A rate refills its allowance this many times a second, a `QUANTUM` apart.
+const QUANTA_PER_SECOND: u64 = 50;
+
+pub(crate) const QUANTUM: Duration = Duration::from_millis(SECOND_MS / QUANTA_PER_SECOND);
+
 pub(crate) const IO_CHUNK: usize = 16 * 1024;
+
+// The bytes one quantum allows at `bytes_per_second`.
+pub(crate) fn quantum_bytes(bytes_per_second: u64) -> u64 {
+    bytes_per_second / QUANTA_PER_SECOND
+}
+
+// At most `limit` of the `available` bytes; an allowance too large for a
+// `usize` is larger than any limit.
+pub(crate) fn grant(available: u64, limit: usize) -> usize {
+    usize::try_from(available).map_or(limit, |available| available.min(limit))
+}
 
 pub(crate) struct Traffic {
     capacity: u64,
@@ -17,7 +33,7 @@ struct State {
 
 impl Traffic {
     pub(crate) fn new(bytes_per_second: u64) -> Self {
-        let capacity = bytes_per_second / 50;
+        let capacity = quantum_bytes(bytes_per_second);
         Self {
             capacity,
             state: Mutex::new(State {
@@ -35,13 +51,16 @@ impl Traffic {
             state.next = now + QUANTUM;
         }
 
-        let count = state.bytes.min(maximum.min(IO_CHUNK) as u64) as usize;
-        state.bytes -= count as u64;
+        let count = grant(state.bytes, maximum.min(IO_CHUNK));
+        state.bytes -= len_u64(count);
         (count, state.next)
     }
 
     pub(crate) fn refund(&self, bytes: usize) {
         let mut state = capsid_core::sync::lock(&self.state);
-        state.bytes = state.bytes.saturating_add(bytes as u64).min(self.capacity);
+        state.bytes = state
+            .bytes
+            .saturating_add(len_u64(bytes))
+            .min(self.capacity);
     }
 }

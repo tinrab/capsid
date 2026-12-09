@@ -3,6 +3,7 @@ use std::{io::Write, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
+    Validate,
     api::route,
     issuer::{
         DEFAULT_LEASE_MS, DEFAULT_MAX_LIVE, Issuer, IssuerInspection, IssuerSpec, PostgresIssuer,

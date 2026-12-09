@@ -155,8 +155,6 @@ pub enum Ordering {
 }
 
 impl Validate for Spec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.failover == FailoverPolicy::ReplaceUnreachable
             && (self.template.kind != Kind::Service
@@ -378,8 +376,6 @@ impl Template {
 }
 
 impl Validate for Template {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         let launch = &self.launch;
         if let Some(http) = &self.http {

@@ -202,7 +202,7 @@ async fn handle(
 
     lease.clock = Some(clock);
     let upload = tokio::time::timeout(
-        Duration::from_millis(limits.body_timeout_ms),
+        limits.body_timeout(),
         collect(request.body_mut(), limits.body_bytes, limits.header_bytes),
     )
     .await
@@ -218,7 +218,7 @@ async fn handle(
         .map_err(|status| (status, Failure::RequestTrailers))?;
     let request = Request::from_parts(parts, body);
     tokio::time::timeout(
-        Duration::from_millis(limits.upstream_timeout_ms),
+        limits.upstream_timeout(),
         forward(endpoint, port, request, lease),
     )
     .await
@@ -256,7 +256,7 @@ async fn select_target(
     binding: &PublishedPort,
     lease: &mut Admission,
 ) -> Result<(Endpoint, NonZeroU16), Rejection> {
-    let deadline = Instant::now() + Duration::from_millis(shared.limits.activation_timeout_ms);
+    let deadline = Instant::now() + shared.limits.activation_timeout();
     let mut cursor = shared.cursor.fetch_add(1, Ordering::Relaxed);
     loop {
         match lease.select(binding, &mut cursor) {
@@ -381,7 +381,7 @@ async fn forward(
 
     hop::strip(response.headers_mut())?;
     let (parts, incoming) = response.into_parts();
-    let duration = Duration::from_millis(lease.shared.limits.response_timeout_ms);
+    let duration = lease.shared.limits.response_timeout();
     if let Some(clock) = &lease.clock {
         *lock(clock) = Instant::now() + duration;
     }

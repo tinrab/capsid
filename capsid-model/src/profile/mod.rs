@@ -4,7 +4,7 @@ use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ProjectId,
+    ProjectId, Validate,
     cluster::Labels,
     error::{Error, Result},
     job,
@@ -28,7 +28,7 @@ pub const UNRESTRICTED: &str = "unrestricted";
 pub const MAX_PROFILES: u64 = 256;
 
 pub const PROFILE_NAME: NameRule = NameRule::dns_label(
-    "profile names require 1 to 63 lowercase letters, digits, or hyphens and start with a letter or digit",
+    "profile names require 1 to 63 lowercase letters, digits, or hyphens and start and end with a letter or digit",
 );
 
 named_enum! {
@@ -157,7 +157,9 @@ impl Ceilings {
     pub fn iter(&self) -> impl Iterator<Item = (Ceiling, u64)> + '_ {
         self.0.iter().map(|(ceiling, value)| (*ceiling, *value))
     }
+}
 
+impl Validate for Ceilings {
     fn validate(&self) -> Result<()> {
         for (ceiling, value) in self.iter() {
             ceiling.check_range(ceiling.as_str(), value)?;
@@ -244,8 +246,10 @@ impl Profile {
             ..Self::built_in_default()
         }
     }
+}
 
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Profile {
+    fn validate(&self) -> Result<()> {
         PROFILE_NAME.validate(&self.name)?;
         validate_issuer_destinations(&self.policy.issuer_destinations)?;
         self.quota.validate_budgets()?;
@@ -285,8 +289,10 @@ impl Restriction {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
 
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Restriction {
+    fn validate(&self) -> Result<()> {
         self.quota.validate_budgets()?;
         self.ceilings.validate()
     }

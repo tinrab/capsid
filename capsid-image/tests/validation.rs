@@ -4,7 +4,7 @@ use capsid_image::{ImageLimits, Layer, Process, VerifiedImage, extend, unpack_tr
 use capsid_protocol::ContentDigest;
 use serde_json::{Value, json};
 
-use capsid_core::testing::Result;
+use capsid_core::{len_u64, testing::Result};
 
 fn blob(root: &Path, bytes: &[u8], media: &str) -> Result<Value> {
     let digest = ContentDigest::read(bytes)?;
@@ -348,7 +348,7 @@ fn test_a_committed_layer_extends_the_selected_image_and_keeps_its_environment()
         &Layer {
             path: &path,
             digest: &digest,
-            bytes: bytes.len() as u64,
+            bytes: len_u64(bytes.len()),
         },
         &Process {
             argv: &argv,
@@ -376,7 +376,7 @@ fn test_a_committed_layer_extends_the_selected_image_and_keeps_its_environment()
             &Layer {
                 path: &path,
                 digest: &digest,
-                bytes: bytes.len() as u64,
+                bytes: len_u64(bytes.len()),
             },
             &Process {
                 argv: &other,

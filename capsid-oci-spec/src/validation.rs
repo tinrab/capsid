@@ -58,8 +58,17 @@ impl<T: Validate> Validate for BTreeMap<String, T> {
     }
 }
 
+// Values with no constraint of their own beyond their type.
 macro_rules! scalar {
-    ($($typ:ty),*) => { $(impl Validate for $typ { fn validate(&self) -> Result<(), ValidationError> { Ok(()) } })* };
+    ($($typ:ty),*) => {
+        $(
+            impl Validate for $typ {
+                fn validate(&self) -> Result<(), ValidationError> {
+                    Ok(())
+                }
+            }
+        )*
+    };
 }
 
 scalar!(String, bool, u8, u16, u32, u64, i32, i64, serde_json::Value);

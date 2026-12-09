@@ -11,6 +11,7 @@ use crate::{
     VolumeId, WorkloadId, WorkspaceId,
     access::Principal,
     error::{Error, Result},
+    project::parse_mib,
 };
 
 pub const MAX_PROVISIONING_JOBS: u64 = 2;
@@ -192,8 +193,6 @@ impl Claim {
 }
 
 impl Validate for Claim {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&self.size_mib) || !self.path.starts_with('/') {
             return Err(Error::invalid(
@@ -304,8 +303,6 @@ pub struct Volume {
 }
 
 impl Validate for Spec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.runtime == Runtime::Host {
             return Err(Error::unsupported(
@@ -341,21 +338,13 @@ impl Validate for Spec {
     }
 }
 
+// A volume size, written as a quota size is.
 pub fn parse_size(value: &str) -> Result<u64> {
-    for (unit, multiplier) in [("MiB", 1), ("GiB", 1024), ("TiB", 1024 * 1024)] {
-        if let Some(number) = value.strip_suffix(unit) {
-            let size = number
-                .parse::<u64>()
-                .ok()
-                .and_then(|number| number.checked_mul(multiplier));
-            if let Some(size) = size.filter(|size| (MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(size)) {
-                return Ok(size);
-            }
-        }
+    let size = parse_mib(value)?;
+    if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&size) {
+        return Err(Error::invalid("a volume size is between 32MiB and 1TiB"));
     }
-    Err(Error::invalid(
-        "volume size requires an integer MiB, GiB, or TiB value between 32MiB and 1TiB",
-    ))
+    Ok(size)
 }
 
 #[cfg(test)]

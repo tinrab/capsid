@@ -1,207 +1,23 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-    ops::RangeInclusive,
-    str::FromStr,
-};
+use std::{fmt, str::FromStr};
 
-use capsid_core::{is_default, named_enum};
-use capsid_protocol::session;
-use jiff::{Timestamp, civil::Time, tz::Offset};
-use serde::{Deserialize, Deserializer, Serialize};
+use capsid_core::{is_default, len_u64, named_enum};
+use capsid_protocol::{session, workspace};
+use jiff::{civil::Time, tz::Offset};
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, InstanceId, Isolation, ProjectId, RequestId, Runtime, access,
-    cluster::Labels,
-    durable,
+    ProjectId, access, durable,
     error::{Error, Result},
     job::group,
-    ledger,
-    name::NameRule,
-    placement::Tolerations,
-    pool, private_network,
-    profile::{self, Restriction, Terms},
+    ledger, pool, private_network,
+    profile::Terms,
     script,
     time::UnixMillis,
     usage::Meter,
-    workload, workspace,
+    workload,
 };
 
-pub const DEFAULT: &str = "default";
-
-pub const MAX_PROJECTS: u64 = 16_384;
-
-// The most projects on a path from the cluster down, the project included.
-pub const MAX_DEPTH: usize = 5;
-
-pub const PROJECT_NAME: NameRule = NameRule::dns_label(
-    "project names require 1 to 63 lowercase letters, digits, or hyphens and start with a letter or digit",
-);
-
-pub const PROJECT_KIND: NameRule = NameRule::dns_label(
-    "a project kind requires 1 to 63 lowercase letters, digits, or hyphens and starts with a letter or digit",
-);
-
-// The names of a project path, each checked, at most `MAX_DEPTH` of them.
-pub fn path_names(path: &str) -> Result<Vec<&str>> {
-    let names: Vec<&str> = path.split('/').collect();
-    if names.len() > MAX_DEPTH {
-        return Err(Error::invalid(format!(
-            "a project path has at most {MAX_DEPTH} names"
-        )));
-    }
-
-    for name in &names {
-        PROJECT_NAME.validate(name)?;
-    }
-    Ok(names)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Project {
-    pub id: ProjectId,
-
-    // Unique among its siblings.
-    pub name: String,
-
-    // The names from the top down to this project, such as `x/acme/shop`.
-    // A caller sees it from its own project down.
-    pub path: String,
-
-    // `None` for a project at the top of the tree.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<ProjectId>,
-
-    // What the platform above calls this level, such as `team` or `app`;
-    // Capsid never reads it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-
-    // A profile of its parent, or of the cluster at the top. A project below
-    // the top without one takes its ancestors' terms unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
-
-    // What the project's own admins set inside the profile.
-    #[serde(default, skip_serializing_if = "Restriction::is_empty")]
-    pub restriction: Restriction,
-
-    // The provider's own records, such as a customer or a plan.
-    #[serde(default, skip_serializing_if = "Labels::is_empty")]
-    pub labels: Labels,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suspension: Option<Suspension>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub removal: Option<Removal>,
-
-    pub created_at: UnixMillis,
-}
-
-impl Project {
-    pub fn default_project(created_at: UnixMillis) -> Self {
-        Self {
-            id: ProjectId::DEFAULT,
-            name: DEFAULT.to_owned(),
-            path: DEFAULT.to_owned(),
-            parent: None,
-            kind: None,
-            profile: Some(profile::UNRESTRICTED.to_owned()),
-            restriction: Restriction::default(),
-            labels: Labels::default(),
-            suspension: None,
-            removal: None,
-            created_at,
-        }
-    }
-
-    pub fn is_default(&self) -> bool {
-        self.id == ProjectId::DEFAULT
-    }
-
-    // How deep the project is: 1 at the top.
-    pub fn depth(&self) -> usize {
-        self.path.split('/').count()
-    }
-}
-
-// A suspended project admits no new compute; resume starts the instances
-// that suspension stopped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Suspension {
-    pub at: UnixMillis,
-
-    // Why the controller suspended it; `None` when an operator did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-
-    pub stopped: Vec<InstanceId>,
-}
-
-// A project being purged admits nothing new while the controller removes
-// everything in it, then the project itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Removal {
-    pub request_id: RequestId,
-
-    pub started_at: UnixMillis,
-
-    // Why the last pass could not remove something; it tries again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocked: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoveRequest {
-    pub request_id: RequestId,
-
-    // Removes everything in the project first, instead of refusing while it
-    // holds anything.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub purge: bool,
-}
-
-// What suspend or resume did, with the instances it could not stop or start.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Transition {
-    pub project: Project,
-
-    pub changed: Vec<String>,
-
-    pub skipped: Vec<Skipped>,
-}
-
-impl Transition {
-    // A project already in the state asked for.
-    pub fn unchanged(project: Project) -> Self {
-        Self {
-            project,
-            changed: Vec::new(),
-            skipped: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Skipped {
-    pub instance: String,
-
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ListQuery {
-    // Labels a listed project carries, as `KEY=VALUE[,KEY=VALUE]`.
-    pub selector: Option<String>,
-}
+use super::MAX_PROJECTS;
 
 // The limits a profile or a restriction sets; `Project::terms` says what an
 // unset one means.
@@ -275,48 +91,6 @@ pub struct Quota {
 pub const MAX_BUDGETS: usize = 16;
 
 named_enum! {
-    // Who else sees an image name of a project.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Share {
-        #[default]
-        Private = "private",
-        // Every project below the owner.
-        Subtree = "subtree",
-        // Every project; sharing with the cluster takes a write on it.
-        Cluster = "cluster",
-    }
-}
-
-// A project and the projects above it, top first: what finds the image names
-// its ancestors share with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lineage(Vec<ProjectId>);
-
-impl Lineage {
-    // `path` runs from the top down to the project, which comes last.
-    pub fn create(path: Vec<ProjectId>) -> Result<Self> {
-        if path.is_empty() {
-            return Err(Error::invalid("a lineage names its project"));
-        }
-        Ok(Self(path))
-    }
-
-    // A project at the top, with nothing above it.
-    pub fn top(project: ProjectId) -> Self {
-        Self(vec![project])
-    }
-
-    pub fn project(&self) -> ProjectId {
-        self.0[self.0.len() - 1]
-    }
-
-    // The projects above, nearest first.
-    pub fn ancestors(&self) -> impl Iterator<Item = ProjectId> + '_ {
-        self.0[..self.0.len() - 1].iter().rev().copied()
-    }
-}
-
-named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Period {
         Day = "day",
@@ -327,9 +101,8 @@ named_enum! {
 impl Period {
     // When the period that holds `now` began, in UTC.
     pub fn start(self, now: UnixMillis) -> UnixMillis {
-        let started = i64::try_from(now.as_ms())
-            .ok()
-            .and_then(|ms| Timestamp::from_millisecond(ms).ok())
+        let started = now
+            .to_jiff()
             .map(|time| Offset::UTC.to_datetime(time).date())
             .map(|date| match self {
                 Self::Day => date,
@@ -340,8 +113,8 @@ impl Period {
                     .to_timestamp(date.to_datetime(Time::midnight()))
                     .ok()
             })
-            .and_then(|start| u64::try_from(start.as_millisecond()).ok());
-        UnixMillis::from_ms(started.unwrap_or_default())
+            .and_then(UnixMillis::from_jiff);
+        started.unwrap_or_default()
     }
 }
 
@@ -523,7 +296,7 @@ impl Limit {
             Self::Scripts => Some(script::MAX_SCRIPTS),
             Self::Workloads => Some(workload::MAX_WORKLOADS),
             Self::JobGroups => Some(group::MAX_GROUPS),
-            Self::Workspaces => Some(workspace::MAX_WORKSPACES),
+            Self::Workspaces => Some(len_u64(workspace::MAX_WORKSPACES)),
             Self::Tokens => Some(access::MAX_TOKENS),
             Self::Projects => Some(MAX_PROJECTS),
             Self::Vcpus
@@ -540,7 +313,7 @@ impl Limit {
     // unset. Sessions are counted per daemon.
     pub fn default_share(self) -> Option<u64> {
         match self {
-            Self::Sessions => Some(session::MAX_ACTIVE as u64 / 2),
+            Self::Sessions => Some(len_u64(session::MAX_ACTIVE) / 2),
             limit => limit.cluster_cap().map(|cap| cap.div_ceil(DEFAULT_SHARE)),
         }
     }
@@ -743,52 +516,6 @@ pub struct Shortfall {
     pub maximum: u64,
 }
 
-named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-    pub enum EgressMode {
-        None = "none",
-        Policies = "policies",
-        Public = "public",
-    }
-}
-
-impl EgressMode {
-    pub fn allows(self, egress: &EgressPolicy) -> bool {
-        match egress {
-            EgressPolicy::None => true,
-            EgressPolicy::Restricted(_) | EgressPolicy::Brokered(_) => self != Self::None,
-            EgressPolicy::Public => self == Self::Public,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeChoice {
-    pub runtime: Runtime,
-
-    pub isolation: Isolation,
-}
-
-// `RUNTIME` or `RUNTIME/ISOLATION`, such as `docker/gvisor`.
-impl FromStr for RuntimeChoice {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let (runtime, isolation) = value.split_once('/').unwrap_or((value, "standard"));
-        Ok(Self {
-            runtime: runtime.parse()?,
-            isolation: isolation.parse()?,
-        })
-    }
-}
-
-impl fmt::Display for RuntimeChoice {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}/{}", self.runtime, self.isolation)
-    }
-}
-
 // A quota size: a bare number of MiB, or a number with MiB, GiB, or TiB.
 pub fn parse_mib(value: &str) -> Result<u64> {
     let invalid = || Error::invalid("a size is an integer with MiB, GiB, or TiB, such as 32GiB");
@@ -803,320 +530,15 @@ pub fn parse_mib(value: &str) -> Result<u64> {
         .ok_or_else(invalid)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PortRange {
-    pub first: u16,
-
-    pub last: u16,
-}
-
-impl PortRange {
-    pub fn range(self) -> RangeInclusive<u16> {
-        self.first..=self.last
-    }
-}
-
-impl FromStr for PortRange {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let invalid = || Error::invalid("a host port range is FIRST-LAST, such as 20000-20999");
-        let (first, last) = value.split_once('-').unwrap_or((value, value));
-        let range = Self {
-            first: first.parse().map_err(|_| invalid())?,
-            last: last.parse().map_err(|_| invalid())?,
-        };
-        if range.first == 0 || range.first > range.last {
-            return Err(invalid());
-        }
-        Ok(range)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Policy {
-    pub runtimes: BTreeSet<RuntimeChoice>,
-
-    pub gpus: bool,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_ports: Option<PortRange>,
-
-    pub public_bind: bool,
-
-    pub egress: EgressMode,
-
-    #[serde(default, skip_serializing_if = "Labels::is_empty")]
-    pub placement: Labels,
-
-    // The worker taints the project's instances may tolerate.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub tolerations: Tolerations,
-
-    // Where the project's issuers may connect: `any`, `public` for any
-    // address outside the blocked ranges, or an exact `HOST:PORT`.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub issuer_destinations: BTreeSet<String>,
-}
-
-pub const ANY_DESTINATION: &str = "any";
-
-pub const PUBLIC_DESTINATION: &str = "public";
-
-const MAX_ISSUER_DESTINATIONS: usize = 16;
-
-pub fn validate_issuer_destinations(destinations: &BTreeSet<String>) -> Result<()> {
-    let valid = |entry: &str| {
-        entry == ANY_DESTINATION
-            || entry == PUBLIC_DESTINATION
-            || entry.rsplit_once(':').is_some_and(|(host, port)| {
-                !host.is_empty()
-                    && host.len() <= 253
-                    && !host.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
-                    && port.parse::<u16>().is_ok_and(|port| port > 0)
-            })
-    };
-    if destinations.len() > MAX_ISSUER_DESTINATIONS
-        || !destinations.iter().all(|entry| valid(entry))
-    {
-        return Err(Error::invalid(
-            "issuer destinations are at most 16 of any, public, or HOST:PORT",
-        ));
-    }
-    Ok(())
-}
-
-// Whether `destinations` allows an issuer `entry` too.
-fn covers(destinations: &BTreeSet<String>, entry: &str) -> bool {
-    destinations.contains(ANY_DESTINATION) || destinations.contains(entry)
-}
-
-impl Default for Policy {
-    // New projects start closed on what tenants share: runc, host ports, and GPUs.
-    fn default() -> Self {
-        Self {
-            runtimes: BTreeSet::from([
-                RuntimeChoice {
-                    runtime: Runtime::Firecracker,
-                    isolation: Isolation::Standard,
-                },
-                RuntimeChoice {
-                    runtime: Runtime::Docker,
-                    isolation: Isolation::Gvisor,
-                },
-            ]),
-            gpus: false,
-            host_ports: None,
-            public_bind: false,
-            egress: EgressMode::Public,
-            placement: Labels::default(),
-            tolerations: Tolerations::default(),
-            issuer_destinations: BTreeSet::new(),
-        }
-    }
-}
-
-impl Policy {
-    // What both allow: a child level can only narrow its parent's policy.
-    // Placement labels accumulate, and the parent's value wins a conflict.
-    pub fn narrow(&self, child: &Self) -> Self {
-        let host_ports = match (self.host_ports, child.host_ports) {
-            (Some(parent), Some(child)) => {
-                let first = parent.first.max(child.first);
-                let last = parent.last.min(child.last);
-                (first <= last).then_some(PortRange { first, last })
-            }
-            _ => None,
-        };
-        Self {
-            runtimes: self
-                .runtimes
-                .intersection(&child.runtimes)
-                .copied()
-                .collect(),
-            gpus: self.gpus && child.gpus,
-            host_ports,
-            public_bind: self.public_bind && child.public_bind,
-            egress: self.egress.min(child.egress),
-            placement: self.placement.under(&child.placement),
-            tolerations: self.tolerations.narrow(&child.tolerations),
-            issuer_destinations: child
-                .issuer_destinations
-                .iter()
-                .filter(|entry| covers(&self.issuer_destinations, entry))
-                .chain(
-                    self.issuer_destinations
-                        .iter()
-                        .filter(|entry| covers(&child.issuer_destinations, entry)),
-                )
-                .cloned()
-                .collect(),
-        }
-    }
-
-    // Whether an issuer may connect to `host`:`port`, which resolved to
-    // `public` when the address is outside the blocked ranges.
-    pub fn allows_issuer(&self, host: &str, port: u16, public: bool) -> bool {
-        let destinations = &self.issuer_destinations;
-        destinations.contains(ANY_DESTINATION)
-            || (public && destinations.contains(PUBLIC_DESTINATION))
-            || destinations.contains(&format!("{host}:{port}"))
-    }
-
-    pub(crate) fn unrestricted() -> Self {
-        Self {
-            runtimes: [Runtime::Firecracker, Runtime::Docker]
-                .into_iter()
-                .flat_map(|runtime| {
-                    [Isolation::Standard, Isolation::Gvisor]
-                        .into_iter()
-                        .map(move |isolation| RuntimeChoice { runtime, isolation })
-                })
-                .collect(),
-            gpus: true,
-            host_ports: Some(PortRange {
-                first: 1,
-                last: u16::MAX,
-            }),
-            public_bind: true,
-            egress: EgressMode::Public,
-            placement: Labels::default(),
-            tolerations: Tolerations::Any,
-            issuer_destinations: BTreeSet::from([ANY_DESTINATION.to_owned()]),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateRequest {
-    pub request_id: RequestId,
-
-    // The new project's path from the caller's own project, such as
-    // `x/acme`; its last name is the new project's, and the rest names the
-    // parent.
-    pub path: String,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-
-    // A profile of the parent; at the top, `default` when left out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
-
-    #[serde(default)]
-    pub labels: Labels,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct UpdateRequest {
-    // `Some(None)` leaves a project below the top without a profile of its
-    // own.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub profile: Option<Option<String>>,
-
-    // `Some(None)` clears it.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub kind: Option<Option<String>>,
-
-    // Labels to set; `None` removes one.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub labels: BTreeMap<String, Option<String>>,
-}
-
-// A field that is present, even as `null`, is a change; serde would otherwise
-// read `null` as an absent field and drop the clear.
-pub(crate) fn present<'de, T, D>(
-    deserializer: D,
-) -> std::result::Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
-impl UpdateRequest {
-    pub fn apply(&self, project: &mut Project) -> Result<()> {
-        if let Some(profile) = &self.profile {
-            project.profile.clone_from(profile);
-        }
-
-        if let Some(kind) = &self.kind {
-            if let Some(kind) = kind {
-                PROJECT_KIND.validate(kind)?;
-            }
-
-            project.kind.clone_from(kind);
-        }
-
-        if !self.labels.is_empty() {
-            let mut labels: BTreeMap<String, String> = project.labels.clone().into();
-            for (key, value) in &self.labels {
-                match value {
-                    Some(value) => labels.insert(key.clone(), value.clone()),
-                    None => labels.remove(key),
-                };
-            }
-
-            project.labels = Labels::try_from(labels)?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Inspection {
-    pub project: Project,
-
-    pub terms: Terms,
-
-    pub usage: Usage,
-}
-
-// What keeps a project from being removed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Remaining {
-    pub kind: String,
-
-    pub names: Vec<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
-    use crate::profile::{Level, Profile};
-
-    #[test]
-    fn test_project_names_are_dns_labels() {
-        assert!(PROJECT_NAME.validate("team-a").is_ok());
-        assert!(PROJECT_NAME.validate("Team").is_err());
-        assert!(PROJECT_NAME.validate("a_b").is_err());
-        assert!(PROJECT_NAME.validate("-a").is_err());
-    }
-
-    fn project(name: &str) -> Project {
-        Project {
-            id: ProjectId::new(),
-            name: name.to_owned(),
-            path: name.to_owned(),
-            parent: None,
-            kind: None,
-            profile: Some(profile::DEFAULT.to_owned()),
-            restriction: Restriction::default(),
-            labels: Labels::default(),
-            suspension: None,
-            removal: None,
-            created_at: UnixMillis::from_ms(1),
-        }
-    }
+    use crate::{
+        profile::{Level, Profile, Restriction},
+        project::DEFAULT,
+    };
 
     fn level(project: ProjectId, path: &str, profile: Profile) -> Level {
         Level {
@@ -1136,14 +558,6 @@ mod tests {
             project: name.to_owned(),
             levels: vec![level(ProjectId::new(), name, profile)],
         }
-    }
-
-    #[test]
-    fn test_paths_have_at_most_the_maximum_depth_of_valid_names() {
-        assert_eq!(path_names("x/acme").ok(), Some(vec!["x", "acme"]));
-        assert!(path_names("x//acme").is_err());
-        assert!(path_names("x/Acme").is_err());
-        assert!(path_names("a/b/c/d/e/f").is_err());
     }
 
     #[test]
@@ -1225,42 +639,6 @@ mod tests {
         assert!(queue_refusal("queue", 128, ProjectId::DEFAULT, 32, 32).is_none());
         let full = queue_refusal("queue", 128, ProjectId::DEFAULT, 128, 128);
         assert_eq!(full.as_deref(), Some("the queue is full"));
-    }
-
-    #[test]
-    fn test_egress_modes_and_port_ranges() {
-        assert!(!EgressMode::Policies.allows(&EgressPolicy::Public));
-        assert!(EgressMode::None.allows(&EgressPolicy::None));
-        assert_eq!(
-            "20000-20999".parse::<PortRange>().ok(),
-            Some(PortRange {
-                first: 20000,
-                last: 20999
-            })
-        );
-        assert!("9-8".parse::<PortRange>().is_err());
-    }
-
-    #[test]
-    fn test_label_updates_set_and_remove_keys() -> Result {
-        let mut team = project("team");
-        let update = UpdateRequest {
-            labels: BTreeMap::from([
-                ("customer".into(), Some("acme".into())),
-                ("plan".into(), Some("free".into())),
-            ]),
-            ..UpdateRequest::default()
-        };
-        update.apply(&mut team)?;
-        let update = UpdateRequest {
-            labels: BTreeMap::from([("plan".into(), None)]),
-            ..UpdateRequest::default()
-        };
-        update.apply(&mut team)?;
-        assert_eq!(team.labels, "customer=acme".parse()?);
-        assert!(team.labels.contains(&"customer=acme".parse()?));
-        assert!(!team.labels.contains(&"customer=other".parse()?));
-        Ok(())
     }
 
     #[test]

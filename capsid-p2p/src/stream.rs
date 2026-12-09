@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::len_u64;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     time::{Instant, Sleep},
@@ -16,7 +17,12 @@ use tokio_util::{
     sync::CancellationToken,
 };
 
-use crate::{Error, Limits, admission::Permits, frame, traffic::Traffic};
+use crate::{
+    Error, Limits,
+    admission::Permits,
+    frame,
+    traffic::{Traffic, grant},
+};
 
 pub struct Stream {
     inner: Compat<libp2p::Stream>,
@@ -138,16 +144,14 @@ impl AsyncRead for Stream {
             return Poll::Ready(Err(exhausted()));
         }
 
-        let maximum = usize::try_from(this.remaining)
-            .unwrap_or(usize::MAX)
-            .min(buffer.remaining());
+        let maximum = grant(this.remaining, buffer.remaining());
         let maximum = task::ready!(this.read.allowance(this.traffic.as_deref(), maximum, cx))?;
         let mut limited = ReadBuf::new(buffer.initialize_unfilled_to(maximum));
         let result = Pin::new(&mut this.inner).poll_read(cx, &mut limited);
         let read = limited.filled().len();
         this.refund(maximum - read);
         buffer.advance(read);
-        this.remaining -= read as u64;
+        this.remaining -= len_u64(read);
         result
     }
 }
@@ -168,14 +172,12 @@ impl AsyncWrite for Stream {
             return Poll::Ready(Err(exhausted()));
         }
 
-        let maximum = usize::try_from(this.remaining)
-            .unwrap_or(usize::MAX)
-            .min(bytes.len());
+        let maximum = grant(this.remaining, bytes.len());
         let maximum = task::ready!(this.write.allowance(this.traffic.as_deref(), maximum, cx))?;
         match Pin::new(&mut this.inner).poll_write(cx, &bytes[..maximum]) {
             Poll::Ready(Ok(written)) => {
                 this.refund(maximum - written);
-                this.remaining -= written as u64;
+                this.remaining -= len_u64(written);
                 Poll::Ready(Ok(written))
             }
             other => {

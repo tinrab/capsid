@@ -1,6 +1,6 @@
 use capsid_database::{Result, records};
 use capsid_model::{
-    AttemptId, InstanceId,
+    AttemptId, InstanceId, Validate,
     execution::Completion,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
 };

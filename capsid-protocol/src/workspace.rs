@@ -20,7 +20,7 @@ pub const GUEST_ROOT: &str = "/workspaces";
 
 pub const MIN_STORAGE_UID: u32 = 1_000_000;
 
-pub const MAX_STORAGE_UID: u32 = i32::MAX as u32;
+pub const MAX_STORAGE_UID: u32 = i32::MAX.unsigned_abs();
 
 pub fn is_storage_uid(uid: u32) -> bool {
     (MIN_STORAGE_UID..=MAX_STORAGE_UID).contains(&uid)

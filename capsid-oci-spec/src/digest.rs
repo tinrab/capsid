@@ -127,7 +127,7 @@ impl TryFrom<u64> for DescriptorSize {
     type Error = ValidationError;
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
-        if value > i64::MAX as u64 {
+        if value > i64::MAX.unsigned_abs() {
             return Err(ValidationError::out_of_range(
                 "descriptor size exceeds int64",
             ));

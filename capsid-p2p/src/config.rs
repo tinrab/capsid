@@ -182,6 +182,18 @@ impl Default for RelayLimits {
 }
 
 impl RelayLimits {
+    pub(crate) fn reservation_lifetime(&self) -> Duration {
+        Duration::from_millis(self.reservation_lifetime_ms)
+    }
+
+    pub(crate) fn circuit_lifetime(&self) -> Duration {
+        Duration::from_millis(self.circuit_lifetime_ms)
+    }
+
+    pub(crate) fn idle_timeout(&self) -> Duration {
+        Duration::from_millis(self.idle_timeout_ms)
+    }
+
     fn validate(&self) -> Result<()> {
         range::check("relay_server.reservations", self.reservations, 1..=128)?;
         range::check(

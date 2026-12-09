@@ -1,5 +1,6 @@
 use std::{fs, iter, path::Path};
 
+use capsid_core::len_u64;
 use capsid_oci_spec::{
     DescriptorSize, Digest,
     image::{Descriptor, History, ImageConfiguration, ImageManifest, MediaType},
@@ -149,7 +150,7 @@ fn selected(
 fn write_blob(root: &Path, bytes: &[u8]) -> Result<(Digest, DescriptorSize)> {
     let digest = ContentDigest::of(bytes);
     fs::write(blob_path(root, &digest), bytes)?;
-    Ok((oci_digest(&digest)?, size(bytes.len() as u64)?))
+    Ok((oci_digest(&digest)?, size(len_u64(bytes.len()))?))
 }
 
 fn oci_digest(digest: &ContentDigest) -> Result<Digest> {

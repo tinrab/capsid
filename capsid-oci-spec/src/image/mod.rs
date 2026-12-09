@@ -6,6 +6,8 @@ pub use annotations::*;
 pub use models::*;
 pub use vocabulary::*;
 
+use capsid_core::len_u64;
+
 use crate::{ValidationError, validation::timestamp};
 
 pub const SPEC_VERSION: &str = "1.1.1";
@@ -137,7 +139,7 @@ fn validate_descriptor(value: &Descriptor) -> Result<(), ValidationError> {
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(data)
             .map_err(|_| ValidationError::invalid("expected RFC 4648 base64").at("data"))?;
-        if decoded.len() as u64 != value.size.get() {
+        if len_u64(decoded.len()) != value.size.get() {
             return Err(
                 ValidationError::invalid("embedded data differs from descriptor size").at("data"),
             );

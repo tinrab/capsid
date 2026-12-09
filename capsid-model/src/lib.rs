@@ -6,6 +6,7 @@ pub mod autoscale;
 pub mod bundle;
 pub mod checkpoint;
 pub mod cluster;
+mod conversion;
 pub mod drain;
 pub mod durable;
 mod egress;

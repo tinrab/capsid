@@ -25,6 +25,9 @@ pub struct NameRule {
 
     lowercase: bool,
 
+    // A DNS label also ends with a letter or digit.
+    alphanumeric_end: bool,
+
     message: &'static str,
 }
 
@@ -35,6 +38,7 @@ impl NameRule {
             punctuation: b"-",
             uuid: false,
             lowercase: true,
+            alphanumeric_end: true,
             message,
         }
     }
@@ -44,6 +48,7 @@ impl NameRule {
         if bytes.is_empty()
             || bytes.len() > self.max_len
             || !bytes[0].is_ascii_alphanumeric()
+            || (self.alphanumeric_end && !bytes[bytes.len() - 1].is_ascii_alphanumeric())
             || !bytes
                 .iter()
                 .all(|byte| byte.is_ascii_alphanumeric() || self.punctuation.contains(byte))
@@ -61,6 +66,7 @@ pub const NAME: NameRule = NameRule {
     punctuation: b"-_",
     uuid: false,
     lowercase: false,
+    alphanumeric_end: false,
     message: "names require 1 to 63 letters, digits, hyphens, or underscores, start with a letter or digit, and cannot be UUIDs",
 };
 
@@ -69,6 +75,7 @@ pub const SELECTOR: NameRule = NameRule {
     punctuation: b"-_",
     uuid: true,
     lowercase: false,
+    alphanumeric_end: false,
     message: "selectors require a name or UUID of 1 to 128 letters, digits, hyphens, or underscores",
 };
 
@@ -77,6 +84,7 @@ pub const SECRET_NAME: NameRule = NameRule {
     punctuation: b"-_.",
     uuid: true,
     lowercase: false,
+    alphanumeric_end: false,
     message: "secret names require 1 to 128 letters, digits, dots, hyphens, or underscores and start with a letter or digit",
 };
 
@@ -85,6 +93,7 @@ pub const DURABLE_KEY: NameRule = NameRule {
     punctuation: b"-_.",
     uuid: true,
     lowercase: false,
+    alphanumeric_end: false,
     message: "durable sandbox keys require 1 to 128 letters, digits, dots, hyphens, or underscores and start with a letter or digit",
 };
 
@@ -93,6 +102,7 @@ pub const IMAGE_ALIAS: NameRule = NameRule {
     punctuation: b"._:-",
     uuid: true,
     lowercase: false,
+    alphanumeric_end: false,
     message: "image aliases require 1 to 128 letters, digits, dots, colons, or hyphens and start with a letter or digit",
 };
 

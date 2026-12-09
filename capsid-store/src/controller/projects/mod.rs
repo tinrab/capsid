@@ -1,10 +1,11 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    Instance, OperationKind, ProjectId, RequestId,
+    Instance, OperationKind, ProjectId, RequestId, Validate,
+    api::Dependents,
     profile::{self, Level, LimitsUpdate, Terms},
     project::{
-        CreateRequest, Lineage, MAX_DEPTH, MAX_PROJECTS, Overrun, PROJECT_KIND, Project, Remaining,
-        Removal, Skipped, Suspension, Transition, UpdateRequest, Usage, path_names,
+        CreateRequest, Lineage, MAX_DEPTH, MAX_PROJECTS, Overrun, PROJECT_KIND, Project, Removal,
+        Skipped, Suspension, Transition, UpdateRequest, Usage, path_names,
     },
     time::UnixMillis,
 };
@@ -753,7 +754,7 @@ fn delete(connection: &Connection, project: ProjectId) -> Result<()> {
     Ok(())
 }
 
-fn describe(remaining: &[Remaining]) -> String {
+fn describe(remaining: &[Dependents]) -> String {
     remaining
         .iter()
         .map(|entry| format!("{} {}", entry.kind, entry.names.join(", ")))
@@ -761,12 +762,12 @@ fn describe(remaining: &[Remaining]) -> String {
         .join("; ")
 }
 
-fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Remaining>> {
+fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Dependents>> {
     let mut found = Vec::new();
     for (kind, query) in CONTENTS {
         let names: Vec<String> = records::values(connection, query, [project])?;
         if !names.is_empty() {
-            found.push(Remaining {
+            found.push(Dependents {
                 kind: kind.to_owned(),
                 names,
             });

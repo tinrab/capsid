@@ -2,7 +2,7 @@ use capsid_core::{is_default, named_enum, range};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, PublishedPort,
+    EgressPolicy, PublishedPort, Validate,
     error::{Error, Result},
 };
 
@@ -162,8 +162,8 @@ impl Default for Resources {
     }
 }
 
-impl Resources {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Resources {
+    fn validate(&self) -> Result<()> {
         range::check("vcpus", self.vcpus, 1..=MAX_VCPUS)?;
         range::check(
             "memory_mib",

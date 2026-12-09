@@ -1,15 +1,14 @@
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, OperationKind,
-    OperationState, RequestId, Runtime,
+    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, NAME, ObservedState,
+    OperationKind, OperationState, RequestId, Runtime,
     access::Principal,
     checkpoint::{Checkpoint, CreateRequest, Export, RestoreSource, State},
     restart::{Origin, Phase},
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     controller::{
@@ -141,17 +140,8 @@ fn fail_operation(connection: &Connection, request: RequestId, reason: String) -
 }
 
 fn validate_name(name: Option<&str>) -> Result<()> {
-    if name.is_some_and(|name| {
-        name.is_empty()
-            || name.len() > 63
-            || Uuid::parse_str(name).is_ok()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-    }) {
-        return Err(StoreError::invalid(
-            "checkpoint name must contain 1..63 letters, digits, underscores, or hyphens",
-        ));
+    if let Some(name) = name {
+        NAME.validate(name)?;
     }
     Ok(())
 }

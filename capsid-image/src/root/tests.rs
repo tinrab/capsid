@@ -4,7 +4,7 @@ use std::{
     os::unix::fs::PermissionsExt,
 };
 
-use capsid_core::testing::Result;
+use capsid_core::{len_u64, testing::Result};
 use tar::{Builder, EntryType, Header};
 
 use super::{LayerFile, apply_layer, remove_root};
@@ -33,7 +33,7 @@ fn layer(items: &[Item<'_>]) -> Result<LayerFile> {
                 Item::File(path, data, mode) => {
                     header.set_entry_type(EntryType::Regular);
                     header.set_mode(*mode);
-                    header.set_size(data.len() as u64);
+                    header.set_size(len_u64(data.len()));
                     builder.append_data(&mut header, path, *data)?;
                 }
                 Item::Symlink(path, target) => {

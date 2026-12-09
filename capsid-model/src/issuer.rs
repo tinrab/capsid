@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    AttemptId, CredentialId, InstanceId, IssuerId, NAME, ProjectId, SECRET_NAME,
+    AttemptId, CredentialId, InstanceId, IssuerId, NAME, ProjectId, SECRET_NAME, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -51,7 +51,7 @@ pub struct PostgresIssuer {
     pub roles: Vec<String>,
 
     // How long an issued user is valid unless the controller renews it.
-    #[serde(default = "default_lease")]
+    #[serde(default = "default_lease_ms")]
     pub lease_ms: u64,
 
     // The most users the issuer has at once.
@@ -64,7 +64,7 @@ pub struct PostgresIssuer {
     pub guest_address: Option<String>,
 }
 
-fn default_lease() -> u64 {
+fn default_lease_ms() -> u64 {
     DEFAULT_LEASE_MS
 }
 
@@ -73,7 +73,40 @@ fn default_max_live() -> u16 {
 }
 
 impl IssuerSpec {
-    pub fn validate(&self) -> Result<()> {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Postgres(_) => "postgres",
+        }
+    }
+
+    pub fn guest_address(&self) -> Option<&str> {
+        let Self::Postgres(postgres) = self;
+        postgres.guest_address.as_deref()
+    }
+
+    pub fn admin_secret(&self) -> &str {
+        let Self::Postgres(postgres) = self;
+        &postgres.admin_secret
+    }
+
+    pub fn lease_ms(&self) -> u64 {
+        let Self::Postgres(postgres) = self;
+        postgres.lease_ms
+    }
+
+    pub fn max_live(&self) -> u16 {
+        let Self::Postgres(postgres) = self;
+        postgres.max_live
+    }
+
+    pub fn roles(&self) -> &[String] {
+        let Self::Postgres(postgres) = self;
+        &postgres.roles
+    }
+}
+
+impl Validate for IssuerSpec {
+    fn validate(&self) -> Result<()> {
         let Self::Postgres(postgres) = self;
         SECRET_NAME.validate(&postgres.admin_secret)?;
         if postgres.roles.len() > MAX_ROLES
@@ -105,37 +138,6 @@ impl IssuerSpec {
             split_address(address)?;
         }
         Ok(())
-    }
-
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Postgres(_) => "postgres",
-        }
-    }
-
-    pub fn guest_address(&self) -> Option<&str> {
-        let Self::Postgres(postgres) = self;
-        postgres.guest_address.as_deref()
-    }
-
-    pub fn admin_secret(&self) -> &str {
-        let Self::Postgres(postgres) = self;
-        &postgres.admin_secret
-    }
-
-    pub fn lease_ms(&self) -> u64 {
-        let Self::Postgres(postgres) = self;
-        postgres.lease_ms
-    }
-
-    pub fn max_live(&self) -> u16 {
-        let Self::Postgres(postgres) = self;
-        postgres.max_live
-    }
-
-    pub fn roles(&self) -> &[String] {
-        let Self::Postgres(postgres) = self;
-        &postgres.roles
     }
 }
 

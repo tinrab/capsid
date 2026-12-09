@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, io::Write, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
+    Validate,
     admission::{DEFAULT_TIMEOUT_MS, Failure, Hook, HookSpec, Mode, Operation, PutHook, Target},
     api::route,
     time::UnixMillis,

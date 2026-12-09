@@ -106,8 +106,6 @@ impl Policy {
 }
 
 impl Validate for Policy {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.schedule()?;
         if self.keep == 0 || self.keep > MAX_KEEP {

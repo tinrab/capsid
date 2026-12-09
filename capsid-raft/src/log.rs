@@ -35,11 +35,9 @@ pub(crate) fn connect(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
-// A read range's bound; an unbounded end is `u64::MAX`, past every position
-// SQLite can hold.
-fn position(index: u64) -> i64 {
-    i64::try_from(index).unwrap_or(i64::MAX)
-}
+// The last position SQLite can hold. A read range's bound saturates at it,
+// since an unbounded end is `u64::MAX`, past every position.
+const MAX_POSITION: u64 = i64::MAX.unsigned_abs();
 
 pub(crate) fn read_meta<T: DeserializeOwned>(
     connection: &Connection,
@@ -85,9 +83,10 @@ pub(crate) fn entries(
         "SELECT record FROM raft_log WHERE position>=?1 AND position<?2 ORDER BY position",
     )?;
     let records = statement
-        .query_map(params![position(start), position(end)], |row| {
-            row.get::<_, String>(0)
-        })?
+        .query_map(
+            params![start.min(MAX_POSITION), end.min(MAX_POSITION)],
+            |row| row.get::<_, String>(0),
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(records
         .iter()

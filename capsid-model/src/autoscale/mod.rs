@@ -6,7 +6,7 @@ use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ObserverId, ProcessIdentity, RequestId, WorkloadId,
+    ObserverId, ProcessIdentity, RequestId, Validate, WorkloadId,
     error::{Error, Result},
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
     time::BootTime,
@@ -43,8 +43,8 @@ impl Default for Policy {
     }
 }
 
-impl Policy {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Policy {
+    fn validate(&self) -> Result<()> {
         if self.max_replicas == 0 || self.min_replicas > self.max_replicas {
             return Err(Error::invalid(REPLICA_BOUNDS));
         }
@@ -104,7 +104,7 @@ impl Default for Source {
     }
 }
 
-impl Source {
+impl Validate for Source {
     fn validate(&self) -> Result<()> {
         match self {
             Self::Http {

@@ -37,11 +37,11 @@ const MIN_READY_TIMEOUT_MS: u64 = 100;
 
 const MAX_READY_TIMEOUT_MS: u64 = 600_000;
 
-fn idle_default() -> u64 {
+fn default_idle_ms() -> u64 {
     300_000
 }
 
-fn ready_timeout_default() -> u64 {
+fn default_ready_timeout_ms() -> u64 {
     60_000
 }
 
@@ -59,14 +59,14 @@ pub struct ClassSpec {
     pub port: NonZeroU16,
 
     // A sandbox with no request for this long stops.
-    #[serde(default = "idle_default")]
+    #[serde(default = "default_idle_ms")]
     pub idle_ms: u64,
 
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub idle: Idle,
 
     // How long a request waits for a sandbox to start and become ready.
-    #[serde(default = "ready_timeout_default")]
+    #[serde(default = "default_ready_timeout_ms")]
     pub ready_timeout_ms: u64,
 
     // The worker that holds every sandbox of the class and its volume;
@@ -105,8 +105,6 @@ pub enum Idle {
 }
 
 impl Validate for ClassSpec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         if self.name.as_str().len() > MAX_CLASS_NAME_LEN {
             return Err(Error::invalid(format!(

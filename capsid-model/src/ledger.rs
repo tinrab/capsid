@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, str::FromStr};
 
-use capsid_core::units::MINUTE_MS;
+use capsid_core::{len_u64, units::MINUTE_MS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -94,10 +94,10 @@ impl Default for Limits {
     }
 }
 
-impl Limits {
-    fn validate(self) -> Result<()> {
+impl Validate for Limits {
+    fn validate(&self) -> Result<()> {
         if !(1..=10_000_000).contains(&self.entries)
-            || !(MAX_ENTRY_BYTES as u64..=16 * 1024 * 1024 * 1024).contains(&self.bytes)
+            || !(len_u64(MAX_ENTRY_BYTES)..=16 * 1024 * 1024 * 1024).contains(&self.bytes)
         {
             return Err(Error::invalid(
                 "ledger limits require 1 to 10,000,000 entries and 64 KiB to 16 GiB",
@@ -117,8 +117,6 @@ pub struct Spec {
 }
 
 impl Validate for Spec {
-    type Error = Error;
-
     fn validate(&self) -> Result<()> {
         self.limits.validate()
     }
@@ -364,7 +362,7 @@ mod tests {
                 ..Limits::default()
             },
             Limits {
-                bytes: MAX_ENTRY_BYTES as u64 - 1,
+                bytes: len_u64(MAX_ENTRY_BYTES) - 1,
                 ..Limits::default()
             },
         ] {

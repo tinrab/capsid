@@ -1,64 +1,75 @@
 use std::{fmt, str::FromStr};
 
+use capsid_core::string_newtype;
 use serde::{Deserialize, Serialize};
 
 use crate::{Digest, Validate, ValidationError};
 
-macro_rules! checked_string {
-    ($name:ident, $validate:ident) => {
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(try_from = "String", into = "String")]
-        pub struct $name(String);
-        impl $name {
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-        impl FromStr for $name {
-            type Err = ValidationError;
-            fn from_str(value: &str) -> Result<Self, Self::Err> {
-                $validate(value)?;
-                Ok(Self(value.to_owned()))
-            }
-        }
-        impl TryFrom<String> for $name {
-            type Error = ValidationError;
-            fn try_from(value: String) -> Result<Self, Self::Error> {
-                $validate(&value)?;
-                Ok(Self(value))
-            }
-        }
-        impl From<$name> for String {
-            fn from(value: $name) -> Self {
-                value.0
-            }
-        }
-        impl fmt::Display for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str(self.as_str())
-            }
-        }
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                self.as_str()
-            }
-        }
-        impl Validate for $name {
-            fn validate(&self) -> Result<(), ValidationError> {
-                Ok(())
-            }
-        }
-    };
+string_newtype! {
+    // A lowercase repository path, without a registry or selector.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct RepositoryName(String);
+    error = ValidationError;
 }
 
-// A lowercase repository path, without a registry or selector.
-checked_string!(RepositoryName, repository_valid);
+impl RepositoryName {
+    pub fn create(value: impl Into<String>) -> Result<Self, ValidationError> {
+        let value = value.into();
+        repository_valid(&value)?;
+        Ok(Self(value))
+    }
+}
 
-// An ASCII distribution tag of at most 128 bytes.
-checked_string!(Tag, tag_valid);
+// Valid by construction.
+impl Validate for RepositoryName {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
 
-// An explicit registry domain, address with port, or localhost.
-checked_string!(Registry, registry_valid);
+string_newtype! {
+    // An ASCII distribution tag of at most 128 bytes.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct Tag(String);
+    error = ValidationError;
+}
+
+impl Tag {
+    pub fn create(value: impl Into<String>) -> Result<Self, ValidationError> {
+        let value = value.into();
+        tag_valid(&value)?;
+        Ok(Self(value))
+    }
+}
+
+// Valid by construction.
+impl Validate for Tag {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
+
+string_newtype! {
+    // An explicit registry domain, address with port, or localhost.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct Registry(String);
+    error = ValidationError;
+}
+
+impl Registry {
+    pub fn create(value: impl Into<String>) -> Result<Self, ValidationError> {
+        let value = value.into();
+        registry_valid(&value)?;
+        Ok(Self(value))
+    }
+}
+
+// Valid by construction.
+impl Validate for Registry {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
 
 fn tag_valid(value: &str) -> Result<(), ValidationError> {
     let first = value.as_bytes().first().copied();

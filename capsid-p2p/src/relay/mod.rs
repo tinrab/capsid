@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::len_u64;
 use futures_util::io::{AsyncRead, AsyncWrite};
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, Sleep};
@@ -107,7 +108,7 @@ impl Budget {
     pub(crate) fn new(limits: &RelayLimits) -> Self {
         Self {
             traffic: Arc::new(traffic::Traffic::new(limits.bytes_per_second)),
-            idle: Duration::from_millis(limits.idle_timeout_ms),
+            idle: limits.idle_timeout(),
             read: AtomicU64::new(0),
             written: AtomicU64::new(0),
             waits: AtomicU64::new(0),
@@ -222,7 +223,7 @@ impl Policy {
                 } else {
                     &self.budget.written
                 },
-                bytes as u64,
+                len_u64(bytes),
             );
         }
     }

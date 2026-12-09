@@ -1,6 +1,6 @@
 use std::io::{self, Read, Write};
 
-use capsid_core::{Category, Failure, frame};
+use capsid_core::{Category, Failure, frame, len_u64};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -32,7 +32,7 @@ pub fn write_frame<T: Serialize>(writer: &mut impl Write, value: &T) -> io::Resu
 pub fn read_bounded(reader: impl Read, max: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max {
+    if len_u64(bytes.len()) > max {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
             Failure::new(Category::InvalidInput, format!("input exceeds {max} bytes")),
@@ -89,16 +89,17 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
-    use crate::{GuestRequest, session::Input};
+    use crate::{GuestRequest, conversion::to_u32, session::Input};
 
     #[test]
-    fn test_rejects_an_oversized_length_before_reading_the_body() {
-        let header = (MAX_FRAME_BYTES as u32 + 1).to_be_bytes();
+    fn test_rejects_an_oversized_length_before_reading_the_body() -> Result {
+        let header = to_u32(MAX_FRAME_BYTES + 1, "length")?.to_be_bytes();
         let result = read_frame::<GuestRequest>(&mut header.as_slice());
         assert_eq!(
             result.err().map(|e| e.kind()),
             Some(io::ErrorKind::InvalidData)
         );
+        Ok(())
     }
 
     #[test]
@@ -146,7 +147,7 @@ mod tests {
                 assert!(result.is_none());
             }
         }
-        sender.write_all(&((MAX_FRAME_BYTES + 1) as u32).to_be_bytes())?;
+        sender.write_all(&to_u32(MAX_FRAME_BYTES + 1, "length")?.to_be_bytes())?;
         assert_eq!(
             decoder
                 .read::<Input>(&mut receiver)

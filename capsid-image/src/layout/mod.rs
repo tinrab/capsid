@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::len_u64;
 use capsid_oci_spec::{
     DescriptorSize, Validate,
     image::{
@@ -223,7 +224,7 @@ fn adapt_docker_manifest(root: &Path, descriptor: &Descriptor) -> Result<Descrip
             .to_string()
             .parse()
             .map_err(capsid_oci_spec::Error::from)?,
-        DescriptorSize::try_from(bytes.len() as u64).map_err(capsid_oci_spec::Error::from)?,
+        DescriptorSize::try_from(len_u64(bytes.len())).map_err(capsid_oci_spec::Error::from)?,
     ))
 }
 

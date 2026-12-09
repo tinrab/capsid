@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    AttemptId, InstanceId, NodeId, ProjectId,
+    AttemptId, InstanceId, NodeId, ProjectId, Validate,
     api::route::IDENTITY_JWKS,
     error::{Error, Result},
     time::UnixMillis,
@@ -89,8 +89,10 @@ impl Settings {
         }
         Ok(lifetime)
     }
+}
 
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Settings {
+    fn validate(&self) -> Result<()> {
         validate_trust_domain(&self.trust_domain)?;
         if let Some(issuer) = &self.issuer {
             validate_issuer(issuer)?;

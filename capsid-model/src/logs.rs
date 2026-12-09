@@ -1,7 +1,11 @@
+use capsid_core::len_u64;
 use capsid_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::{
+    Validate,
+    error::{Error, Result},
+};
 
 pub const LOG_CAPACITY: usize = capsid_protocol::LOG_RETENTION_BYTES;
 
@@ -44,15 +48,6 @@ pub struct RetainedLog {
 }
 
 impl RetainedLog {
-    pub fn validate(&self) -> Result<()> {
-        if self.bytes.len() > LOG_CAPACITY
-            || self.start.checked_add(self.bytes.len() as u64) != Some(self.end)
-        {
-            return Err(Error::invalid("invalid retained log window"));
-        }
-        Ok(())
-    }
-
     pub fn append(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
         if offset < self.end {
             return Err(Error::internal("log offsets moved backwards"));
@@ -64,7 +59,7 @@ impl RetainedLog {
         }
 
         self.end = offset
-            .checked_add(bytes.len() as u64)
+            .checked_add(len_u64(bytes.len()))
             .ok_or_else(|| Error::internal("log offset overflow"))?;
         if bytes.len() >= LOG_CAPACITY {
             self.bytes.clear();
@@ -76,20 +71,34 @@ impl RetainedLog {
             self.bytes.extend_from_slice(bytes);
         }
 
-        self.start = self.end - self.bytes.len() as u64;
+        self.start = self.end - len_u64(self.bytes.len());
         Ok(())
     }
 
     pub fn chunk(&self, requested: u64) -> GuestResult {
-        let offset = requested.clamp(self.start, self.end);
-        let count = ((self.end - offset) as usize).min(capsid_protocol::MAX_LOG_CHUNK);
-        let index = (offset - self.start) as usize;
+        let length = self.bytes.len();
+        // The window holds the bytes from `start` to `end`.
+        let index = usize::try_from(requested.saturating_sub(self.start))
+            .map_or(length, |index| index.min(length));
+        let offset = self.start + len_u64(index);
+        let count = (length - index).min(capsid_protocol::MAX_LOG_CHUNK);
         GuestResult::Logs {
             offset,
-            next_offset: offset + count as u64,
+            next_offset: offset + len_u64(count),
             truncated: requested < self.start,
             bytes: self.bytes[index..index + count].to_vec(),
         }
+    }
+}
+
+impl Validate for RetainedLog {
+    fn validate(&self) -> Result<()> {
+        if self.bytes.len() > LOG_CAPACITY
+            || self.start.checked_add(len_u64(self.bytes.len())) != Some(self.end)
+        {
+            return Err(Error::invalid("invalid retained log window"));
+        }
+        Ok(())
     }
 }
 
@@ -105,7 +114,7 @@ mod tests {
         log.append(0, &vec![1; LOG_CAPACITY + 7])?;
         assert_eq!(
             (log.start, log.end, log.bytes.len()),
-            (7, LOG_CAPACITY as u64 + 7, LOG_CAPACITY)
+            (7, len_u64(LOG_CAPACITY) + 7, LOG_CAPACITY)
         );
         assert!(matches!(
             log.chunk(0),

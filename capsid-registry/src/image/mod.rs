@@ -4,6 +4,7 @@ use std::{
     slice,
 };
 
+use capsid_core::len_u64;
 use capsid_image::{
     BLOBS_DIR, Limit, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
     descriptor_matches, layout_files,
@@ -195,7 +196,7 @@ impl RegistrySession {
         let descriptor = Descriptor::new(
             media,
             digest.parse()?,
-            DescriptorSize::try_from(bytes.len() as u64)?,
+            DescriptorSize::try_from(len_u64(bytes.len()))?,
         );
         Ok(Metadata { descriptor, bytes })
     }
@@ -348,7 +349,7 @@ impl Drop for Partial {
 
 fn verify(descriptor: &Descriptor, bytes: &[u8]) -> Result<()> {
     let digest = selection::check_descriptor(descriptor, MAX_DOCUMENT_BYTES)?;
-    if bytes.len() as u64 != descriptor.size.get() || ContentDigest::of(bytes) != digest {
+    if len_u64(bytes.len()) != descriptor.size.get() || ContentDigest::of(bytes) != digest {
         return Err(Error::integrity());
     }
     Ok(())

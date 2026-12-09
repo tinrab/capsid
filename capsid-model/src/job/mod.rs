@@ -9,7 +9,8 @@ use capsid_protocol::{ExitOutcome, reason};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId, WorkloadId,
+    AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId, Validate,
+    WorkloadId,
     error::{Error, Result},
     failure::Uncertainty,
     placement::Blocked,
@@ -69,27 +70,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn validate(&self) -> Result<()> {
-        range::check("max_attempts", self.max_attempts, 1..=MAX_ATTEMPTS)?;
-        range::check("backoff_ms", self.backoff_ms, 100..=60_000)?;
-        if let Some(timeout_ms) = self.timeout_ms {
-            range::check("timeout_ms", timeout_ms, MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS)?;
-        }
-
-        if self.retry == RetryPolicy::Never && self.max_attempts != 1 {
-            return Err(Error::invalid("retry='never' requires max_attempts = 1"));
-        }
-
-        if self.schedule.is_none() && (self.timezone.is_some() || !self.concurrency.is_skip()) {
-            return Err(Error::invalid(
-                "job timezone and concurrency apply only with a schedule",
-            ));
-        }
-
-        self.scheduled()?;
-        Ok(())
-    }
-
     pub fn scheduled(&self) -> Result<Option<schedule::Schedule>> {
         self.schedule
             .as_deref()
@@ -110,6 +90,29 @@ impl Settings {
             max_ms: MAX_RETRY_DELAY_MS,
         }
         .delay_ms(u32::from(attempts))
+    }
+}
+
+impl Validate for Settings {
+    fn validate(&self) -> Result<()> {
+        range::check("max_attempts", self.max_attempts, 1..=MAX_ATTEMPTS)?;
+        range::check("backoff_ms", self.backoff_ms, 100..=60_000)?;
+        if let Some(timeout_ms) = self.timeout_ms {
+            range::check("timeout_ms", timeout_ms, MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS)?;
+        }
+
+        if self.retry == RetryPolicy::Never && self.max_attempts != 1 {
+            return Err(Error::invalid("retry='never' requires max_attempts = 1"));
+        }
+
+        if self.schedule.is_none() && (self.timezone.is_some() || !self.concurrency.is_skip()) {
+            return Err(Error::invalid(
+                "job timezone and concurrency apply only with a schedule",
+            ));
+        }
+
+        self.scheduled()?;
+        Ok(())
     }
 }
 
