@@ -43,7 +43,7 @@ const PUT_SECRET: &str = "
 
 const METADATA: &str = "SELECT id, revision FROM managed_secrets WHERE name = ?1 AND project = ?2";
 
-const LIST: &str = concat!(
+const LIST_SECRETS: &str = concat!(
     "
     SELECT project, name, id, revision FROM managed_secrets
     WHERE ",
@@ -392,7 +392,7 @@ impl ControllerStore {
     }
 
     pub fn list_secrets(&self) -> Result<Vec<SecretMetadata>> {
-        let rows = records::rows(&self.connection, LIST, [self.scope.glob()], |row| {
+        let rows = records::rows(&self.connection, LIST_SECRETS, [self.scope.glob()], |row| {
             Ok((
                 row.get::<_, ProjectId>(0)?,
                 row.get::<_, String>(1)?,

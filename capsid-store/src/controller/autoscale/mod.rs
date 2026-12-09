@@ -14,11 +14,11 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
-const PUT: &str = "
+const PUT_AUTOSCALE_POLICY: &str = "
     INSERT INTO autoscale_policies (workload, record) VALUES (?1, ?2)
     ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
 
-const ACTIVE: &str = "
+const ACTIVE_AUTOSCALE_POLICIES: &str = "
     SELECT p.record FROM autoscale_policies p
     JOIN workloads w ON w.id = p.workload
     WHERE w.state = 'active'
@@ -37,7 +37,7 @@ pub(crate) fn get(connection: &Connection, id: WorkloadId) -> Result<Option<Cont
 pub(crate) fn put(connection: &Connection, control: &Control) -> Result<()> {
     records::execute(
         connection,
-        PUT,
+        PUT_AUTOSCALE_POLICY,
         params![control.workload, records::encode(control)?],
     )?;
     Ok(())
@@ -147,7 +147,7 @@ impl ControllerStore {
     }
 
     pub fn list_autoscale_controls(&self) -> Result<Vec<Control>> {
-        records::list(&self.connection, ACTIVE, [])
+        records::list(&self.connection, ACTIVE_AUTOSCALE_POLICIES, [])
     }
 
     pub fn put_autoscale(

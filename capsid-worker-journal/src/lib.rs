@@ -24,9 +24,9 @@ const FORGET_REMOVED: &str = "
     DELETE FROM attempts
     WHERE id = ?1 AND json_extract(record, '$.cleanup') = 'resources_removed'";
 
-const ATTEMPT: &str = "SELECT record FROM attempts WHERE id = ?1";
+const ATTEMPT_BY_ID: &str = "SELECT record FROM attempts WHERE id = ?1";
 
-const ATTEMPTS: &str = "SELECT record FROM attempts ORDER BY id";
+const LIST_ATTEMPTS: &str = "SELECT record FROM attempts ORDER BY id";
 
 const KEYED_ATTEMPTS: &str = "SELECT id, record FROM attempts";
 
@@ -96,7 +96,7 @@ impl WorkerJournal {
     pub fn put(&mut self, record: &WorkerRecord) -> Result<()> {
         let tx = self.connection.write()?;
         let bytes = records::encode(record)?;
-        let previous: Option<String> = records::value(&tx, ATTEMPT, [record.attempt])?;
+        let previous: Option<String> = records::value(&tx, ATTEMPT_BY_ID, [record.attempt])?;
         if previous.as_ref() == Some(&bytes) {
             return Ok(());
         }
@@ -112,7 +112,7 @@ impl WorkerJournal {
     }
 
     pub fn list(&self) -> Result<Vec<WorkerRecord>> {
-        records::list(&self.connection, ATTEMPTS, [])
+        records::list(&self.connection, LIST_ATTEMPTS, [])
     }
 }
 
@@ -125,7 +125,7 @@ pub fn offline_attempts(path: &Path) -> Result<Vec<WorkerRecord>> {
 }
 
 pub(crate) fn get_attempt(connection: &Connection, id: AttemptId) -> Result<Option<WorkerRecord>> {
-    records::get(connection, ATTEMPT, [id])
+    records::get(connection, ATTEMPT_BY_ID, [id])
 }
 
 pub(crate) fn forget_removed(connection: &Connection, id: AttemptId) -> Result<()> {

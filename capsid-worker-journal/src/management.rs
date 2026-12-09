@@ -29,10 +29,10 @@ const INVALID_LAUNCH_OWNERSHIP: &str = "
         OR json_type(record, '$.started') NOT IN ('true', 'false')
     )";
 
-const LOCALS: &str = "
+const LIST_LOCALS: &str = "
     SELECT record FROM execution_management WHERE ?1 IS NULL OR instance = ?1 ORDER BY rowid";
 
-const LOCAL: &str = "SELECT record FROM execution_management WHERE id = ?1";
+const LOCAL_BY_ID: &str = "SELECT record FROM execution_management WHERE id = ?1";
 
 const DROP_LOCAL: &str = "DELETE FROM execution_management WHERE id = ?1";
 
@@ -71,11 +71,11 @@ struct Local {
 }
 
 fn locals(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<Local>> {
-    records::list(connection, LOCALS, [instance])
+    records::list(connection, LIST_LOCALS, [instance])
 }
 
 fn get_local(connection: &Connection, id: AttemptId) -> Result<Option<Local>> {
-    records::get(connection, LOCAL, [id])
+    records::get(connection, LOCAL_BY_ID, [id])
 }
 
 fn find_local(connection: &Connection, id: AttemptId) -> Result<Local> {

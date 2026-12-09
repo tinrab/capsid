@@ -41,15 +41,16 @@ const HEAD: &str = "SELECT sequence, digest FROM execution_head WHERE id = 1";
 
 const SET_HEAD: &str = "UPDATE execution_head SET sequence = ?1, digest = ?2 WHERE id = 1";
 
-const INTENT: &str = "SELECT record FROM execution_intents WHERE instance = ?1";
+const INTENT_BY_INSTANCE: &str = "SELECT record FROM execution_intents WHERE instance = ?1";
 
-const INTENTS: &str = "SELECT record FROM execution_intents ORDER BY instance";
+const LIST_INTENTS: &str = "SELECT record FROM execution_intents ORDER BY instance";
 
 const UPDATE_INTENT: &str = "UPDATE execution_intents SET record = ?1 WHERE instance = ?2";
 
-const OWNER: &str = "SELECT instance FROM execution_attempts WHERE attempt = ?1";
+const ATTEMPT_OWNER: &str = "SELECT instance FROM execution_attempts WHERE attempt = ?1";
 
-const ATTEMPTS: &str = "SELECT record FROM execution_attempts WHERE instance = ?1 ORDER BY attempt";
+const ATTEMPTS_BY_INSTANCE: &str =
+    "SELECT record FROM execution_attempts WHERE instance = ?1 ORDER BY attempt";
 
 const BIND_ATTEMPT: &str = "INSERT OR IGNORE INTO execution_attempts VALUES (?1, ?2, ?3)";
 
@@ -58,9 +59,9 @@ const UPDATE_ATTEMPT: &str =
 
 const DROP_ATTEMPT: &str = "DELETE FROM execution_attempts WHERE attempt = ?1";
 
-const OUTBOX: &str = "SELECT record FROM execution_outbox ORDER BY instance";
+const LIST_OUTBOX: &str = "SELECT record FROM execution_outbox ORDER BY instance";
 
-const ACKNOWLEDGE: &str = "DELETE FROM execution_outbox WHERE instance = ?1";
+const DELETE_OUTBOX: &str = "DELETE FROM execution_outbox WHERE instance = ?1";
 
 const OBSERVATION: &str = "worker observation sequence";
 
@@ -114,7 +115,7 @@ pub(crate) fn get_receipt(connection: &Connection) -> Result<Option<Receipt>> {
 }
 
 fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>> {
-    records::get(connection, INTENT, [id])
+    records::get(connection, INTENT_BY_INSTANCE, [id])
 }
 
 pub(crate) fn find_intent(connection: &Connection, id: InstanceId) -> Result<Intent> {
@@ -129,7 +130,7 @@ pub(crate) fn find_intent(connection: &Connection, id: InstanceId) -> Result<Int
 }
 
 fn owner(connection: &Connection, attempt: AttemptId) -> Result<Option<InstanceId>> {
-    records::value(connection, OWNER, [attempt])
+    records::value(connection, ATTEMPT_OWNER, [attempt])
 }
 
 pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
@@ -154,7 +155,7 @@ pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
 }
 
 fn attempts(connection: &Connection, id: InstanceId) -> Result<Vec<Attempt>> {
-    records::list(connection, ATTEMPTS, [id])
+    records::list(connection, ATTEMPTS_BY_INSTANCE, [id])
 }
 
 impl WorkerJournal {
@@ -179,7 +180,7 @@ impl WorkerJournal {
     // from a snapshot that may not know them.
     pub fn resend_observations(&mut self) -> Result<()> {
         let tx = self.connection.write()?;
-        let intents: Vec<Intent> = records::list(&tx, INTENTS, [])?;
+        let intents: Vec<Intent> = records::list(&tx, LIST_INTENTS, [])?;
         for intent in &intents {
             save(&tx, intent)?;
         }
@@ -392,7 +393,7 @@ impl WorkerJournal {
     }
 
     fn execution_intents(&self) -> Result<Vec<Intent>> {
-        records::list(&self.connection, INTENTS, [])
+        records::list(&self.connection, LIST_INTENTS, [])
     }
 
     pub fn checkpoint_capture_pending(&self, id: InstanceId) -> Result<bool> {
@@ -415,7 +416,7 @@ impl WorkerJournal {
     }
 
     pub fn list_execution_observations(&self) -> Result<Vec<Observation>> {
-        records::list(&self.connection, OUTBOX, [])
+        records::list(&self.connection, LIST_OUTBOX, [])
     }
 
     pub fn acknowledge_execution(
@@ -430,7 +431,7 @@ impl WorkerJournal {
             return Ok(false);
         }
 
-        let changed = records::execute(&tx, ACKNOWLEDGE, [id])?;
+        let changed = records::execute(&tx, DELETE_OUTBOX, [id])?;
         if changed != 0 {
             management::confirmed(&tx, id)?;
         }

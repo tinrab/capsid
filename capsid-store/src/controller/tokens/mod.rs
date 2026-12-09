@@ -42,7 +42,7 @@ impl Named for Token {
     );
 }
 
-const LIST: &str = concat!(
+const LIST_TOKENS: &str = concat!(
     "
     SELECT record FROM api_tokens
     WHERE (",
@@ -51,10 +51,10 @@ const LIST: &str = concat!(
     ORDER BY name, id"
 );
 
-const INSERT: &str =
+const INSERT_TOKEN: &str =
     "INSERT INTO api_tokens (id, project, name, secret_sha256, record) VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const UPDATE: &str = "UPDATE api_tokens SET record = ?2 WHERE id = ?1";
+const UPDATE_TOKEN: &str = "UPDATE api_tokens SET record = ?2 WHERE id = ?1";
 
 const DELETE_PROJECT: &str = "DELETE FROM api_tokens WHERE project = ?1";
 
@@ -103,7 +103,7 @@ impl ControllerStore {
 
         records::execute(
             &tx,
-            INSERT,
+            INSERT_TOKEN,
             params![
                 token.id,
                 token.project,
@@ -144,7 +144,7 @@ impl ControllerStore {
 
     // The tokens of the projects in scope, with the cluster's for `Scope::All`.
     pub fn list_tokens(&self, scope: Scope) -> Result<Vec<Token>> {
-        records::list(&self.connection, LIST, [scope.glob()])
+        records::list(&self.connection, LIST_TOKENS, [scope.glob()])
     }
 
     // Finds a token by ID or name among the tokens in `scope`.
@@ -164,7 +164,7 @@ impl ControllerStore {
             token.revoked_at = Some(now);
             records::update(
                 &tx,
-                UPDATE,
+                UPDATE_TOKEN,
                 params![token.id, records::encode(&token)?],
                 Resource::Token,
                 token.id,

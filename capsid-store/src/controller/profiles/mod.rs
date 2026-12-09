@@ -13,13 +13,13 @@ use crate::controller::{
 
 const BY_NAME: &str = "SELECT record FROM profiles WHERE owner = ?1 AND name = ?2";
 
-const LIST: &str = "SELECT record FROM profiles WHERE owner = ?1 ORDER BY name";
+const LIST_PROFILES: &str = "SELECT record FROM profiles WHERE owner = ?1 ORDER BY name";
 
-const PUT: &str = "
+const PUT_PROFILE: &str = "
     INSERT INTO profiles (owner, name, record) VALUES (?1, ?2, ?3)
     ON CONFLICT(owner, name) DO UPDATE SET record = excluded.record";
 
-const DELETE: &str = "DELETE FROM profiles WHERE owner = ?1 AND name = ?2";
+const DELETE_PROFILE: &str = "DELETE FROM profiles WHERE owner = ?1 AND name = ?2";
 
 const DELETE_OWNED: &str = "DELETE FROM profiles WHERE owner = ?1";
 
@@ -102,7 +102,7 @@ impl ControllerStore {
     // many children name each.
     pub fn list_profiles(&self, owner: Option<ProjectId>) -> Result<ProfileList> {
         let tx = self.connection.snapshot()?;
-        let mut profiles: Vec<Profile> = records::list(&tx, LIST, [owner_column(owner)])?;
+        let mut profiles: Vec<Profile> = records::list(&tx, LIST_PROFILES, [owner_column(owner)])?;
         if owner.is_none() {
             if !profiles
                 .iter()
@@ -160,7 +160,7 @@ impl ControllerStore {
 
         records::execute(
             &tx,
-            PUT,
+            PUT_PROFILE,
             params![
                 owner_column(owner),
                 profile.name,
@@ -186,7 +186,7 @@ impl ControllerStore {
             )));
         }
 
-        records::execute(&tx, DELETE, params![owner_column(owner), name])?;
+        records::execute(&tx, DELETE_PROFILE, params![owner_column(owner), name])?;
         tx.commit()?;
         Ok(profile)
     }

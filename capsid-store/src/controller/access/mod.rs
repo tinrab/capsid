@@ -54,7 +54,7 @@ const PUT_RELATIONSHIP: &str = "
     ON CONFLICT(object_kind, object_id, role, subject_kind, subject_id)
     DO UPDATE SET expires_at = excluded.expires_at, record = excluded.record";
 
-const DELETE: &str = "
+const DELETE_RELATIONSHIP: &str = "
     DELETE FROM relationships
     WHERE object_kind = ?1 AND object_id = ?2 AND role = ?3 AND subject_kind = ?4 AND subject_id = ?5";
 
@@ -737,7 +737,7 @@ impl ControllerStore {
         prune(&tx, now)?;
         let removed = records::execute(
             &tx,
-            DELETE,
+            DELETE_RELATIONSHIP,
             params![
                 object.kind.as_str(),
                 object.id,

@@ -21,11 +21,11 @@ use crate::{
     scope::Scope,
 };
 
-const INSERT: &str = "
+const INSERT_RELOCATION: &str = "
     INSERT INTO relocations (id, request, instance, state, record)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
-const UPDATE: &str = "
+const UPDATE_RELOCATION: &str = "
     UPDATE relocations SET record = ?2, state = json_extract(?2, '$.state.kind')
     WHERE id = ?1";
 
@@ -35,7 +35,7 @@ const BY_REQUEST: &str = "SELECT record FROM relocations WHERE request = ?1";
 
 const ALL: &str = "SELECT record FROM relocations ORDER BY rowid";
 
-const ACTIVE: &str = "
+const ACTIVE_RELOCATIONS: &str = "
     SELECT record FROM relocations
     WHERE state NOT IN ('moved', 'failed')
     ORDER BY rowid";
@@ -62,7 +62,7 @@ fn find(connection: &Connection, id: RelocationId) -> Result<Relocation> {
 fn update_relocation(connection: &Connection, record: &Relocation) -> Result<()> {
     records::update(
         connection,
-        UPDATE,
+        UPDATE_RELOCATION,
         params![record.id, records::encode(record)?],
         Resource::Relocation,
         record.id,
@@ -286,7 +286,7 @@ impl ControllerStore {
         };
         records::execute(
             &tx,
-            INSERT,
+            INSERT_RELOCATION,
             params![
                 record.id,
                 record.request_id,
@@ -330,7 +330,7 @@ impl ControllerStore {
     }
 
     pub fn list_active_relocations(&self) -> Result<Vec<Relocation>> {
-        records::list(&self.connection, ACTIVE, [])
+        records::list(&self.connection, ACTIVE_RELOCATIONS, [])
     }
 
     pub fn get_relocation_request(&self, request: RequestId) -> Result<Option<Relocation>> {

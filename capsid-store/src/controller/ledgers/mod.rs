@@ -23,13 +23,13 @@ use crate::{
 
 const NAME_TAKEN: &str = "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)";
 
-const INSERT: &str = "
+const INSERT_LEDGER: &str = "
     INSERT INTO ledgers (id, name, record, project)
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
 const LEDGER_BY_ID: &str = "SELECT record FROM ledgers WHERE id = ?1";
 
-const LIST: &str = concat!(
+const LIST_LEDGERS: &str = concat!(
     "
     SELECT record FROM ledgers
     WHERE name IS NOT NULL
@@ -109,7 +109,7 @@ impl Named for Ledger {
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
     records::execute(
         connection,
-        INSERT,
+        INSERT_LEDGER,
         params![ledger.id, ledger.name, records::encode(ledger)?],
     )?;
     Ok(())
@@ -222,7 +222,7 @@ impl ControllerStore {
     }
 
     pub fn list_ledgers(&self) -> Result<Vec<Ledger>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_LEDGERS, [self.scope.glob()])
     }
 
     pub fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger> {

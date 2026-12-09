@@ -51,7 +51,7 @@ const WORKLOAD_DECLARATIONS: &str = "
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)";
 
-const LIST: &str = concat!(
+const LIST_PRIVATE_NETWORKS: &str = concat!(
     "
     SELECT record FROM private_networks
     WHERE name IS NOT NULL
@@ -61,7 +61,7 @@ const LIST: &str = concat!(
     ORDER BY name"
 );
 
-const INSERT: &str = "
+const INSERT_PRIVATE_NETWORK: &str = "
     INSERT INTO private_networks (id, name, record, project)
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
@@ -665,12 +665,16 @@ impl ControllerStore {
     }
 
     pub fn list_private_networks(&self) -> Result<Vec<Network>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_PRIVATE_NETWORKS, [self.scope.glob()])
     }
 
     // Every project's networks, for the worker's catalogue.
     pub fn all_private_networks(&self) -> Result<Vec<Network>> {
-        records::list(&self.connection, LIST, [Option::<ProjectId>::None])
+        records::list(
+            &self.connection,
+            LIST_PRIVATE_NETWORKS,
+            [Option::<ProjectId>::None],
+        )
     }
 
     pub fn validate_private_attachment(&self, attachment: Option<&Attachment>) -> Result<()> {
@@ -714,7 +718,7 @@ impl ControllerStore {
         };
         records::execute(
             &tx,
-            INSERT,
+            INSERT_PRIVATE_NETWORK,
             params![network.id, spec.name.as_str(), records::encode(&network)?],
         )?;
         let receipt = Receipt::Create {

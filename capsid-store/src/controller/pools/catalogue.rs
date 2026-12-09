@@ -21,7 +21,7 @@ use crate::{
     scope::in_scope,
 };
 
-const LIST: &str = concat!(
+const LIST_POOLS: &str = concat!(
     "
     SELECT record FROM sandbox_pools
     WHERE ",
@@ -33,13 +33,13 @@ const LIST: &str = concat!(
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)";
 
-const INSERT: &str = "
+const INSERT_POOL: &str = "
     INSERT INTO sandbox_pools (id, name, record, project)
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
 impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_POOLS, [self.scope.glob()])
     }
 
     pub fn find_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Pool> {
@@ -94,7 +94,7 @@ impl ControllerStore {
         };
         records::execute(
             &tx,
-            INSERT,
+            INSERT_POOL,
             params![record.id, record.spec.name, records::encode(&record)?],
         )?;
         let receipt = Receipt {

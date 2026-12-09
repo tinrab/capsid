@@ -22,7 +22,7 @@ const BY_ID: &str = "SELECT record FROM admission_hooks WHERE id = ?1";
 
 const OF_PROJECT: &str = "SELECT record FROM admission_hooks WHERE project = ?1 ORDER BY name";
 
-const LIST: &str = concat!(
+const LIST_ADMISSION_HOOKS: &str = concat!(
     "
     SELECT record FROM admission_hooks
     WHERE ",
@@ -33,11 +33,11 @@ const LIST: &str = concat!(
 
 const COUNT: &str = "SELECT COUNT(*) FROM admission_hooks WHERE project = ?1";
 
-const PUT: &str = "
+const PUT_ADMISSION_HOOK: &str = "
     INSERT INTO admission_hooks (id, project, name, record) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
-const DELETE: &str = "DELETE FROM admission_hooks WHERE id = ?1";
+const DELETE_ADMISSION_HOOK: &str = "DELETE FROM admission_hooks WHERE id = ?1";
 
 fn by_name(connection: &Connection, project: ProjectId, name: &str) -> Result<Hook> {
     records::get(connection, BY_NAME, params![project, name])?
@@ -76,7 +76,7 @@ impl ControllerStore {
         };
         records::execute(
             &tx,
-            PUT,
+            PUT_ADMISSION_HOOK,
             params![hook.id, project, name, records::encode(&hook)?],
         )?;
         tx.commit()?;
@@ -84,7 +84,7 @@ impl ControllerStore {
     }
 
     pub fn list_hooks(&self) -> Result<Vec<Hook>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_ADMISSION_HOOKS, [self.scope.glob()])
     }
 
     pub fn remove_hook(&mut self, name: &str) -> Result<Hook> {
@@ -92,7 +92,7 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let hook = by_name(&tx, project, name)?;
-        records::execute(&tx, DELETE, [hook.id])?;
+        records::execute(&tx, DELETE_ADMISSION_HOOK, [hook.id])?;
         tx.commit()?;
         Ok(hook)
     }
@@ -178,7 +178,7 @@ impl ControllerStore {
                 });
                 records::execute(
                     &tx,
-                    PUT,
+                    PUT_ADMISSION_HOOK,
                     params![hook.id, hook.project, hook.name, records::encode(&hook)?],
                 )?;
             }

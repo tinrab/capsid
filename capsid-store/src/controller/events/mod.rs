@@ -24,7 +24,7 @@ use crate::{
 
 const REMOVED: &str = "removed";
 
-const INSERT: &str = "
+const INSERT_EVENT: &str = "
     INSERT INTO events (at, project, kind, object, name, record)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
@@ -494,7 +494,7 @@ fn append(
     };
     records::execute(
         connection,
-        INSERT,
+        INSERT_EVENT,
         params![
             event.at,
             event.project,

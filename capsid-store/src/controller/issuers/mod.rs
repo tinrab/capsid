@@ -43,7 +43,7 @@ const BY_NAME: &str = "SELECT record FROM issuers WHERE project = ?1 AND name = 
 
 const BY_ID: &str = "SELECT record FROM issuers WHERE id = ?1";
 
-const LIST: &str = concat!(
+const LIST_ISSUERS: &str = concat!(
     "
     SELECT record FROM issuers
     WHERE ",
@@ -54,11 +54,11 @@ const LIST: &str = concat!(
 
 const COUNT: &str = "SELECT COUNT(*) FROM issuers WHERE project = ?1";
 
-const PUT: &str = "
+const PUT_ISSUER: &str = "
     INSERT INTO issuers (id, project, name, record) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
-const DELETE: &str = "DELETE FROM issuers WHERE id = ?1";
+const DELETE_ISSUER: &str = "DELETE FROM issuers WHERE id = ?1";
 
 // Whether a record binds the issuer named ?2 under `secrets.credentials`.
 macro_rules! binds {
@@ -102,7 +102,7 @@ const UNREVOKED: &str = "
     SELECT record FROM credentials WHERE issuer = ?1 AND state <> 'revoked'
     ORDER BY json_extract(record, '$.created') DESC";
 
-const ACTIVE: &str = "SELECT record FROM credentials WHERE state <> 'revoked'";
+const ACTIVE_CREDENTIALS: &str = "SELECT record FROM credentials WHERE state <> 'revoked'";
 
 const UNENDED: &str = "SELECT record FROM credentials WHERE state IN ('issuing', 'issued')";
 
@@ -270,7 +270,7 @@ impl ControllerStore {
         };
         records::execute(
             &tx,
-            PUT,
+            PUT_ISSUER,
             params![issuer.id, project, name, records::encode(&issuer)?],
         )?;
         tx.commit()?;
@@ -278,7 +278,7 @@ impl ControllerStore {
     }
 
     pub fn list_issuers(&self) -> Result<Vec<Issuer>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_ISSUERS, [self.scope.glob()])
     }
 
     pub fn inspect_issuer(&self, name: &str) -> Result<IssuerInspection> {
@@ -314,7 +314,7 @@ impl ControllerStore {
             )));
         }
 
-        records::execute(&tx, DELETE, [issuer.id])?;
+        records::execute(&tx, DELETE_ISSUER, [issuer.id])?;
         tx.commit()?;
         Ok(issuer)
     }
@@ -464,7 +464,7 @@ impl ControllerStore {
         busy: &BTreeSet<CredentialId>,
         limit: usize,
     ) -> Result<Vec<CredentialWork>> {
-        let active: Vec<Credential> = records::list(&self.connection, ACTIVE, [])?;
+        let active: Vec<Credential> = records::list(&self.connection, ACTIVE_CREDENTIALS, [])?;
         let mut due = Vec::new();
         for credential in active {
             if due.len() == limit {

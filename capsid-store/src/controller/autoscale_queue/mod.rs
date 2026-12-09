@@ -18,7 +18,7 @@ use crate::{
     scope::Scope,
 };
 
-const PUT: &str = "
+const PUT_AUTOSCALE_QUEUE: &str = "
     INSERT INTO autoscale_queues (workload, record) VALUES (?1, ?2)
     ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
 
@@ -35,7 +35,11 @@ fn state(connection: &Connection, id: WorkloadId) -> Result<State> {
 }
 
 fn put(connection: &Connection, id: WorkloadId, state: &State) -> Result<()> {
-    records::execute(connection, PUT, params![id, records::encode(state)?])?;
+    records::execute(
+        connection,
+        PUT_AUTOSCALE_QUEUE,
+        params![id, records::encode(state)?],
+    )?;
     Ok(())
 }
 

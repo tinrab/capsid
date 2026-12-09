@@ -43,7 +43,7 @@ const KEYS: &str = "
 
 const PUBLISHED: &str = "SELECT id, public FROM identity_keys WHERE kind = ?1 ORDER BY created_at";
 
-const ACTIVE: &str = "
+const ACTIVE_IDENTITY_KEY: &str = "
     SELECT id, public, envelope FROM identity_keys WHERE kind = ?1 AND state = 'active'";
 
 const INSERT_KEY: &str = "
@@ -131,7 +131,7 @@ fn signer(
     kind: KeyKind,
 ) -> Result<Signer> {
     let (id, public, envelope): (Uuid, Vec<u8>, Vec<u8>) =
-        records::row(connection, ACTIVE, [kind], |row| {
+        records::row(connection, ACTIVE_IDENTITY_KEY, [kind], |row| {
             Ok((key_id(row, 0)?, row.get(1)?, row.get(2)?))
         })?
         .ok_or_else(|| StoreError::busy("workload identity keys are not created yet"))?;

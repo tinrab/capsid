@@ -22,15 +22,16 @@ const BY_PATH: &str = "SELECT record FROM projects WHERE path = ?1";
 
 const ANCESTRY: &str = "SELECT ancestry FROM projects WHERE id = ?1";
 
-const LIST: &str = "SELECT record FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1 ORDER BY path";
+const LIST_PROJECTS: &str =
+    "SELECT record FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1 ORDER BY path";
 
-const INSERT: &str = "
+const INSERT_PROJECT: &str = "
     INSERT INTO projects (id, parent, name, path, ancestry, record)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
-const UPDATE: &str = "UPDATE projects SET record = ?2 WHERE id = ?1";
+const UPDATE_PROJECT: &str = "UPDATE projects SET record = ?2 WHERE id = ?1";
 
-const DELETE: &str = "DELETE FROM projects WHERE id = ?1";
+const DELETE_PROJECT: &str = "DELETE FROM projects WHERE id = ?1";
 
 const COUNT: &str = "SELECT COUNT(*) FROM projects";
 
@@ -193,7 +194,7 @@ fn insert(connection: &Connection, project: &Project) -> Result<()> {
     };
     records::execute(
         connection,
-        INSERT,
+        INSERT_PROJECT,
         params![
             project.id,
             project
@@ -391,7 +392,7 @@ impl ControllerStore {
     // or every project for root and tokens on the cluster.
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let scope = self.home.map_or(Scope::All, Scope::Subtree);
-        records::list::<Project>(&self.connection, LIST, [scope.glob()])?
+        records::list::<Project>(&self.connection, LIST_PROJECTS, [scope.glob()])?
             .into_iter()
             .map(|project| self.present(project))
             .collect()
@@ -530,7 +531,7 @@ impl ControllerStore {
         update.apply(&mut project)?;
         records::update(
             &tx,
-            UPDATE,
+            UPDATE_PROJECT,
             params![project.id, records::encode(&project)?],
             Resource::Project,
             project.id,
@@ -657,7 +658,7 @@ impl ControllerStore {
         project.suspension = suspension;
         records::update(
             &tx,
-            UPDATE,
+            UPDATE_PROJECT,
             params![project.id, records::encode(&project)?],
             Resource::Project,
             project.id,
@@ -734,7 +735,7 @@ impl ControllerStore {
 fn save(connection: &Connection, project: &Project) -> Result<()> {
     records::update(
         connection,
-        UPDATE,
+        UPDATE_PROJECT,
         params![project.id, records::encode(project)?],
         Resource::Project,
         project.id,
@@ -750,7 +751,7 @@ fn delete(connection: &Connection, project: ProjectId) -> Result<()> {
         records::execute(connection, sql, [project])?;
     }
 
-    records::execute(connection, DELETE, [project])?;
+    records::execute(connection, DELETE_PROJECT, [project])?;
     Ok(())
 }
 

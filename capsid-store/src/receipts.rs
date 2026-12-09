@@ -15,10 +15,10 @@ pub(crate) const RETENTION_MS: u64 = DAY_MS;
 // long backlog.
 const PRUNE_BATCH: u32 = 64;
 
-const SELECT: &str =
+const RECEIPT_BY_REQUEST: &str =
     "SELECT project, record FROM requests WHERE kind = ?1 AND request = ?2 AND created >= ?3";
 
-const INSERT: &str =
+const INSERT_RECEIPT: &str =
     "INSERT INTO requests (kind, request, project, created, record) VALUES (?1, ?2, ?3, ?4, ?5)";
 
 const COUNT: &str =
@@ -110,7 +110,7 @@ pub(crate) fn get<T: DeserializeOwned>(
 ) -> Result<Option<T>> {
     let row = records::row(
         connection,
-        SELECT,
+        RECEIPT_BY_REQUEST,
         params![kind, request, horizon()],
         |row| Ok((row.get::<_, ProjectId>(0)?, row.get::<_, String>(1)?)),
     )?;
@@ -155,7 +155,7 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
     records::execute(connection, PRUNE, params![horizon, PRUNE_BATCH])?;
     records::execute(
         connection,
-        INSERT,
+        INSERT_RECEIPT,
         params![
             kind,
             request,

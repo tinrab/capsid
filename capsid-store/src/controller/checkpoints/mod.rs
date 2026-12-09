@@ -90,7 +90,7 @@ const UPDATE_CHECKPOINT: &str = "
     UPDATE checkpoints SET record = ?1, name = ?3, state = json_extract(?1, '$.state.kind')
     WHERE id = ?2";
 
-const LIST: &str = concat!(
+const LIST_CHECKPOINTS: &str = concat!(
     "
     SELECT record FROM checkpoints
     WHERE ",
@@ -570,7 +570,7 @@ impl ControllerStore {
     }
 
     pub fn list_checkpoints(&self) -> Result<Vec<Checkpoint>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_CHECKPOINTS, [self.scope.glob()])
     }
 
     pub fn find_checkpoint(&self, target: impl Into<Target<CheckpointId>>) -> Result<Checkpoint> {

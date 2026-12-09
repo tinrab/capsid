@@ -62,11 +62,11 @@ const PUBLISHED_REVISIONS: &str = "
         AND w.job IS NULL
         AND json_array_length(json_extract(r.record, '$.spec.published_ports')) > 0";
 
-const INSERT: &str = "
+const INSERT_WORKLOAD: &str = "
     INSERT INTO workloads (id, name, state, revision, job, record, project)
     VALUES (?1, ?2, json_extract(?5, '$.state.kind'), ?3, ?4, ?5, json_extract(?5, '$.project'))";
 
-const UPDATE: &str = "
+const UPDATE_WORKLOAD: &str = "
     UPDATE workloads SET name = ?2, state = json_extract(?5, '$.state.kind'), revision = ?3,
         job = ?4, record = ?5
     WHERE id = ?1";
@@ -203,7 +203,7 @@ fn write(connection: &Connection, sql: &str, workload: &Workload) -> Result<()> 
 }
 
 fn insert(connection: &Connection, workload: &Workload, wall: UnixMillis) -> Result<()> {
-    write(connection, INSERT, workload)?;
+    write(connection, INSERT_WORKLOAD, workload)?;
     events::record(connection, None, workload, wall)
 }
 
@@ -217,7 +217,7 @@ pub(crate) fn update_workload(
         return Ok(());
     }
 
-    write(connection, UPDATE, workload)?;
+    write(connection, UPDATE_WORKLOAD, workload)?;
     events::record(connection, before.as_ref(), workload, wall)
 }
 

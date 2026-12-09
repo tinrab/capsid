@@ -46,10 +46,10 @@ const CLASSES: &str = concat!(
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM durable_classes WHERE name = ?1 AND project = ?2)";
 
-const INSERT: &str =
+const INSERT_DURABLE: &str =
     "INSERT INTO durables (id, project, class, key, state, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
-const UPDATE: &str = "UPDATE durables SET key = ?2, state = ?3, record = ?4 WHERE id = ?1";
+const UPDATE_DURABLE: &str = "UPDATE durables SET key = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
 const BY_ID: &str = "SELECT record FROM durables WHERE id = ?1";
 
@@ -152,7 +152,7 @@ fn save(connection: &Connection, durable: &Durable) -> Result<()> {
     let live = durable.state != State::Removed;
     records::update(
         connection,
-        UPDATE,
+        UPDATE_DURABLE,
         params![
             durable.id,
             live.then_some(&durable.key),
@@ -470,7 +470,7 @@ impl ControllerStore {
                 };
                 records::execute(
                     &tx,
-                    INSERT,
+                    INSERT_DURABLE,
                     params![
                         durable.id,
                         durable.project,
