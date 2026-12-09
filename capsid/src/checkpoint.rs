@@ -161,6 +161,7 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
             ),
         );
     }
+
     output.table(&records, table)?;
     Ok(ExitCode::SUCCESS)
 }

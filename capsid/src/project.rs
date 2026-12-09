@@ -274,6 +274,7 @@ async fn list(
             project.profile.as_deref().unwrap_or("-"),
         ));
     }
+
     output.table(&projects, table)?;
     Ok(ExitCode::SUCCESS)
 }

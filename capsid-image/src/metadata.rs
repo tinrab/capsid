@@ -1,5 +1,6 @@
 use std::{io, str};
 
+use capsid_core::units::SECOND_NANOS;
 use tar::{EntryType, Header};
 
 use crate::{
@@ -130,7 +131,7 @@ fn header_timestamp(raw: &[u8; 12], parsed: io::Result<u64>) -> Result<()> {
     } else {
         i128::from(header_number(raw, parsed)?)
     };
-    time_range(seconds * 1_000_000_000)
+    time_range(seconds * i128::from(SECOND_NANOS))
 }
 
 fn header_number(raw: &[u8], parsed: io::Result<u64>) -> Result<u64> {
@@ -176,7 +177,7 @@ fn timestamp(value: &[u8]) -> Result<()> {
     } else {
         decimal(digits.as_bytes())?
     };
-    let magnitude = i128::from(seconds) * 1_000_000_000
+    let magnitude = i128::from(seconds) * i128::from(SECOND_NANOS)
         + i128::from(nanoseconds) * 10_i128.pow(to_u32(9 - digits.len(), "timestamp precision")?);
     time_range(if negative { -magnitude } else { magnitude })
 }

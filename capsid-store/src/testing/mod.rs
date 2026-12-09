@@ -8,6 +8,7 @@ use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::secret::{Keyring, SealingKey};
+pub use capsid_model::testing::{image_id, valid_name};
 use capsid_model::{
     ClusterId, InstanceSpec, NodeId, RequestId, Resources, Runtime,
     cluster::{Role, WorkerSession},
@@ -20,8 +21,6 @@ use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{ControllerStore, NewSeal};
-
-pub use capsid_model::testing::{image_id, valid_name};
 
 // A project under a profile of its own name that sets `limits`.
 pub fn limited_project(

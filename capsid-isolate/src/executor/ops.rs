@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use capsid_core::units::DAY_MS;
 use capsid_protocol::ContentDigest;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,7 @@ use crate::{
 pub(crate) const MAX_FETCH_BYTES: usize = 32 * 1024 * 1024;
 
 // The longest single timer.
-const MAX_SLEEP_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_SLEEP_MS: i64 = DAY_MS.cast_signed();
 
 const MAX_RANDOM_BYTES: usize = 65_536;
 

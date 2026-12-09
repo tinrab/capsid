@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
+pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let target = || world.instance.id.to_string();
     cases.empty(
         &[route::CHECKPOINTS],

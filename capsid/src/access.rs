@@ -120,6 +120,7 @@ fn show(output: Output, relationships: &[Relationship]) -> Result<()> {
                 .map_or_else(|| "-".to_owned(), |at| at.timestamp().to_string())
         ));
     }
+
     output.table(&relationships, table)?;
     Ok(())
 }
@@ -183,6 +184,7 @@ pub(crate) async fn run_role(args: RoleArgs, client: &Client, output: Output) ->
                 let actions: Vec<String> = role.actions.iter().map(ToString::to_string).collect();
                 table.row(format_args!("{}\t{}", role.name, actions.join(",")));
             }
+
             output.table(&roles, table)?;
         }
         RoleCommand::Inspect { name } => {

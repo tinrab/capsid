@@ -243,6 +243,7 @@ async fn list(client: &Client, output: Output) -> Result<()> {
             ),
         );
     }
+
     output.table(&volumes, table)?;
     Ok(())
 }
@@ -349,6 +350,7 @@ async fn run_backup(command: BackupCommand, client: &Client, output: Output) -> 
                         .map_or_else(|| "-".to_owned(), |at| at.to_string())
                 ));
             }
+
             output.table(&backups, table)?;
         }
         BackupCommand::Inspect(args) => {

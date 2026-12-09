@@ -235,6 +235,7 @@ async fn moves(client: &Client, output: Output) -> Result<ExitCode> {
             restored_from(&record.volumes, now),
         ));
     }
+
     output.table(&records, table)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -336,6 +337,7 @@ async fn attempts(client: &Client, target: &Selector, output: Output) -> Result<
             outcome(&attempt.observed)
         ));
     }
+
     output.table(&history, table)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -357,6 +359,7 @@ async fn credentials(client: &Client, target: &Selector, output: Output) -> Resu
             credential.error.as_deref().unwrap_or("-")
         ));
     }
+
     output.table(&credentials, table)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -405,6 +408,7 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
             ),
         );
     }
+
     output.table(&instances, table)?;
     Ok(ExitCode::SUCCESS)
 }

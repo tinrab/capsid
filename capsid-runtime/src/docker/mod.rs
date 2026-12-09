@@ -40,6 +40,9 @@ use crate::{
     conversion::{to_i32, to_i64, to_u32},
 };
 
+// Docker counts CPU shares in billionths of a CPU.
+const NANO_CPUS_PER_VCPU: i64 = 1_000_000_000;
+
 const TIMEOUT: Duration = Duration::from_secs(120);
 const AGENT: &str = "/.capsid/agent";
 const RUN_DIRECTORY: &str = "/run/capsid";
@@ -570,7 +573,7 @@ pub(crate) fn spec(
                     format!("container:{}", holder_name(launch.instance))
                 }
             }),
-            nano_cpus: Some(i64::from(resources.vcpus) * 1_000_000_000),
+            nano_cpus: Some(i64::from(resources.vcpus) * NANO_CPUS_PER_VCPU),
             memory: Some(memory),
             memory_swap: Some(memory),
             pids_limit: Some(PIDS_LIMIT),

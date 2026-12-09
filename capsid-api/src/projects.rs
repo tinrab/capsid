@@ -6,8 +6,7 @@ use axum::{
 use capsid_error::Result;
 use capsid_identity::Identity;
 use capsid_model::{
-    access::ObjectKind,
-    access::{CreateTokenRequest, Created, Token, Whoami},
+    access::{CreateTokenRequest, Created, ObjectKind, Token, Whoami},
     api::route,
     keyring::ProjectKey,
     profile::{LimitsUpdate, Terms},

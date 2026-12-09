@@ -6,6 +6,8 @@ pub const GIB: u64 = 1024 * MIB;
 
 pub const SECOND_MS: u64 = 1000;
 
+pub const SECOND_NANOS: u64 = 1_000_000_000;
+
 pub const MINUTE_MS: u64 = 60 * SECOND_MS;
 
 pub const HOUR_MS: u64 = 60 * MINUTE_MS;

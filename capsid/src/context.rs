@@ -378,6 +378,7 @@ pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
                     endpoint.description()
                 ));
             }
+
             output.table(&listing, table)?;
         }
     }

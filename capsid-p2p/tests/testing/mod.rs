@@ -3,12 +3,12 @@
     reason = "each test binary uses a different subset of the fixtures"
 )]
 
-use std::{collections::BTreeSet, error::Error, net::Ipv4Addr, time::Duration};
+use std::{collections::BTreeSet, net::Ipv4Addr, time::Duration};
 
 use capsid_p2p::{Config, Limits, Multiaddr, Peer, PeerId, Runtime};
 use libp2p::multiaddr::Protocol;
 
-pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+pub(crate) use capsid_core::testing::Result;
 
 pub(crate) const ECHO: &str = "echo-v1";
 

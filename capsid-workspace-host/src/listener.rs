@@ -106,6 +106,7 @@ impl<G: AttemptGateway> Watch<G> {
                 }
             }
         }
+
         for (_, listener) in listeners {
             listener.shutdown().await?;
         }

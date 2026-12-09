@@ -51,6 +51,7 @@ impl DiskLease {
         if available {
             return Ok(Ownership::Available);
         }
+
         let supervisor_live = owner.live(&boot)?;
         Ok(match phase {
             GroupPhase::Reserved | GroupPhase::Formatting { .. } if supervisor_live => {

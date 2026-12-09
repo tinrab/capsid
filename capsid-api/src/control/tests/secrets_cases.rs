@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
+pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(&[route::SECRETS], dispatch(secrets::List, &mut world.core))?;
     cases.hidden(
         &[route::SECRET],

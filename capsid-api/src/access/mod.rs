@@ -347,6 +347,7 @@ pub(crate) async fn authenticate(
     if let Ok(rule) = rule {
         parts.extensions.insert(rule);
     }
+
     let target = RawPathParams::from_request_parts(&mut parts, &state)
         .await
         .ok()

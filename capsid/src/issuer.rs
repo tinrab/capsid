@@ -104,6 +104,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     ),
                 );
             }
+
             output.table(&issuers, table)?;
         }
         Command::Inspect { name } => {

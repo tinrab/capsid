@@ -105,6 +105,7 @@ pub fn write_snapshot(
     if length > MAX_IDENTITY_BYTES {
         return Err(invalid_snapshot("identity is too large"));
     }
+
     let length = length.to_be_bytes();
     let mut payload = inner_length
         .as_slice()

@@ -80,6 +80,7 @@ pub(crate) async fn run(args: UsageArgs, client: &Client, output: Output) -> Res
             amount(total.milli)
         ));
     }
+
     output.table(&totals, table)?;
     Ok(ExitCode::SUCCESS)
 }

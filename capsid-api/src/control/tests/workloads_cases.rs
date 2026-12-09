@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
+pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(
         &[route::WORKLOADS],
         dispatch(workloads::List, &mut world.core),

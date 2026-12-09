@@ -64,6 +64,7 @@ pub(crate) async fn run(args: ActivityArgs, client: &Client, output: Output) -> 
             entry.status
         ));
     }
+
     output.table(&entries, table)?;
     Ok(ExitCode::SUCCESS)
 }

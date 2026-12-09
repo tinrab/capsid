@@ -372,6 +372,7 @@ async fn runs(client: &Client, target: &Selector, output: Output) -> Result<Exit
             display::job_state_name(&run.state)
         ));
     }
+
     output.table(&runs, table)?;
     Ok(ExitCode::SUCCESS)
 }

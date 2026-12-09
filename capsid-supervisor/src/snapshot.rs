@@ -494,7 +494,7 @@ mod tests {
     };
 
     use capsid_core::{testing::Result, units::MIB};
-    use capsid_host::StateRoot;
+    use capsid_host::{STAGING_GRACE, StateRoot};
     use capsid_model::{
         AttemptId,
         checkpoint::{Artifact, Compatibility},
@@ -502,8 +502,6 @@ mod tests {
     };
     use capsid_protocol::{CheckpointId, ContentDigest};
     use capsid_transfer::MANIFEST;
-
-    use capsid_host::STAGING_GRACE;
 
     use crate::snapshot::{IDLE, Manifest, make_room, sweep};
 

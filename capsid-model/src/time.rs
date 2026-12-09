@@ -1,10 +1,6 @@
-use std::{
-    fmt,
-    ops::{Add, Sub},
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{fmt, ops::{Add, Sub}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
-use capsid_core::millis;
+use capsid_core::{millis, units::SECOND_MS};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -35,11 +31,11 @@ impl UnixMillis {
     }
 
     pub const fn from_secs(secs: u64) -> Self {
-        Self(secs.saturating_mul(1000))
+        Self(secs.saturating_mul(SECOND_MS))
     }
 
     pub const fn as_secs(self) -> u64 {
-        self.0 / 1000
+        self.0 / SECOND_MS
     }
 
     // The instant as a calendar time; `None` past what `jiff` represents.

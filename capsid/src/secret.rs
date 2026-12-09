@@ -80,6 +80,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     format_args!("{}\t{}", item.name, item.reference),
                 );
             }
+
             output.table(&metadata, table)?;
         }
         Command::Inspect { name } => {

@@ -189,6 +189,7 @@ async fn list(client: &Client, output: Output) -> Result<()> {
             ),
         );
     }
+
     output.table(&ledgers, table)?;
     Ok(())
 }

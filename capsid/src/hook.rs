@@ -132,6 +132,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     ),
                 );
             }
+
             output.table(&hooks, table)?;
         }
         Command::Rm { name } => {

@@ -29,6 +29,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             for bundle in &bundles {
                 table.row(format_args!("{}\t{}", bundle.id, bundle.size_bytes));
             }
+
             output.table(&bundles, table)?;
         }
         Command::Rm { bundle } => {

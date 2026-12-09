@@ -2,6 +2,7 @@ mod inspection;
 mod lifecycle;
 mod operations;
 
+use capsid_core::units::SECOND_MS;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits, Policy},
@@ -211,7 +212,7 @@ fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64
         lifetime = lifetime.min(route.limits.lifetime_seconds);
     }
     now_ms
-        .checked_add(i64::from(lifetime) * 1000)
+        .checked_add(i64::from(lifetime) * SECOND_MS.cast_signed())
         .ok_or_else(|| StoreError::conflict("network grant deadline overflow"))
 }
 

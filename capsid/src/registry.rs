@@ -64,6 +64,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     login.registry, login.username, login.secret
                 ));
             }
+
             output.table(&logins, table)?;
         }
     }

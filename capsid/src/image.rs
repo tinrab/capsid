@@ -287,6 +287,7 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
             ),
         );
     }
+
     output.table(&images, table)?;
     Ok(ExitCode::SUCCESS)
 }
