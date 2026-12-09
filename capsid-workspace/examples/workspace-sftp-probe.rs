@@ -6,12 +6,16 @@ use std::{
     net::Shutdown,
     os::{fd::OwnedFd, unix::process::CommandExt as _},
     path::Path,
-    process::{Command, Stdio},
+    process::{self, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use capsid_core::{ErrorReport, thread::JoinExt as _};
+use capsid_protocol::{
+    ports,
+    workspace::{ClientRequest, DataResponse, GrantStatus, StorageGrantState},
+};
 use nix::{
     sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags},
     unistd::{self, Gid, Uid},
@@ -101,7 +105,7 @@ fn mount_client(port: u32, target: &str, remote: &str, options: &str) -> io::Res
 
 #[derive(serde::Deserialize)]
 struct JournalView {
-    grants: BTreeMap<String, capsid_protocol::workspace::GrantStatus>,
+    grants: BTreeMap<String, GrantStatus>,
     sessions: BTreeMap<String, SessionView>,
 }
 
@@ -125,7 +129,7 @@ fn journal_counts(path: &str) -> io::Result<()> {
     let summary = serde_json::json!({
         "server_sessions": journal.sessions.len(),
         "retained_grants": journal.grants.len(),
-        "active_grants": journal.grants.values().filter(|grant| grant.state == capsid_protocol::workspace::StorageGrantState::Active).count(),
+        "active_grants": journal.grants.values().filter(|grant| grant.state == StorageGrantState::Active).count(),
     });
     println!("{summary}");
     Ok(())
@@ -184,26 +188,22 @@ fn main() -> io::Result<()> {
     }
 
     if args.len() == 4 && args[1] == "assert-data-denied" {
-        let mut wire = VsockStream::connect_with_cid_port(
-            VMADDR_CID_HOST,
-            capsid_protocol::ports::WORKSPACE_CLIENT,
-        )?;
+        let mut wire =
+            VsockStream::connect_with_cid_port(VMADDR_CID_HOST, ports::WORKSPACE_CLIENT)?;
         wire.set_read_timeout(Some(WIRE_TIMEOUT))?;
         capsid_protocol::write_frame(
             &mut wire,
-            &capsid_protocol::workspace::ClientRequest {
+            &ClientRequest {
                 version: capsid_protocol::VERSION,
                 attachment: args[2].parse().map_err(io::Error::other)?,
                 grant: args[3].parse().map_err(io::Error::other)?,
             },
         )?;
-        return match capsid_protocol::read_frame::<capsid_protocol::workspace::DataResponse>(
-            &mut wire,
-        ) {
-            Ok(capsid_protocol::workspace::DataResponse::Connected { .. }) => {
+        return match capsid_protocol::read_frame::<DataResponse>(&mut wire) {
+            Ok(DataResponse::Connected { .. }) => {
                 Err(io::Error::other("foreign workspace data was admitted"))
             }
-            Ok(capsid_protocol::workspace::DataResponse::Error { .. }) => Ok(()),
+            Ok(DataResponse::Error { .. }) => Ok(()),
             Err(error)
                 if matches!(
                     error.kind(),
@@ -282,7 +282,7 @@ fn main() -> io::Result<()> {
     listener.set_nonblocking(true)?;
     fs::write(
         format!("/state/workspace-server-{port}.pid"),
-        std::process::id().to_string(),
+        process::id().to_string(),
     )?;
     let deadline = Instant::now() + EXIT_TIMEOUT;
     let stream = loop {

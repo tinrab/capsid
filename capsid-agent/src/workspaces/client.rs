@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_guest::{
-    Error, Result,
+    Error, Result, boot,
     files::nonblocking,
     transport::{Stream, Transport},
 };
@@ -19,7 +19,10 @@ use capsid_protocol::{
     write_frame,
 };
 use clap::ValueEnum;
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::{
+    event::{self, PollFd, PollFlags, Timespec},
+    process,
+};
 
 use crate::workspaces::{CLIENT, SESSIONS};
 
@@ -79,8 +82,8 @@ pub(crate) struct ClientArguments {
 }
 
 pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
-    let boot = capsid_guest::boot::load()?;
-    if rustix::process::getppid().is_none_or(|parent| !parent.is_init())
+    let boot = boot::load()?;
+    if process::getppid().is_none_or(|parent| !parent.is_init())
         || boot.attempt != arguments.attempt
     {
         return Err(Error::invalid(
@@ -232,7 +235,7 @@ fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child)
         ];
         let timeout = Timespec::try_from(POLL_INTERVAL)
             .map_err(|_| Error::invalid("invalid workspace poll interval"))?;
-        rustix::event::poll(&mut poll, Some(&timeout))?;
+        event::poll(&mut poll, Some(&timeout))?;
         if poll.iter().any(|fd| {
             fd.revents()
                 .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL | PollFlags::RDHUP)

@@ -1,6 +1,6 @@
 use std::{io::Write, net::SocketAddr, path::PathBuf, process::ExitCode};
 
-use capsid_cluster as cluster;
+use capsid_cluster::{self as cluster, agent};
 use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_membership::peers;
@@ -134,7 +134,7 @@ pub(crate) async fn run(
 async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {
     match command {
         HostCommand::Status(args) => {
-            output.describe(&cluster::agent::status(&args.state_dir)?)?;
+            output.describe(&agent::status(&args.state_dir)?)?;
         }
         HostCommand::Networking { state_dir, role } => {
             output.describe(&peers::inspect(&state_dir, role).await?)?;

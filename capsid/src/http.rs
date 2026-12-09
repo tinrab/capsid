@@ -1,4 +1,8 @@
-use std::{io::Write, process::ExitCode};
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+    str,
+};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
@@ -43,7 +47,7 @@ pub(crate) async fn exchange(
         .read_to_end(&mut response)
         .await?;
     let (status, body) = parse_response(&response)?;
-    std::io::stdout().write_all(body)?;
+    io::stdout().write_all(body)?;
     if (200..400).contains(&status) {
         Ok(ExitCode::SUCCESS)
     } else {
@@ -58,7 +62,7 @@ fn parse_response(response: &[u8]) -> Result<(u16, &[u8])> {
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
         .ok_or_else(malformed)?;
-    let head = std::str::from_utf8(&response[..end]).map_err(|_| malformed())?;
+    let head = str::from_utf8(&response[..end]).map_err(|_| malformed())?;
     let status = head
         .lines()
         .next()

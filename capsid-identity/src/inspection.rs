@@ -72,5 +72,5 @@ pub fn member_node(cluster: ClusterId, role: Role, der: &[u8]) -> Result<NodeId>
             _ => None,
         })
         .and_then(|node| node.parse().ok())
-        .ok_or(Error::denied("certificate does not name a member"))
+        .ok_or_else(|| Error::denied("certificate does not name a member"))
 }

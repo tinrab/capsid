@@ -18,13 +18,13 @@ mod sessions;
 mod volumes;
 mod workspaces;
 
-use std::process::ExitCode;
+use std::{process::ExitCode, thread};
 
 use capsid_core::ErrorReport;
-use capsid_guest::{Error, Result, transport::Transport};
+use capsid_guest::{Error, Result, boot, transport::Transport};
 use capsid_protocol::boot::{Network, Platform};
 use clap::{Parser, Subcommand};
-use nix::unistd::sync;
+use nix::unistd::{getpid, sync};
 
 use crate::{agent::Agent, control::Control, identity::ApplicationRoot, process::kill_all};
 
@@ -57,7 +57,7 @@ enum Mode {
 }
 
 fn run() -> Result<()> {
-    if std::process::id() != 1 {
+    if getpid().as_raw() != 1 {
         return Err(Error::invalid(
             "capsid-agent must run as PID 1 inside the guest",
         ));
@@ -89,7 +89,7 @@ fn run() -> Result<()> {
 // Capsid ends it with SIGKILL.
 fn hold() -> ! {
     loop {
-        std::thread::park();
+        thread::park();
     }
 }
 
@@ -109,7 +109,7 @@ fn main() -> ExitCode {
         None => report("CAPSID_AGENT_FAILED", run()),
         Some(Mode::BootNetwork) => report(
             "boot network failed",
-            capsid_guest::boot::load().map(|boot| println!("{}", boot.network)),
+            boot::load().map(|boot| println!("{}", boot.network)),
         ),
         Some(Mode::Hold) => hold(),
         Some(Mode::ContainerProbe { gpu }) => report("container probe failed", probe::run(gpu)),

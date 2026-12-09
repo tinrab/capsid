@@ -1,14 +1,16 @@
 use std::{
-    io,
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
 };
 
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf},
+    io::{
+        self, AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf, copy_bidirectional_with_sizes,
+        split,
+    },
     sync::watch,
-    time::Instant,
+    time::{self, Instant},
 };
 
 use crate::{Error, timed_out, with_deadline};
@@ -47,7 +49,7 @@ impl Activity {
         loop {
             let deadline = *activity.borrow_and_update() + IDLE_TIMEOUT;
             tokio::select! {
-                () = tokio::time::sleep_until(deadline) => return,
+                () = time::sleep_until(deadline) => return,
                 result = activity.changed() => if result.is_err() { return },
             }
         }
@@ -60,7 +62,7 @@ impl Activity {
         transfer: impl Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
         tokio::select! {
-            result = tokio::time::timeout(SESSION_LIFETIME, transfer) => {
+            result = time::timeout(SESSION_LIFETIME, transfer) => {
                 result.map_err(|_| timed_out("relay session lifetime").into_io())?
             }
             () = self.idle() => Err(timed_out("relay idle deadline").into_io().into()),
@@ -126,8 +128,7 @@ where
     A: AsyncRead + AsyncWrite + Unpin + ?Sized,
     B: AsyncRead + AsyncWrite + Unpin + ?Sized,
 {
-    tokio::io::copy_bidirectional_with_sizes(left, right, RELAY_BUFFER_BYTES, RELAY_BUFFER_BYTES)
-        .await
+    copy_bidirectional_with_sizes(left, right, RELAY_BUFFER_BYTES, RELAY_BUFFER_BYTES).await
 }
 
 // Copies both directions until both close, the session lifetime ends, or no
@@ -150,11 +151,11 @@ where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut left_read, mut left_write) = tokio::io::split(left);
-    let (mut right_read, mut right_write) = tokio::io::split(right);
+    let (mut left_read, mut left_write) = split(left);
+    let (mut right_read, mut right_write) = split(right);
     tokio::select! {
-        result = tokio::io::copy(&mut left_read, &mut right_write) => result.map(|_| ()),
-        result = tokio::io::copy(&mut right_read, &mut left_write) => result.map(|_| ()),
+        result = io::copy(&mut left_read, &mut right_write) => result.map(|_| ()),
+        result = io::copy(&mut right_read, &mut left_write) => result.map(|_| ()),
     }
 }
 
@@ -166,14 +167,14 @@ where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut left_read, mut left_write) = tokio::io::split(left);
-    let (mut right_read, mut right_write) = tokio::io::split(right);
+    let (mut left_read, mut left_write) = split(left);
+    let (mut right_read, mut right_write) = split(right);
     let outbound = async {
-        tokio::io::copy(&mut left_read, &mut right_write).await?;
+        io::copy(&mut left_read, &mut right_write).await?;
         right_write.shutdown().await
     };
     let inbound = async {
-        tokio::io::copy(&mut right_read, &mut left_write).await?;
+        io::copy(&mut right_read, &mut left_write).await?;
         left_write.shutdown().await
     };
     tokio::pin!(outbound, inbound);
@@ -192,40 +193,43 @@ where
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
-    use tokio::io::AsyncReadExt as _;
+    use tokio::{
+        io::{AsyncReadExt as _, duplex},
+        time,
+    };
 
     use super::*;
 
     #[tokio::test(start_paused = true)]
     async fn test_traffic_in_either_direction_resets_activity_and_abandoned_channels_become_idle()
     -> Result {
-        let (local, mut peer) = tokio::io::duplex(64);
+        let (local, mut peer) = duplex(64);
         let activity = Activity::new();
         let started = *activity.0.borrow();
         let mut tracked = Tracked::new(local, activity.clone());
-        tokio::time::advance(IDLE_TIMEOUT / 2).await;
+        time::advance(IDLE_TIMEOUT / 2).await;
         peer.write_all(b"input").await?;
         let mut input = [0; 5];
         tracked.read_exact(&mut input).await?;
         assert_eq!(&input, b"input");
         let read = *activity.0.borrow();
         assert!(read >= started + IDLE_TIMEOUT / 2);
-        tokio::time::advance(IDLE_TIMEOUT / 2).await;
+        time::advance(IDLE_TIMEOUT / 2).await;
         tracked.write_all(b"output").await?;
         let mut output = [0; 6];
         peer.read_exact(&mut output).await?;
         assert_eq!(&output, b"output");
         assert!(*activity.0.borrow() >= read + IDLE_TIMEOUT / 2);
-        tokio::time::timeout(IDLE_TIMEOUT + Duration::from_secs(1), activity.idle()).await?;
+        time::timeout(IDLE_TIMEOUT + Duration::from_secs(1), activity.idle()).await?;
         Ok(())
     }
 
     #[tokio::test]
     async fn test_eof_from_one_side_ends_a_stream_with_a_peer_write_half_open() -> Result {
-        let (_peer, mut source) = tokio::io::duplex(1024);
-        let (mut storage, mut destination) = tokio::io::duplex(1024);
+        let (_peer, mut source) = duplex(1024);
+        let (mut storage, mut destination) = duplex(1024);
         storage.shutdown().await?;
-        tokio::time::timeout(
+        time::timeout(
             Duration::from_secs(1),
             relay_until_eof(&mut source, &mut destination),
         )
@@ -235,8 +239,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_a_half_close_cannot_hold_the_other_direction_open_past_the_drain() -> Result {
-        let (guest, mut client) = tokio::io::duplex(128);
-        let (upstream, mut application) = tokio::io::duplex(128);
+        let (guest, mut client) = duplex(128);
+        let (upstream, mut application) = duplex(128);
         let forwarding = relay_with_drain(guest, upstream, Duration::from_secs(1));
         let application = async {
             application.write_all(b"response").await?;
@@ -251,7 +255,7 @@ mod tests {
             assert_eq!(&bytes, b"response");
             let mut byte = [0; 1];
             assert_eq!(client.read(&mut byte).await?, 0);
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            time::sleep(Duration::from_secs(5)).await;
             Ok::<_, io::Error>(())
         };
         tokio::pin!(application, client, forwarding);
@@ -259,7 +263,7 @@ mod tests {
             result = &mut forwarding => result,
             _ = &mut application => return Err("application closed before the drain".into()),
             _ = &mut client => return Err("client closed before the bounded drain".into()),
-            () = tokio::time::sleep(Duration::from_secs(2)) => return Err("drain deadline passed".into()),
+            () = time::sleep(Duration::from_secs(2)) => return Err("drain deadline passed".into()),
         };
         let error = result
             .err()

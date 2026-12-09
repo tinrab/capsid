@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    error::Error as StdError,
+    error::{self, Error as StdError},
     fmt,
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -231,7 +231,7 @@ impl JsonFile {
             self.path
                 .parent()
                 .filter(|v| !v.as_os_str().is_empty())
-                .unwrap_or(Path::new(".")),
+                .unwrap_or_else(|| Path::new(".")),
         )?
         .sync_all()?;
         self.published = true;
@@ -297,7 +297,7 @@ pub(crate) fn closed(error: &Error) -> bool {
 fn closed_io(error: &io::Error) -> bool {
     error
         .get_ref()
-        .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<ClosedStdout>)
+        .is_some_and(<dyn error::Error + Send + Sync + 'static>::is::<ClosedStdout>)
 }
 
 #[cfg(test)]

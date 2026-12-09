@@ -10,7 +10,7 @@ use std::{
 };
 
 use capsid_core::ErrorReport;
-use capsid_guest::{Error, Result};
+use capsid_guest::{Error, Result, boot};
 use capsid_protocol::{AttemptId, workspace::is_storage_uid};
 use clap::{Parser, Subcommand, ValueEnum};
 use nix::{
@@ -82,7 +82,7 @@ impl Role {
 }
 
 fn guest_attempt() -> Result<AttemptId> {
-    Ok(capsid_guest::boot::load()
+    Ok(boot::load()
         .map_err(|_| Error::invalid("workspace runtime requires a Capsid guest boot"))?
         .attempt)
 }

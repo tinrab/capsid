@@ -3,13 +3,13 @@ use std::{
     path::PathBuf,
 };
 
-use rustix::fs::OFlags;
+use rustix::fs::{self, OFlags};
 
 use crate::Result;
 
 pub fn nonblocking(fd: impl AsFd) -> Result<()> {
-    let flags = rustix::fs::fcntl_getfl(&fd)?;
-    rustix::fs::fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
+    let flags = fs::fcntl_getfl(&fd)?;
+    fs::fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
     Ok(())
 }
 

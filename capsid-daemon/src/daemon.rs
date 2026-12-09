@@ -17,7 +17,7 @@ use capsid_cluster::{
 use capsid_controller::{Channel, Core};
 use capsid_core::{thread::JoinExt as _, throttle::Every, units::MIB};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway as guest;
+use capsid_guest_gateway::gateway::{Endpoint as GuestEndpoint, Service as GuestGateway};
 use capsid_host::{
     FileLock, Shutdown, StateRoot,
     secret::{Keyring, SealingKey},
@@ -37,9 +37,12 @@ use capsid_worker::{
     Host, PrivateGateway, Worker, WorkerConfig,
     management::{self, Disposal},
 };
-use capsid_workload as workload;
-use capsid_workspace_host as workspace;
-use tokio::sync::Semaphore;
+use capsid_workload::{autoscale, publishers::Publishers};
+use capsid_workspace_host::{
+    self as workspace,
+    gateway::{Endpoint as WorkspaceEndpoint, Service as WorkspaceGateway},
+};
+use tokio::{runtime, sync::Semaphore};
 
 use crate::{
     actor::{Actor, DURABLE_INTERVAL, PURGE_INTERVAL, REAP_INTERVAL},
@@ -170,22 +173,22 @@ pub async fn serve(config: Config) -> Result<()> {
 }
 
 struct Gateways {
-    workspace: workspace::gateway::Service,
-    guest: guest::gateway::Service,
+    workspace: WorkspaceGateway,
+    guest: GuestGateway,
 }
 
 impl Gateways {
     fn start(root: &StateRoot, mode: RuntimeMode, socket: &Path) -> Self {
         Self {
-            workspace: workspace::gateway::Service::start(
+            workspace: WorkspaceGateway::start(
                 root.to_owned(),
                 mode,
-                workspace::gateway::Endpoint::Local(socket.to_owned()),
+                WorkspaceEndpoint::Local(socket.to_owned()),
             ),
-            guest: guest::gateway::Service::start(
+            guest: GuestGateway::start(
                 root.to_owned(),
                 mode,
-                guest::gateway::Endpoint::Local(socket.to_owned()),
+                GuestEndpoint::Local(socket.to_owned()),
             ),
         }
     }
@@ -220,7 +223,7 @@ fn open_worker(
 struct Controllers {
     images: preparation::Controller,
     management: management::Controller,
-    publishers: workload::publishers::Publishers,
+    publishers: Publishers,
     volumes: volume::Controller,
     pulls: Puller,
     pruner: Pruner,
@@ -249,7 +252,7 @@ impl Controllers {
             images.management_runtime(),
             Disposal::Release,
         )?;
-        let publishers = workload::publishers::Publishers::open(root, drivers.executable.clone())?;
+        let publishers = Publishers::open(root, drivers.executable.clone())?;
         let volumes = volume::Controller::open(root, mode, drivers)?;
         let pulls = Puller::open(root, registry)?;
         let pruner = Pruner::open(root)?;
@@ -277,7 +280,7 @@ impl Controllers {
         cluster: &Service,
     ) -> Actor {
         let workspaces = workspace::Controller::new(
-            tokio::runtime::Handle::current(),
+            runtime::Handle::current(),
             Arc::clone(&cluster.attachments),
         );
         Actor {
@@ -295,7 +298,7 @@ impl Controllers {
             publishers: self.publishers,
             volumes: self.volumes,
             workspaces,
-            autoscale: workload::autoscale::Controller::new(),
+            autoscale: autoscale::Controller::new(),
             sealing: Default::default(),
             leading: false,
             bundles_swept: Every::new(capsid_bundle::SWEEP_INTERVAL),

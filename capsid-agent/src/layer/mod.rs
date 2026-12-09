@@ -13,8 +13,9 @@ use std::{
 use capsid_core::len_u64;
 use capsid_guest::{Error, Result};
 use rustix::{
-    fs::{lgetxattr, llistxattr},
+    fs::{lgetxattr, llistxattr, major, minor},
     io::Errno,
+    path::Arg,
 };
 use tar::{EntryType, Header};
 
@@ -213,8 +214,8 @@ impl<W: Write> Layer<W> {
             && let Some(metadata) = entry.metadata
         {
             let device = metadata.rdev();
-            header.set_device_major(rustix::fs::major(device))?;
-            header.set_device_minor(rustix::fs::minor(device))?;
+            header.set_device_major(major(device))?;
+            header.set_device_minor(minor(device))?;
         }
 
         let mut records = Vec::new();
@@ -244,7 +245,7 @@ impl<W: Write> Layer<W> {
 
         let ustar = header
             .as_ustar_mut()
-            .ok_or(Error::internal("a ustar header has no ustar fields"))?;
+            .ok_or_else(|| Error::internal("a ustar header has no ustar fields"))?;
         truncate_into(&mut ustar.name, entry.path);
         if let Some(link) = entry.link {
             truncate_into(&mut ustar.linkname, link);
@@ -285,7 +286,7 @@ impl<W: Write> Layer<W> {
         header.set_mode(0o644);
         let ustar = header
             .as_ustar_mut()
-            .ok_or(Error::internal("a ustar header has no ustar fields"))?;
+            .ok_or_else(|| Error::internal("a ustar header has no ustar fields"))?;
         truncate_into(&mut ustar.name, path);
         header.set_cksum();
         self.emit(header.as_bytes())?;
@@ -298,9 +299,7 @@ impl<W: Write> Layer<W> {
             .written
             .checked_add(len_u64(bytes.len()))
             .filter(|written| *written <= self.limit)
-            .ok_or(Error::invalid(
-                "the sandbox's changes exceed the largest layer",
-            ))?;
+            .ok_or_else(|| Error::invalid("the sandbox's changes exceed the largest layer"))?;
         self.out.write_all(bytes)?;
         Ok(())
     }
@@ -374,7 +373,7 @@ fn attributes(path: &Path) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     Ok(kept_attributes)
 }
 
-fn attribute(path: &Path, name: impl rustix::path::Arg + Copy) -> Result<Option<Vec<u8>>> {
+fn attribute(path: &Path, name: impl Arg + Copy) -> Result<Option<Vec<u8>>> {
     let size = match lgetxattr(path, name, &mut [0_u8; 0][..]) {
         Ok(size) => size,
         Err(Errno::NODATA | Errno::NOTSUP) => return Ok(None),

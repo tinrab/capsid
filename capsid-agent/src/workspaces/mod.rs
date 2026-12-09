@@ -12,7 +12,7 @@ use std::{
 };
 
 use capsid_core::ErrorReport;
-use capsid_guest::{Error, Result};
+use capsid_guest::{Error, Result, boot};
 use capsid_protocol::{
     AttemptId, ExitOutcome, MAX_USER_BYTES, WorkspaceGrantId, path, reason,
     workspace::{self, Mount, MountState, MountStatus},
@@ -20,9 +20,9 @@ use capsid_protocol::{
 use clap::ValueEnum;
 use nix::{
     errno::Errno,
-    mount::MntFlags,
+    mount::{self, MntFlags},
     sys::signal::{self, Signal},
-    unistd::Pid,
+    unistd::{self, Pid},
 };
 
 pub(crate) use client::{ClientArguments, run as run_client};
@@ -117,8 +117,8 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
         .path
         .strip_prefix(SESSIONS)
         .is_some_and(|tail| tail.starts_with('/'));
-    if nix::unistd::getppid().as_raw() != 1
-        || capsid_guest::boot::load().is_err()
+    if unistd::getppid().as_raw() != 1
+        || boot::load().is_err()
         || !(arguments.path.starts_with(ROOT_DESCRIPTORS) || session)
     {
         return Err(Error::invalid("invalid internal workspace cleanup"));
@@ -130,7 +130,7 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
             CleanupMode::Force => MntFlags::MNT_DETACH,
             CleanupMode::Graceful => MntFlags::empty(),
         };
-        nix::mount::umount2(path, flags)?;
+        mount::umount2(path, flags)?;
     }
     Ok(())
 }
@@ -317,14 +317,14 @@ impl Mounts {
         self.entries
             .get(&grant)
             .map(|entry| entry.status.clone())
-            .ok_or(Error::not_found("unknown workspace mount grant"))
+            .ok_or_else(|| Error::not_found("unknown workspace mount grant"))
     }
 
     pub(crate) fn unmount(&mut self, grant: WorkspaceGrantId, force: bool) -> Result<MountStatus> {
         let entry = self
             .entries
             .get_mut(&grant)
-            .ok_or(Error::not_found("unknown workspace mount grant"))?;
+            .ok_or_else(|| Error::not_found("unknown workspace mount grant"))?;
         if entry.status.state == MountState::Detached {
             return Ok(entry.status.clone());
         }
@@ -364,7 +364,7 @@ impl Mounts {
                     match entry
                         .target
                         .as_ref()
-                        .ok_or(Error::not_found("workspace target ownership missing"))?
+                        .ok_or_else(|| Error::not_found("workspace target ownership missing"))?
                         .install(&entry.staging)
                     {
                         Ok(()) => {
@@ -468,7 +468,7 @@ impl Entry {
             let path = if self.installed {
                 self.target
                     .as_ref()
-                    .ok_or(Error::not_found("workspace target ownership missing"))?
+                    .ok_or_else(|| Error::not_found("workspace target ownership missing"))?
                     .cleanup_path()
             } else {
                 self.staging.clone()

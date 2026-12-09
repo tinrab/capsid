@@ -15,7 +15,10 @@ use capsid_protocol::{
     guest::{LOOPBACK, PATH_PREFIX},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::{Notify, oneshot};
+use tokio::{
+    sync::{Notify, oneshot},
+    time,
+};
 
 use crate::{
     error::{Error, Result},
@@ -205,7 +208,7 @@ impl Catalog {
     // Reads the project's scripts every second, loads new versions to
     // validate them, and runs the crons whose slot came.
     pub(crate) async fn refresh(self: Arc<Self>) {
-        let mut interval = tokio::time::interval(REFRESH_INTERVAL);
+        let mut interval = time::interval(REFRESH_INTERVAL);
         loop {
             tokio::select! {
                 _ = interval.tick() => {}
@@ -231,7 +234,7 @@ impl Catalog {
     // Sends what the host's invocations used every minute, and the same
     // report again until the controller takes it.
     pub(crate) async fn report(self: Arc<Self>) {
-        let mut interval = tokio::time::interval(REPORT_INTERVAL);
+        let mut interval = time::interval(REPORT_INTERVAL);
         loop {
             interval.tick().await;
             let Some(report) = self.pool.meters.report() else {

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{num::NonZero, path::PathBuf};
 
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -109,7 +109,7 @@ pub(crate) fn boot_config(launch: &LaunchSpec<'_>, platform: Platform) -> Result
             .spec
             .tcp_ports()?
             .into_iter()
-            .map(std::num::NonZero::get)
+            .map(NonZero::get)
             .collect(),
     };
     boot.validate()?;

@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use capsid_core::diagnostic;
+use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     Signal, reason,
@@ -64,7 +64,7 @@ impl Secrets {
     // Why the application cannot start yet, or `None` once every secret is in
     // place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = capsid_core::sync::lock(&self.progress);
+        let progress = lock(&self.progress);
         progress.environment.is_none().then(|| {
             progress
                 .error
@@ -74,14 +74,11 @@ impl Secrets {
     }
 
     pub(crate) fn environment(&self) -> BTreeMap<String, String> {
-        capsid_core::sync::lock(&self.progress)
-            .environment
-            .clone()
-            .unwrap_or_default()
+        lock(&self.progress).environment.clone().unwrap_or_default()
     }
 
     pub(crate) fn started(&self, main: Pid) {
-        capsid_core::sync::lock(&self.progress).main = Some(main);
+        lock(&self.progress).main = Some(main);
     }
 }
 
@@ -115,7 +112,7 @@ fn deliver(
         });
         match applied {
             Ok((environment, signals)) => {
-                let mut progress = capsid_core::sync::lock(progress);
+                let mut progress = lock(progress);
                 progress.error = None;
                 signal(progress.main, &signals);
                 if !delivered {
@@ -126,7 +123,7 @@ fn deliver(
             Err(failure) => {
                 let message = format!("secrets: {}", reason::of(&failure));
                 diagnostic::warning!("{message}");
-                capsid_core::sync::lock(progress).error = Some(message);
+                lock(progress).error = Some(message);
                 thread::sleep(RETRY);
             }
         }
@@ -167,10 +164,9 @@ fn changes<'a>(
                 })?;
                 changes.environment.insert(name.clone(), text.to_owned());
             }
-            // A running process keeps its environment.
-            Some(_) => {}
             None if first => return Err(missing(&selector)),
-            None => {}
+            // A running process keeps its environment.
+            Some(_) | None => {}
         }
     }
 

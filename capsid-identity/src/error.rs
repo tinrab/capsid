@@ -1,8 +1,13 @@
-use std::io;
+use std::{io, result};
 
 use capsid_core::{Categorized, Category, Failure, io_category};
+use rustls::{
+    pki_types::{InvalidDnsNameError, pem},
+    server::VerifierBuilderError,
+};
+use time::error::ComponentRange;
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -30,19 +35,19 @@ pub enum Error {
     Tls(#[from] rustls::Error),
 
     #[error("PEM data does not parse")]
-    Pem(#[from] rustls::pki_types::pem::Error),
+    Pem(#[from] pem::Error),
 
     #[error("building the client certificate verifier failed")]
-    Verifier(#[from] rustls::server::VerifierBuilderError),
+    Verifier(#[from] VerifierBuilderError),
 
     #[error("the certificate validity period is out of range")]
-    Validity(#[from] time::error::ComponentRange),
+    Validity(#[from] ComponentRange),
 
     #[error("invalid certificate request or proof of private key possession")]
     Request,
 
     #[error("the server name is not a valid DNS name")]
-    ServerName(#[from] rustls::pki_types::InvalidDnsNameError),
+    ServerName(#[from] InvalidDnsNameError),
 }
 
 impl Error {

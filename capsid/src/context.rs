@@ -469,6 +469,8 @@ fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use capsid_core::{testing::Result, thread::JoinExt as _};
 
     use super::*;
@@ -476,7 +478,7 @@ mod tests {
     #[test]
     fn test_concurrent_context_writers_preserve_each_others_updates() -> Result {
         let root = tempfile::tempdir()?;
-        std::thread::scope(|scope| -> Result<()> {
+        thread::scope(|scope| -> Result<()> {
             let mut handles = Vec::new();
             for n in 0..12 {
                 let directory = root.path();

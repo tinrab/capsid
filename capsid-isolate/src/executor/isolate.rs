@@ -3,6 +3,7 @@ use std::{env, ptr, time::Instant};
 use capsid_core::{ErrorReport, units::mib};
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::network::BROKER_URL;
+use v8::json;
 
 use crate::{
     conversion::to_usize,
@@ -206,7 +207,7 @@ fn runtime<'s>(
     else {
         return Err(failed(tc, None));
     };
-    let Some(values) = v8::json::parse(tc, values) else {
+    let Some(values) = json::parse(tc, values) else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };

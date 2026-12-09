@@ -18,7 +18,7 @@ use capsid_model::{AttemptId, RequestId};
 use capsid_network::{owned_lease, protection};
 use capsid_protocol::network;
 use rustix::process::Resource;
-use tokio::net::TcpListener;
+use tokio::{fs, net::TcpListener, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{helper_process::LocalAuthority, runtime};
@@ -131,12 +131,8 @@ fn resolver(
 
 async fn stop_requested(directory: &AttemptDir) -> io::Result<()> {
     let path = directory.proxy_stop();
-    while tokio::fs::metadata(&path)
-        .await
-        .ignore_not_found()?
-        .is_none()
-    {
-        tokio::time::sleep(STOP_POLL_INTERVAL).await;
+    while fs::metadata(&path).await.ignore_not_found()?.is_none() {
+        time::sleep(STOP_POLL_INTERVAL).await;
     }
     Ok(())
 }

@@ -17,13 +17,15 @@ use capsid_protocol::{
     session::{CHUNK, Event, Input, Size},
 };
 use rustix::{
-    fs::OFlags,
+    fs::{self, Mode, OFlags},
     termios::{self, OptionalActions, Termios},
 };
 use serde::Serialize;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, unix::AsyncFd},
+    io::{AsyncRead, AsyncWrite, split, unix::AsyncFd},
     signal::unix::{SignalKind, signal},
+    sync::mpsc,
+    task::JoinHandle,
 };
 
 use crate::output;
@@ -39,9 +41,8 @@ impl Source {
             Self::Regular(input) => input.read(bytes),
             Self::Pollable(input) => loop {
                 let mut ready = input.readable().await?;
-                match ready.try_io(|input| input.get_ref().read(bytes)) {
-                    Ok(result) => return result,
-                    Err(_) => continue,
+                if let Ok(result) = ready.try_io(|input| input.get_ref().read(bytes)) {
+                    return result;
                 }
             },
         }
@@ -82,7 +83,7 @@ impl Drop for Console {
     }
 }
 
-struct ReaderTask(tokio::task::JoinHandle<()>);
+struct ReaderTask(JoinHandle<()>);
 
 impl Drop for ReaderTask {
     fn drop(&mut self) {
@@ -174,18 +175,18 @@ impl Terminal {
         let input = if interactive {
             let file = File::from(stdin.as_fd().try_clone_to_owned()?);
             let metadata = file.metadata()?;
-            let null = metadata.file_type().is_char_device()
-                && metadata.rdev() == rustix::fs::makedev(1, 3);
+            let null =
+                metadata.file_type().is_char_device() && metadata.rdev() == fs::makedev(1, 3);
             if metadata.is_file() || null {
                 Some(Source::Regular(file))
             } else {
                 // dup() shares status flags with the caller and often stdout.
                 // Reopening our owned fd gives polling its own NONBLOCK flag.
                 let isolated = File::from(
-                    rustix::fs::open(
+                    fs::open(
                         format!("/proc/self/fd/{}", file.as_raw_fd()),
                         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
-                        rustix::fs::Mode::empty(),
+                        Mode::empty(),
                     )
                     .map_err(|error| {
                         let error = Error::from(error);
@@ -239,7 +240,7 @@ impl Terminal {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut quit = signal(SignalKind::quit())?;
         let mut hangup = signal(SignalKind::hangup())?;
-        let (mut reader, mut writer) = tokio::io::split(stream);
+        let (mut reader, mut writer) = split(stream);
         if let Some(console) = &mut self.console {
             net::write_frame(
                 &mut writer,
@@ -253,7 +254,7 @@ impl Terminal {
             }
         }
 
-        let (events, mut incoming) = tokio::sync::mpsc::channel(2);
+        let (events, mut incoming) = mpsc::channel(2);
         let _reader = ReaderTask(tokio::spawn(async move {
             loop {
                 let event = net::read_frame::<Event>(&mut reader)
@@ -265,8 +266,8 @@ impl Terminal {
                 }
             }
         }));
-        let (outgoing, mut inputs) = tokio::sync::mpsc::channel::<Input>(1);
-        let (write_errors, mut failures) = tokio::sync::mpsc::channel(1);
+        let (outgoing, mut inputs) = mpsc::channel::<Input>(1);
+        let (write_errors, mut failures) = mpsc::channel(1);
         let _writer = ReaderTask(tokio::spawn(async move {
             while let Some(input) = inputs.recv().await {
                 if let Err(error) = net::write_frame(&mut writer, &input).await {

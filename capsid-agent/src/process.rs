@@ -2,13 +2,14 @@ use std::{
     collections::{BTreeMap, VecDeque},
     ffi::{CStr, CString},
     io::{self, Read},
+    mem,
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, sync::lock};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecState, ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK,
@@ -78,7 +79,7 @@ impl Process {
     }
 
     pub(crate) fn state(&self) -> ExecState {
-        let output = capsid_core::sync::lock(&self.output);
+        let output = lock(&self.output);
         match (self.outcome, output.drained) {
             (Some(outcome), 2) => ExecState::Exited {
                 outcome,
@@ -126,7 +127,7 @@ impl Sink {
             Some(prefix) => format!("[{prefix}] {message}\n"),
             None => format!("{message}\n"),
         };
-        capsid_core::sync::lock(&self.buffer).append(line.as_bytes());
+        lock(&self.buffer).append(line.as_bytes());
     }
 }
 
@@ -157,19 +158,19 @@ impl Lines {
     fn line_end(&self) -> Option<usize> {
         let newline = self.pending.iter().position(|&byte| byte == b'\n');
         let full = self.pending.len() >= MAX_LOG_CHUNK;
-        newline.or(full.then_some(MAX_LOG_CHUNK - 1))
+        newline.or_else(|| full.then_some(MAX_LOG_CHUNK - 1))
     }
 
     fn finish(&mut self, buffer: &Mutex<LogBuffer>) {
         if !self.pending.is_empty() {
-            let mut line = std::mem::take(&mut self.pending);
+            let mut line = mem::take(&mut self.pending);
             line.push(b'\n');
             self.write(&line, buffer);
         }
     }
 
     fn write(&self, line: &[u8], buffer: &Mutex<LogBuffer>) {
-        let mut buffer = capsid_core::sync::lock(buffer);
+        let mut buffer = lock(buffer);
         buffer.append(&self.prefix);
         buffer.append(line);
     }
@@ -330,11 +331,11 @@ fn capture(
             if let Some(sink) = &logs {
                 match &mut lines {
                     Some(lines) => lines.push(bytes, &sink.buffer),
-                    None => capsid_core::sync::lock(&sink.buffer).append(bytes),
+                    None => lock(&sink.buffer).append(bytes),
                 }
             }
 
-            let mut output = capsid_core::sync::lock(&output);
+            let mut output = lock(&output);
             let target = if stderr {
                 &mut output.stderr
             } else {
@@ -351,6 +352,6 @@ fn capture(
             lines.finish(&sink.buffer);
         }
 
-        capsid_core::sync::lock(&output).drained += 1;
+        lock(&output).drained += 1;
     });
 }

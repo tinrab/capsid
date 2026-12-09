@@ -1,8 +1,17 @@
 mod lifecycle;
 
-use capsid_core::io_category;
+use std::{
+    future,
+    net::{Ipv4Addr, SocketAddrV4},
+};
+
+use capsid_core::{io_category, testing};
 use capsid_model::EgressGrantId;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use capsid_protocol::network;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    time,
+};
 
 use super::*;
 use crate::gateway::authority_error;
@@ -41,7 +50,7 @@ fn test_missing_authority_socket_is_unavailable_while_a_missing_grant_keeps_its_
 
 #[tokio::test]
 async fn test_a_failed_connection_is_reported_while_a_panicked_handler_ends_the_gateway()
--> capsid_core::testing::Result {
+-> testing::Result {
     let errors = ErrorLog::new("egress connection failed");
     let mut tasks = JoinSet::new();
     tasks.spawn(async { Err(Error::internal("guest HTTP connection ended")) });
@@ -59,7 +68,7 @@ async fn test_a_failed_connection_is_reported_while_a_panicked_handler_ends_the_
 
 #[tokio::test]
 async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailable()
--> capsid_core::testing::Result {
+-> testing::Result {
     use crate::{
         gateway::Authorized,
         grants::{Reservation, Response},
@@ -68,7 +77,13 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
     struct LostReply(Mutex<Option<Reservation>>);
 
     impl Authority for LostReply {
-        async fn request(&self, action: Action) -> Result<Authorized> {
+        fn request(&self, action: Action) -> impl Future<Output = Result<Authorized>> + Send {
+            future::ready(self.respond(action))
+        }
+    }
+
+    impl LostReply {
+        fn respond(&self, action: Action) -> Result<Authorized> {
             let mut stored = lock(&self.0);
             match action {
                 Action::Reserve { id, target } => {
@@ -112,13 +127,13 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
     let address = listener.local_addr()?;
     let upstreams = Arc::new(Upstreams {
         resolver: Resolver::create(
-            std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(1, 1, 1, 1), 53),
+            SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 53),
             Vec::new(),
             Default::default(),
         )?,
         brokers: Default::default(),
         tls: None,
-        proxy: capsid_protocol::network::PROXY_ADDRESS.to_owned(),
+        proxy: network::PROXY_ADDRESS.to_owned(),
     });
     let (available, alive) = watch::channel(true);
     let pending = Arc::new(Mutex::new(Vec::new()));
@@ -142,7 +157,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
         assert!(bytes.starts_with(b"HTTP/1.1 503"));
         Ok::<_, io::Error>(())
     };
-    let (server, client) = tokio::time::timeout(Duration::from_secs(2), async {
+    let (server, client) = time::timeout(Duration::from_secs(2), async {
         tokio::join!(server, client)
     })
     .await?;

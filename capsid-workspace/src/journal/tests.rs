@@ -24,7 +24,7 @@ fn ready() -> Result<(Journal, WorkspaceId, AttemptId)> {
     journal
         .workspaces
         .get_mut(&workspace)
-        .ok_or(Error::not_found("missing fixture record"))?
+        .ok_or_else(|| Error::not_found("missing fixture record"))?
         .state = StorageState::Ready;
     Ok((journal, workspace, storage))
 }
@@ -54,7 +54,7 @@ fn test_revoke_keeps_writer_reserved_until_process_barrier() -> Result<()> {
     journal
         .grants
         .get_mut(&first.id)
-        .ok_or(Error::not_found("missing fixture record"))?
+        .ok_or_else(|| Error::not_found("missing fixture record"))?
         .state = StorageGrantState::Revoked;
     journal.grant(replacement, storage)?;
     journal.grant(first.clone(), storage)?;
@@ -94,7 +94,7 @@ fn test_generation_renewal_requires_release_and_preserves_binding() -> Result<()
     journal
         .grants
         .get_mut(&first.id)
-        .ok_or(Error::not_found("missing fixture record"))?
+        .ok_or_else(|| Error::not_found("missing fixture record"))?
         .state = StorageGrantState::Revoked;
     let mut invalid = next.clone();
     invalid.instance = InstanceId::new();
@@ -103,7 +103,7 @@ fn test_generation_renewal_requires_release_and_preserves_binding() -> Result<()
     journal
         .grants
         .get_mut(&next.id)
-        .ok_or(Error::not_found("missing fixture record"))?
+        .ok_or_else(|| Error::not_found("missing fixture record"))?
         .state = StorageGrantState::Revoked;
     let mut stale = first;
     stale.id = WorkspaceGrantId::new();
@@ -118,7 +118,7 @@ fn test_removed_workspace_replay_never_recreates_or_reuses_uid() -> Result<()> {
     journal
         .workspaces
         .get_mut(&workspace)
-        .ok_or(Error::not_found("missing fixture record"))?
+        .ok_or_else(|| Error::not_found("missing fixture record"))?
         .state = StorageState::Removed;
     journal.allocate(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Removed);
@@ -181,7 +181,7 @@ fn test_full_history_still_accepts_revocation_and_delete() -> Result<()> {
     journal
         .grants
         .get_mut(&active.id)
-        .ok_or(Error::not_found("missing fixture record"))?
+        .ok_or_else(|| Error::not_found("missing fixture record"))?
         .state = StorageGrantState::Revoked;
     journal.delete(workspace, MIN_STORAGE_UID, quota())?;
     assert_eq!(
@@ -236,7 +236,7 @@ fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Re
     journal
         .workspaces
         .get_mut(&workspace)
-        .ok_or(Error::not_found("missing tombstone"))?
+        .ok_or_else(|| Error::not_found("missing tombstone"))?
         .state = StorageState::Removed;
     let directory = tempfile::tempdir()?;
     journal.save(directory.path())?;

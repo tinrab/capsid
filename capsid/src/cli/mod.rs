@@ -360,6 +360,8 @@ pub(crate) struct TargetArgs {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
+
     use capsid_core::testing::Result;
     use clap::CommandFactory;
 
@@ -447,7 +449,7 @@ mod tests {
             &["image", "share", "base", "--with", "cluster"],
             &["usage", "--by", "child"],
         ] {
-            Cli::try_parse_from(["capsid"].iter().chain(args))?;
+            Cli::try_parse_from(iter::once(&"capsid").chain(args))?;
         }
         assert!(
             Cli::try_parse_from([

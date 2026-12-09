@@ -10,7 +10,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     IdempotentRequest, Name, NodeId, OperationState, RequestId, Selector,
     api::{Creation, route},
-    checkpoint::{Checkpoint, CreateRequest, Export, ForkRequest, RestoreReply, State},
+    checkpoint::{Checkpoint, CreateRequest, Export, ForkRequest, Manifest, RestoreReply, State},
     cluster::Labels,
 };
 use clap::{Args, Subcommand};
@@ -317,10 +317,7 @@ fn state_name(state: &State) -> &'static str {
 }
 
 fn stored_bytes(record: &Checkpoint) -> u64 {
-    record
-        .manifest
-        .as_ref()
-        .map_or(0, capsid_model::checkpoint::Manifest::stored_bytes)
+    record.manifest.as_ref().map_or(0, Manifest::stored_bytes)
 }
 
 fn describe(out: &mut impl Write, record: &Checkpoint) -> io::Result<()> {

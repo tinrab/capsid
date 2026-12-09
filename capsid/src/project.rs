@@ -14,6 +14,7 @@ use capsid_model::{
 };
 use clap::Subcommand;
 use serde::Serialize;
+use tokio::time;
 
 use crate::{
     cli::{RequestArgs, parse},
@@ -364,6 +365,10 @@ fn tree(mut projects: Vec<Project>, depth: Option<usize>) -> Vec<Project> {
 }
 
 // A field `set` changes, or `clear` drops; neither leaves it.
+#[expect(
+    clippy::option_option,
+    reason = "the update request's fields are absent to keep a value and `null` to clear it"
+)]
 fn change(set: Option<String>, clear: bool) -> Option<Option<String>> {
     if clear { Some(None) } else { set.map(Some) }
 }
@@ -391,7 +396,7 @@ async fn purged(client: &Client, project: &Project, output: Output) -> Result<()
             shown = blocked;
         }
 
-        tokio::time::sleep(PURGE_INTERVAL).await;
+        time::sleep(PURGE_INTERVAL).await;
     }
 }
 

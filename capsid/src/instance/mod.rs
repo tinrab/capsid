@@ -611,7 +611,7 @@ fn outcome(observed: &ObservedState) -> String {
 fn runtime_name(instance: &Instance) -> String {
     match instance.spec.isolation {
         Isolation::Standard => instance.spec.runtime.to_string(),
-        isolation => format!("{}+{isolation}", instance.spec.runtime),
+        isolation @ Isolation::Gvisor => format!("{}+{isolation}", instance.spec.runtime),
     }
 }
 

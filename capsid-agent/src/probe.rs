@@ -32,7 +32,7 @@ pub(crate) fn run(gpu: bool) -> Result<()> {
     host.write_all(if kept { b"kept\n" } else { b"fresh\n" })?;
     let mut stream = listener
         .accept_within(DEADLINE)?
-        .ok_or(Error::timed_out("container probe timed out"))?;
+        .ok_or_else(|| Error::timed_out("container probe timed out"))?;
     stream.write_all(b"ok\n")?;
     Ok(())
 }

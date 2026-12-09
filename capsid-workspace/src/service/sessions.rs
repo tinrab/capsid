@@ -14,7 +14,10 @@ use capsid_protocol::{
     write_frame,
 };
 use capsid_relay::Handshake;
-use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+use rustix::{
+    io::Errno,
+    process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -46,16 +49,16 @@ pub(crate) fn recover(journal: &Journal, boot: Uuid) -> Result<()> {
         }
 
         let pid = Pid::from_raw(to_i32(session.pid, "session PID")?)
-            .ok_or(Error::invalid("invalid session PID"))?;
+            .ok_or_else(|| Error::invalid("invalid session PID"))?;
         let handle = match pidfd_open(pid, PidfdFlags::empty()) {
             Ok(handle) => handle,
-            Err(rustix::io::Errno::SRCH) => continue,
+            Err(Errno::SRCH) => continue,
             Err(error) => return Err(error.into()),
         };
         // Recheck after opening the pidfd: PID reuse cannot redirect the signal.
         if start_ticks(session.pid)? == Some(session.start_ticks) {
             match pidfd_send_signal(&handle, Signal::KILL) {
-                Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+                Ok(()) | Err(Errno::SRCH) => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -69,9 +72,7 @@ pub(crate) fn recover(journal: &Journal, boot: Uuid) -> Result<()> {
         }
         Ok(Some(()))
     })?
-    .ok_or(Error::conflict(
-        "old storage sessions have not confirmed termination",
-    ))
+    .ok_or_else(|| Error::conflict("old storage sessions have not confirmed termination"))
 }
 
 impl Service {
@@ -88,7 +89,7 @@ impl Service {
             .journal
             .grants
             .get(&request.grant)
-            .ok_or(Error::not_found("unknown data grant"))?;
+            .ok_or_else(|| Error::not_found("unknown data grant"))?;
         if grant.state != StorageGrantState::Active
             || grant.spec.attempt != request.attempt
             || grant.spec.storage_attempt != self.attempt
@@ -104,7 +105,7 @@ impl Service {
             .journal
             .workspaces
             .get(&grant.spec.workspace)
-            .ok_or(Error::not_found("data grant lacks workspace"))?;
+            .ok_or_else(|| Error::not_found("data grant lacks workspace"))?;
         let root = self.workspace_root(grant.spec.workspace);
         let output = OwnedFd::from(stream.socket().try_clone()?);
         let role = match grant.spec.access {
@@ -124,8 +125,8 @@ impl Service {
         let pid = child.id();
         self.children.insert(request.grant, child);
         let result = (|| {
-            let ticks =
-                start_ticks(pid)?.ok_or(Error::conflict("session exited before authorization"))?;
+            let ticks = start_ticks(pid)?
+                .ok_or_else(|| Error::conflict("session exited before authorization"))?;
             self.journal.sessions.insert(
                 request.grant,
                 Session {
@@ -149,11 +150,11 @@ impl Service {
             let child = self
                 .children
                 .get_mut(&request.grant)
-                .ok_or(Error::not_found("session disappeared"))?;
+                .ok_or_else(|| Error::not_found("session disappeared"))?;
             let mut gate = child
                 .stdin
                 .take()
-                .ok_or(Error::not_found("session gate missing"))?;
+                .ok_or_else(|| Error::not_found("session gate missing"))?;
             Ok(gate.write_all(&[SESSION_GATE])?)
         })();
         if result.is_err() {
@@ -194,7 +195,7 @@ impl Service {
             let child = self
                 .children
                 .get_mut(id)
-                .ok_or(Error::not_found("session disappeared"))?;
+                .ok_or_else(|| Error::not_found("session disappeared"))?;
             if child.try_wait()?.is_none() {
                 child.kill()?;
             }
@@ -214,6 +215,6 @@ impl Service {
             }
             Ok((!pending).then_some(()))
         })?
-        .ok_or(Error::timed_out("storage session termination timed out"))
+        .ok_or_else(|| Error::timed_out("storage session termination timed out"))
     }
 }

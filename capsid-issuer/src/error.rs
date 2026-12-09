@@ -1,6 +1,8 @@
+use std::{io, result};
+
 use capsid_core::{Categorized, Category, Failure};
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -8,7 +10,7 @@ pub enum Error {
     Failure(Failure),
 
     #[error("could not connect to the database")]
-    Connect(#[source] std::io::Error),
+    Connect(#[source] io::Error),
 
     #[error("the database refused the request")]
     Postgres(#[source] tokio_postgres::Error),

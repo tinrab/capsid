@@ -1,6 +1,7 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use rustls::{pki_types::UnixTime, server::WebPkiClientVerifier};
+use capsid_core::testing::Result;
+use rustls::{crypto::aws_lc_rs, pki_types::UnixTime, server::WebPkiClientVerifier};
 
 use super::*;
 use crate::{
@@ -12,13 +13,13 @@ use crate::{
 
 const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
 
-fn identity() -> capsid_core::testing::Result<Identity> {
+fn identity() -> Result<Identity> {
     let endpoint = Endpoint::try_from("10.0.0.10:7000".parse::<SocketAddr>()?)?;
     Ok(bootstrap(NodeId::new(), endpoint, NOW)?)
 }
 
 #[test]
-fn test_a_signed_worker_certificate_serves_only_its_own_name() -> capsid_core::testing::Result {
+fn test_a_signed_worker_certificate_serves_only_its_own_name() -> Result {
     let identity = identity()?;
     let node = NodeId::new();
     let request = SigningRequest::generate()?;
@@ -50,7 +51,7 @@ fn test_a_signed_worker_certificate_serves_only_its_own_name() -> capsid_core::t
 }
 
 #[test]
-fn test_a_malformed_signing_request_is_rejected() -> capsid_core::testing::Result {
+fn test_a_malformed_signing_request_is_rejected() -> Result {
     let identity = identity()?;
     let error = sign(&identity, NodeId::new(), Role::Worker, b"not a csr", NOW);
     assert!(matches!(error, Err(Error::Request)));
@@ -58,7 +59,7 @@ fn test_a_malformed_signing_request_is_rejected() -> capsid_core::testing::Resul
 }
 
 #[test]
-fn test_a_grant_round_trips_its_scope_and_fields() -> capsid_core::testing::Result {
+fn test_a_grant_round_trips_its_scope_and_fields() -> Result {
     let identity = identity()?;
     let node = NodeId::new();
     let uri = grant_uri(identity.info.id, "enroll", &[&node, &"worker"]);
@@ -76,8 +77,8 @@ fn test_a_grant_round_trips_its_scope_and_fields() -> capsid_core::testing::Resu
 }
 
 #[test]
-fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_verification()
--> capsid_core::testing::Result {
+fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_verification() -> Result
+{
     let identity = bootstrap(NodeId::new(), identity()?.endpoint, UnixMillis::now())?;
     let node = NodeId::new();
     let key = KeyPair::generate()?;
@@ -108,7 +109,7 @@ fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_ver
     roots.add(certificates(&identity.info.ca_certificate)?[0].clone())?;
     let verifier = WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots),
-        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        Arc::new(aws_lc_rs::default_provider()),
     )
     .build()?;
     verifier.verify_client_cert(&der[0], &[], UnixTime::now())?;

@@ -2,6 +2,7 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
     process::ExitCode,
+    result,
     str::FromStr,
 };
 
@@ -12,7 +13,10 @@ use capsid_host::Shutdown;
 use capsid_model::{Instance, InstanceId, Selector, api::route};
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    io,
+    net::{TcpListener, TcpStream},
+};
 
 const MAX_CONNECTIONS: usize = 16;
 
@@ -32,7 +36,7 @@ pub(crate) struct Ports {
 impl FromStr for Ports {
     type Err = String;
 
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(value: &str) -> result::Result<Self, Self::Err> {
         let (local, guest) = value
             .split_once(':')
             .ok_or("forward expects LOCAL_PORT:GUEST_PORT")?;
@@ -90,7 +94,7 @@ async fn listen(client: &Client, instance: Instance, ports: Ports) -> Result<()>
 async fn relay(client: &Client, instance: InstanceId, port: NonZeroU16, mut socket: TcpStream) {
     let result = async {
         let mut remote = client.attach_tcp(instance, port).await?;
-        tokio::io::copy_bidirectional(&mut socket, &mut remote).await?;
+        io::copy_bidirectional(&mut socket, &mut remote).await?;
         Ok::<_, Error>(())
     }
     .await;

@@ -1,6 +1,11 @@
 mod testing;
 
-use std::{path::Path, process::Command};
+use std::{
+    env,
+    path::Path,
+    process::{self, Command},
+    time::{self, SystemTime},
+};
 
 use serde_json::Value;
 
@@ -8,11 +13,11 @@ use capsid_core::testing::Result;
 
 #[test]
 fn test_missing_storage_fails_without_creating_the_directory() -> Result {
-    let path = std::env::temp_dir().join(format!(
+    let path = env::temp_dir().join(format!(
         "capsid-doctor-absent-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
+        process::id(),
+        SystemTime::now()
+            .duration_since(time::UNIX_EPOCH)?
             .as_nanos()
     ));
     let output = Command::new(env!("CARGO_BIN_EXE_capsid"))

@@ -1,8 +1,9 @@
 use std::{
     fs,
     io::{self, Read, Write},
-    os::unix::net::UnixListener,
-    thread,
+    os::unix::net::{UnixListener, UnixStream},
+    str, thread,
+    time::Duration,
 };
 
 use capsid_client::{Client, Result};
@@ -159,12 +160,10 @@ async fn test_receiver_rejection_cancels_a_backpressured_upload_without_hiding_i
     Ok(())
 }
 
-fn connection(
-    listener: &UnixListener,
-) -> io::Result<(std::os::unix::net::UnixStream, CopyRequest)> {
+fn connection(listener: &UnixListener) -> io::Result<(UnixStream, CopyRequest)> {
     let (mut stream, _) = listener.accept()?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut header = Vec::new();
     while !header.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
@@ -174,7 +173,7 @@ fn connection(
             return Err(io::Error::other("oversized test request"));
         }
     }
-    let header = std::str::from_utf8(&header).map_err(io::Error::other)?;
+    let header = str::from_utf8(&header).map_err(io::Error::other)?;
     let length = header
         .lines()
         .filter_map(|line| line.split_once(':'))

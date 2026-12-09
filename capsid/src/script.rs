@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    fmt::Write as _,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -417,7 +418,7 @@ async fn fetch(
             return Err(Error::invalid(format!("invalid header {header:?}")));
         }
 
-        lines.push_str(&format!("{field}: {}\r\n", value.trim()));
+        let _ = write!(lines, "{field}: {}\r\n", value.trim());
     }
 
     let host = script_hosts(client)

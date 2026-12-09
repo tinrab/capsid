@@ -16,6 +16,7 @@ use capsid_issuer::{Admin, Operation};
 use capsid_model::{CredentialId, issuer::PostgresUrl, time::UnixMillis};
 use capsid_protocol::reason;
 use capsid_store::{CredentialStep, CredentialWork};
+use tokio::net;
 use zeroize::Zeroizing;
 
 use crate::runtime;
@@ -176,7 +177,7 @@ fn text<'a>(value: &'a Value, what: &str) -> Result<&'a str> {
 // The address the issuer connects to; the destination check and the
 // connection both use it, so a second lookup cannot change it.
 async fn resolve(url: &PostgresUrl) -> Result<SocketAddr> {
-    tokio::net::lookup_host((url.host(), url.port()))
+    net::lookup_host((url.host(), url.port()))
         .await
         .map_err(|error| {
             Error::conflict(format!("could not resolve {}", url.host())).with_source(error)

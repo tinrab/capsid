@@ -1,3 +1,5 @@
+use std::result;
+
 use capsid_core::{Categorized, Category, Failure};
 
 #[derive(Debug, thiserror::Error)]
@@ -6,7 +8,7 @@ pub enum Error {
     Failure(Failure),
 }
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 impl Error {
     capsid_core::failure_constructors!();

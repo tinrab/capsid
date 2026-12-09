@@ -12,6 +12,10 @@ use capsid_core::{ErrorReport, poll_until};
 use capsid_host::{effective_capabilities, find_executable};
 use capsid_model::versions;
 use capsid_runtime::{Host, docker::Engine, firecracker};
+use rustix::{
+    fs::{Access, StatVfsMountFlags, access, statvfs},
+    process,
+};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -365,8 +369,8 @@ fn cgroups() -> Result<String, ProbeError> {
         }
     }
 
-    let stat = rustix::fs::statvfs(root).map_err(failed("statvfs /sys/fs/cgroup"))?;
-    if stat.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY) {
+    let stat = statvfs(root).map_err(failed("statvfs /sys/fs/cgroup"))?;
+    if stat.f_flag.contains(StatVfsMountFlags::RDONLY) {
         return Err(ProbeError::Unmet(
             "cgroup v2 hierarchy is read-only".to_owned(),
         ));
@@ -390,10 +394,10 @@ fn privileges() -> Result<String, ProbeError> {
     let required = JAILER_CAPABILITIES
         .iter()
         .fold(0u64, |mask, bit| mask | (1 << bit));
-    if !rustix::process::geteuid().is_root() || caps & required != required {
+    if !process::geteuid().is_root() || caps & required != required {
         return Err(ProbeError::Unmet(format!(
             "jailer needs root with CHOWN, DAC_OVERRIDE, SETGID, SETUID, SYS_CHROOT, SYS_ADMIN, MKNOD; euid={}, CapEff={caps:x}, NoNewPrivs={}",
-            rustix::process::geteuid().as_raw(),
+            process::geteuid().as_raw(),
             field("NoNewPrivs:").unwrap_or("unknown")
         )));
     }
@@ -408,21 +412,18 @@ fn storage(options: &DoctorOptions) -> Result<String, ProbeError> {
         )));
     }
 
-    let stat = rustix::fs::statvfs(&options.storage_path).map_err(failed(format!(
+    let stat = statvfs(&options.storage_path).map_err(failed(format!(
         "statvfs {}",
         options.storage_path.display()
     )))?;
-    if stat.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY) {
+    if stat.f_flag.contains(StatVfsMountFlags::RDONLY) {
         return Err(ProbeError::Unmet(
             "storage filesystem is read-only".to_owned(),
         ));
     }
 
-    rustix::fs::access(
-        &options.storage_path,
-        rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
-    )
-    .map_err(failed("storage directory access"))?;
+    access(&options.storage_path, Access::WRITE_OK | Access::EXEC_OK)
+        .map_err(failed("storage directory access"))?;
     let bytes = stat.f_bavail.saturating_mul(stat.f_frsize);
     if bytes < options.minimum_free_bytes {
         return Err(ProbeError::Unmet(format!(

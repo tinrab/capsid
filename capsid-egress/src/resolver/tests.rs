@@ -4,16 +4,20 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, sync::lock, testing::Result};
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
-    rr::{RData, Record, rdata::A},
+    rr::{RData, Record, RecordType, rdata::A},
 };
-use tokio::net::UdpSocket;
+use tokio::{
+    net::UdpSocket,
+    task::{self, JoinHandle},
+    time,
+};
 
 use super::*;
 
-fn destination() -> crate::error::Result<Destination> {
+fn destination() -> crate::Result<Destination> {
     Destination::authority("api.example.com:443", None)
 }
 
@@ -83,7 +87,7 @@ async fn test_protected_answers_reject_the_entire_set_before_any_connection() ->
 
 async fn fixture(
     answers: Vec<Vec<Ipv4Addr>>,
-) -> io::Result<(SocketAddrV4, tokio::task::JoinHandle<io::Result<()>>)> {
+) -> io::Result<(SocketAddrV4, JoinHandle<io::Result<()>>)> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let SocketAddr::V4(address) = socket.local_addr()? else {
         return Err(io::Error::other("IPv4 fixture required"));
@@ -92,8 +96,7 @@ async fn fixture(
         for answers in answers {
             let mut bytes = [0; 4096];
             let (length, source) =
-                tokio::time::timeout(Duration::from_secs(4), socket.recv_from(&mut bytes))
-                    .await??;
+                time::timeout(Duration::from_secs(4), socket.recv_from(&mut bytes)).await??;
             let request = Message::from_vec(&bytes[..length]).map_err(io::Error::other)?;
             let query = request
                 .queries
@@ -103,7 +106,7 @@ async fn fixture(
                 .name()
                 .to_ascii()
                 .eq_ignore_ascii_case("api.example.com.")
-                || query.query_type() != hickory_resolver::proto::rr::RecordType::A
+                || query.query_type() != RecordType::A
             {
                 return Err(io::Error::other(
                     "resolver used an ambient search or wrong record type",
@@ -186,9 +189,9 @@ async fn test_stalled_lookups_have_no_unbounded_admission_queue_and_cancellation
             async move { resolver.resolve(&destination).await },
         ));
     }
-    tokio::time::timeout(Duration::from_secs(1), async {
+    time::timeout(Duration::from_secs(1), async {
         while resolver.slots.available_permits() != 0 {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     })
     .await?;
@@ -217,12 +220,12 @@ async fn test_newly_protected_address_invalidates_mixed_and_already_resolved_tar
     let protected = Arc::new(Mutex::new(Some(BTreeSet::new())));
     let current = Arc::clone(&protected);
     let resolver = public_resolver([])?.with_live_protection(LiveProtection::new(move || {
-        capsid_core::sync::lock(&current)
+        lock(&current)
             .clone()
             .ok_or_else(|| Error::internal("node protection is unavailable"))
     }))?;
     let set = |value: Option<BTreeSet<Ipv4Addr>>| {
-        *capsid_core::sync::lock(&protected) = value;
+        *lock(&protected) = value;
     };
     let public = IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4));
     let destination = destination()?;

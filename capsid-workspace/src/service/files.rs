@@ -40,7 +40,7 @@ impl Service {
             .journal
             .workspaces
             .get(&id)
-            .ok_or(Error::not_found("unknown workspace"))?;
+            .ok_or_else(|| Error::not_found("unknown workspace"))?;
         let root = self.workspace_root(id);
         directory(&root, 0o755)?;
         for name in ["bin", "etc", "dev"] {

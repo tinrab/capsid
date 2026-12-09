@@ -5,7 +5,7 @@ use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
     checkpoint::{Action, Phase, Status},
 };
-use rustix::time::Timespec;
+use rustix::time::{self, ClockId, Timespec};
 
 use crate::{
     agent::{Agent, MainProcess},
@@ -72,7 +72,7 @@ impl Agent {
         let barrier = self
             .checkpoint
             .as_mut()
-            .ok_or(Error::not_found("guest has no checkpoint barrier"))?;
+            .ok_or_else(|| Error::not_found("guest has no checkpoint barrier"))?;
         barrier.bind(checkpoint, attempt)?;
         set_realtime(realtime_ns)?;
         // A fork, or a sandbox restored from a boot snapshot that others
@@ -100,7 +100,7 @@ impl Agent {
         let barrier = self
             .checkpoint
             .as_mut()
-            .ok_or(Error::not_found("missing checkpoint barrier"))?;
+            .ok_or_else(|| Error::not_found("missing checkpoint barrier"))?;
         if barrier.status().checkpoint != checkpoint || barrier.status().phase == Phase::Bound {
             return Err(Error::conflict(
                 "another checkpoint owns this guest barrier",
@@ -150,7 +150,7 @@ impl Agent {
                 .as_ref()
                 .filter(|status| status.checkpoint == checkpoint && status.attempt == self.attempt)
                 .cloned()
-                .ok_or(Error::not_found("guest has no matching checkpoint barrier"));
+                .ok_or_else(|| Error::not_found("guest has no matching checkpoint barrier"));
         };
         if barrier.status().checkpoint != checkpoint {
             return Err(Error::conflict("another checkpoint owns this barrier"));
@@ -174,6 +174,6 @@ impl Agent {
 fn set_realtime(realtime_ns: u64) -> Result<()> {
     let time = Timespec::try_from(Duration::from_nanos(realtime_ns))
         .map_err(|_| Error::invalid("restore clock is out of range"))?;
-    rustix::time::clock_settime(rustix::time::ClockId::Realtime, time)?;
+    time::clock_settime(ClockId::Realtime, time)?;
     Ok(())
 }

@@ -1,7 +1,7 @@
 mod demo;
 
 use std::{
-    fs, io,
+    fs::File,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -17,7 +17,12 @@ use capsid_p2p::{
 use capsid_protocol::{ContentDigest, read_bounded};
 use clap::{Args, Subcommand};
 use serde::Serialize;
-use tokio::{io::AsyncWriteExt, net::UnixStream};
+use tokio::{
+    fs,
+    io::{self, AsyncWriteExt},
+    net::UnixStream,
+    task,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -175,7 +180,7 @@ pub(crate) async fn run(command: Command, output: Output) -> Result<ExitCode> {
                 bytes,
             };
             let bytes = response_bytes(call(&state.state_dir, &request).await?)?;
-            tokio::fs::write(file, bytes).await?;
+            fs::write(file, bytes).await?;
         }
         Command::Stream {
             state,
@@ -271,7 +276,7 @@ async fn fetch(state_dir: &Path, peer: PeerId, digest: &str, output: &Path) -> R
         return Err(Error::internal("object content digest mismatch"));
     }
 
-    tokio::fs::write(output, object).await?;
+    fs::write(output, object).await?;
     Ok(())
 }
 
@@ -308,16 +313,12 @@ async fn subscribe(directory: &Path, topic: String, output: Output) -> Result<()
 async fn stream(directory: &Path, request: &LocalRequest) -> Result<()> {
     let mut stream = open(directory, request).await?;
     reply(&mut stream).await?;
-    let (mut reader, mut writer) = tokio::io::split(Tunnel::new(stream));
+    let (mut reader, mut writer) = io::split(Tunnel::new(stream));
     let upload = async {
-        tokio::io::copy(&mut tokio::io::stdin(), &mut writer).await?;
+        io::copy(&mut io::stdin(), &mut writer).await?;
         writer.shutdown().await
     };
-    let download = async {
-        tokio::io::copy(&mut reader, &mut tokio::io::stdout())
-            .await
-            .map(|_| ())
-    };
+    let download = async { io::copy(&mut reader, &mut io::stdout()).await.map(|_| ()) };
     tokio::try_join!(upload, download)?;
     reader.unsplit(writer).finish().await?;
     Ok(())
@@ -345,6 +346,5 @@ async fn reply(stream: &mut UnixStream) -> Result<LocalReply> {
 
 pub(crate) async fn read(path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || read_bounded(fs::File::open(path)?, len_u64(maximum)))
-        .await?
+    task::spawn_blocking(move || read_bounded(File::open(path)?, len_u64(maximum))).await?
 }

@@ -54,6 +54,7 @@ use capsid_daemon::internal;
 use capsid_error::Result;
 use capsid_model::api::ALL_PROJECTS;
 use clap::Parser;
+use tokio::runtime;
 
 use crate::{
     cli::{Cli, Commands},
@@ -132,7 +133,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn block_on(command: impl Future<Output = Result<ExitCode>>) -> Result<ExitCode> {
-    tokio::runtime::Builder::new_multi_thread()
+    runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?

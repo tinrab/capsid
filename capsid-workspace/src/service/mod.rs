@@ -26,12 +26,16 @@ use capsid_protocol::{
     write_frame,
 };
 use capsid_relay::Handshake;
-use nix::sys::{
-    quota::{self, QuotaFmt, QuotaType},
-    signal::{SigSet, Signal},
-    signalfd::{SfdFlags, SignalFd},
+use nix::{
+    errno::Errno,
+    sys::{
+        quota::{self, QuotaFmt, QuotaType},
+        signal::{SigSet, Signal},
+        signalfd::{SfdFlags, SignalFd},
+        statvfs,
+    },
 };
-use rustix::fs::OFlags;
+use rustix::fs::{OFlags, major, minor};
 
 use crate::{
     conversion::to_i32,
@@ -127,7 +131,7 @@ impl Service {
             .journal
             .workspaces
             .get(&id)
-            .ok_or(Error::not_found("unknown workspace"))?;
+            .ok_or_else(|| Error::not_found("unknown workspace"))?;
         let usage = quota::quotactl_get(
             QuotaType::USRQUOTA,
             &self.device,
@@ -140,10 +144,10 @@ impl Service {
             state: item.state,
             bytes: usage
                 .occupied_space()
-                .ok_or(Error::internal("quota byte usage unavailable"))?,
+                .ok_or_else(|| Error::internal("quota byte usage unavailable"))?,
             inodes: usage
                 .allocated_inodes()
-                .ok_or(Error::internal("quota inode usage unavailable"))?,
+                .ok_or_else(|| Error::internal("quota inode usage unavailable"))?,
         })
     }
 
@@ -152,7 +156,7 @@ impl Service {
             .journal
             .grants
             .get(&id)
-            .ok_or(Error::not_found("unknown grant"))?;
+            .ok_or_else(|| Error::not_found("unknown grant"))?;
         Ok(StorageResult::Grant {
             grant: grant.clone(),
         })
@@ -187,7 +191,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or(Error::not_found("workspace disappeared"))?
+                        .ok_or_else(|| Error::not_found("workspace disappeared"))?
                         .state = StorageState::Ready;
                     self.persist()?;
                 }
@@ -211,7 +215,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or(Error::not_found("workspace disappeared"))?
+                        .ok_or_else(|| Error::not_found("workspace disappeared"))?
                         .state = StorageState::Removed;
                     self.persist()?;
                 }
@@ -231,7 +235,7 @@ impl Service {
                 self.journal
                     .grants
                     .get_mut(&id)
-                    .ok_or(Error::not_found("grant disappeared"))?
+                    .ok_or_else(|| Error::not_found("grant disappeared"))?
                     .state = StorageGrantState::Revoked;
                 self.persist()?;
                 self.grant_result(id)
@@ -372,22 +376,22 @@ fn storage_capacity(root: &Path, device: &Path) -> Result<u64> {
     // of enforcement. Q_QUOTAON enables limits and ignores the filename.
     match quota::quotactl_on(QuotaType::USRQUOTA, device, QuotaFmt::QFMT_VFS_V1, device) {
         // Hidden quota inodes report EEXIST when enforcement is already on.
-        Ok(()) | Err(nix::errno::Errno::EBUSY | nix::errno::Errno::EEXIST) => {}
+        Ok(()) | Err(Errno::EBUSY | Errno::EEXIST) => {}
         Err(error) => return Err(error.into()),
     }
 
-    let filesystem = nix::sys::statvfs::statvfs(root)?;
+    let filesystem = statvfs::statvfs(root)?;
     let sectors = fs::read_to_string(format!(
         "/sys/dev/block/{}:{}/size",
-        rustix::fs::major(backing.rdev()),
-        rustix::fs::minor(backing.rdev())
+        major(backing.rdev()),
+        minor(backing.rdev())
     ))?;
     let capacity = sectors
         .trim()
         .parse::<u64>()
         .ok()
         .and_then(|sectors| sectors.checked_mul(SECTOR_BYTES))
-        .ok_or(Error::invalid("invalid storage capacity"))?;
+        .ok_or_else(|| Error::invalid("invalid storage capacity"))?;
     if filesystem.files() < capacity / BYTES_PER_INODE || capacity < MIN_CAPACITY {
         return Err(Error::invalid(
             "storage requires the ext4_quota volume profile",

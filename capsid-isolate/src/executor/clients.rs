@@ -1,6 +1,7 @@
 use std::env;
 
 use capsid_protocol::network::BROKER_URL;
+use reqwest::redirect;
 
 use crate::error::Result;
 
@@ -19,7 +20,7 @@ impl Clients {
         Ok(Self {
             follow: builder(&roots)?.build()?,
             manual: builder(&roots)?
-                .redirect(reqwest::redirect::Policy::none())
+                .redirect(redirect::Policy::none())
                 .build()?,
         })
     }

@@ -1,3 +1,5 @@
+use std::process;
+
 use capsid_core::{IgnoreNotFound, procfs};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
@@ -54,7 +56,7 @@ impl Barrier {
     }
 
     pub(crate) fn quiesce(&mut self, main: Option<u32>) -> Result<()> {
-        if std::process::id() != 1 {
+        if process::id() != 1 {
             return Err(Error::conflict("checkpoint barrier requires guest PID 1"));
         }
 

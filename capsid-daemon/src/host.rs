@@ -2,7 +2,7 @@ use std::{net::Ipv4Addr, path::PathBuf};
 
 pub use capsid_attempt::network::DEFAULT_DNS_UPSTREAM;
 use capsid_attempt::network::NetworkOptions;
-use capsid_cluster as cluster;
+use capsid_cluster::agent;
 use capsid_core::diagnostic;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -115,6 +115,6 @@ pub async fn serve_worker(config: WorkerConfig) -> Result<()> {
         None => Connectivity::load(&config.state_dir)?,
     };
     let runtime = config.runtime.resolve(config.state_dir)?;
-    cluster::agent::serve(runtime.host, config.labels, config.taints, connectivity).await?;
+    agent::serve(runtime.host, config.labels, config.taints, connectivity).await?;
     Ok(())
 }

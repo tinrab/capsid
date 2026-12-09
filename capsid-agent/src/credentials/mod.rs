@@ -7,6 +7,7 @@ use std::{
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt, fchown},
     path::{Path, PathBuf},
+    str,
     time::Duration,
 };
 
@@ -111,15 +112,15 @@ fn parse_reply(reply: &[u8]) -> Result<(u16, &[u8])> {
     let end = reply
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .ok_or(Error::invalid("guest API reply has no header end"))?;
-    let head = std::str::from_utf8(&reply[..end])
+        .ok_or_else(|| Error::invalid("guest API reply has no header end"))?;
+    let head = str::from_utf8(&reply[..end])
         .map_err(|_| Error::invalid("guest API reply header is not UTF-8"))?;
     let mut lines = head.split("\r\n");
     let status = lines
         .next()
         .and_then(|line| line.split(' ').nth(1))
         .and_then(|code| code.parse().ok())
-        .ok_or(Error::invalid("guest API reply has no status"))?;
+        .ok_or_else(|| Error::invalid("guest API reply has no status"))?;
     let mut body = &reply[end + 4..];
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -136,7 +137,7 @@ fn parse_reply(reply: &[u8]) -> Result<(u16, &[u8])> {
                 .map_err(|_| Error::invalid("guest API reply has an invalid length"))?;
             body = body
                 .get(..length)
-                .ok_or(Error::invalid("guest API reply ended early"))?;
+                .ok_or_else(|| Error::invalid("guest API reply ended early"))?;
         }
     }
     Ok((status, body))

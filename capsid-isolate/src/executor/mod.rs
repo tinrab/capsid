@@ -24,9 +24,12 @@ pub(crate) use heap::{Heap, host_budget_mib};
 pub(crate) use limits::Breach;
 pub(crate) use state::{Invocation, LogLine};
 use tokio::{
+    runtime,
     sync::{mpsc, oneshot},
     task::LocalSet,
+    time,
 };
+use v8::V8;
 
 use crate::{
     conversion::to_usize,
@@ -81,8 +84,8 @@ impl Pool {
         static PLATFORM: Once = Once::new();
         PLATFORM.call_once(|| {
             let platform = v8::new_default_platform(0, false).make_shared();
-            v8::V8::initialize_platform(platform);
-            v8::V8::initialize();
+            V8::initialize_platform(platform);
+            V8::initialize();
         });
         let watchdog = Watchdog::start(executors)?;
         let heap = Arc::new(heap);
@@ -129,7 +132,7 @@ struct Shared {
 
 fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
     // no-slop-allow: no-runtime-builder -- each executor thread owns the runtime its V8 isolates run on
-    let started = tokio::runtime::Builder::new_current_thread()
+    let started = runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(Error::from)
@@ -184,7 +187,7 @@ impl Executor {
         mut jobs: mpsc::UnboundedReceiver<Job>,
         mut finished: mpsc::UnboundedReceiver<Completion>,
     ) {
-        let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
+        let mut sweep = time::interval(SWEEP_INTERVAL);
         loop {
             tokio::select! {
                 job = jobs.recv() => match job {
@@ -381,7 +384,7 @@ impl Executor {
     }
 
     // Answers and drops invocations whose time ran out.
-    fn sweep(&mut self) {
+    fn sweep(&self) {
         let now = Instant::now();
         for isolate in self.isolates.values() {
             isolate.with_state(|state| expire(state, now));

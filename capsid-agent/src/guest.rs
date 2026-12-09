@@ -28,7 +28,7 @@ pub(crate) fn start(transport: &Transport) -> Result<()> {
     let socket = platform::application_root().join(SOCKET.trim_start_matches('/'));
     let directory = socket
         .parent()
-        .ok_or(Error::invalid("local socket has no parent"))?;
+        .ok_or_else(|| Error::invalid("local socket has no parent"))?;
     fs::create_dir_all(directory)?;
     // Keep the socket off persistent application storage. A container runtime
     // mounts this tmpfs itself.

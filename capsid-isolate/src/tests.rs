@@ -10,6 +10,7 @@ use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
     sync::oneshot,
+    time,
 };
 
 use crate::{
@@ -70,7 +71,7 @@ async fn invoke(pool: &Pool, version: &Arc<LoadedVersion>, event: Event) -> Resu
             reply,
         },
     )?;
-    Ok(tokio::time::timeout(ANSWER_TIMEOUT, answer).await??)
+    Ok(time::timeout(ANSWER_TIMEOUT, answer).await??)
 }
 
 async fn respond(pool: &Pool, source: &str, path: &str) -> Result<HttpResponse> {

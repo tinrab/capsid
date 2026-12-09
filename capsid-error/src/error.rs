@@ -1,20 +1,29 @@
-use std::{error::Error as StdError, io};
+use std::{error::Error as StdError, io, num::TryFromIntError};
 
 use axum::{
     Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use capsid_core::{Categorized, Category, ErrorReport, Failure, find, io_category};
+use capsid_core::{
+    Categorized, Category, ErrorReport, Failure, find, io_category, range::OutOfRange,
+    thread::Panicked,
+};
 use capsid_database::StoreError;
-use capsid_model::{PendingReason, api::ErrorBody, placement::Blocked};
+use capsid_model::{
+    PendingReason,
+    api::{self, ErrorBody},
+    placement::Blocked,
+};
 use capsid_protocol::{
     DigestError,
     image::{FailureCategory, ImageFailure},
     reason,
 };
 use capsid_runtime::ArtifactError;
+use hyper::http;
 use serde::{Serialize, Serializer};
+use tokio::task::JoinError;
 
 use crate::{ImageError, Result};
 
@@ -23,7 +32,7 @@ pub enum Error {
     #[error(transparent)]
     Failure(Failure),
 
-    #[error("{}", capsid_model::api::NOT_LEADER)]
+    #[error("{}", api::NOT_LEADER)]
     NotLeader { leader: Option<String> },
 
     #[error(transparent)]
@@ -240,12 +249,11 @@ impl Error {
             Self::Model(error) => error.category(),
             Self::Io(error) => io_category(error),
             Self::Json(error) if error.is_io() => Category::Internal,
-            Self::Json(_) => Category::InvalidInput,
+            Self::Json(_) | Self::Digest(_) => Category::InvalidInput,
             Self::Store(error) => error.category(),
             Self::Image(error) => error.category(),
             Self::Registry(error) => error.category(),
             Self::Protocol(error) => error.category(),
-            Self::Digest(_) => Category::InvalidInput,
             Self::Files(error) => error.category(),
             Self::Raft(error) => error.category(),
             Self::Peer(error) => error.category(),
@@ -320,6 +328,10 @@ impl Error {
 
 // A follower's refusal that crossed a type-erased boundary, such as an
 // `io::Result` API, inside a failure.
+#[expect(
+    clippy::option_option,
+    reason = "matches `Error::leader`: `None` for another error, `Some(None)` for a refusal that names no leader"
+)]
 fn leader_in<'a>(error: &'a (dyn StdError + 'static)) -> Option<Option<&'a str>> {
     match find::<Error>(error) {
         Some(error) => error.leader(),
@@ -339,8 +351,8 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-impl From<std::num::TryFromIntError> for Error {
-    fn from(error: std::num::TryFromIntError) -> Self {
+impl From<TryFromIntError> for Error {
+    fn from(error: TryFromIntError) -> Self {
         Self::internal("integer is out of range").with_source(error)
     }
 }
@@ -351,8 +363,8 @@ impl From<uuid::Error> for Error {
     }
 }
 
-impl From<hyper::http::Error> for Error {
-    fn from(error: hyper::http::Error) -> Self {
+impl From<http::Error> for Error {
+    fn from(error: http::Error) -> Self {
         Self::internal("HTTP response construction failed").with_source(error)
     }
 }
@@ -369,8 +381,8 @@ impl From<axum::Error> for Error {
     }
 }
 
-impl From<tokio::task::JoinError> for Error {
-    fn from(error: tokio::task::JoinError) -> Self {
+impl From<JoinError> for Error {
+    fn from(error: JoinError) -> Self {
         Self::internal("background task failed").with_source(error)
     }
 }
@@ -403,14 +415,14 @@ impl From<capsid_core::UnknownName> for Error {
     }
 }
 
-impl From<capsid_core::thread::Panicked> for Error {
-    fn from(error: capsid_core::thread::Panicked) -> Self {
+impl From<Panicked> for Error {
+    fn from(error: Panicked) -> Self {
         Self::internal(error.to_string())
     }
 }
 
-impl From<capsid_core::range::OutOfRange> for Error {
-    fn from(error: capsid_core::range::OutOfRange) -> Self {
+impl From<OutOfRange> for Error {
+    fn from(error: OutOfRange) -> Self {
         Self::invalid(error.to_string())
     }
 }

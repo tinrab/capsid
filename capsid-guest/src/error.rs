@@ -1,6 +1,7 @@
-use std::io;
+use std::{io, result};
 
-use capsid_core::{Categorized, Category, Failure, category_of, io_category};
+use capsid_core::{Categorized, Category, Failure, category_of, io_category, thread::Panicked};
+use nix::errno::Errno;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -20,7 +21,7 @@ pub enum Error {
     Files(#[from] capsid_file::Error),
 }
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 impl Error {
     capsid_core::failure_constructors!();
@@ -43,16 +44,16 @@ impl Categorized for Error {
     }
 }
 
-impl From<nix::errno::Errno> for Error {
-    fn from(error: nix::errno::Errno) -> Self {
+impl From<Errno> for Error {
+    fn from(error: Errno) -> Self {
         Self::Io(error.into())
     }
 }
 
 capsid_core::errno_conversion!(Error);
 
-impl From<capsid_core::thread::Panicked> for Error {
-    fn from(error: capsid_core::thread::Panicked) -> Self {
+impl From<Panicked> for Error {
+    fn from(error: Panicked) -> Self {
         Self::Io(error.into())
     }
 }

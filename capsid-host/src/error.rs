@@ -1,8 +1,8 @@
-use std::{io, num::TryFromIntError};
+use std::{io, num::TryFromIntError, result};
 
-use capsid_core::{Categorized, Category, Failure, io_category};
+use capsid_core::{Categorized, Category, Failure, io_category, thread::Panicked};
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -52,8 +52,8 @@ impl From<TryFromIntError> for Error {
     }
 }
 
-impl From<capsid_core::thread::Panicked> for Error {
-    fn from(error: capsid_core::thread::Panicked) -> Self {
+impl From<Panicked> for Error {
+    fn from(error: Panicked) -> Self {
         Self::internal(error.to_string())
     }
 }

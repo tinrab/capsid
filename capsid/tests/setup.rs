@@ -2,15 +2,17 @@ mod testing;
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::unix::{fs::PermissionsExt, net::UnixListener},
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{self, Command, Output, Stdio},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use capsid_core::{testing::Result, thread::JoinExt as _};
 
-fn execute(command: &mut Command) -> std::io::Result<Output> {
+fn execute(command: &mut Command) -> io::Result<Output> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -48,7 +50,7 @@ impl Service {
         command
             .env("CAPSID_CONFIG_DIR", self.root.path().join("client"))
             .env("PATH", self.root.path().join("mock-bin"))
-            .env("CAPSID_TEST_MAIN_PID", std::process::id().to_string())
+            .env("CAPSID_TEST_MAIN_PID", process::id().to_string())
             .env(
                 "CAPSID_TEST_SYSTEMCTL_LOG",
                 self.root.path().join("systemctl.log"),
@@ -75,35 +77,35 @@ impl Service {
         &self,
         body: &'static [u8],
         connections: usize,
-    ) -> Result<std::thread::JoinHandle<std::io::Result<()>>> {
+    ) -> Result<JoinHandle<io::Result<()>>> {
         let listener = UnixListener::bind(&self.socket)?;
         listener.set_nonblocking(true)?;
-        Ok(std::thread::spawn(move || -> std::io::Result<()> {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        Ok(thread::spawn(move || -> io::Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(5);
             for _ in 0..connections {
                 let (mut stream, _) = loop {
                     match listener.accept() {
                         Ok(connection) => break connection,
                         Err(error)
-                            if error.kind() == std::io::ErrorKind::WouldBlock
-                                && std::time::Instant::now() < deadline =>
+                            if error.kind() == io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
                         {
-                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            thread::sleep(Duration::from_millis(10));
                         }
                         Err(error) => return Err(error),
                     }
                 };
-                stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+                stream.set_read_timeout(Some(Duration::from_secs(5)))?;
                 let mut request = Vec::new();
                 while !request.ends_with(b"\r\n\r\n") {
                     if request.len() >= 4096 {
-                        return Err(std::io::Error::other("test HTTP headers exceed 4 KiB"));
+                        return Err(io::Error::other("test HTTP headers exceed 4 KiB"));
                     }
                     let mut byte = [0];
                     match stream.read_exact(&mut byte) {
                         Ok(()) => request.push(byte[0]),
                         Err(error)
-                            if error.kind() == std::io::ErrorKind::UnexpectedEof
+                            if error.kind() == io::ErrorKind::UnexpectedEof
                                 && request.is_empty() =>
                         {
                             return Ok(());
