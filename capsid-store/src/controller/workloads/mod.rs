@@ -204,7 +204,7 @@ fn write(connection: &Connection, sql: &str, workload: &Workload) -> Result<()> 
 
 fn insert(connection: &Connection, workload: &Workload, wall: UnixMillis) -> Result<()> {
     write(connection, INSERT, workload)?;
-    events::workload(connection, None, workload, wall)
+    events::record(connection, None, workload, wall)
 }
 
 pub(crate) fn update_workload(
@@ -218,7 +218,7 @@ pub(crate) fn update_workload(
     }
 
     write(connection, UPDATE, workload)?;
-    events::workload(connection, before.as_ref(), workload, wall)
+    events::record(connection, before.as_ref(), workload, wall)
 }
 
 pub(crate) fn owner(connection: &Connection, instance: InstanceId) -> Result<Option<Workload>> {

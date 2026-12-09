@@ -162,7 +162,7 @@ fn save(connection: &Connection, durable: &Durable) -> Result<()> {
         Resource::Durable,
         durable.id,
     )?;
-    events::durable(connection, before.as_ref(), durable, UnixMillis::now())
+    events::record(connection, before.as_ref(), durable, UnixMillis::now())
 }
 
 fn find(connection: &Connection, id: DurableId) -> Result<Durable> {
@@ -480,7 +480,7 @@ impl ControllerStore {
                         records::encode(&durable)?
                     ],
                 )?;
-                events::durable(&tx, None, &durable, now)?;
+                events::record(&tx, None, &durable, now)?;
                 durable
             }
         };

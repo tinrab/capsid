@@ -149,7 +149,7 @@ pub(crate) fn insert_instance(
             instance.project
         ],
     )?;
-    events::instance(connection, None, instance, UnixMillis::now())
+    events::record(connection, None, instance, UnixMillis::now())
 }
 
 pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> Result<()> {
@@ -171,7 +171,7 @@ pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> R
         Resource::Instance,
         instance.id,
     )?;
-    events::instance(connection, before.as_ref(), instance, UnixMillis::now())
+    events::record(connection, before.as_ref(), instance, UnixMillis::now())
 }
 
 pub(crate) fn insert_operation(connection: &Connection, operation: &Operation) -> Result<()> {
@@ -326,7 +326,7 @@ pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Resu
         Resource::Run,
         intent.request_id,
     )?;
-    events::run(connection, before.as_ref(), intent, UnixMillis::now())
+    events::record(connection, before.as_ref(), intent, UnixMillis::now())
 }
 
 impl ControllerStore {

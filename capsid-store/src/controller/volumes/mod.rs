@@ -128,7 +128,7 @@ fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
             records::encode(volume)?
         ],
     )?;
-    events::volume(connection, None, volume, UnixMillis::now())
+    events::record(connection, None, volume, UnixMillis::now())
 }
 
 pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<()> {
@@ -146,7 +146,7 @@ pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<
         Resource::Volume,
         volume.id,
     )?;
-    events::volume(connection, before.as_ref(), volume, UnixMillis::now())
+    events::record(connection, before.as_ref(), volume, UnixMillis::now())
 }
 
 pub(crate) fn reservations(connection: &Connection, node: NodeId) -> Result<Reservations> {

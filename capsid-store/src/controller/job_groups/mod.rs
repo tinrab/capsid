@@ -207,7 +207,7 @@ pub(crate) fn update_group(connection: &Connection, group: &Group) -> Result<()>
         Resource::JobGroup,
         group.id,
     )?;
-    events::job_group(connection, before.as_ref(), group, UnixMillis::now())
+    events::record(connection, before.as_ref(), group, UnixMillis::now())
 }
 
 fn member(row: &Row<'_>) -> rusqlite::Result<Membership> {

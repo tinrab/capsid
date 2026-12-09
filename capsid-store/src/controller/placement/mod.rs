@@ -7,6 +7,7 @@ use capsid_model::{
     DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState, OperationKind,
     ProjectId, RequestId, VolumeMount, WorkloadId,
     cluster::Labels,
+    event::Detail,
     placement::{Refusal, Rules},
     restart::{Origin, Phase},
     time::UnixMillis,
@@ -295,7 +296,14 @@ pub(crate) fn preempt(
             }
         }
 
-        events::preempted(tx, &instance, reason.clone(), now)?;
+        events::noted(
+            tx,
+            &instance,
+            Detail::Reason {
+                reason: reason.clone(),
+            },
+            now,
+        )?;
     }
     Ok(())
 }

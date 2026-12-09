@@ -59,7 +59,7 @@ impl ControllerStore {
                 Some(ordinal) => StoreError::busy(format!("replica {ordinal} is not ready")),
                 None => StoreError::busy("no replica is ready"),
             })?;
-        events::action(
+        events::noted(
             &tx,
             &workload,
             Detail::Action {

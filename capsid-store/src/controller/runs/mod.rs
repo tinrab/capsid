@@ -300,7 +300,7 @@ impl ControllerStore {
             INSERT_RUN_INTENT,
             params![request, project, intent.run.name, records::encode(&intent)?],
         )?;
-        events::run(&tx, None, &intent, UnixMillis::now())?;
+        events::record(&tx, None, &intent, UnixMillis::now())?;
         tx.commit()?;
         Ok(intent)
     }
