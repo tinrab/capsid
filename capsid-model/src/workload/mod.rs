@@ -275,9 +275,13 @@ impl Template {
             ));
         }
 
-        if !self.launch.published_ports.is_empty() || self.launch.has_exclusive_storage() {
+        if self.http.is_some()
+            || self.stateful()
+            || !self.launch.published_ports.is_empty()
+            || self.launch.has_exclusive_storage()
+        {
             return Err(Error::invalid(
-                "a system workload has no published ports or exclusive storage",
+                "a system workload has no [http], volumes, published ports, or exclusive storage",
             ));
         }
         Ok(())
@@ -719,6 +723,7 @@ mod tests {
             serde_json::json!({"placement": {"mode": "local"}}),
             serde_json::json!({"replicas": 2}),
             serde_json::json!({"placement": {"mode": "cluster", "max_per_worker": 1}}),
+            serde_json::json!({"http": {}}),
             serde_json::json!({"actions": {"flush": {"argv": []}}}),
         ] {
             assert_eq!(

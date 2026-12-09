@@ -6,7 +6,7 @@ use std::{
 
 use capsid_error::Result;
 use capsid_model::{
-    RevisionId,
+    Name, RevisionId,
     job::{Outcome, Run, State as JobState},
     placement::Blocked,
     workload::{
@@ -303,7 +303,7 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
             .spec
             .actions
             .keys()
-            .map(|name| name.as_str())
+            .map(Name::as_str)
             .collect();
         writeln!(out, "actions\t{}", names.join(","))?;
     }

@@ -173,8 +173,9 @@ pub(crate) enum WorkloadCommand {
         #[arg(long, conflicts_with = "all")]
         replica: Option<u16>,
 
-        // Run in every ready replica, one after another.
-        #[arg(long)]
+        // Run in every replica with an instance, one after another, each
+        // with its own request.
+        #[arg(long, conflicts_with = "request_id")]
         all: bool,
 
         #[command(flatten)]
