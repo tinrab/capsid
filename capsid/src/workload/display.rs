@@ -209,18 +209,19 @@ pub(crate) fn workloads(
 ) -> io::Result<()> {
     writeln!(
         out,
-        "{}NAME\tID\tREVISION\tSTATE",
+        "{}NAME\tID\tREVISION\tSTATE\tSYSTEM",
         ProjectNames::header(projects)
     )?;
     for workload in workloads {
         writeln!(
             out,
-            "{}{}\t{}\t{}\t{}",
+            "{}{}\t{}\t{}\t{}\t{}",
             ProjectNames::cell(projects, workload.project),
             workload.name,
             workload.id,
             workload.revision,
-            workload_state_name(workload)
+            workload_state_name(workload),
+            if workload.system { "yes" } else { "-" }
         )?;
     }
     Ok(())
