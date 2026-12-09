@@ -240,6 +240,7 @@ role = "edge"
 A worker is covered while it is online and reported, is not draining, has every label, has only taints the workload tolerates, and has the runtime, GPU, and network capabilities the launch needs.
 Free capacity does not decide coverage: a covered worker without room keeps a pending replica that says why in `capsid workload inspect`.
 The controller checks coverage on every poll, so a worker that joins or gains the labels gets a replica, and one that loses them gives its replica up.
+`capsid workload ls` marks system workloads in its `SYSTEM` column, and one that covers no worker shows the state `no-workers`.
 A replica stays while its worker drains or is out of reach, and goes without a replacement once `capsid cluster forget` declares the worker lost.
 One workload covers at most 64 workers, the lowest node IDs first.
 

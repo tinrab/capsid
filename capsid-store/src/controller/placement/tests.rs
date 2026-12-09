@@ -1284,6 +1284,41 @@ fn test_preemption_spares_a_replica_its_disruption_budget_keeps() -> Result {
 }
 
 #[test]
+fn test_preemption_never_picks_a_system_replica() -> Result {
+    let mut store = testing::store()?;
+    let workers = [candidate(1)];
+    let (batch, _) = deploy(
+        &mut store,
+        serde_json::json!({"name": "batch", "priority": 10, "placement": {"mode": "cluster"}}),
+    )?;
+    bind_batch(&mut store, &batch, &workers)?;
+    // Deploying a system workload needs enrolled workers, so the replica
+    // becomes one of a system workload in place.
+    let tx = store.connection.write()?;
+    tx.execute(
+        "UPDATE workloads SET record = json_set(record, '$.system', json('true'))",
+        [],
+    )?;
+    tx.commit()?;
+    assert!(store.find_workload("batch")?.system);
+
+    let (run, mut spec) = input("urgent")?;
+    spec.priority = 90.try_into()?;
+    assert!(matches!(
+        store.create_instance(
+            NewInstance::new(RequestId::new(), spec)
+                .run(run)
+                .scheduled(&workers)
+        ),
+        Err(StoreError::Unplaced(_))
+    ));
+    let replicas = store.find_workload("batch")?.replicas;
+    assert_eq!(replicas.len(), 1);
+    assert!(matches!(replicas[0].state, State::Bound { .. }));
+    Ok(())
+}
+
+#[test]
 fn test_preemption_stops_a_bare_instance_only_when_it_is_preemptible() -> Result {
     let mut store = testing::store()?;
     let workers = [candidate(2)];
