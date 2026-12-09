@@ -281,9 +281,10 @@ impl ControllerStore {
     }
 
     pub fn find_child(&self, parent: InstanceId, name: &str) -> Result<Workload> {
-        let id = records::value::<WorkloadId>(&self.connection, CHILD, params![parent, name])?
+        let tx = self.connection.snapshot()?;
+        let id = records::value::<WorkloadId>(&tx, CHILD, params![parent, name])?
             .ok_or_else(|| StoreError::missing(Resource::Workload, name))?;
-        workloads::find(&self.connection, id)
+        workloads::find(&tx, id)
     }
 
     pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>> {

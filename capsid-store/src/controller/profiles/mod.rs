@@ -101,8 +101,8 @@ impl ControllerStore {
     // The profiles a project, or the cluster, gives its children, and how
     // many children name each.
     pub fn list_profiles(&self, owner: Option<ProjectId>) -> Result<ProfileList> {
-        let mut profiles: Vec<Profile> =
-            records::list(&self.connection, LIST, [owner_column(owner)])?;
+        let tx = self.connection.snapshot()?;
+        let mut profiles: Vec<Profile> = records::list(&tx, LIST, [owner_column(owner)])?;
         if owner.is_none() {
             if !profiles
                 .iter()
@@ -115,7 +115,7 @@ impl ControllerStore {
         }
 
         profiles.sort_by(|first, second| first.name.cmp(&second.name));
-        let projects = records::rows(&self.connection, USERS, [owner_column(owner)], |row| {
+        let projects = records::rows(&tx, USERS, [owner_column(owner)], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
         })?;
         Ok(ProfileList {

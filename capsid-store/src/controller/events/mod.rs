@@ -684,10 +684,9 @@ impl ControllerStore {
     // passes every event this read considered, so a reader that filters
     // most events out still moves forward.
     pub fn list_events(&self, filter: &EventFilter) -> Result<Page> {
+        let tx = self.connection.snapshot()?;
         let (first, last): (Option<u64>, Option<u64>) =
-            records::one_row(&self.connection, BOUNDS, [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+            records::one_row(&tx, BOUNDS, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let last = last.unwrap_or(0);
         let after = filter.after.unwrap_or(0);
         let truncated =
@@ -700,7 +699,7 @@ impl ControllerStore {
                 .collect::<Vec<_>>(),
         )?;
         let rows = records::rows(
-            &self.connection,
+            &tx,
             PAGE,
             // A cursor past the newest event reads nothing either way, and
             // the caller's cursor may not fit an SQLite integer.

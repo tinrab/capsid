@@ -505,12 +505,12 @@ impl ControllerStore {
         keyring: &Keyring,
         id: ContentDigest,
     ) -> Result<LoadedVersion> {
+        let tx = self.connection.snapshot()?;
         let project = self.project();
-        let script = version_owner(&self.connection, project, &id)?;
-        let version = find_version(&self.connection, script.id, &id)?;
-        let encoded: String =
-            records::value(&self.connection, VERSION_MODULES, params![script.id, id])?
-                .ok_or_else(|| StoreError::missing(Resource::Script, id.to_string()))?;
+        let script = version_owner(&tx, project, &id)?;
+        let version = find_version(&tx, script.id, &id)?;
+        let encoded: String = records::value(&tx, VERSION_MODULES, params![script.id, id])?
+            .ok_or_else(|| StoreError::missing(Resource::Script, id.to_string()))?;
         let modules: Vec<Module> = records::decode(&encoded)?;
         let mut env: BTreeMap<String, String> = self
             .secret_values(keyring, project, &version.spec.secrets, &version.spec.vars)?
@@ -523,9 +523,7 @@ impl ControllerStore {
             main: version.spec.main,
             modules,
             env,
-            limits: version
-                .limits
-                .within(&projects::terms(&self.connection, project)?),
+            limits: version.limits.within(&projects::terms(&tx, project)?),
         })
     }
 

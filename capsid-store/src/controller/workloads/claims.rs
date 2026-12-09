@@ -218,10 +218,11 @@ impl ControllerStore {
         spec: &InstanceSpec,
         candidates: &[Candidate],
     ) -> Result<NodeId> {
-        let workload = find(&self.connection, workload)?;
-        let candidates = policy::placement(&self.connection, workload.project, candidates, None)?;
+        let tx = self.connection.snapshot()?;
+        let workload = find(&tx, workload)?;
+        let candidates = policy::placement(&tx, workload.project, candidates, None)?;
         placement::select_replica(
-            &self.connection,
+            &tx,
             workload.project,
             workload.id,
             template,

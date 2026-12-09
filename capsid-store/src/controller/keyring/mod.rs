@@ -248,7 +248,8 @@ impl ControllerStore {
 
     // The keyring as this controller sees it, with `keyring` its own handle.
     pub fn keyring_status(&self, keyring: &Keyring) -> Result<Status> {
-        let seals = records::rows(&self.connection, SEALS, [], |row| {
+        let tx = self.connection.snapshot()?;
+        let seals = records::rows(&tx, SEALS, [], |row| {
             Ok(Seal {
                 kind: row.get(0)?,
                 threshold: row.get(1)?,
@@ -256,7 +257,7 @@ impl ControllerStore {
                 created_at: row.get(3)?,
             })
         })?;
-        let terms = records::rows(&self.connection, TERMS, [], |row| {
+        let terms = records::rows(&tx, TERMS, [], |row| {
             Ok(Term {
                 number: row.get(0)?,
                 created_at: row.get(1)?,
@@ -268,7 +269,7 @@ impl ControllerStore {
             shares_held: to_u8(keyring.shares_held(), "keyring shares held")?,
             seals,
             terms,
-            values_to_rewrap: records::count(&self.connection, COUNT_STALE_VALUES, [])?,
+            values_to_rewrap: records::count(&tx, COUNT_STALE_VALUES, [])?,
         })
     }
 

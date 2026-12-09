@@ -102,11 +102,12 @@ impl ControllerStore {
     // the tree, then validating hooks in the same order, so the hooks of the
     // projects above see their tenants' changes and decide last.
     pub fn admission_hooks(&self, operation: Operation) -> Result<Vec<PathHook>> {
-        let mut path = projects::path_to(&self.connection, self.project())?;
+        let tx = self.connection.snapshot()?;
+        let mut path = projects::path_to(&tx, self.project())?;
         path.reverse();
         let mut along = Vec::new();
         for project in path {
-            let hooks: Vec<Hook> = records::list(&self.connection, OF_PROJECT, [project.id])?;
+            let hooks: Vec<Hook> = records::list(&tx, OF_PROJECT, [project.id])?;
             along.extend(
                 hooks
                     .into_iter()

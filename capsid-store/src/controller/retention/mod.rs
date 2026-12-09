@@ -109,8 +109,11 @@ impl ControllerStore {
     }
 
     pub fn retains_attempt(&self, id: AttemptId) -> Result<bool> {
-        Ok(workspaces::references_attempt(&self.connection, id)?
-            || records::exists(&self.connection, RETAINS_ATTEMPT, [id])?)
+        let tx = self.connection.snapshot()?;
+        Ok(
+            workspaces::references_attempt(&tx, id)?
+                || records::exists(&tx, RETAINS_ATTEMPT, [id])?,
+        )
     }
 
     pub fn prune_attempt(&mut self, attempt: &Attempt) -> Result<()> {

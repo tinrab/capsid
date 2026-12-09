@@ -85,8 +85,9 @@ impl ControllerStore {
         target: impl Into<Target<WorkloadId>>,
         instance: InstanceId,
     ) -> Result<()> {
-        let workload = named::find_named::<Workload>(&self.connection, self.scope, target)?;
-        match owner(&self.connection, instance)? {
+        let tx = self.connection.snapshot()?;
+        let workload = named::find_named::<Workload>(&tx, self.scope, target)?;
+        match owner(&tx, instance)? {
             Some(owner) if owner.id == workload.id => Ok(()),
             _ => Err(StoreError::missing(
                 Resource::Instance,

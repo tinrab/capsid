@@ -305,9 +305,10 @@ impl ControllerStore {
 
     // Closed hours after `after`, at most a day of them.
     pub fn export_usage(&self, after: Option<UnixMillis>) -> Result<Export> {
-        let closed_before = hour_of(sampled_at(&self.connection)?.unwrap_or_default());
+        let tx = self.connection.snapshot()?;
+        let closed_before = hour_of(sampled_at(&tx)?.unwrap_or_default());
         let from = after.map_or_else(UnixMillis::default, |after| hour_of(after).after(HOUR_MS));
-        let first = buckets(&self.connection, Scope::All, from, closed_before)?
+        let first = buckets(&tx, Scope::All, from, closed_before)?
             .first()
             .map(|bucket| bucket.hour);
         let Some(first) = first else {
@@ -319,7 +320,7 @@ impl ControllerStore {
         };
 
         let to = first.after(MAX_EXPORT_HOURS * HOUR_MS).min(closed_before);
-        let buckets = buckets(&self.connection, Scope::All, first, to)?;
+        let buckets = buckets(&tx, Scope::All, first, to)?;
         let next = buckets.last().map(|bucket| bucket.hour).or(after);
         Ok(Export {
             buckets,

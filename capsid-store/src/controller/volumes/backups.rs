@@ -219,9 +219,10 @@ impl ControllerStore {
     }
 
     pub fn list_backups(&self, volume: Option<VolumeId>) -> Result<Vec<Backup>> {
+        let tx = self.connection.snapshot()?;
         match volume {
-            Some(volume) => records::list(&self.connection, VOLUME_BACKUPS, [volume]),
-            None => records::list(&self.connection, BACKUPS, [self.scope.glob()]),
+            Some(volume) => records::list(&tx, VOLUME_BACKUPS, [volume]),
+            None => records::list(&tx, BACKUPS, [self.scope.glob()]),
         }
     }
 

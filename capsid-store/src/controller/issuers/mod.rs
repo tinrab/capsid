@@ -282,11 +282,12 @@ impl ControllerStore {
     }
 
     pub fn inspect_issuer(&self, name: &str) -> Result<IssuerInspection> {
+        let tx = self.connection.snapshot()?;
         validate_issuer_name(name)?;
-        let issuer = issuer_by_name(&self.connection, self.project(), name)?;
+        let issuer = issuer_by_name(&tx, self.project(), name)?;
         Ok(IssuerInspection {
-            credentials: records::list(&self.connection, UNREVOKED, [issuer.id])?,
-            live: records::count(&self.connection, LIVE, [issuer.id])?,
+            credentials: records::list(&tx, UNREVOKED, [issuer.id])?,
+            live: records::count(&tx, LIVE, [issuer.id])?,
             issuer,
         })
     }

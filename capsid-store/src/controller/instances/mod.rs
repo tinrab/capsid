@@ -514,7 +514,8 @@ impl ControllerStore {
         id: InstanceId,
         stream: LogStream,
     ) -> Result<Option<RetainedLog>> {
-        let instance = find(&self.connection, id)?;
+        let tx = self.connection.snapshot()?;
+        let instance = find(&tx, id)?;
         let Some(completion) = instance.completion else {
             return Ok(None);
         };
@@ -522,7 +523,7 @@ impl ControllerStore {
             LogStream::Application => (completion.application_end, APPLICATION_LOG),
             LogStream::Serial => (completion.serial_end, SERIAL_LOG),
         };
-        let bytes = records::value::<Vec<u8>>(&self.connection, query, [id])?.unwrap_or_default();
+        let bytes = records::value::<Vec<u8>>(&tx, query, [id])?.unwrap_or_default();
         let start = end
             .checked_sub(len_u64(bytes.len()))
             .ok_or_else(|| StoreError::corrupt("stored completion log offsets are corrupt"))?;

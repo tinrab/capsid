@@ -479,19 +479,20 @@ impl ControllerStore {
         project: Option<ProjectId>,
         now: UnixMillis,
     ) -> Result<Reach> {
+        let tx = self.connection.snapshot()?;
         let Some(subject) = subject else {
             return Ok(Reach::Everything);
         };
 
-        let roles = Roles::load(&self.connection)?;
-        let path = path(&self.connection, project)?;
+        let roles = Roles::load(&tx)?;
+        let path = path(&tx, project)?;
         let allows = |relationship: &Relationship| {
             roles
                 .named(&relationship.role, granted_in(relationship, &path))
                 .is_some_and(|role| role.allows(action))
         };
         let mut objects = BTreeSet::new();
-        for relationship in held(&self.connection, subject, now)? {
+        for relationship in held(&tx, subject, now)? {
             if !allows(&relationship) {
                 continue;
             }
@@ -675,31 +676,19 @@ impl ControllerStore {
         resolved: &Resolved,
         now: UnixMillis,
     ) -> Result<bool> {
+        let tx = self.connection.snapshot()?;
         let Some(granter) = granter else {
             return Ok(true);
         };
 
-        let role = find_role(&self.connection, resolved.project, role)?;
+        let role = find_role(&tx, resolved.project, role)?;
         let write = Action::new(ObjectKind::Access, Verb::Write);
-        let held = patterns(
-            &self.connection,
-            granter,
-            &resolved.object,
-            resolved.project,
-            now,
-        )?;
+        let held = patterns(&tx, granter, &resolved.object, resolved.project, now)?;
         if !held.iter().any(|pattern| pattern.matches(write)) {
             return Ok(false);
         }
 
-        if holds(
-            &self.connection,
-            granter,
-            write,
-            &Object::cluster(),
-            None,
-            now,
-        )? {
+        if holds(&tx, granter, write, &Object::cluster(), None, now)? {
             return Ok(true);
         }
 
@@ -792,8 +781,9 @@ impl ControllerStore {
 
     // The roles grants in `owner`, or on the cluster, may name.
     pub fn roles(&self, owner: Option<ProjectId>) -> Result<Vec<Role>> {
-        let path = path(&self.connection, owner)?;
-        Ok(Roles::load(&self.connection)?
+        let tx = self.connection.snapshot()?;
+        let path = path(&tx, owner)?;
+        Ok(Roles::load(&tx)?
             .0
             .into_values()
             .filter(|role| role.owner.is_none_or(|owner| path.contains(&owner)))

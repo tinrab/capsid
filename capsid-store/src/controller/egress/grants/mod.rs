@@ -318,8 +318,9 @@ fn owned_operation(connection: &Connection, id: RequestId, handle: &Handle) -> R
 
 impl ControllerStore {
     pub fn get_attempt_egress_grant(&self, attempt: AttemptId) -> Result<Option<Grant>> {
-        attempt_grant(&self.connection, attempt)?
-            .map(|id| load(&self.connection, id))
+        let tx = self.connection.snapshot()?;
+        attempt_grant(&tx, attempt)?
+            .map(|id| load(&tx, id))
             .transpose()
     }
 

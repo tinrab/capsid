@@ -333,14 +333,15 @@ impl ControllerStore {
     }
 
     pub fn list_job_runs(&self, target: impl Into<Target<WorkloadId>>) -> Result<Vec<Run>> {
-        let workload = named::find_named::<Workload>(&self.connection, self.scope, target)?;
+        let tx = self.connection.snapshot()?;
+        let workload = named::find_named::<Workload>(&tx, self.scope, target)?;
         if workload.job.is_none() {
             return Err(StoreError::conflict(
                 "workload is a service, not a finite job",
             ));
         }
 
-        records::list(&self.connection, JOB_RUNS_BY_WORKLOAD, [workload.id])
+        records::list(&tx, JOB_RUNS_BY_WORKLOAD, [workload.id])
     }
 
     pub fn get_job_submission(&self, id: RequestId) -> Result<Option<JobRunId>> {
