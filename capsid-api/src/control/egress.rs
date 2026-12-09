@@ -24,7 +24,7 @@ pub(crate) struct Put {
     pub request_id: RequestId,
     pub name: String,
     pub expected: Option<PolicyReference>,
-    pub definition: Valid<Definition>,
+    pub definition: Definition,
 }
 
 impl Request for Put {
@@ -35,9 +35,10 @@ impl Request for Put {
     }
 
     fn run(self, context: Context<'_>) -> Result<Entry> {
+        let definition = Valid::create(self.definition)?;
         Ok(context
             .store
-            .put_egress(self.request_id, &self.name, self.expected, self.definition)?)
+            .put_egress(self.request_id, &self.name, self.expected, definition)?)
     }
 }
 

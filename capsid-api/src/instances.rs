@@ -1,9 +1,9 @@
 use std::{fs, io, sync::Arc, time::Duration};
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{ConnectInfo, Path, Query, Request},
-    http::{HeaderMap, header},
+    http::HeaderMap,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -19,6 +19,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
+    access::ObjectKind,
     admission::Operation as AdmissionOperation,
     api::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
@@ -33,13 +34,15 @@ use capsid_runtime::label;
 use serde::Deserialize;
 
 use crate::{
-    ApiState, PeerSocket, admission,
+    ApiState, PeerSocket,
+    access::{Routes, collection, record},
+    admission,
     attachments::{self, Client},
     control::{
         bundles::Check,
         instances::{self as control, StartReply},
     },
-    tcp,
+    octet_stream, tcp,
 };
 
 const START_REDIRECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -54,7 +57,7 @@ const STATUS_INTERVAL: Duration = Duration::from_millis(20);
 
 const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);
 
-pub(crate) async fn create(
+async fn create(
     state: ApiState,
     headers: HeaderMap,
     Json(mut request): Json<CreateRequest>,
@@ -71,38 +74,22 @@ pub(crate) async fn create(
     .await?
     .spec;
     state
-        .call(control::Create {
+        .reply(control::Create {
             request,
             transfer: state.transfer(&headers)?,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn run_status(
-    state: ApiState,
-    Path(id): Path<RequestId>,
-) -> Result<Json<RunResponse>> {
-    state
-        .call(control::RunStatus { request_id: id })
-        .await
-        .map(Json)
+async fn run_status(state: ApiState, Path(id): Path<RequestId>) -> Result<Json<RunResponse>> {
+    state.reply(control::RunStatus { request_id: id }).await
 }
 
-pub(crate) async fn cancel_run(
-    state: ApiState,
-    Path(id): Path<RequestId>,
-) -> Result<Json<RunIntent>> {
-    state
-        .call(control::CancelRun { request_id: id })
-        .await
-        .map(Json)
+async fn cancel_run(state: ApiState, Path(id): Path<RequestId>) -> Result<Json<RunIntent>> {
+    state.reply(control::CancelRun { request_id: id }).await
 }
 
-pub(crate) async fn run(
-    state: ApiState,
-    Json(mut request): Json<RunRequest>,
-) -> Result<Json<RunResponse>> {
+async fn run(state: ApiState, Json(mut request): Json<RunRequest>) -> Result<Json<RunResponse>> {
     let name = request.run.name.to_string();
     request.run = admission::admit(
         &state,
@@ -114,40 +101,36 @@ pub(crate) async fn run(
     )
     .await?
     .spec;
-    state.call(control::Run { request }).await.map(Json)
+    state.reply(control::Run { request }).await
 }
 
-pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Instance>>> {
-    state.call(control::List).await.map(Json)
+async fn list(state: ApiState) -> Result<Json<Vec<Instance>>> {
+    state.reply(control::List).await
 }
 
-pub(crate) async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Instance>> {
-    state.call(control::Get { target }).await.map(Json)
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Instance>> {
+    state.reply(control::Get { target }).await
 }
 
-pub(crate) async fn operation(
-    state: ApiState,
-    Path(id): Path<OperationId>,
-) -> Result<Json<Operation>> {
-    state.call(control::GetOperation { id }).await.map(Json)
+async fn operation(state: ApiState, Path(id): Path<OperationId>) -> Result<Json<Operation>> {
+    state.reply(control::GetOperation { id }).await
 }
 
-pub(crate) async fn stop(
+async fn stop(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Operation>> {
     state
-        .call(control::Mutate {
+        .reply(control::Mutate {
             target,
             request,
             kind: OperationKind::Stop,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn start(
+async fn start(
     state: ApiState,
     Path(mut target): Path<String>,
     Json(request): Json<InstanceRequest>,
@@ -175,39 +158,32 @@ pub(crate) async fn start(
     }
 }
 
-pub(crate) async fn attempts(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Vec<Attempt>>> {
-    state.call(control::Attempts { target }).await.map(Json)
+async fn attempts(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Attempt>>> {
+    state.reply(control::Attempts { target }).await
 }
 
-pub(crate) async fn attempt(
+async fn attempt(
     state: ApiState,
     Path((target, attempt)): Path<(String, AttemptId)>,
 ) -> Result<Json<Attempt>> {
-    state
-        .call(control::GetAttempt { target, attempt })
-        .await
-        .map(Json)
+    state.reply(control::GetAttempt { target, attempt }).await
 }
 
-pub(crate) async fn remove(
+async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Operation>> {
     state
-        .call(control::Mutate {
+        .reply(control::Mutate {
             target,
             request,
             kind: OperationKind::Remove,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn exec(
+async fn exec(
     state: ApiState,
     Path(target): Path<String>,
     headers: HeaderMap,
@@ -241,7 +217,6 @@ async fn deliver_bundles(
     selection: &Selection,
     mounts: Vec<Mount>,
 ) -> Result<()> {
-    Mount::validate_all(&mounts)?;
     state
         .call(Check {
             mounts: mounts.clone(),
@@ -267,7 +242,7 @@ async fn deliver_bundles(
     .await?
 }
 
-pub(crate) async fn exec_session(
+async fn exec_session(
     state: ApiState,
     Path(target): Path<String>,
     headers: HeaderMap,
@@ -300,7 +275,7 @@ pub(crate) struct SessionQuery {
     offset: u64,
 }
 
-pub(crate) async fn session_attach(
+async fn session_attach(
     state: ApiState,
     ConnectInfo(peer): ConnectInfo<PeerSocket>,
     Path((target, id)): Path<(String, RequestId)>,
@@ -315,7 +290,7 @@ pub(crate) async fn session_attach(
     attachments::attach_session(&state, selection, id, query.offset, client, permit).await
 }
 
-pub(crate) async fn copy_files(
+async fn copy_files(
     state: ApiState,
     ConnectInfo(peer): ConnectInfo<PeerSocket>,
     Path(target): Path<String>,
@@ -353,7 +328,7 @@ pub(crate) struct StatusQuery {
     wait_ms: u64,
 }
 
-pub(crate) async fn exec_status(
+async fn exec_status(
     state: ApiState,
     Path((target, id)): Path<(String, RequestId)>,
     headers: HeaderMap,
@@ -433,7 +408,7 @@ pub(crate) struct LogQuery {
     attempt: Option<AttemptId>,
 }
 
-pub(crate) async fn logs(
+async fn logs(
     state: ApiState,
     Path(target): Path<String>,
     headers: HeaderMap,
@@ -474,7 +449,7 @@ pub(crate) struct ResultQuery {
     attempt: Option<AttemptId>,
 }
 
-pub(crate) async fn result(
+async fn result(
     state: ApiState,
     Path(target): Path<String>,
     Query(query): Query<ResultQuery>,
@@ -486,9 +461,7 @@ pub(crate) async fn result(
         Selection::Local { attempt, .. } => attempt,
         Selection::Remote { target } => {
             let bytes = remote_result(&state, target).await?;
-            return Ok(
-                ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
-            );
+            return Ok(octet_stream(bytes));
         }
         Selection::Complete { .. } => {
             return Err(Error::internal("a result selection is never complete"));
@@ -505,7 +478,7 @@ pub(crate) async fn result(
         })
     })
     .await??;
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+    Ok(octet_stream(bytes))
 }
 
 async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
@@ -546,25 +519,93 @@ async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
     }
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::INSTANCES, post(create).get(list))
-        .route(route::RUNS, post(run))
-        .route(route::RUN, get(run_status))
-        .route(route::RUN_CANCEL, post(cancel_run))
-        .route(route::INSTANCE, get(inspect))
-        .route(route::INSTANCE_STOP, post(stop))
-        .route(route::INSTANCE_START, post(start))
-        .route(route::INSTANCE_ATTEMPTS, get(attempts))
-        .route(route::INSTANCE_ATTEMPT, get(attempt))
-        .route(route::INSTANCE_REMOVE, post(remove))
-        .route(route::INSTANCE_EXEC, post(exec))
-        .route(route::INSTANCE_FILES, post(copy_files))
-        .route(route::INSTANCE_TCP, get(tcp::attach))
-        .route(route::INSTANCE_EXEC_SESSIONS, post(exec_session))
-        .route(route::INSTANCE_EXEC_SESSION_ATTACH, get(session_attach))
-        .route(route::INSTANCE_EXEC_STATUS, get(exec_status))
-        .route(route::INSTANCE_LOGS, get(logs))
-        .route(route::INSTANCE_RESULT, get(result))
-        .route(route::OPERATION, get(operation))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::INSTANCES,
+            collection(ObjectKind::Instance),
+            post(create).get(list),
+        )
+        .route(route::RUNS, collection(ObjectKind::Instance), post(run))
+        .route(
+            route::RUN,
+            collection(ObjectKind::Instance),
+            get(run_status),
+        )
+        .route(
+            route::RUN_CANCEL,
+            collection(ObjectKind::Instance),
+            post(cancel_run),
+        )
+        .route(route::INSTANCE, record(ObjectKind::Instance), get(inspect))
+        .route(
+            route::INSTANCE_STOP,
+            record(ObjectKind::Instance),
+            post(stop),
+        )
+        .route(
+            route::INSTANCE_START,
+            record(ObjectKind::Instance),
+            post(start),
+        )
+        .route(
+            route::INSTANCE_ATTEMPTS,
+            record(ObjectKind::Instance),
+            get(attempts),
+        )
+        .route(
+            route::INSTANCE_ATTEMPT,
+            record(ObjectKind::Instance),
+            get(attempt),
+        )
+        .route(
+            route::INSTANCE_REMOVE,
+            record(ObjectKind::Instance),
+            post(remove),
+        )
+        .route(
+            route::INSTANCE_EXEC,
+            record(ObjectKind::Instance).exec(),
+            post(exec),
+        )
+        .route(
+            route::INSTANCE_FILES,
+            record(ObjectKind::Instance).exec(),
+            post(copy_files),
+        )
+        .route(
+            route::INSTANCE_TCP,
+            record(ObjectKind::Instance).exec(),
+            get(tcp::attach),
+        )
+        .route(
+            route::INSTANCE_EXEC_SESSIONS,
+            record(ObjectKind::Instance).output(),
+            post(exec_session),
+        )
+        .route(
+            route::INSTANCE_EXEC_SESSION_ATTACH,
+            record(ObjectKind::Instance).exec(),
+            get(session_attach),
+        )
+        .route(
+            route::INSTANCE_EXEC_STATUS,
+            record(ObjectKind::Instance).output(),
+            get(exec_status),
+        )
+        .route(
+            route::INSTANCE_LOGS,
+            record(ObjectKind::Instance).output(),
+            get(logs),
+        )
+        .route(
+            route::INSTANCE_RESULT,
+            record(ObjectKind::Instance).output(),
+            get(result),
+        )
+        .route(
+            route::OPERATION,
+            collection(ObjectKind::Project),
+            get(operation),
+        )
 }

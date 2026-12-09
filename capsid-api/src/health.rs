@@ -1,11 +1,14 @@
-use axum::{Json, Router, routing::get};
+use axum::{Json, routing::get};
 use capsid_model::{
     api::{Health, VERSION, route},
     execution::HISTORY_CAPACITY,
     publication::MAX_ROUTED_ATTEMPTS,
 };
 
-use crate::ApiState;
+use crate::{
+    ApiState,
+    access::{Access, Routes},
+};
 
 async fn health(state: ApiState) -> Json<Health> {
     Json(Health {
@@ -19,6 +22,6 @@ async fn health(state: ApiState) -> Json<Health> {
     })
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new().route(route::HEALTH, get(health))
+pub(crate) fn routes() -> Routes {
+    Routes::new().route(route::HEALTH, Access::Open, get(health))
 }

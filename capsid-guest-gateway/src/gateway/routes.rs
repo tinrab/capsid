@@ -10,10 +10,9 @@ use axum::{
 use capsid_authority::MAX_READ_WAIT;
 use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::{StateLayout, net};
 use capsid_model::{
-    AttemptId, ChildBudget, EgressPolicy, InstanceId, LeaseToken, NodeId, RequestId, Resources,
-    Validate,
+    AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources, Validate,
     event::{Page as EventPage, Query as EventQuery},
     ledger::{
         Access, AppendRequest, Binding, Lease, LeaseRequest, LedgerOperation, LedgerReply,
@@ -555,7 +554,7 @@ async fn append(
     let binding = binding(&context, &name)?;
     let append = AppendRequest {
         request_id: request_id(&headers)?,
-        lease: lease_token(&headers)?,
+        lease: net::header(&headers, LEASE_HEADER, "lease token")?,
         expected_next: parameters(query)?.expect_next,
         data: json_body(body, MAX_ENTRY_BYTES, "body is not JSON").await?,
     };
@@ -578,7 +577,7 @@ async fn snapshot(
     let binding = binding(&context, &name)?;
     let snapshot = SnapshotRequest {
         request_id: request_id(&headers)?,
-        lease: lease_token(&headers)?,
+        lease: net::header(&headers, LEASE_HEADER, "lease token")?,
         index: parameters(query)?
             .index
             .ok_or_else(|| Error::invalid("snapshot requires ?index=N"))?,
@@ -753,27 +752,7 @@ struct Index {
 }
 
 fn request_id(headers: &HeaderMap) -> Result<RequestId> {
-    match headers.get(REQUEST_HEADER) {
-        Some(value) => value
-            .to_str()
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| Error::invalid(format!("{REQUEST_HEADER} must be a UUID"))),
-        None => Ok(RequestId::new()),
-    }
-}
-
-fn lease_token(headers: &HeaderMap) -> Result<Option<LeaseToken>> {
-    headers
-        .get(LEASE_HEADER)
-        .map(|value| {
-            value
-                .to_str()
-                .ok()
-                .and_then(|value| value.parse::<LeaseToken>().ok())
-                .ok_or_else(|| Error::invalid(format!("{LEASE_HEADER} must be a lease token")))
-        })
-        .transpose()
+    Ok(net::header(headers, REQUEST_HEADER, "request ID")?.unwrap_or_else(RequestId::new))
 }
 
 async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str) -> Result<T> {

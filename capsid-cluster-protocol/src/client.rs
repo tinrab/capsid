@@ -2,7 +2,10 @@ use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
-use capsid_host::ServiceTask;
+use capsid_host::{
+    ServiceTask,
+    net::{self, Upgrade},
+};
 use capsid_identity::{ControlTransport, Credentials, Info};
 use capsid_model::{
     NodeId,
@@ -13,7 +16,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
     client::conn::http1::{self, Connection, SendRequest},
-    header::{CONNECTION, CONTENT_TYPE, HOST, UPGRADE},
+    header::{CONNECTION, CONTENT_TYPE, HOST},
     http::{HeaderMap, Request, StatusCode},
     upgrade::Upgraded,
 };
@@ -109,32 +112,22 @@ async fn attachment_once(
                 let _ = connection.with_upgrades().await;
                 Ok(())
             });
-        let request = Request::builder()
-            .method(route.method())
-            .uri(route.path())
-            .header(HOST, CLUSTER_HOST)
-            .header(CONNECTION, "upgrade")
-            .header(UPGRADE, ATTACHMENT_PROTOCOL)
-            .body(Full::new(Bytes::from(body)))
-            .map_err(HttpError::from)?;
-        let mut response = sender
-            .send_request(request)
-            .await
-            .map_err(HttpError::from)?;
-        if response.status() != StatusCode::SWITCHING_PROTOCOLS
-            || response
-                .headers()
-                .get(UPGRADE)
-                .is_none_or(|value| value != ATTACHMENT_PROTOCOL)
-        {
+        let request = net::upgrade_request(
+            Request::builder()
+                .method(route.method())
+                .uri(route.path())
+                .header(HOST, CLUSTER_HOST),
+            ATTACHMENT_PROTOCOL,
+        )
+        .body(Full::new(Bytes::from(body)))
+        .map_err(HttpError::from)?;
+        let Upgrade::Switched(upgraded) =
+            net::upgrade(&mut sender, request, ATTACHMENT_PROTOCOL).await?
+        else {
             return Err(Error::denied("worker attachment was rejected"));
-        }
-
-        let upgraded = hyper::upgrade::on(&mut response)
-            .await
-            .map_err(HttpError::from)?;
+        };
         drop(connection);
-        Ok(TokioIo::new(upgraded))
+        Ok(upgraded)
     })
     .await?
 }

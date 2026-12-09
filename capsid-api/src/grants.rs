@@ -1,5 +1,5 @@
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, Query},
     routing::{get, post},
 };
@@ -11,41 +11,38 @@ use capsid_model::{
     api::route,
 };
 
-use crate::{ApiState, control::access as control};
+use crate::{
+    ApiState,
+    access::{Access, Routes},
+    control::access as control,
+};
 
 async fn list(
     state: ApiState,
     Query(query): Query<AccessQuery>,
 ) -> Result<Json<Vec<Relationship>>> {
     let caller = state.caller()?.clone();
-    state.call(control::List { caller, query }).await.map(Json)
+    state.reply(control::List { caller, query }).await
 }
 
 async fn grant(state: ApiState, Json(request): Json<GrantRequest>) -> Result<Json<Relationship>> {
     let caller = state.caller()?.clone();
-    state
-        .call(control::Grant { caller, request })
-        .await
-        .map(Json)
+    state.reply(control::Grant { caller, request }).await
 }
 
 async fn revoke(state: ApiState, Json(request): Json<RevokeRequest>) -> Result<Json<()>> {
     let caller = state.caller()?.clone();
-    state
-        .call(control::Revoke { caller, request })
-        .await
-        .map(Json)
+    state.reply(control::Revoke { caller, request }).await
 }
 
 async fn roles(state: ApiState, Query(query): Query<OwnerQuery>) -> Result<Json<Vec<Role>>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::Roles {
+        .reply(control::Roles {
             caller,
             owner: query.owner,
         })
         .await
-        .map(Json)
 }
 
 async fn role(
@@ -55,13 +52,12 @@ async fn role(
 ) -> Result<Json<Role>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::GetRole {
+        .reply(control::GetRole {
             caller,
             owner: query.owner,
             name,
         })
         .await
-        .map(Json)
 }
 
 async fn put_role(
@@ -71,13 +67,12 @@ async fn put_role(
 ) -> Result<Json<Role>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::PutRole {
+        .reply(control::PutRole {
             caller,
             owner: query.owner,
             request,
         })
         .await
-        .map(Json)
 }
 
 async fn remove_role(
@@ -87,20 +82,25 @@ async fn remove_role(
 ) -> Result<Json<Role>> {
     let caller = state.caller()?.clone();
     state
-        .call(control::RemoveRole {
+        .reply(control::RemoveRole {
             caller,
             owner: query.owner,
             name,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::ACCESS, get(list).post(grant))
-        .route(route::ACCESS_REVOKE, post(revoke))
-        .route(route::ROLES, get(roles).post(put_role))
-        .route(route::ROLE, get(role))
-        .route(route::ROLE_REMOVE, post(remove_role))
+// Grants check the objects they touch themselves, and role lists show what
+// the caller can see.
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(route::ACCESS, Access::Authenticated, get(list).post(grant))
+        .route(route::ACCESS_REVOKE, Access::Authenticated, post(revoke))
+        .route(
+            route::ROLES,
+            Access::Authenticated,
+            get(roles).post(put_role),
+        )
+        .route(route::ROLE, Access::Authenticated, get(role))
+        .route(route::ROLE_REMOVE, Access::Authenticated, post(remove_role))
 }

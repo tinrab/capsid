@@ -54,7 +54,8 @@ use std::{
 };
 
 use axum::{
-    http::{HeaderMap, StatusCode, header},
+    Json,
+    http::{HeaderMap, header},
     response::{IntoResponse, Response},
 };
 use capsid_artifact::ArtifactCache;
@@ -129,12 +130,10 @@ struct ApiState {
     caller: Option<Arc<Caller>>,
 }
 
-fn switching_protocols(protocol: &'static str) -> Response {
-    (
-        StatusCode::SWITCHING_PROTOCOLS,
-        [(header::CONNECTION, "upgrade"), (header::UPGRADE, protocol)],
-    )
-        .into_response()
+const OCTET_STREAM: &str = "application/octet-stream";
+
+fn octet_stream(body: impl IntoResponse) -> Response {
+    ([(header::CONTENT_TYPE, OCTET_STREAM)], body).into_response()
 }
 
 impl ApiState {
@@ -152,18 +151,14 @@ impl ApiState {
         self.controller.call_as(caller.requester(), request).await
     }
 
+    // A control request's reply as the JSON body of the answer.
+    async fn reply<R: Request>(&self, request: R) -> Result<Json<R::Reply>> {
+        self.call(request).await.map(Json)
+    }
+
     // The request's transfer, claimed for its caller.
     fn transfer(&self, headers: &HeaderMap) -> Result<Option<TransferId>> {
-        let transfer = headers
-            .get(TRANSFER_HEADER)
-            .map(|value| {
-                value
-                    .to_str()
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .ok_or_else(|| Error::invalid("invalid transfer session ID"))
-            })
-            .transpose()?;
+        let transfer = net::header(headers, TRANSFER_HEADER, "transfer session ID")?;
         if let Some(transfer) = transfer {
             self.transfers.claim(transfer, &self.caller()?.principal)?;
         }

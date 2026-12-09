@@ -1,16 +1,16 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
 use axum::{
-    Router,
     http::header,
     response::{IntoResponse, Response},
     routing::get,
 };
 use capsid_error::Result;
-use capsid_model::api::route;
+use capsid_model::{access::ObjectKind, api::route};
 
 use crate::{
     ApiState,
+    access::{Routes, on_cluster},
     control::metrics::{Gauges, Measure},
 };
 
@@ -81,8 +81,12 @@ async fn metrics(state: ApiState) -> Result<Response> {
     Ok(([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], text).into_response())
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new().route(route::METRICS, get(metrics))
+pub(crate) fn routes() -> Routes {
+    Routes::new().route(
+        route::METRICS,
+        on_cluster(ObjectKind::Metrics),
+        get(metrics),
+    )
 }
 
 #[cfg(test)]

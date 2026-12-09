@@ -4,7 +4,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     HookId, RequestId,
-    admission::{Admitted, Hook, HookSpec, Operation, Outcome, Target},
+    admission::{Admitted, Hook, HookSpec, Operation, Outcome, Target, validate_hook_name},
 };
 use capsid_runtime::Channel;
 use capsid_store::PathHook;
@@ -21,6 +21,7 @@ impl Request for Put {
     type Reply = Hook;
 
     fn run(self, context: Context<'_>) -> Result<Hook> {
+        validate_hook_name(&self.name)?;
         Ok(context.store.put_hook(&self.name, self.spec)?)
     }
 }
@@ -43,6 +44,7 @@ impl Request for Remove {
     type Reply = Hook;
 
     fn run(self, context: Context<'_>) -> Result<Hook> {
+        validate_hook_name(&self.name)?;
         Ok(context.store.remove_hook(&self.name)?)
     }
 }

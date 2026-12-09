@@ -1,7 +1,7 @@
 use std::{cell::Cell, sync::Arc};
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{MatchedPath, Query, Request},
     http::Method,
     middleware::Next,
@@ -19,7 +19,7 @@ use capsid_model::{
 
 use crate::{
     ApiState,
-    access::{self, Rule},
+    access::{Access, Routes, Rule},
     control::activity as control,
     tokens::Caller,
 };
@@ -36,21 +36,18 @@ pub(crate) fn note_request(id: RequestId) {
 
 async fn list(state: ApiState, Query(query): Query<activity::Query>) -> Result<Json<Vec<Entry>>> {
     let caller = state.caller()?.clone();
-    state.call(control::List { caller, query }).await.map(Json)
+    state.reply(control::List { caller, query }).await
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new().route(route::ACTIVITY, get(list))
+pub(crate) fn routes() -> Routes {
+    Routes::new().route(route::ACTIVITY, Access::Authenticated, get(list))
 }
 
 // Reads and the daemon's internal routes are not recorded.
-fn recorded(method: &Method, pattern: &str) -> bool {
+fn recorded(method: &Method, rule: Option<Rule>) -> bool {
     method != Method::GET
         && method != Method::HEAD
-        && matches!(
-            access::rule(method, pattern),
-            Some(Rule::Authenticated | Rule::Act(_))
-        )
+        && matches!(rule, Some(Rule::Authenticated | Rule::Act(_)))
 }
 
 struct Answered {
@@ -102,6 +99,7 @@ async fn observe(request: Request, next: Next, sink: impl FnOnce(Entry)) -> Resp
         .get::<MatchedPath>()
         .map(|path| path.as_str().to_owned());
     let caller = request.extensions().get::<Arc<Caller>>().cloned();
+    let rule = request.extensions().get::<Rule>().copied();
     let path = request.uri().path().to_owned();
     let (response, request_id) = REQUEST_ID
         .scope(Cell::new(None), async {
@@ -112,7 +110,7 @@ async fn observe(request: Request, next: Next, sink: impl FnOnce(Entry)) -> Resp
     let (Some(route), Some(caller)) = (pattern, caller) else {
         return response;
     };
-    if !recorded(&method, &route) {
+    if !recorded(&method, rule) {
         return response;
     }
 
@@ -149,7 +147,14 @@ mod tests {
     };
 
     use super::{Answered, entry, note_request, observe, recorded};
-    use crate::testing;
+    use crate::{
+        access::{Rule, Rules},
+        server, testing,
+    };
+
+    fn routes() -> Rules {
+        server::routes().into_parts().1
+    }
 
     #[tokio::test]
     async fn test_an_entry_keeps_no_part_of_the_request_body_or_query() -> Result {
@@ -173,6 +178,7 @@ mod tests {
             .route_layer(middleware::from_fn(
                 |mut request: Request, next: Next| async move {
                     request.extensions_mut().insert(Arc::new(testing::root()));
+                    request.extensions_mut().insert(Rule::Authenticated);
                     next.run(request).await
                 },
             ));
@@ -209,11 +215,13 @@ mod tests {
 
     #[test]
     fn test_only_mutating_requests_outside_internal_routes_are_recorded() {
-        assert!(recorded(&Method::POST, route::VOLUMES));
-        assert!(recorded(&Method::POST, route::PROJECTS));
-        assert!(!recorded(&Method::GET, route::VOLUMES));
-        assert!(!recorded(&Method::POST, route::GUEST));
-        assert!(!recorded(&Method::POST, "/v1/unlisted"));
+        let rules = routes();
+        let recorded = |method: Method, pattern| recorded(&method, rules.rule(&method, pattern));
+        assert!(recorded(Method::POST, route::VOLUMES));
+        assert!(recorded(Method::POST, route::PROJECTS));
+        assert!(!recorded(Method::GET, route::VOLUMES));
+        assert!(!recorded(Method::POST, route::GUEST));
+        assert!(!recorded(Method::POST, "/v1/unlisted"));
     }
 
     #[test]

@@ -50,7 +50,7 @@ impl Request for Connect {
 
 pub(crate) struct Create {
     pub request_id: RequestId,
-    pub spec: Valid<NetworkSpec>,
+    pub spec: NetworkSpec,
 }
 
 impl Request for Create {
@@ -63,7 +63,7 @@ impl Request for Create {
     fn run(self, context: Context<'_>) -> Result<Network> {
         let network = context
             .store
-            .create_private_network(self.request_id, self.spec)?;
+            .create_private_network(self.request_id, Valid::create(self.spec)?)?;
         context
             .worker
             .update_private_networks(context.store.all_private_networks()?);

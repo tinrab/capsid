@@ -8,7 +8,7 @@ use capsid_model::{
 
 pub(crate) struct Create {
     pub request_id: RequestId,
-    pub spec: Valid<capsid_model::ledger::Spec>,
+    pub spec: capsid_model::ledger::Spec,
 }
 
 impl Request for Create {
@@ -19,7 +19,8 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
-        Ok(context.store.create_ledger(self.request_id, self.spec)?)
+        let spec = Valid::create(self.spec)?;
+        Ok(context.store.create_ledger(self.request_id, spec)?)
     }
 }
 

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, Query},
     routing::{get, post},
 };
@@ -9,7 +9,8 @@ use capsid_authority::MAX_READ_WAIT;
 use capsid_error::Result;
 use capsid_guest_gateway::{GuestCall, GuestReply, answer};
 use capsid_model::{
-    IdempotentRequest, Valid,
+    IdempotentRequest,
+    access::ObjectKind,
     api::route,
     ledger::{
         AppendRequest, Appended, CreateRequest, Ledger, Page, Query as LedgerQuery, Snapshot,
@@ -18,53 +19,49 @@ use capsid_model::{
 };
 use serde::Deserialize;
 
-use crate::{ApiState, control::ledgers as control};
+use crate::{
+    ApiState,
+    access::{Access, Routes, collection, record},
+    control::ledgers as control,
+};
 
-pub(crate) async fn create(
-    state: ApiState,
-    Json(request): Json<CreateRequest>,
-) -> Result<Json<Ledger>> {
+async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Ledger>> {
     state
-        .call(control::Create {
+        .reply(control::Create {
             request_id: request.request_id,
-            spec: Valid::create(request.spec)?,
+            spec: request.spec,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Ledger>>> {
-    state.call(control::List).await.map(Json)
+async fn list(state: ApiState) -> Result<Json<Vec<Ledger>>> {
+    state.reply(control::List).await
 }
 
-pub(crate) async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ledger>> {
-    state.call(control::Get { target }).await.map(Json)
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ledger>> {
+    state.reply(control::Get { target }).await
 }
 
-pub(crate) async fn remove(
+async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Ledger>> {
     state
-        .call(control::Remove {
+        .reply(control::Remove {
             target,
             request_id: request.request_id,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn append(
+async fn append(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<AppendRequest>,
 ) -> Result<Json<Appended>> {
     request.encoded()?;
-    state
-        .call(control::Append { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Append { target, request }).await
 }
 
 #[derive(Default, Deserialize)]
@@ -76,7 +73,7 @@ pub(crate) struct ReadParams {
     wait_ms: u64,
 }
 
-pub(crate) async fn read(
+async fn read(
     state: ApiState,
     Path(target): Path<String>,
     Query(params): Query<ReadParams>,
@@ -104,22 +101,16 @@ pub(crate) async fn read(
     }
 }
 
-pub(crate) async fn snapshot(
+async fn snapshot(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<SnapshotRequest>,
 ) -> Result<Json<Snapshot>> {
     request.encoded()?;
-    state
-        .call(control::Snapshot { target, request })
-        .await
-        .map(Json)
+    state.reply(control::Snapshot { target, request }).await
 }
 
-pub(crate) async fn guest(
-    state: ApiState,
-    Json(call): Json<GuestCall>,
-) -> Result<Json<GuestReply>> {
+async fn guest(state: ApiState, Json(call): Json<GuestCall>) -> Result<Json<GuestReply>> {
     answer(&state.commits, &state.cluster.attachments, &call, || {
         state.call(control::Guest { call: call.clone() })
     })
@@ -127,12 +118,28 @@ pub(crate) async fn guest(
     .map(Json)
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::GUEST, post(guest))
-        .route(route::LEDGERS, get(list).post(create))
-        .route(route::LEDGER, get(inspect))
-        .route(route::LEDGER_REMOVE, post(remove))
-        .route(route::LEDGER_SNAPSHOT, post(snapshot))
-        .route(route::LEDGER_ENTRIES, get(read).post(append))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(route::GUEST, Access::Internal, post(guest))
+        .route(
+            route::LEDGERS,
+            collection(ObjectKind::Ledger),
+            get(list).post(create),
+        )
+        .route(route::LEDGER, record(ObjectKind::Ledger), get(inspect))
+        .route(
+            route::LEDGER_REMOVE,
+            record(ObjectKind::Ledger),
+            post(remove),
+        )
+        .route(
+            route::LEDGER_SNAPSHOT,
+            record(ObjectKind::Ledger),
+            post(snapshot),
+        )
+        .route(
+            route::LEDGER_ENTRIES,
+            record(ObjectKind::Ledger),
+            get(read).post(append),
+        )
 }

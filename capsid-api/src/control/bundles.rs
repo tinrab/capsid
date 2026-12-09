@@ -24,6 +24,7 @@ impl Request for Check {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
+        Mount::validate_all(&self.mounts)?;
         Ok(context.store.check_bundles(&self.mounts)?)
     }
 }

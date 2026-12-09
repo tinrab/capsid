@@ -1,7 +1,7 @@
 use std::{io::Cursor, sync::Arc, time::Duration};
 
 use axum::{
-    Json, Router,
+    Json,
     body::{self, Body},
     extract::Path,
     routing::{get, post, put},
@@ -9,23 +9,24 @@ use axum::{
 use capsid_bundle as bundle;
 use capsid_error::{Error, Result};
 use capsid_model::{
+    access::ObjectKind,
     api::route,
     bundle::{Bundle, MAX_BYTES},
 };
 use capsid_protocol::ContentDigest;
 
-use crate::{ApiState, control::bundles as control};
+use crate::{
+    ApiState,
+    access::{Routes, collection},
+    control::bundles as control,
+};
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 // The snapshot stream carries each entry's path and metadata beside its bytes.
 const MAX_STREAM_BYTES: usize = MAX_BYTES as usize + 16 * 1024 * 1024;
 
-pub(crate) async fn push(
-    state: ApiState,
-    Path(id): Path<ContentDigest>,
-    body: Body,
-) -> Result<Json<Bundle>> {
+async fn push(state: ApiState, Path(id): Path<ContentDigest>, body: Body) -> Result<Json<Bundle>> {
     capsid_host::with_deadline(UPLOAD_TIMEOUT, "bundle upload", async move {
         let bytes = body::to_bytes(body, MAX_STREAM_BYTES)
             .await
@@ -34,20 +35,17 @@ pub(crate) async fn push(
         let bundle =
             tokio::task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))
                 .await??;
-        state.call(control::Record { bundle }).await.map(Json)
+        state.reply(control::Record { bundle }).await
     })
     .await?
 }
 
-pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Bundle>>> {
-    state.call(control::List).await.map(Json)
+async fn list(state: ApiState) -> Result<Json<Vec<Bundle>>> {
+    state.reply(control::List).await
 }
 
 // Other controllers delete their copies when their sweep finds no record.
-pub(crate) async fn remove(
-    state: ApiState,
-    Path(id): Path<ContentDigest>,
-) -> Result<Json<ContentDigest>> {
+async fn remove(state: ApiState, Path(id): Path<ContentDigest>) -> Result<Json<ContentDigest>> {
     let held = state.call(control::Remove { id: id.clone() }).await?;
     if !held {
         let root = Arc::clone(&state.root);
@@ -57,9 +55,13 @@ pub(crate) async fn remove(
     Ok(Json(id))
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::BUNDLES, get(list))
-        .route(route::BUNDLE, put(push))
-        .route(route::BUNDLE_REMOVE, post(remove))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(route::BUNDLES, collection(ObjectKind::Bundle), get(list))
+        .route(route::BUNDLE, collection(ObjectKind::Bundle), put(push))
+        .route(
+            route::BUNDLE_REMOVE,
+            collection(ObjectKind::Bundle),
+            post(remove),
+        )
 }

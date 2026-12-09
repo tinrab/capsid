@@ -1,7 +1,7 @@
 use std::{fs::File, sync::Arc, time::Duration};
 
 use axum::{
-    Json, Router,
+    Json,
     body::{Body, Bytes},
     extract::Path,
     http::{HeaderMap, HeaderValue, header},
@@ -14,6 +14,7 @@ use capsid_host::StateLayout;
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, blob_path, published, unpack_transport};
 use capsid_model::{
     PreparationId, ProjectId, RequestId, TransferId,
+    access::ObjectKind,
     api::{ARCHIVE_DIGEST_HEADER, ShareRequest, route},
     image::{
         CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, PushReceipt,
@@ -28,6 +29,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     ApiState,
+    access::{CLUSTER_WIDE, Routes, collection},
     control::{images as control, instances::ReserveUpload},
     scratch,
     sessions::Permit,
@@ -37,7 +39,7 @@ const LAYOUT_DIRECTORY: &str = "layout";
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-pub(crate) async fn upload(
+async fn upload(
     state: ApiState,
     Path(id): Path<ContentDigest>,
     headers: HeaderMap,
@@ -123,7 +125,7 @@ pub(crate) async fn stage(
 }
 
 // Sends an image's source archive, an OCI layout tar, as the body.
-pub(crate) async fn export_archive(state: ApiState, Path(name): Path<String>) -> Result<Response> {
+async fn export_archive(state: ApiState, Path(name): Path<String>) -> Result<Response> {
     let source = state.call(control::Archive { name }).await?;
     // An open file keeps its bytes even if the cache prunes the archive.
     let file = tokio::fs::File::open(state.root.artifact(&source.archive.digest)).await?;
@@ -151,7 +153,7 @@ pub(crate) async fn export_archive(state: ApiState, Path(name): Path<String>) ->
 
 // Uploads an image's configuration and layers, then its manifest under the
 // reference's tag.
-pub(crate) async fn push_image(
+async fn push_image(
     state: ApiState,
     Json(request): Json<PushRequest>,
 ) -> Result<Json<PushReceipt>> {
@@ -197,7 +199,7 @@ pub(crate) async fn push_image(
     }))
 }
 
-pub(crate) async fn share_image(
+async fn share_image(
     state: ApiState,
     Json(request): Json<ShareRequest>,
 ) -> Result<Json<ImageInspection>> {
@@ -206,35 +208,28 @@ pub(crate) async fn share_image(
         .ok_or_else(|| Error::invalid("an image share names the image"))?;
     let caller = state.caller()?.clone();
     state
-        .call(control::Share {
+        .reply(control::Share {
             caller,
             name,
             share: request.share,
         })
         .await
-        .map(Json)
 }
 
-pub(crate) async fn pull_image(
+async fn pull_image(
     state: ApiState,
     Json(mut request): Json<PullRequest>,
 ) -> Result<Json<PullOperation>> {
     // Registry logins belong to a project; a client never names another one.
     request.project = Some(state.caller()?.acting().unwrap_or(ProjectId::DEFAULT));
-    state.call(control::Pull { request }).await.map(Json)
+    state.reply(control::Pull { request }).await
 }
 
-pub(crate) async fn pull_status(
-    state: ApiState,
-    Path(id): Path<RequestId>,
-) -> Result<Json<PullOperation>> {
-    state
-        .call(control::PullStatus { request_id: id })
-        .await
-        .map(Json)
+async fn pull_status(state: ApiState, Path(id): Path<RequestId>) -> Result<Json<PullOperation>> {
+    state.reply(control::PullStatus { request_id: id }).await
 }
 
-pub(crate) async fn import_image(
+async fn import_image(
     state: ApiState,
     headers: HeaderMap,
     Json(request): Json<ImportRequest>,
@@ -242,45 +237,27 @@ pub(crate) async fn import_image(
     let transfer = state.transfer(&headers)?.ok_or_else(|| {
         Error::invalid("importing an image needs the transfer that uploaded its archive")
     })?;
-    state
-        .call(control::Import { request, transfer })
-        .await
-        .map(Json)
+    state.reply(control::Import { request, transfer }).await
 }
 
-pub(crate) async fn prune(
-    state: ApiState,
-    Json(request): Json<PruneRequest>,
-) -> Result<Json<PruneOperation>> {
-    state.call(control::Prune { request }).await.map(Json)
+async fn prune(state: ApiState, Json(request): Json<PruneRequest>) -> Result<Json<PruneOperation>> {
+    state.reply(control::Prune { request }).await
 }
 
-pub(crate) async fn prune_status(
-    state: ApiState,
-    Path(id): Path<RequestId>,
-) -> Result<Json<PruneOperation>> {
-    state
-        .call(control::PruneStatus { request_id: id })
-        .await
-        .map(Json)
+async fn prune_status(state: ApiState, Path(id): Path<RequestId>) -> Result<Json<PruneOperation>> {
+    state.reply(control::PruneStatus { request_id: id }).await
 }
 
-pub(crate) async fn image_list(state: ApiState) -> Result<Json<Vec<CatalogEntry>>> {
-    state.call(control::List).await.map(Json)
+async fn image_list(state: ApiState) -> Result<Json<Vec<CatalogEntry>>> {
+    state.reply(control::List).await
 }
 
-pub(crate) async fn image_inspect(
-    state: ApiState,
-    Path(name): Path<String>,
-) -> Result<Json<ImageInspection>> {
-    state.call(control::Get { name }).await.map(Json)
+async fn image_inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<ImageInspection>> {
+    state.reply(control::Get { name }).await
 }
 
-pub(crate) async fn preparation(
-    state: ApiState,
-    Path(id): Path<PreparationId>,
-) -> Result<Json<Preparation>> {
-    state.call(control::GetPreparation { id }).await.map(Json)
+async fn preparation(state: ApiState, Path(id): Path<PreparationId>) -> Result<Json<Preparation>> {
+    state.reply(control::GetPreparation { id }).await
 }
 
 #[derive(Serialize)]
@@ -290,7 +267,7 @@ pub(crate) struct ImportReceipt {
     transfer: TransferId,
 }
 
-pub(crate) async fn import(
+async fn import(
     state: ApiState,
     Path(target): Path<ContentDigest>,
     headers: HeaderMap,
@@ -329,19 +306,63 @@ pub(crate) async fn import(
     }))
 }
 
-pub(crate) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route(route::IMAGE_IMPORTS, post(import_image))
-        .route(route::IMAGE_ARCHIVE, get(export_archive))
-        .route(route::IMAGE_PUSHES, post(push_image))
-        .route(route::IMAGE_CATALOG, get(image_list))
-        .route(route::IMAGE, get(image_inspect))
-        .route(route::IMAGE_SHARES, post(share_image))
-        .route(route::IMAGE_PULLS, post(pull_image))
-        .route(route::IMAGE_PULL, get(pull_status))
-        .route(route::IMAGE_PREPARATION, get(preparation))
-        .route(route::CACHE_PRUNES, post(prune))
-        .route(route::CACHE_PRUNE, get(prune_status))
-        .route(route::ARTIFACT, put(upload))
-        .route(route::PREPARED_IMAGE, post(import))
+pub(crate) fn routes() -> Routes {
+    Routes::new()
+        .route(
+            route::IMAGE_IMPORTS,
+            collection(ObjectKind::Image),
+            post(import_image),
+        )
+        .route(
+            route::IMAGE_ARCHIVE,
+            collection(ObjectKind::Image),
+            get(export_archive),
+        )
+        .route(
+            route::IMAGE_PUSHES,
+            collection(ObjectKind::Image),
+            post(push_image),
+        )
+        .route(
+            route::IMAGE_CATALOG,
+            collection(ObjectKind::Image),
+            get(image_list),
+        )
+        .route(
+            route::IMAGE,
+            collection(ObjectKind::Image),
+            get(image_inspect),
+        )
+        .route(
+            route::IMAGE_SHARES,
+            collection(ObjectKind::Image),
+            post(share_image),
+        )
+        .route(
+            route::IMAGE_PULLS,
+            collection(ObjectKind::Image),
+            post(pull_image),
+        )
+        .route(
+            route::IMAGE_PULL,
+            collection(ObjectKind::Image),
+            get(pull_status),
+        )
+        .route(
+            route::IMAGE_PREPARATION,
+            collection(ObjectKind::Image),
+            get(preparation),
+        )
+        .route(route::CACHE_PRUNES, CLUSTER_WIDE, post(prune))
+        .route(route::CACHE_PRUNE, CLUSTER_WIDE, get(prune_status))
+        .route(
+            route::ARTIFACT,
+            collection(ObjectKind::Artifact),
+            put(upload),
+        )
+        .route(
+            route::PREPARED_IMAGE,
+            collection(ObjectKind::Image),
+            post(import),
+        )
 }

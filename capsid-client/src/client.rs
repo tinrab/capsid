@@ -8,7 +8,7 @@ use std::{
 };
 
 use capsid_core::{Category, io_category, sync::lock};
-use capsid_host::with_deadline;
+use capsid_host::{net, with_deadline};
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
     InstanceId, NodeId, RequestId, SecretReference, TransferId,
@@ -256,7 +256,7 @@ impl Client {
     async fn attach_once(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
         let protocol = kind.protocol();
         let request = exchange::build(
-            exchange::upgrade_request(self.request(Method::GET, path), protocol),
+            net::upgrade_request(self.request(Method::GET, path), protocol),
             Full::new(Bytes::new()),
         )?;
         let reply = self.exchange(request).await?;

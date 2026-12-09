@@ -4,8 +4,8 @@ mod workspaces;
 use std::{num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
 use capsid_cluster_protocol::{
-    Audience, BULK_PROTOCOL, BindRequest, Check, Enrollment, HttpError, LEADER_HEADER, Renewal,
-    Route, Traffic,
+    Audience, BULK_PROTOCOL, BindRequest, Check, Enrollment, LEADER_HEADER, Renewal, Route,
+    Traffic,
     sessions::{Connect, Disconnect, Heartbeat},
 };
 use capsid_cluster_registry::{Moment, Registry};
@@ -30,7 +30,7 @@ use hyper::{
     body::{Bytes, Incoming},
     http::{
         HeaderValue, Request, Response, StatusCode,
-        header::{CACHE_CONTROL, CONNECTION, CONTENT_TYPE, UPGRADE},
+        header::{CACHE_CONTROL, CONTENT_TYPE},
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -527,15 +527,6 @@ async fn controller_keyring(
     controller_member(connection).await?;
     body(request, Route::ControllerKeyring).await?;
     keyring::serve(&connection.keyring)
-}
-
-fn switching_protocols(protocol: &'static str) -> Result<Response<Full<Bytes>>> {
-    Ok(Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header(CONNECTION, "upgrade")
-        .header(UPGRADE, protocol)
-        .body(Full::new(Bytes::new()))
-        .map_err(HttpError::from)?)
 }
 
 fn json_reply(result: Result<impl Serialize>) -> Response<Full<Bytes>> {

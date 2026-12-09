@@ -13,7 +13,6 @@ use hyper_util::rt::TokioIo;
 use crate::{
     ApiState, attachments,
     control::instances::{TcpAttach, TcpTarget},
-    switching_protocols,
 };
 
 pub(crate) async fn attach(
@@ -61,5 +60,5 @@ pub(crate) async fn attach(
             let _ = net::relay_framed(&mut stream, &mut guest).await;
         }
     });
-    Ok(switching_protocols(TCP_PROTOCOL))
+    Ok(net::switching_protocols(TCP_PROTOCOL))
 }

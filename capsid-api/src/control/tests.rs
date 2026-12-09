@@ -56,13 +56,13 @@ use capsid_store::{
 use serde_json::json;
 
 use crate::{
-    access::{Rule, rule},
+    access::Rule,
     control::{
         access, bundles, checkpoints, commits, durables, egress, events, groups, hooks, images,
         instances, issuers, ledgers, networks, pools, profiles, projects, registry_logins,
         relocations, scripts, secrets, tokens, usage, volumes, workloads, workspaces,
     },
-    testing,
+    server, testing,
 };
 
 // Routes that the cross-project test does not call, with where their scoping
@@ -187,26 +187,16 @@ fn volume_spec(name: &str, filesystem: Filesystem) -> volume::Spec {
     }
 }
 
-// Every route a project token reaches, as its pattern in `route.rs`.
+// Every route a project token reaches.
 fn scoped_routes() -> Vec<&'static str> {
-    include_str!("../../../capsid-model/src/api/route.rs")
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            let named = line.split_once([':', ',']).is_some_and(|(name, _)| {
-                let name = name.strip_prefix("pub const ").unwrap_or(name);
-                !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|character| character.is_ascii_uppercase() || character == '_')
-            });
-            named.then(|| line.split('"').nth(1)).flatten()
-        })
-        .filter(|pattern| pattern.starts_with('/'))
+    let rules = server::routes().into_parts().1;
+    route::ALL
+        .iter()
+        .copied()
         .filter(|pattern| {
             [Method::GET, Method::POST]
                 .iter()
-                .any(|method| match rule(method, pattern) {
+                .any(|method| match rules.rule(method, pattern) {
                     Some(Rule::Authenticated) => true,
                     Some(Rule::Act(check)) => !check.cluster,
                     _ => false,
@@ -1368,7 +1358,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         dispatch(
             groups::Create {
                 request_id: group_request,
-                spec: Valid::create(group_spec)?,
+                spec: group_spec,
             },
             &mut core,
         ),
@@ -1384,9 +1374,9 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             groups::Submit {
                 target: batch(),
                 request_id: RequestId::new(),
-                spec: Valid::create(serde_json::from_value(json!({
+                spec: serde_json::from_value(json!({
                     "name":"batch-1","kind":"job","image":"local","egress":"none"
-                }))?)?,
+                }))?,
             },
             &mut core,
         ),
