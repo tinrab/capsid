@@ -7,10 +7,11 @@ use std::{
     process, thread,
 };
 
+use capsid_core::{Category, IgnoreNotFound};
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
+use capsid_host::{FileLock, IMAGE_MANIFEST, StateLayout};
 use capsid_model::{
-    AttemptId, Category, PreparationId, ProcessIdentity, TransferId,
+    AttemptId, PreparationId, ProcessIdentity, TransferId,
     image::ObjectSpec,
     time::{BootId, UnixMillis},
     versions,

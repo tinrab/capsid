@@ -205,7 +205,7 @@ pub struct Credential {
     pub state: CredentialState,
 
     // Failed tries of the current operation, and when the next one is due.
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub failures: u32,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]

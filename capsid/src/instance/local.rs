@@ -8,9 +8,10 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Category, EgressPolicy, Name, RequestId, Runtime,
+    EgressPolicy, Name, RequestId, Runtime,
     api::{Health, route},
     profile::{PolicyUpdate, Profile, ProfileUpdate},
     project::{CreateRequest, Inspection, PortRange, Project, RuntimeChoice},

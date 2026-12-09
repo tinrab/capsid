@@ -7,11 +7,12 @@ pub mod sessions;
 use std::{error::Error as StdError, net::SocketAddr, path::Path, time::Duration};
 
 use capsid_client::Attachment;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, ControlTransport, Info};
 use capsid_model::{
-    Category, ClusterId, NodeId, RequestId, TicketId,
+    ClusterId, NodeId, RequestId, TicketId,
     cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
 };
@@ -232,7 +233,7 @@ pub struct Enrollment {
 
     pub token: String,
 
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub csr: Vec<u8>,
 }
 
@@ -241,7 +242,7 @@ pub struct Enrollment {
 pub struct Renewal {
     pub request_id: RequestId,
 
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub csr: Vec<u8>,
 }
 
@@ -254,7 +255,7 @@ pub struct RecoveryRequest {
 
     pub request_id: RequestId,
 
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub csr: Vec<u8>,
 }
 

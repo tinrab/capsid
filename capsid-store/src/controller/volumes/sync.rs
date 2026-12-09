@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
+use capsid_core::units::mib;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    ClusterId, NodeId, ObservedState, mib, versions,
+    ClusterId, NodeId, ObservedState, versions,
     volume::{
         MAX_PROVISIONING_JOBS,
         remote::{self as protocol, Snapshot},

@@ -1,8 +1,9 @@
 use std::fs;
 
 use capsid_authority::Authority;
+use capsid_core::Category;
 use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
-use capsid_model::{Category, ProjectId};
+use capsid_model::ProjectId;
 
 use rusqlite::ToSql;
 

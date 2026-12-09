@@ -7,8 +7,8 @@ use std::{
 };
 
 use capsid_client::Attachment;
+use capsid_core::sync::{lock, read, write};
 use capsid_error::{Error, Result};
-use capsid_host::{lock, read, write};
 use capsid_model::{
     AttemptId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::{self, MAX_ROUTED_ATTEMPTS, PublicationTarget, Split},

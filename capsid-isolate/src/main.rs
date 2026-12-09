@@ -9,8 +9,8 @@ mod testing;
 
 use std::{net::Ipv4Addr, num::NonZeroUsize, process::ExitCode, sync::Arc, thread};
 
+use capsid_core::ErrorReport;
 use capsid_model::script::CONTROL_PORT;
-use capsid_protocol::ErrorReport;
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 

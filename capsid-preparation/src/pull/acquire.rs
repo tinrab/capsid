@@ -6,12 +6,13 @@ use std::{
 };
 
 use capsid_artifact::{ArtifactCache, Writer, WriterKind, dedup_objects};
+use capsid_core::{IgnoreNotFound, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_image::{BLOBS_DIR, blob_path, layout_files, pack_layout};
 use capsid_model::{
-    MIB, TransferId,
+    TransferId,
     image::{
         ObjectSpec,
         pull::{Pinned, PullOperation},

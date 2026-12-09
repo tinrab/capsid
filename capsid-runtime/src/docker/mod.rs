@@ -23,10 +23,11 @@ use bollard::{
         RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
-use capsid_host::{IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
-use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId, mib};
+use capsid_core::{ErrorReport, IgnoreNotFound, units::mib};
+use capsid_host::{IMAGE_MANIFEST, StateLayout};
+use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId};
 use capsid_protocol::{
-    ContentDigest, ErrorReport,
+    ContentDigest,
     boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Network, Platform},
     network::HOST_ADDRESS,
 };
@@ -820,7 +821,7 @@ impl Container {
 
     // Once the container has exited, its holder has nothing left to hold.
     pub fn wait(&mut self) -> Result<Exit> {
-        let exit = capsid_host::poll_until(TIMEOUT, POLL, || self.try_wait())?
+        let exit = capsid_core::poll_until(TIMEOUT, POLL, || self.try_wait())?
             .ok_or_else(|| Error::timed_out("container exit timed out"))?;
         if let Some(holder) = &self.holder {
             kill_container(&self.engine, holder.clone())?;

@@ -4,10 +4,11 @@ use capsid_artifact::{
     ArtifactCache, ManifestSpec, WriterKind,
     image::{self, PreparedImage},
 };
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateLayout;
 use capsid_model::TransferId;
-use capsid_protocol::{ContentDigest, ErrorReport};
+use capsid_protocol::ContentDigest;
 use capsid_runtime::ManagementRuntime;
 
 pub struct Prepared {

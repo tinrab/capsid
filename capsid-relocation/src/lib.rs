@@ -4,8 +4,9 @@ pub mod restart;
 mod volumes;
 
 use capsid_controller::Context;
+use capsid_core::Category;
 use capsid_error::Result;
-use capsid_model::{Category, Instance, RequestId, relocation::MoveRequest};
+use capsid_model::{Instance, RequestId, relocation::MoveRequest};
 use capsid_protocol::reason;
 
 pub use crate::volumes::volume_target;

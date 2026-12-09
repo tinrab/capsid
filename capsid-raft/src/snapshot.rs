@@ -7,10 +7,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use capsid_core::sync::lock;
 use openraft::SnapshotMeta;
 use tokio::io::AsyncWriteExt;
 
-use crate::{BasicNode, Error, MemberId, Result, lock};
+use crate::{BasicNode, Error, MemberId, Result};
 
 type Meta = SnapshotMeta<MemberId, BasicNode>;
 

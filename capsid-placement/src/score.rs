@@ -1,11 +1,11 @@
 use std::{cmp::Reverse, collections::BTreeMap};
 
+use capsid_core::units::mib;
 use capsid_model::{
     EgressPolicy, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ProjectId, Resources,
     Runtime, WorkloadId,
     cluster::Labels,
     execution::ACTIVE_CAPACITY,
-    mib,
     placement::{Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
 };
 use serde::{Deserialize, Serialize};

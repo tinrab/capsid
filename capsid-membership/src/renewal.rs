@@ -4,11 +4,12 @@ use std::{
 };
 
 use capsid_cluster_protocol::{Renewal, Route, node_role};
+use capsid_core::{Category, IgnoreNotFound};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, present, remove_synced};
+use capsid_host::{StateLayout, present, remove_synced};
 use capsid_identity::{Certificate, MemberInfo, Membership, SigningRequest, private_read};
 use capsid_model::{
-    Category, RequestId,
+    RequestId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };

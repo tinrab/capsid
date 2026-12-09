@@ -5,10 +5,10 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
 use capsid_model::{Instance, InstanceId};
-use capsid_protocol::ErrorReport;
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::net::{TcpListener, TcpStream};

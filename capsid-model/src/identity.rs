@@ -1,6 +1,4 @@
-use std::str::FromStr;
-
-use capsid_protocol::named_enum;
+use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -8,7 +6,6 @@ use crate::{
     AttemptId, InstanceId, NodeId, ProjectId,
     api::route::IDENTITY_JWKS,
     error::{Error, Result},
-    is_default,
     time::UnixMillis,
 };
 
@@ -29,15 +26,6 @@ named_enum! {
     pub enum KeyKind {
         Token = "token",
         Certificate = "certificate",
-    }
-}
-
-impl FromStr for KeyKind {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("identity key kind must be token or certificate"))
     }
 }
 
@@ -66,15 +54,6 @@ named_enum! {
         Active = "active",
         // Published until what it signed has expired.
         Retired = "retired",
-    }
-}
-
-impl FromStr for KeyState {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("identity key state must be next, active, or retired"))
     }
 }
 

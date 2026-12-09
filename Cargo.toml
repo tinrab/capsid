@@ -17,6 +17,7 @@ members = [
     "capsid-cluster-protocol",
     "capsid-cluster-registry",
     "capsid-controller",
+    "capsid-core",
     "capsid-daemon",
     "capsid-database",
     "capsid-disk",
@@ -79,6 +80,7 @@ default-members = [
     "capsid-cluster-protocol",
     "capsid-cluster-registry",
     "capsid-controller",
+    "capsid-core",
     "capsid-daemon",
     "capsid-database",
     "capsid-disk",
@@ -172,6 +174,7 @@ capsid-client = { version = "0.1.0-alpha.2", path = "capsid-client" }
 capsid-egress = { version = "0.1.0-alpha.2", path = "capsid-egress" }
 capsid-file = { version = "0.1.0-alpha.2", path = "capsid-file" }
 capsid-guest = { version = "0.1.0-alpha.2", path = "capsid-guest" }
+capsid-core = { version = "0.1.0-alpha.2", path = "capsid-core" }
 capsid-host = { version = "0.1.0-alpha.2", path = "capsid-host" }
 capsid-identity = { version = "0.1.0-alpha.2", path = "capsid-identity" }
 capsid-image = { version = "0.1.0-alpha.2", path = "capsid-image" }
@@ -217,7 +220,7 @@ postgres-protocol = "0.6"
 quickcheck = { version = "1", default-features = false }
 rcgen = { version = "0.14", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false }
-rusqlite = "0.40"
+rusqlite = { version = "0.40", features = ["bundled", "session", "backup", "hooks"] }
 rustix = "1"
 rustls = { version = "0.23", default-features = false }
 rustls-native-certs = "0.8"

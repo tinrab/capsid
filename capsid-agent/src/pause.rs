@@ -1,6 +1,7 @@
 use std::{fs, time::Duration};
 
-use capsid_guest::{Error, Result, poll_until, process};
+use capsid_core::poll_until;
+use capsid_guest::{Error, Result, process};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,

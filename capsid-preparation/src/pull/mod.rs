@@ -8,12 +8,13 @@ use std::{
 };
 
 use capsid_artifact::Roots;
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_host::secret::Keyring;
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
-    MIB, ProjectId, RegistryReference, RequestId,
+    ProjectId, RegistryReference, RequestId,
     image::{State as PreparationState, pull::PullOperation},
 };
 use capsid_placement::reservation::Reservations;

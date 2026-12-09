@@ -1,15 +1,15 @@
 use std::{fs, io, path::Path};
 
 use capsid_attempt::{ProcessState, Snapshot};
+use capsid_core::{ErrorReport, diagnostic, units::MIB};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateLayout;
 use capsid_model::{
-    Attempt, MIB, versions,
+    Attempt, versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 

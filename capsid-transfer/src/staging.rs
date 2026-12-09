@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::IgnoreNotFound;
 use capsid_model::checkpoint::Artifact;
 
 use crate::{

@@ -1,6 +1,6 @@
 use std::{mem, sync::Arc, time::Duration};
 
-use capsid_protocol::duration_ms;
+use capsid_core::millis;
 use futures_util::StreamExt;
 use libp2p::{
     Multiaddr, PeerId,
@@ -606,7 +606,7 @@ impl Driver {
             .take(MAX_REPORTED_RETRIES)
             .map(|(peer, retry)| RetryStatus {
                 peer: *peer,
-                after_ms: duration_ms(retry.next.saturating_duration_since(now)),
+                after_ms: millis(retry.next.saturating_duration_since(now)),
             })
             .collect();
         self.status.send_modify(|status| {

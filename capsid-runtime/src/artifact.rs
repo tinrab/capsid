@@ -4,7 +4,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use capsid_model::Category;
+use capsid_core::Category;
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 

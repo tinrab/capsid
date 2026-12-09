@@ -1,32 +1,9 @@
-use std::{
-    io, thread,
-    time::{Duration, Instant},
-};
+use std::{io, time::Duration};
 
 use crate::error::Error;
 
 pub fn timed_out(what: &str) -> Error {
     Error::timed_out(format!("{what} timed out"))
-}
-
-pub fn poll_until<T, E>(
-    timeout: Duration,
-    interval: Duration,
-    mut probe: impl FnMut() -> Result<Option<T>, E>,
-) -> Result<Option<T>, E> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(value) = probe()? {
-            return Ok(Some(value));
-        }
-
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-
-        thread::sleep(interval.min(remaining));
-    }
 }
 
 pub async fn poll_until_async<T, E, F>(

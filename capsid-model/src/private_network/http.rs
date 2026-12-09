@@ -45,7 +45,7 @@ pub struct HttpRule {
     pub headers: BTreeMap<String, String>,
 
     // Admits an `Upgrade` request, after which the connection is spliced.
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub upgrade: bool,
 }
 

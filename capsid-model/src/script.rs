@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
-use capsid_protocol::{ContentDigest, named_enum, secrets::OnChange};
+use capsid_core::named_enum;
+use capsid_protocol::{ContentDigest, secrets::OnChange};
 use serde::{Deserialize, Serialize};
 
 use crate::{

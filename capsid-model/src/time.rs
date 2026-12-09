@@ -4,7 +4,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use capsid_protocol::duration_ms;
+use capsid_core::millis;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,7 +23,7 @@ impl UnixMillis {
         let elapsed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        Self(duration_ms(elapsed))
+        Self(millis(elapsed))
     }
 
     pub const fn from_ms(ms: u64) -> Self {
@@ -63,7 +63,7 @@ impl Add<Duration> for UnixMillis {
     type Output = Self;
 
     fn add(self, duration: Duration) -> Self {
-        Self(self.0.saturating_add(duration_ms(duration)))
+        Self(self.0.saturating_add(millis(duration)))
     }
 }
 
@@ -71,7 +71,7 @@ impl Sub<Duration> for UnixMillis {
     type Output = Self;
 
     fn sub(self, duration: Duration) -> Self {
-        Self(self.0.saturating_sub(duration_ms(duration)))
+        Self(self.0.saturating_sub(millis(duration)))
     }
 }
 

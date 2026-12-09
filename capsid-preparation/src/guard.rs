@@ -9,17 +9,15 @@ use std::{
 };
 
 use capsid_attempt::ProcessState;
+use capsid_core::{IgnoreNotFound, millis};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, PreparationDir, StateLayout};
+use capsid_host::{PreparationDir, StateLayout};
 use capsid_model::{
     AttemptId, PreparationId, ProcessIdentity, RuntimeMode,
     time::{BootId, BootTime},
     versions,
 };
-use capsid_protocol::{
-    duration_ms,
-    image::{FailureCategory, ImageFailure},
-};
+use capsid_protocol::image::{FailureCategory, ImageFailure};
 use capsid_task::{Invocation, Task};
 use rustix::{
     io::Errno,
@@ -181,7 +179,7 @@ pub fn run_guard(root: &Path, id: PreparationId) -> Result<()> {
     // A missing archive gets the shortest deadline; the worker reports it.
     let archive_bytes =
         fs::metadata(root.artifact(&config.request.archive)).map_or(0, |metadata| metadata.len());
-    let deadline = started.after(duration_ms(pipeline_timeout(archive_bytes)));
+    let deadline = started.after(millis(pipeline_timeout(archive_bytes)));
 
     // This process owns only this worker tree. Orphaned grandchildren become
     // waitable children here, including descendants that leave the worker group.

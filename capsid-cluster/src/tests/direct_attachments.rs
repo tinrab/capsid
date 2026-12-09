@@ -10,11 +10,12 @@ use std::{
 
 use capsid_attachment::{Broker, MAX_STREAMS_PER_NODE, Operation, Target, direct::*};
 use capsid_cluster_protocol::{Binding, relay::Plan};
+use capsid_core::Category;
 use capsid_host::net::{read_frame, write_frame};
 use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
 use capsid_membership::testing::origin;
 use capsid_model::{
-    AgentId, AgentTag, AttemptId, Category, ClusterId, InstanceId, NodeId, TicketId,
+    AgentId, AgentTag, AttemptId, ClusterId, InstanceId, NodeId, TicketId,
     cluster::{Role, WorkerSession},
     logs::LogStream,
     time::UnixMillis,

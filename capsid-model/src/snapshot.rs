@@ -32,7 +32,7 @@ pub struct SnapshotHeader {
     pub created_at: UnixMillis,
 
     // The key that encrypts the payload, sealed by the root key.
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub data_key: Vec<u8>,
 
     // The root key sealed by the cluster's seal file, so a restore can open
@@ -40,7 +40,7 @@ pub struct SnapshotHeader {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        with = "capsid_protocol::encoding"
+        with = "capsid_core::encoding"
     )]
     pub root_seal: Vec<u8>,
 }

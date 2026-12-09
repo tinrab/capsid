@@ -6,8 +6,9 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_model::{
     RuntimeMode,
     checkpoint::{Artifact, Manifest},
@@ -150,7 +151,7 @@ pub fn resume(
 ) -> Result<()> {
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join(API_SOCKET);
-    capsid_host::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
+    capsid_core::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
         Ok::<_, io::Error>(api.try_exists()?.then_some(()))
     })?
     .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
@@ -171,7 +172,7 @@ pub fn resume(
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
     firecracker::set_state(&api, VmState::Resumed)?;
-    capsid_host::poll_until(
+    capsid_core::poll_until(
         deadline.saturating_duration_since(Instant::now()),
         BIND_POLL_INTERVAL,
         || {

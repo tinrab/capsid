@@ -2,8 +2,9 @@ use std::fs;
 
 use capsid_artifact::ArtifactCache;
 use capsid_controller::{Context, Request};
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_model::{
     PreparationId, ProjectId, RegistryReference, RequestId, TransferId,
     access::{Action, Object, ObjectKind, Verb},

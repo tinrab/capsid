@@ -9,9 +9,10 @@ use std::{
 
 use capsid_artifact::{ArtifactCache, CacheLock, Roots, Usage, image};
 use capsid_attempt::SupervisorConfig;
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
+use capsid_host::{FileLock, StateLayout};
 use capsid_image_catalog::PruneJournal;
 use capsid_model::{
     AttemptId, PreparationId, RequestId,

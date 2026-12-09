@@ -8,11 +8,13 @@ use std::{
 
 use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint::{compatibility, guest};
-use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_model::{
-    AttemptId, MIB, RuntimeMode, checkpoint::Compatibility, mib, time::BootId, versions,
+use capsid_core::{
+    IgnoreNotFound,
+    units::{MIB, mib},
 };
+use capsid_error::{Error, Result};
+use capsid_host::StateLayout;
+use capsid_model::{AttemptId, RuntimeMode, checkpoint::Compatibility, time::BootId, versions};
 use capsid_protocol::{
     CheckpointId, ContentDigest,
     boot::Network,
@@ -532,9 +534,10 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
+    use capsid_core::units::MIB;
     use capsid_host::StateLayout;
     use capsid_model::{
-        AttemptId, MIB,
+        AttemptId,
         checkpoint::{Artifact, Compatibility},
         versions,
     };

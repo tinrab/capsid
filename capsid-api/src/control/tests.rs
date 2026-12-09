@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, fs, num::NonZeroU16};
 use axum::http::Method;
 use capsid_attachment::selection::Purpose;
 use capsid_controller::{Core, Request, execute};
+use capsid_core::Category;
 use capsid_egress::access::{
     Definition, Destination, Limits, Operation, Permission as EgressPermission, Policy,
     RemoveRequest,
@@ -10,8 +11,8 @@ use capsid_egress::access::{
 use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_model::{
-    Category, IdempotentRequest, JobRunId, Launch, Name, ObservedState, OperationKind, ReporterId,
-    RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
+    IdempotentRequest, JobRunId, Launch, Name, ObservedState, OperationKind, ReporterId, RequestId,
+    RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
     access::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
         RevokeRequest, SubjectTarget,

@@ -3,8 +3,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_host::lock;
 use capsid_model::{ProjectId, project::Limit};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 

@@ -1,11 +1,10 @@
 use std::path::Path;
 
+use capsid_core::{Categorized, Category};
 use capsid_database::StoreError;
 use capsid_error::Error;
-use capsid_host::Categorized;
 use capsid_model::{
-    AttemptId, Category, Instance, InstanceSpec, LedgerId, NodeId, OperationKind, RequestId,
-    Runtime, Valid,
+    AttemptId, Instance, InstanceSpec, LedgerId, NodeId, OperationKind, RequestId, Runtime, Valid,
     ledger::{
         Access, AppendRequest, Appended, Binding, LeaseRequest, LedgerOperation, LedgerReply,
         Limits, Query, Spec, Writer,

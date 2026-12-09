@@ -1,6 +1,7 @@
+use capsid_core::Category;
 use serde::{Deserialize, Serialize};
 
-use crate::{ProjectId, RequestId, TokenId, access::Principal, error::Category, time::UnixMillis};
+use crate::{ProjectId, RequestId, TokenId, access::Principal, time::UnixMillis};
 
 pub const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 

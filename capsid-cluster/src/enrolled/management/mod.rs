@@ -7,14 +7,15 @@ use std::{
 };
 
 use capsid_artifact::image;
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, diagnostic};
+use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId,
     management::{self as protocol, Intent, Observation, State},
     time::UnixMillis,
 };
-use capsid_protocol::{ContentDigest, ErrorReport, reason};
+use capsid_protocol::{ContentDigest, reason};
 use capsid_runtime::{Channel, ManagementRuntime};
 use capsid_worker::{
     Worker,
@@ -147,7 +148,7 @@ impl management::transfer::Control for Session {
 
 impl Session {
     pub fn ready(&self) -> Result<Channel> {
-        capsid_host::poll_until(STARTUP_TIMEOUT, POLL_INTERVAL, || {
+        capsid_core::poll_until(STARTUP_TIMEOUT, POLL_INTERVAL, || {
             if self.cancel.is_cancelled() {
                 return Err(Error::internal("worker management transfer was cancelled"));
             }
@@ -172,7 +173,7 @@ impl Session {
                 receipt: receipt.cloned(),
             },
         )?;
-        capsid_host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
+        capsid_core::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
             let status = self.handle.call(self.id, Operation::Status)?;
             match status.guest {
                 management::State::Terminated { error: Some(error) } => Err(Error::internal(error)),
@@ -206,7 +207,7 @@ impl Coordinator {
         }
 
         let stopped =
-            capsid_host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || -> Result<Option<()>> {
+            capsid_core::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || -> Result<Option<()>> {
                 if let Err(error) = self.poll(worker, journal) {
                     diagnostic::error!("worker management shutdown: {}", error.report());
                 }

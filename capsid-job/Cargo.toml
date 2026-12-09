@@ -16,6 +16,7 @@ include.workspace = true
 fault-injection = ["capsid-fault/fault-injection"]
 
 [dependencies]
+capsid-core.workspace = true
 capsid-artifact.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true

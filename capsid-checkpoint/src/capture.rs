@@ -7,12 +7,13 @@ use std::{
 
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
+use capsid_core::units::mib;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
-    mib, versions,
+    versions,
 };
 use capsid_protocol::{
     GuestAction, GuestResult, Hasher,

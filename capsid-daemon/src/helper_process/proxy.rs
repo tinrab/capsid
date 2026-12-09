@@ -7,14 +7,15 @@ use std::{
 };
 
 use capsid_attempt::network::{NetworkOptions, blocked_networks};
+use capsid_core::{IgnoreNotFound, units::mib};
 use capsid_egress::{
     gateway::{self, Authority as _, Listener},
     grants::Action,
     resolver::{LiveProtection, Resolver},
 };
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout, limit_resources};
-use capsid_model::{AttemptId, RequestId, mib};
+use capsid_host::{AttemptDir, StateLayout, limit_resources};
+use capsid_model::{AttemptId, RequestId};
 use capsid_network::{owned_lease, protection};
 use capsid_protocol::network;
 use rustix::process::Resource;

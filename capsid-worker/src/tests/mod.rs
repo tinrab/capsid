@@ -8,11 +8,12 @@ use std::{path::Path, process::Command, slice, thread, time::Duration};
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_authority::Authority;
+use capsid_core::Category;
 use capsid_host::{StateLayout, host_memory};
 use capsid_model::{
-    Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId,
-    NetworkId, ObservedState, OperationKind, OperationState, PendingReason, ProcessIdentity,
-    RequestId, Resources, Runtime as InstanceRuntime, StartupStage,
+    DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId, NetworkId,
+    ObservedState, OperationKind, OperationState, PendingReason, ProcessIdentity, RequestId,
+    Resources, Runtime as InstanceRuntime, StartupStage,
     job::Outcome,
     private_network::Attachment,
     versions,

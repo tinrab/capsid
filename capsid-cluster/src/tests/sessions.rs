@@ -1,11 +1,12 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use capsid_cluster_protocol::{BindRequest, sessions::*};
+use capsid_core::Category;
 use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AgentId, AgentTag, Category, NodeId, RequestId, Runtime,
+    AgentId, AgentTag, NodeId, RequestId, Runtime,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,

@@ -30,13 +30,13 @@ impl Default for Commits {
 impl Commits {
     pub fn committed(&self, ledger: LedgerId) {
         self.any.send_modify(bump);
-        if let Some(sender) = capsid_host::lock(&self.ledgers).get(&ledger) {
+        if let Some(sender) = capsid_core::sync::lock(&self.ledgers).get(&ledger) {
             sender.send_modify(bump);
         }
     }
 
     pub fn ledger(&self, ledger: LedgerId) -> watch::Receiver<u64> {
-        capsid_host::lock(&self.ledgers)
+        capsid_core::sync::lock(&self.ledgers)
             .entry(ledger)
             .or_insert_with(|| watch::Sender::new(0))
             .subscribe()

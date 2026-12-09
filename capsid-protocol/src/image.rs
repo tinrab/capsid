@@ -1,8 +1,9 @@
 use std::{collections::BTreeMap, fmt, io};
 
+use capsid_core::{Category, ErrorReport, truncate};
 use serde::{Deserialize, Serialize};
 
-use crate::{ErrorReport, reason, truncate};
+use crate::reason;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,7 +55,7 @@ impl ImageDefaults {
     }
 }
 
-crate::named_enum! {
+capsid_core::named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
     pub enum FailureCategory {
         #[default]
@@ -73,6 +74,21 @@ crate::named_enum! {
 impl FailureCategory {
     pub fn diagnostic(self, stage: &str, reason: &str) -> String {
         format!("{stage} [{}]: {reason}", self.as_str())
+    }
+}
+
+impl From<FailureCategory> for Category {
+    fn from(category: FailureCategory) -> Self {
+        match category {
+            FailureCategory::InvalidInput | FailureCategory::ResourceLimit => Self::InvalidInput,
+            FailureCategory::GuestIncompatible => Self::Unsupported,
+            FailureCategory::DeadlineExceeded => Self::TimedOut,
+            FailureCategory::Unclassified
+            | FailureCategory::ContentUnavailable
+            | FailureCategory::ConversionFailed
+            | FailureCategory::Interrupted
+            | FailureCategory::UnknownOutcome => Self::Internal,
+        }
     }
 }
 

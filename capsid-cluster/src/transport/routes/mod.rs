@@ -9,6 +9,7 @@ use capsid_cluster_protocol::{
     sessions::{Connect, Disconnect, Heartbeat},
 };
 use capsid_cluster_registry::{Moment, Registry};
+use capsid_core::ErrorReport;
 use capsid_egress_authority::AuthorityRoute;
 use capsid_error::{self as error, Error, Result};
 use capsid_fault as fault;
@@ -23,7 +24,6 @@ use capsid_model::{
     versions,
 };
 use capsid_p2p::PeerId;
-use capsid_protocol::ErrorReport;
 use capsid_proxy::routes::{Close, RoutePoll};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{

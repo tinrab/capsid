@@ -12,12 +12,12 @@ use std::{
 };
 
 use capsid_client::Attachment;
+use capsid_core::{Category, sync::lock};
 use capsid_host::{
-    lock,
     net::{self, Activity, ErrorLog, Tracked},
     secret::Value,
 };
-use capsid_model::{Category, RequestId};
+use capsid_model::RequestId;
 use futures_util::stream;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{

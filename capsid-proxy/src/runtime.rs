@@ -1,8 +1,9 @@
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
 use capsid_cluster_protocol::Route;
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_identity::{Membership, private_read};
 use capsid_membership::{
     self as membership, Renewer,

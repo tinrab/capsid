@@ -6,7 +6,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_model::{Category, EgressGrantId};
+use capsid_core::Category;
+use capsid_model::EgressGrantId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
@@ -41,7 +42,7 @@ impl Authority for Fixture {
         if id != self.reservation.id {
             return Err(Error::internal("wrong operation"));
         }
-        let mut charged = capsid_host::lock(&self.charged);
+        let mut charged = capsid_core::sync::lock(&self.charged);
         *charged = (*charged).max(through_bytes.min(self.limit));
         let mut reservation = self.reservation.clone();
         reservation.bytes = *charged;

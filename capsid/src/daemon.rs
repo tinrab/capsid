@@ -8,11 +8,12 @@ use std::{
 use capsid_attempt::network::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
 use capsid_client::DEFAULT_SOCKET;
 use capsid_cluster as cluster;
+use capsid_core::units::MIB;
 use capsid_daemon::daemon;
 use capsid_error::{Error, Result};
 use capsid_identity::Connectivity;
 use capsid_model::{
-    Isolation, MIB, RuntimeMode,
+    Isolation, RuntimeMode,
     cluster::{Endpoint, Labels},
 };
 use capsid_preparation::{self as preparation, BuilderConcurrency, pull};

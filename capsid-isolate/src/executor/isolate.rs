@@ -1,7 +1,8 @@
 use std::{env, ptr, time::Instant};
 
+use capsid_core::ErrorReport;
 use capsid_model::script::LoadedVersion;
-use capsid_protocol::{ErrorReport, network::BROKER_URL};
+use capsid_protocol::network::BROKER_URL;
 
 use crate::executor::{
     failure::{FetchError, LoadError},

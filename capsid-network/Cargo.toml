@@ -13,6 +13,7 @@ categories = ["network-programming", "os::linux-apis"]
 include = ["src/**", "rules/**", "/Cargo.toml", "/README.md"]
 
 [dependencies]
+capsid-core.workspace = true
 capsid-attempt.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true

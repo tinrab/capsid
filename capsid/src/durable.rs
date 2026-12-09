@@ -7,13 +7,13 @@ use std::{
 };
 
 use capsid_client::{Attachment, Client};
+use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
 use capsid_model::{
     api::route,
     durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, parse_target},
 };
-use capsid_protocol::ErrorReport;
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::{

@@ -62,7 +62,7 @@ impl Rates {
     // Takes a request from every bucket, or from none: the error names the
     // first bucket that is empty and the milliseconds until it holds one.
     fn take(&self, keys: &[(Key, u32)], now: Instant) -> Result<(), (usize, u64)> {
-        let mut buckets = capsid_host::lock(&self.0);
+        let mut buckets = capsid_core::sync::lock(&self.0);
         for (index, (key, per_minute)) in keys.iter().enumerate() {
             let per_minute = u64::from(*per_minute);
             let capacity = per_minute.saturating_mul(REQUEST);

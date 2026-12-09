@@ -5,8 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::IgnoreNotFound;
 use capsid_model::checkpoint::Artifact;
 use serde::{Deserialize, Serialize};
 
@@ -21,14 +21,14 @@ use crate::{
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
     Begin {
-        #[serde(with = "capsid_protocol::encoding")]
+        #[serde(with = "capsid_core::encoding")]
         manifest: Vec<u8>,
     },
 
     Extent {
         name: String,
         offset: u64,
-        #[serde(with = "capsid_protocol::encoding")]
+        #[serde(with = "capsid_core::encoding")]
         reply: Vec<u8>,
     },
 

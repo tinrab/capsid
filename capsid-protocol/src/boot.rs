@@ -34,7 +34,7 @@ pub enum Purpose {
     Files,
 }
 
-crate::named_enum! {
+capsid_core::named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Network {
         Isolated = "isolated",

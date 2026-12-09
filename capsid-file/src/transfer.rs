@@ -3,9 +3,9 @@ use std::{
     path::Path,
 };
 
+use capsid_core::{encoding, truncate};
 use capsid_protocol::{
-    ContentDigest, HashingReader, HashingWriter, VERSION, encoding, read_frame, truncate,
-    write_frame,
+    ContentDigest, HashingReader, HashingWriter, VERSION, read_frame, write_frame,
 };
 use serde::{Deserialize, Serialize};
 

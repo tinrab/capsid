@@ -62,7 +62,7 @@ impl Secrets {
     // Why the application cannot start yet, or `None` once every secret is in
     // place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = capsid_guest::lock(&self.progress);
+        let progress = capsid_core::sync::lock(&self.progress);
         progress.environment.is_none().then(|| {
             progress
                 .error
@@ -72,14 +72,14 @@ impl Secrets {
     }
 
     pub(crate) fn environment(&self) -> BTreeMap<String, String> {
-        capsid_guest::lock(&self.progress)
+        capsid_core::sync::lock(&self.progress)
             .environment
             .clone()
             .unwrap_or_default()
     }
 
     pub(crate) fn started(&self, main: Pid) {
-        capsid_guest::lock(&self.progress).main = Some(main);
+        capsid_core::sync::lock(&self.progress).main = Some(main);
     }
 }
 
@@ -113,7 +113,7 @@ fn deliver(
         });
         match applied {
             Ok((environment, signals)) => {
-                let mut progress = capsid_guest::lock(progress);
+                let mut progress = capsid_core::sync::lock(progress);
                 progress.error = None;
                 signal(progress.main, &signals);
                 if !delivered {
@@ -124,7 +124,7 @@ fn deliver(
             Err(failure) => {
                 let message = format!("secrets: {}", capsid_guest::diagnostic(&failure));
                 eprintln!("{message}");
-                capsid_guest::lock(progress).error = Some(message);
+                capsid_core::sync::lock(progress).error = Some(message);
                 thread::sleep(RETRY);
             }
         }

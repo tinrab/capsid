@@ -5,10 +5,11 @@ mod transfer;
 
 use std::collections::BTreeMap;
 
+use capsid_core::encoding;
 use capsid_protocol::{
     ContentDigest,
     copy::{MAX_BYTES, MAX_ENTRIES, MAX_PATH},
-    encoding, path,
+    path,
 };
 use serde::{Deserialize, Serialize};
 

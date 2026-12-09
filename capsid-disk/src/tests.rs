@@ -4,10 +4,11 @@ use std::{
 };
 
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot};
+use capsid_core::Category;
 use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, Category, InstanceId, ObservedState, ProcessIdentity, StartupStage, VolumeId,
-    versions, volume::Ownership,
+    AttemptId, InstanceId, ObservedState, ProcessIdentity, StartupStage, VolumeId, versions,
+    volume::Ownership,
 };
 
 use crate::{

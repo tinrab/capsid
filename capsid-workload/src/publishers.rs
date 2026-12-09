@@ -7,14 +7,13 @@ use std::{
 
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::Context;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
-use capsid_host::diagnostic;
 use capsid_model::{
     InstanceId, WorkloadId,
     publication::{Publication, PublicationTarget},
     workload::{Lifecycle, Placement, Replica, Revision, State, UpdateStatus, Workload},
 };
-use capsid_protocol::ErrorReport;
 use capsid_proxy::routes;
 use capsid_publication::{self as publication, PublisherState};
 use capsid_store::ControllerStore;

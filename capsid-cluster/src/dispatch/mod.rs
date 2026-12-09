@@ -87,7 +87,7 @@ pub(crate) struct Image {
     pub management: Option<AttemptId>,
     pub instance: InstanceId,
     pub id: ContentDigest,
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub manifest: Vec<u8>,
 }
 

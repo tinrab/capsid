@@ -4,14 +4,14 @@ use std::{
     time::Duration,
 };
 
-use capsid_guest::lock;
+use capsid_core::{ErrorReport, sync::lock};
 use capsid_model::{
     job::schedule::Schedule,
     script::{Claimed, CronClaim, HostScript, HostView, LoadedVersion, Validation},
     time::UnixMillis,
 };
 use capsid_protocol::{
-    ContentDigest, ErrorReport,
+    ContentDigest,
     guest::{LOOPBACK, PATH_PREFIX},
 };
 use serde::{Serialize, de::DeserializeOwned};

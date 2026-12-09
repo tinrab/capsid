@@ -7,8 +7,9 @@ pub use activation::{Activation, activate, configure_profile};
 use capsid_cluster_protocol::{
     BindRequest, Binding, Check, RelayConnectivity, Route, control_destination, node_role,
 };
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, remove_synced};
+use capsid_host::{StateLayout, remove_synced};
 use capsid_identity::{Connectivity, ControlTransport, Membership, private_read};
 use capsid_model::{
     ClusterId, NodeId, RequestId,

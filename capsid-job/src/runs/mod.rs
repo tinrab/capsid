@@ -1,11 +1,11 @@
 use capsid_artifact::ArtifactCache;
 use capsid_cluster_registry::placement::require_private_worker;
 use capsid_controller::{Context, Destination};
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    Category, InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Validate, VolumeMount,
-    WorkspaceMount,
+    InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Validate, VolumeMount, WorkspaceMount,
     api::Creation,
     placement::Blocked,
     run::{RunIntent, RunResponse, RunSource, RunStage, State},

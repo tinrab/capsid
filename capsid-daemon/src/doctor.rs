@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 
-use capsid_host::{effective_capabilities, find_executable, poll_until};
+use capsid_core::{ErrorReport, poll_until};
+use capsid_host::{effective_capabilities, find_executable};
 use capsid_model::versions;
-use capsid_protocol::ErrorReport;
 use capsid_runtime::{Host, docker::Engine, firecracker};
 use serde::Serialize;
 use thiserror::Error;

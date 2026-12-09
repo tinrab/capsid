@@ -1,16 +1,13 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    str::FromStr,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use capsid_protocol::named_enum;
+use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     ProjectId,
     cluster::Labels,
     error::{Error, Result},
-    is_default, job,
+    job,
     name::NameRule,
     placement::{Priority, Tolerations},
     project::{
@@ -55,22 +52,6 @@ named_enum! {
 }
 
 impl Ceiling {
-    pub const ALL: [Self; 13] = [
-        Self::InstanceVcpus,
-        Self::InstanceMemoryMib,
-        Self::InstanceWritableMib,
-        Self::InstanceGpus,
-        Self::InstancePriority,
-        Self::WorkloadReplicas,
-        Self::JobTimeoutMs,
-        Self::JobAttempts,
-        Self::ScriptCpuMs,
-        Self::ScriptMemoryMib,
-        Self::ScriptWallMs,
-        Self::ScriptSubrequests,
-        Self::ScriptWaitUntilMs,
-    ];
-
     // The bound compiled into Capsid, which protects the host and the wire
     // whatever a profile says.
     pub fn maximum(self) -> u64 {
@@ -149,17 +130,6 @@ impl Ceiling {
                 | Self::ScriptSubrequests
                 | Self::ScriptWaitUntilMs
         )
-    }
-}
-
-impl FromStr for Ceiling {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value).ok_or_else(|| {
-            let names: Vec<&str> = Self::ALL.iter().map(|ceiling| ceiling.as_str()).collect();
-            Error::invalid(format!("a ceiling is one of {}", names.join(", ")))
-        })
     }
 }
 
@@ -853,15 +823,18 @@ impl Terms {
     pub fn summary(&self) -> Summary {
         Summary {
             limits: Limit::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter_map(|limit| Some((limit, self.effective(self.limit_from(limit)?))))
                 .collect(),
             ceilings: Ceiling::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter_map(|ceiling| Some((ceiling, self.effective(self.set_ceiling(ceiling)?))))
                 .collect(),
             defaults: Ceiling::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|ceiling| ceiling.has_default())
                 .filter_map(|ceiling| Some((ceiling, self.default_value(ceiling)?)))
                 .collect(),

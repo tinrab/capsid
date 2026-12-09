@@ -7,8 +7,9 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_identity::{GRANT_CLOCK_SKEW, Identity, Info, ScopedGrant, private_read};
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,

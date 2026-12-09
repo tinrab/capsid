@@ -1,12 +1,11 @@
 use std::{fmt, str::FromStr};
 
-use capsid_protocol::named_enum;
+use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId, Validate,
     error::{Error, Result},
-    is_default,
     time::UnixMillis,
 };
 
@@ -60,37 +59,6 @@ named_enum! {
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 28] = [
-        Self::Cluster,
-        Self::Project,
-        Self::Instance,
-        Self::Workload,
-        Self::JobGroup,
-        Self::Pool,
-        Self::Durable,
-        Self::Script,
-        Self::Hook,
-        Self::Volume,
-        Self::Backup,
-        Self::Checkpoint,
-        Self::Image,
-        Self::Artifact,
-        Self::Bundle,
-        Self::Network,
-        Self::Ledger,
-        Self::Workspace,
-        Self::Secret,
-        Self::Egress,
-        Self::Token,
-        Self::Access,
-        Self::Role,
-        Self::Activity,
-        Self::Usage,
-        Self::Metrics,
-        Self::Profile,
-        Self::Restriction,
-    ];
-
     // Kinds a role can be granted on one object of, besides the cluster and
     // a project: each has routes that name one record.
     pub fn grantable(self) -> bool {
@@ -112,15 +80,6 @@ impl ObjectKind {
                 | Self::Workspace
                 | Self::Secret
         )
-    }
-}
-
-impl FromStr for ObjectKind {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid(format!("unknown object kind: {value}")))
     }
 }
 
@@ -506,7 +465,8 @@ impl FromStr for ObjectTarget {
         let kind: ObjectKind = kind.parse()?;
         if !kind.grantable() {
             let grantable: Vec<&str> = ObjectKind::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|kind| kind.grantable())
                 .map(ObjectKind::as_str)
                 .collect();

@@ -19,6 +19,7 @@ name = "capsid"
 path = "src/main.rs"
 
 [dependencies]
+capsid-core.workspace = true
 capsid-artifact.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true

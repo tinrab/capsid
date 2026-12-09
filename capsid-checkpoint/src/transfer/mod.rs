@@ -1,7 +1,8 @@
 use std::{collections::BTreeSet, fs, future::Future, path::Path};
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_model::{
     CheckpointId,
     checkpoint::{Artifact, Manifest},

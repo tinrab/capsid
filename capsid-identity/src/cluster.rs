@@ -1,6 +1,7 @@
 use std::{fs, path::Path, str::FromStr, time::Duration};
 
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_core::IgnoreNotFound;
+use capsid_host::StateLayout;
 use capsid_model::{
     ClusterId, NodeId,
     cluster::{Endpoint, Role},

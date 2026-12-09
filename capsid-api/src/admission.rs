@@ -1,8 +1,4 @@
-use std::{
-    net::SocketAddr,
-    sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_error::{Error, Result};
 use capsid_host::net;
@@ -249,7 +245,9 @@ async fn public_address(host: &str, port: u16) -> Result<SocketAddr> {
             return Ok(address);
         }
     }
-    Err(Error::denied("the hook's host resolves only to blocked addresses"))
+    Err(Error::denied(
+        "the hook's host resolves only to blocked addresses",
+    ))
 }
 
 fn connector() -> Result<TlsConnector> {

@@ -1,9 +1,9 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_cluster_protocol::Claim;
+use capsid_core::Category;
 use capsid_error as error;
 use capsid_model::{
-    Category,
     management::{Observation, State},
     time::UnixMillis,
 };
@@ -305,14 +305,14 @@ async fn test_tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Re
             .is_empty()
     );
     drop(channel);
-    assert!(capsid_host::lock(&broker.entries).is_empty());
+    assert!(capsid_core::sync::lock(&broker.entries).is_empty());
     assert!(claimed.cancel.is_cancelled());
     let expired = queued(&broker, target).await;
     let tickets = broker.poll(
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
     )?;
-    capsid_host::lock(&broker.entries)
+    capsid_core::sync::lock(&broker.entries)
         .get_mut(&tickets[0].id)
         .ok_or("missing ticket")?
         .deadline = Instant::now();
@@ -373,7 +373,7 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
     }
     other.abort();
     let _ = other.await;
-    assert!(capsid_host::lock(&broker.entries).is_empty());
+    assert!(capsid_core::sync::lock(&broker.entries).is_empty());
     broker.shutdown().await;
     assert!(
         broker
@@ -553,7 +553,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
         .err()
         .ok_or("expected byte bound")?;
     assert_eq!(error.category(), Category::InvalidInput);
-    assert!(capsid_host::lock(&broker.entries).is_empty());
+    assert!(capsid_core::sync::lock(&broker.entries).is_empty());
     broker.shutdown().await;
     Ok(())
 }
@@ -684,7 +684,7 @@ async fn test_authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot
             .await??
             .is_err()
     );
-    assert!(capsid_host::lock(&broker.entries).is_empty());
+    assert!(capsid_core::sync::lock(&broker.entries).is_empty());
     broker.shutdown().await;
     Ok(())
 }
@@ -717,7 +717,7 @@ async fn test_revoking_a_node_ends_its_open_and_pending_attachments_only() -> Re
             .is_err()
     );
     assert!(pending.await?.is_err());
-    assert_eq!(capsid_host::lock(&broker.entries).len(), 1);
+    assert_eq!(capsid_core::sync::lock(&broker.entries).len(), 1);
     survivor.abort();
     broker.shutdown().await;
     Ok(())

@@ -3,7 +3,7 @@ use std::{
     ops::RangeInclusive,
 };
 
-use capsid_protocol::named_enum;
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{

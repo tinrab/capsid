@@ -1,7 +1,7 @@
 use std::{error::Error as StdError, io};
 
+use capsid_core::Category;
 use capsid_database::StoreError;
-use capsid_model::Category;
 
 use crate::Error;
 

@@ -3,9 +3,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
+    ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     path,
     session::{self, Options, Size},

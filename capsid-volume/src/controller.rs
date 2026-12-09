@@ -6,12 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::{Category, units::mib};
 use capsid_disk::{Disk, DiskLease, allocated_bytes};
 use capsid_error::Result;
 use capsid_fault as fault;
 use capsid_host::StateLayout;
 use capsid_model::{
-    Category, ObservedState, Runtime, RuntimeMode, VolumeId, mib,
+    ObservedState, Runtime, RuntimeMode, VolumeId,
     volume::{Source, State, Volume},
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
@@ -310,10 +311,11 @@ mod tests {
     };
 
     use capsid_authority::Authority;
+    use capsid_core::Category;
     use capsid_disk::{Disk, DiskClaims};
     use capsid_host::StateLayout;
     use capsid_model::{
-        AttemptId, Category, NodeId, ProcessIdentity, ProjectId, RequestId, Valid, VolumeId,
+        AttemptId, NodeId, ProcessIdentity, ProjectId, RequestId, Valid, VolumeId,
         volume::{Filesystem, Spec, State, Volume},
     };
     use capsid_store::{ControllerStore, testing::valid_name};

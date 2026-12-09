@@ -4,10 +4,11 @@ use capsid_cluster_protocol::{
     relay::Plan,
     sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
 };
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_identity::{Identity, MemberInfo, PeerDigest};
 use capsid_model::{
-    AgentTag, Category, NodeId,
+    AgentTag, NodeId,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,

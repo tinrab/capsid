@@ -144,7 +144,7 @@ impl Daemon {
     }
 
     pub(crate) fn wait_for_exit(&mut self, timeout: Duration) -> Result<Option<ExitStatus>> {
-        Ok(capsid_host::poll_until(timeout, POLL_INTERVAL, || {
+        Ok(capsid_core::poll_until(timeout, POLL_INTERVAL, || {
             self.child.try_wait()
         })?)
     }

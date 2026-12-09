@@ -16,6 +16,7 @@ include.workspace = true
 testing = ["capsid-runtime/testing"]
 
 [dependencies]
+capsid-core.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
 capsid-bundle.workspace = true
@@ -53,7 +54,7 @@ capsid-host = { workspace = true, features = ["testing"] }
 capsid-recovery = { path = "../capsid-recovery" }
 capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
-rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 uuid = { workspace = true, features = ["v4"] }

@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use capsid_cluster_protocol::{Route, node_role};
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, IgnoreNotFound, StateLayout, present};
+use capsid_host::{FileLock, StateLayout, present};
 use capsid_identity::{MemberInfo, Membership, private_read};
 use capsid_model::cluster::{Endpoint, Role};
 use capsid_protocol::ContentDigest;

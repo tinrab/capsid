@@ -1,8 +1,7 @@
 use std::ops::{Add, AddAssign};
 
-use capsid_model::{
-    EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime, mib, volume,
-};
+use capsid_core::units::mib;
+use capsid_model::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime, volume};
 use capsid_runtime::docker;
 
 const HEADROOM_MIB: u64 = 512;

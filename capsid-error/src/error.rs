@@ -5,11 +5,11 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use capsid_core::{Categorized, Category, ErrorReport};
 use capsid_database::StoreError;
-use capsid_host::Categorized;
-use capsid_model::{Category, PendingReason, api::ErrorBody, placement::Blocked};
+use capsid_model::{PendingReason, api::ErrorBody, placement::Blocked};
 use capsid_protocol::{
-    DigestError, ErrorReport,
+    DigestError,
     image::{FailureCategory, ImageFailure},
     reason,
 };
@@ -284,8 +284,8 @@ impl Error {
             Self::Json(_) => Category::InvalidInput,
             Self::Store(error) => error.category(),
             Self::Image(error) => error.category(),
-            Self::Registry(error) => Category::from_failure(error.category()),
-            Self::Protocol(error) => Category::from_protocol(error),
+            Self::Registry(error) => Category::from(error.category()),
+            Self::Protocol(error) => error.category(),
             Self::Digest(_) => Category::InvalidInput,
             Self::Files(error) => files_category(error),
             Self::Raft(capsid_raft::Error::NotLeader { .. }) => Category::Busy,
@@ -454,5 +454,11 @@ impl Serialize for Error {
             category: self.category(),
         }
         .serialize(serializer)
+    }
+}
+
+impl From<capsid_core::UnknownName> for Error {
+    fn from(error: capsid_core::UnknownName) -> Self {
+        Self::Model(error.into())
     }
 }

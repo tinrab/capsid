@@ -83,7 +83,7 @@ pub fn verify_artifact(expected: &Artifact, path: &Path) -> Result<()> {
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 
-    use capsid_model::Category;
+    use capsid_core::Category;
 
     use crate::{
         files::{inspect_artifact, verify_artifact},

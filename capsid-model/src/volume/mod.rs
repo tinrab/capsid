@@ -1,9 +1,9 @@
 pub mod backup;
 pub mod remote;
 
-use std::{fmt, str::FromStr};
+use std::fmt;
 
-use capsid_protocol::named_enum;
+use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,7 +11,6 @@ use crate::{
     VolumeId, WorkloadId, WorkspaceId,
     access::Principal,
     error::{Error, Result},
-    is_default,
 };
 
 pub const MAX_PROVISIONING_JOBS: usize = 2;
@@ -105,14 +104,6 @@ named_enum! {
         #[default]
         Ext4 = "ext4",
         Ext4Quota = "ext4_quota",
-    }
-}
-
-impl FromStr for Filesystem {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value).ok_or_else(|| Error::invalid("expected ext4 or ext4_quota"))
     }
 }
 

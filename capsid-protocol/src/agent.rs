@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, fmt};
 
+use capsid_core::encoding;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, ExecOverrides, ProcessSettings, Result, WorkspaceGrantId, check, checkpoint,
-    encoding,
     identity::Delivery,
     lifecycle::{Phase, SidecarStatus},
     secrets, session, volume, workspace,

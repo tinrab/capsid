@@ -1,11 +1,11 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
 use capsid_authority::Transaction;
+use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, Validate,
     management::{self as protocol, Desired, Intent, Observation, State},
-    mib,
     time::UnixMillis,
 };
 use capsid_placement::{

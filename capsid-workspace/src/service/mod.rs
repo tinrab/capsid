@@ -10,12 +10,13 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::ErrorReport;
 use capsid_guest::{
     ACCEPT_POLL, Error, Result,
     transport::{Listener, Transport},
 };
 use capsid_protocol::{
-    AttemptId, ErrorReport, VERSION, WorkspaceGrantId, WorkspaceId,
+    AttemptId, VERSION, WorkspaceGrantId, WorkspaceId,
     ports::{WORKSPACE_CONTROL, WORKSPACE_DATA},
     read_frame,
     workspace::{

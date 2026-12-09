@@ -8,8 +8,9 @@ use std::{
     process::{Command, ExitCode},
 };
 
+use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result};
-use capsid_protocol::{AttemptId, ErrorReport, workspace::is_storage_uid};
+use capsid_protocol::{AttemptId, workspace::is_storage_uid};
 use clap::{Parser, Subcommand, ValueEnum};
 use nix::{
     mount::{MsFlags, mount},

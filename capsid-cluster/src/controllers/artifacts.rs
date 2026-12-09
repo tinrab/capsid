@@ -14,15 +14,16 @@ use capsid_authority::Authority;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateLayout;
 use capsid_identity::Identity;
 use capsid_model::{
     BackupId, CheckpointId, TransferId,
     checkpoint::{self, Export},
     volume::backup,
 };
-use capsid_protocol::{ContentDigest, ErrorReport};
+use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Retention};
 use capsid_volume::backup as volume_backup;

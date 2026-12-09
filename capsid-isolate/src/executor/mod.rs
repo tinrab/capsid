@@ -16,8 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::ErrorReport;
 use capsid_model::script::LoadedVersion;
-use capsid_protocol::{ContentDigest, ErrorReport};
+use capsid_protocol::ContentDigest;
 pub(crate) use failure::LoadError;
 pub(crate) use heap::{Heap, host_budget_mib};
 pub(crate) use limits::Breach;

@@ -9,10 +9,11 @@ pub mod workspace;
 
 use std::{num::NonZeroU16, time::Duration};
 
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, Category, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId,
-    TicketId, WorkspaceAttachmentId, WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, TicketId,
+    WorkspaceAttachmentId, WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
     management::Desired, time::UnixMillis, workspace::client_ready,
 };
 use capsid_placement::node::Capability;

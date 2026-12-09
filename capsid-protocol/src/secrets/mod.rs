@@ -250,7 +250,7 @@ pub struct SecretValues {
 pub struct SecretValue {
     pub revision: NonZeroU64,
 
-    #[serde(with = "crate::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub value: Vec<u8>,
 }
 

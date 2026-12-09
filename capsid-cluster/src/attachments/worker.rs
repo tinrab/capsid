@@ -14,9 +14,10 @@ use capsid_attachment::{
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::{Claim, Route};
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{
-    IgnoreNotFound, StateLayout, diagnostic,
+    StateLayout,
     net::{self, write_frame},
 };
 use capsid_membership::load_membership;
@@ -27,7 +28,7 @@ use capsid_model::{
     management as remote,
     time::UnixMillis,
 };
-use capsid_protocol::{ErrorReport, GuestResult, copy, forwarding, reason};
+use capsid_protocol::{GuestResult, copy, forwarding, reason};
 use capsid_runtime::{Channel, DeadlineStream};
 use capsid_worker::management::transfer;
 use capsid_worker_journal::WorkerJournal;
@@ -595,7 +596,8 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
 #[cfg(test)]
 mod tests {
     use capsid_attachment::Target;
-    use capsid_model::{Category, NodeId, execution::Delivery, logs::LogStream};
+    use capsid_core::Category;
+    use capsid_model::{NodeId, execution::Delivery, logs::LogStream};
     use capsid_store::{NewInstance, testing};
 
     use super::*;

@@ -23,10 +23,10 @@ pub struct BindRequest {
 
     pub certificate_sha256: PeerDigest,
 
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub public_key: Vec<u8>,
 
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub signature: Vec<u8>,
 }
 

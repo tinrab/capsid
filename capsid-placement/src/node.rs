@@ -76,7 +76,7 @@ pub struct Report {
 
     pub diagnostic_unjailed: bool,
 
-    #[serde(default, skip_serializing_if = "capsid_model::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub minimum_isolation: Isolation,
 
     pub capacity: Capacity,

@@ -6,23 +6,8 @@ mod rollout;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use capsid_core::{is_default, one};
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId, RevisionId,
-    RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
-    access::Principal,
-    autoscale,
-    error::{Error, Result},
-    failure::Retirement,
-    is_default,
-    job::{Settings, schedule},
-    one,
-    placement::{Blocked, Rules},
-    publication::Http,
-    time::BootTime,
-    volume::{Claim, Owner},
-};
 
 pub use self::{
     action::{ActionRequest, ActionSpec, ActionStarted, ActionStatusQuery, MAX_ACTIONS},
@@ -35,6 +20,19 @@ pub use self::{
         Migration, PromoteRequest, Revert, RollbackRequest, Rollout, Selection, TrafficRequest,
         UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, UpdateStrategy,
     },
+};
+use crate::{
+    InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId, RevisionId,
+    RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    access::Principal,
+    autoscale,
+    error::{Error, Result},
+    failure::Retirement,
+    job::{Settings, schedule},
+    placement::{Blocked, Rules},
+    publication::Http,
+    time::BootTime,
+    volume::{Claim, Owner},
 };
 
 pub const MAX_WORKLOADS: usize = 128;
@@ -696,8 +694,10 @@ pub const MAX_OWNED_REPLICAS: usize = 128;
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::Category;
+
     use super::*;
-    use crate::{Category, testing::Result};
+    use crate::testing::Result;
 
     #[test]
     fn test_system_workloads_need_cluster_placement_and_no_count() -> Result {

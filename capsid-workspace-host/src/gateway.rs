@@ -2,13 +2,14 @@ use std::{collections::BTreeMap, fs, path::PathBuf, pin::Pin, sync::Arc, time::D
 
 use capsid_attachment::{MAX_DATA_STREAMS, workspace::Source};
 use capsid_client::Attachment;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{NOBODY, diagnostic, net, with_deadline};
+use capsid_host::{NOBODY, net, with_deadline};
 use capsid_model::{
     AttemptId, Instance, ProcessIdentity, RuntimeMode, api::route, cluster::WorkerSession,
 };
 use capsid_protocol::{
-    ErrorReport, VERSION,
+    VERSION,
     ports::WORKSPACE_CLIENT,
     workspace::{self, ClientRequest, DataResponse},
 };

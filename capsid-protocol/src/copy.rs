@@ -1,8 +1,9 @@
 use std::time::Duration;
 
+use capsid_core::encoding;
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, ContentDigest, Error, RequestId, Result, encoding, path::is_absolute};
+use crate::{AttemptId, ContentDigest, Error, RequestId, Result, path::is_absolute};
 
 pub const MAX_ACTIVE: usize = 2;
 

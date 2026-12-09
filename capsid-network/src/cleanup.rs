@@ -39,7 +39,7 @@ pub fn cleanup(directory: &AttemptDir, attempt: AttemptId) -> Result<()> {
 }
 
 fn await_termination(process: &ProcessIdentity, kind: Kind) -> Result<()> {
-    capsid_host::poll_until(TERMINATION_TIMEOUT, daemons::POLL_INTERVAL, || {
+    capsid_core::poll_until(TERMINATION_TIMEOUT, daemons::POLL_INTERVAL, || {
         Ok::<_, Error>((!capsid_host::process_is_live(process)?).then_some(()))
     })?
     .ok_or_else(|| Error::timed_out(format!("{} termination remains uncertain", kind.as_str())))

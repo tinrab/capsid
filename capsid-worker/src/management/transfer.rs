@@ -8,10 +8,10 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_file::{Snapshot, send_failure};
 use capsid_protocol::{
-    ErrorReport,
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
     read_frame, reason, write_frame,
 };

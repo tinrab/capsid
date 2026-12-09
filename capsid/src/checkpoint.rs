@@ -5,9 +5,10 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Category, IdempotentRequest, Name, NodeId, OperationState, RequestId,
+    IdempotentRequest, Name, NodeId, OperationState, RequestId,
     api::{Creation, route},
     checkpoint::{Checkpoint, CreateRequest, Export, ForkRequest, RestoreReply, State},
     cluster::Labels,

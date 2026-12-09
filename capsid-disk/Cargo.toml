@@ -13,6 +13,7 @@ categories = ["filesystem", "virtualization"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-attempt.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true

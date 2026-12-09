@@ -1,6 +1,7 @@
+use capsid_core::units::MIB;
 use capsid_database::{Result, records};
 use capsid_model::{
-    Instance, MIB, ProjectId, RequestId,
+    Instance, ProjectId, RequestId,
     checkpoint::{self, Checkpoint},
     project::{Limit, Usage},
     run::{self, RunIntent},
@@ -141,7 +142,7 @@ pub(crate) fn usage_except(
 ) -> Result<Usage> {
     let scope = Scope::Subtree(project);
     let mut usage = Usage::default();
-    for limit in Limit::ALL {
+    for &limit in Limit::ALL {
         if counted(limit).is_some() {
             usage.set(limit, count(connection, scope, limit)?);
         }

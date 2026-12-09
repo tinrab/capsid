@@ -141,7 +141,7 @@ fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
         let Err(error) = refusal else {
             return Err("a bad token was accepted".into());
         };
-        assert_eq!(error.category(), capsid_model::Category::Unauthenticated);
+        assert_eq!(error.category(), capsid_core::Category::Unauthenticated);
         assert_eq!(error.to_string(), Error::unauthenticated().to_string());
     }
     Ok(())

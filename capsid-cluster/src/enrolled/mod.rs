@@ -9,19 +9,19 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::{ErrorReport, diagnostic, units::MIB};
 use capsid_egress::grants::{Handle, Scope};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateLayout;
 use capsid_model::{
-    Attempt, AttemptId, Instance, InstanceId, MIB, NodeId, ObservedState,
-    checkpoint::RestoreSource, logs::RetainedLog, worker::WorkerRecord,
+    Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, checkpoint::RestoreSource,
+    logs::RetainedLog, worker::WorkerRecord,
 };
 use capsid_placement::{
     node::{Capability, Report},
     reservation::Reservations,
 };
-use capsid_protocol::ErrorReport;
 use capsid_relocation::capture;
 use capsid_volume::{self as volume, Controller as Volumes};
 use capsid_worker::{IntentStore, Worker};
@@ -188,7 +188,7 @@ impl Enrolled {
         if self.task.as_ref().is_none_or(|task| task.is_finished()) {
             return Err(Error::internal("worker runtime stopped unexpectedly"));
         }
-        capsid_host::lock(&self.report)
+        capsid_core::sync::lock(&self.report)
             .as_ref()
             .map(Clone::clone)
             .map_err(|error| {
@@ -224,7 +224,7 @@ impl Runtime {
                 break;
             }
 
-            *capsid_host::lock(report) = self.reconcile().map_err(Arc::new);
+            *capsid_core::sync::lock(report) = self.reconcile().map_err(Arc::new);
             match commands.recv_timeout(COMMAND_POLL_INTERVAL) {
                 Ok(command) => {
                     self.management

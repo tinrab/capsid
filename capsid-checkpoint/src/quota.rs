@@ -1,9 +1,10 @@
 use std::{fs, path::Path};
 
 use capsid_attempt::SupervisorConfig;
+use capsid_core::{Category, IgnoreNotFound};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_model::{AttemptId, Category};
+use capsid_host::StateLayout;
+use capsid_model::AttemptId;
 use capsid_runtime::firecracker::{
     CHECKPOINT_STAGE, PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, RESTORE_PRIVATE,
     SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
@@ -89,8 +90,9 @@ pub(crate) fn used(root: &Path) -> Result<u64> {
 mod tests {
     use std::fs::File;
 
+    use capsid_core::Category;
     use capsid_host::StateLayout;
-    use capsid_model::{Category, CheckpointId};
+    use capsid_model::CheckpointId;
     use capsid_runtime::firecracker::SNAPSHOT_MEMORY;
 
     use crate::{

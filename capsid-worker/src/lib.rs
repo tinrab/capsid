@@ -21,8 +21,9 @@ use std::{
 
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_checkpoint as checkpoint;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, InstanceId, NetworkId, Runtime, RuntimeMode, checkpoint::Compatibility,
     private_network::Network, time::BootId,
@@ -32,7 +33,6 @@ use capsid_placement::{
     node::{Capability, Capacity, Report, Scheduling},
     reservation::SUPERVISOR_MEMORY_MIB,
 };
-use capsid_protocol::ErrorReport;
 use capsid_runtime::{DockerDriver, Drivers};
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;

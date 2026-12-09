@@ -64,7 +64,7 @@ where
 mod tests {
     use std::time::Duration;
 
-    use capsid_model::Category;
+    use capsid_core::Category;
 
     use super::*;
     use crate::testing;

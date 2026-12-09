@@ -8,9 +8,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use capsid_core::Category;
 use capsid_file::{Root, Snapshot};
 use capsid_host::StateLayout;
-use capsid_model::{Category, bundle::Mount};
+use capsid_model::bundle::Mount;
 use capsid_protocol::ContentDigest;
 
 use crate::{SWEEP_GRACE, check, remove, store, sweep, testing::Result};

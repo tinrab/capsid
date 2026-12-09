@@ -1,6 +1,7 @@
 use std::{error::Error as StdError, io, path::PathBuf};
 
-use capsid_model::{Category, Runtime};
+use capsid_core::Category;
+use capsid_model::Runtime;
 use capsid_protocol::{DigestError, image::ImageFailure};
 use capsid_runtime::ArtifactError;
 
@@ -61,8 +62,8 @@ impl ImageError {
                 io_category(source)
             }
             Self::Model(error) => error.category(),
-            Self::Archive(error) => Category::from_failure(error.category()),
-            Self::Failure(failure) => Category::from_failure(failure.category),
+            Self::Archive(error) => Category::from(error.category()),
+            Self::Failure(failure) => Category::from(failure.category),
             _ => Category::InvalidInput,
         }
     }

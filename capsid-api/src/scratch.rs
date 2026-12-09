@@ -3,9 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_error::Result;
-use capsid_host::{IgnoreNotFound, StateLayout, diagnostic};
-use capsid_protocol::ErrorReport;
+use capsid_host::StateLayout;
 use uuid::Uuid;
 
 // The working directory of a commit or a push under the state's imports,

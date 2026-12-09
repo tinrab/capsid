@@ -17,13 +17,13 @@ use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
 use capsid_cluster::{Service, egress_authority};
 use capsid_controller::Channel;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, diagnostic, net::bind_unserved_socket, secret::Keyring};
+use capsid_host::{ServiceTask, net::bind_unserved_socket, secret::Keyring};
 use capsid_model::{
     NodeId, RuntimeMode,
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
 };
-use capsid_protocol::ErrorReport;
 use tokio::{net::UnixListener, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -242,7 +242,7 @@ struct Leaders(Mutex<HashMap<u64, NodeId>>);
 
 impl Leaders {
     async fn node(&self, state: &ApiState, member: u64) -> Option<NodeId> {
-        if let Some(node) = capsid_host::lock(&self.0).get(&member) {
+        if let Some(node) = capsid_core::sync::lock(&self.0).get(&member) {
             return Some(*node);
         }
 
@@ -252,7 +252,7 @@ impl Leaders {
             .await
             .ok()
             .flatten()?;
-        capsid_host::lock(&self.0).insert(member, node);
+        capsid_core::sync::lock(&self.0).insert(member, node);
         Some(node)
     }
 }

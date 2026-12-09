@@ -3,8 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_host::lock;
 use capsid_model::{NodeId, access::Principal};
 use capsid_p2p::PeerId;
 

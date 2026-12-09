@@ -1,7 +1,7 @@
 use std::{borrow::Cow, error::Error as StdError, io};
 
-use capsid_model::{Category, PendingReason};
-use capsid_protocol::ErrorReport as _;
+use capsid_core::{Category, ErrorReport as _};
+use capsid_model::PendingReason;
 
 use crate::artifact::ArtifactError;
 
@@ -111,7 +111,7 @@ impl Error {
             Self::Pending(_) => Category::Busy,
             Self::Io(error) => Category::from_io_kind(error.kind()),
             Self::Model(error) => error.category(),
-            Self::Protocol(error) => Category::from_protocol(error),
+            Self::Protocol(error) => error.category(),
             Self::Digest(_) => Category::InvalidInput,
             Self::Host(error) => error.category(),
             Self::Artifact(error) => error.category(),
@@ -124,7 +124,7 @@ impl Error {
             },
             Self::Docker(_) => Category::Internal,
             Self::Image(capsid_image::Error::Io(error)) => Category::from_io_kind(error.kind()),
-            Self::Image(error) => Category::from_failure(error.category()),
+            Self::Image(error) => Category::from(error.category()),
         }
     }
 

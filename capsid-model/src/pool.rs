@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use capsid_protocol::{ContentDigest, Probe, named_enum};
+use capsid_core::{named_enum, one};
+use capsid_protocol::{ContentDigest, Probe};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -8,7 +9,6 @@ use crate::{
     ProjectId, PullPolicy, RequestId, Resources, RunSpec, Validate,
     access::Principal,
     error::{Error, Result},
-    one,
     run::RunIntent,
     time::{BootTime, UnixMillis},
 };

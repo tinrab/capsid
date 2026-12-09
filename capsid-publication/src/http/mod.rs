@@ -8,8 +8,9 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_host::{lock, net};
+use capsid_host::net;
 use capsid_model::{
     AttemptId, PublishedPort,
     publication::{Failure, Http, HttpInspection},

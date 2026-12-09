@@ -6,13 +6,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_attachment::{self as attachment, Operation, Target};
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::diagnostic;
 use capsid_model::{
     AttemptId,
     api::{CopyRequest, FILES_PROTOCOL},
 };
-use capsid_protocol::{ErrorReport, copy, reason};
+use capsid_protocol::{copy, reason};
 use capsid_runtime::CopyOpening;
 use hyper::upgrade::Upgraded;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -214,12 +214,12 @@ impl Drop for ManagementScope {
             diagnostic::warning!("remote management close remains pending until grant expiry");
         }
 
-        capsid_host::lock(&self.state.management_attachments).remove(&self.id);
+        capsid_core::sync::lock(&self.state.management_attachments).remove(&self.id);
     }
 }
 
 fn management_scope(state: ApiState, id: AttemptId) -> Result<ManagementScope> {
-    if !capsid_host::lock(&state.management_attachments).insert(id) {
+    if !capsid_core::sync::lock(&state.management_attachments).insert(id) {
         return Err(Error::busy(
             "copy request already has an active attachment; retry its original identity after it ends",
         ));

@@ -82,7 +82,7 @@ impl ControllerConnections {
 
     #[cfg(test)]
     pub fn idle(&self) -> usize {
-        capsid_host::lock(&self.idle).len()
+        capsid_core::sync::lock(&self.idle).len()
     }
 
     pub async fn request(
@@ -97,7 +97,7 @@ impl ControllerConnections {
             return Err(Error::invalid("controller request exceeds its size limit"));
         }
 
-        let idle = capsid_host::lock(&self.idle).remove(&address);
+        let idle = capsid_core::sync::lock(&self.idle).remove(&address);
         if let Some(sender) = idle
             && let Ok(result) = exchange(sender, route, body.clone()).await
         {
@@ -119,7 +119,7 @@ impl ControllerConnections {
         address: SocketAddr,
         (sender, status, bytes): (Sender, StatusCode, Bytes),
     ) -> Result<Vec<u8>> {
-        capsid_host::lock(&self.idle).insert(address, sender);
+        capsid_core::sync::lock(&self.idle).insert(address, sender);
         if status != StatusCode::OK {
             return Err(Error::response(status, &bytes));
         }
@@ -147,7 +147,7 @@ impl ControllerConnections {
 
     fn credentials(&self, identity: &Identity) -> Result<capsid_identity::Issued> {
         let current = UnixMillis::now();
-        let mut cached = capsid_host::lock(&self.credentials);
+        let mut cached = capsid_core::sync::lock(&self.credentials);
         if let Some(cached) = cached.as_ref()
             && cached.expires_at > current + CREDENTIAL_REFRESH
         {

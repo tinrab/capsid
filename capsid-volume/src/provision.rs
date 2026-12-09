@@ -8,12 +8,13 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::{IgnoreNotFound, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId, mib,
+    AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId,
     time::BootId,
     volume::{PROVISIONER_MEMORY_MIB, Spec, Volume},
 };
@@ -263,7 +264,7 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
         .name("volume-diagnostic".into())
         .stack_size(DIAGNOSTIC_STACK_BYTES)
         .spawn(move || read_tail(&mut stderr))?;
-    let Some(status) = capsid_host::poll_until(FORMAT_TIMEOUT, FORMAT_POLL_INTERVAL, || {
+    let Some(status) = capsid_core::poll_until(FORMAT_TIMEOUT, FORMAT_POLL_INTERVAL, || {
         formatter.try_wait()
     })?
     else {

@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
+use capsid_core::Category;
 use capsid_model::{
-    Category, Instance, ObservedState, RequestId,
+    Instance, ObservedState, RequestId,
     issuer::{CredentialState, IssuerSpec, PostgresIssuer},
     time::UnixMillis,
 };

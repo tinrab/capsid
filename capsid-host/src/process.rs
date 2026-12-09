@@ -1,15 +1,13 @@
 use std::{fs, io, sync::OnceLock};
 
+use capsid_core::IgnoreNotFound;
 use capsid_model::{
     ProcessIdentity,
     time::{BootId, BootTime},
 };
 use rustix::process::{Resource, Rlimit};
 
-use crate::{
-    error::{Error, Result},
-    files::IgnoreNotFound,
-};
+use crate::error::{Error, Result};
 
 // Fields of /proc/<pid>/stat counted after the command name: the state, then
 // the parent's PID; the start time is the 22nd field overall.

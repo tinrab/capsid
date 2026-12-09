@@ -1,9 +1,8 @@
 use capsid_cluster_registry::placement::placement_candidates;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
-use capsid_host::diagnostic;
 use capsid_model::{Instance, NodeId, api::Creation};
 use capsid_placement::{Candidate, reservation::Footprint};
-use capsid_protocol::ErrorReport;
 use capsid_store::NewInstance;
 
 use crate::Context;

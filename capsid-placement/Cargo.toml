@@ -13,6 +13,7 @@ categories = ["algorithms"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-egress.workspace = true
 capsid-model.workspace = true
 capsid-p2p.workspace = true

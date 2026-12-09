@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use capsid_core::units::MIB;
 use capsid_database::{Result, records};
 use capsid_model::{
-    Instance, MIB, ObservedState, ProjectId,
+    Instance, ObservedState, ProjectId,
     checkpoint::{self, Checkpoint},
     time::UnixMillis,
     usage::{

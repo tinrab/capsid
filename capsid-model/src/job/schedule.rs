@@ -1,3 +1,4 @@
+use capsid_core::is_default;
 use croner::{
     Cron,
     parser::{CronParser, Seconds},
@@ -5,7 +6,7 @@ use croner::{
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
-use crate::{error::Result, is_default, time::UnixMillis};
+use crate::{error::Result, time::UnixMillis};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

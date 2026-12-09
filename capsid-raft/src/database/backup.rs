@@ -6,11 +6,12 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::sync::lock;
 use openraft::{LogId, Membership, SnapshotMeta, StoredMembership, Vote};
 
 use super::{Applied, Database, PROGRESS, read_copies, record_applied};
 use crate::{
-    BasicNode, Error, MemberId, Raft, Result, lock,
+    BasicNode, Error, MemberId, Raft, Result,
     log::{PURGED, VOTE, connect, write_meta},
     snapshot::{self, Files},
 };

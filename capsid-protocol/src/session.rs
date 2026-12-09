@@ -1,6 +1,7 @@
+use capsid_core::encoding;
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, Error, ExitOutcome, Result, encoding};
+use crate::{AttemptId, Error, ExitOutcome, Result};
 
 pub const CHUNK: usize = 4096;
 

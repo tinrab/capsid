@@ -9,10 +9,11 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::ErrorReport;
 use capsid_guest::transport::Transport;
 use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::{
-    AttemptId, ErrorReport,
+    AttemptId,
     builder::{
         Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MIN_OUTPUT_MIB, Outcome,
         PREPARER, Report, Resolution, VERSION,

@@ -1,9 +1,10 @@
+use capsid_core::is_default;
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, ProjectId,
-    RequestId, RuntimeMode, access::Principal, cluster::Labels, is_default,
+    RequestId, RuntimeMode, access::Principal, cluster::Labels,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

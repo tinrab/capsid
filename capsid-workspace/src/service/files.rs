@@ -5,10 +5,8 @@ use std::{
     path::Path,
 };
 
-use capsid_guest::{
-    Error, Result,
-    files::{IgnoreNotFound, write_atomic},
-};
+use capsid_core::IgnoreNotFound;
+use capsid_guest::{Error, Result, files::write_atomic};
 use capsid_protocol::WorkspaceId;
 use nix::{
     sys::{

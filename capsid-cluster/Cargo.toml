@@ -16,6 +16,7 @@ include.workspace = true
 fault-injection = ["capsid-fault/fault-injection"]
 
 [dependencies]
+capsid-core.workspace = true
 capsid-artifact.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
@@ -84,7 +85,7 @@ capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 capsid-worker = { workspace = true, features = ["testing"] }
 capsid-workload.workspace = true
-rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+rusqlite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

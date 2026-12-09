@@ -1,7 +1,6 @@
 use std::{borrow::Cow, error::Error as StdError, io};
 
-use capsid_model::Category;
-use capsid_protocol::ErrorReport as _;
+use capsid_core::{Category, ErrorReport as _};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -110,7 +109,7 @@ impl Error {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
             Self::Io(error) => io_category(error),
             Self::Model(error) => error.category(),
-            Self::Protocol(error) => Category::from_protocol(error),
+            Self::Protocol(error) => error.category(),
             Self::Host(error) => error.category(),
             Self::Client(error) => error.category(),
         }

@@ -9,8 +9,9 @@ use capsid_artifact::{ArtifactCache, ManifestSpec, WriterKind, image};
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{StateLayout, diagnostic};
+use capsid_host::StateLayout;
 use capsid_identity::Membership;
 use capsid_membership::load_membership;
 use capsid_model::{
@@ -21,7 +22,7 @@ use capsid_model::{
     time::UnixMillis,
     volume::Volume,
 };
-use capsid_protocol::{ContentDigest, ErrorReport, reason};
+use capsid_protocol::{ContentDigest, reason};
 use capsid_supervisor::snapshot;
 use capsid_transfer::{Retention, Step};
 use capsid_volume::{backup as volume_backup, transfer as volumes};
@@ -88,7 +89,7 @@ impl Delivery {
     }
 
     pub(crate) fn error(&self) -> Option<String> {
-        capsid_host::lock(&self.error).clone()
+        capsid_core::sync::lock(&self.error).clone()
     }
 
     pub(crate) async fn shutdown(self) -> Result<()> {
@@ -217,7 +218,7 @@ impl Downloads {
         let error = control_error
             .or_else(|| self.download_error.clone())
             .map(|error| reason::truncate(&error));
-        let mut slot = capsid_host::lock(&self.error);
+        let mut slot = capsid_core::sync::lock(&self.error);
         if let Some(error) = &error
             && slot.as_ref() != Some(error)
         {
@@ -498,7 +499,7 @@ async fn fetch_checkpoint(
     })
     .await;
     match fetched {
-        Err(error) if error.category() == capsid_model::Category::Busy => Ok(()),
+        Err(error) if error.category() == capsid_core::Category::Busy => Ok(()),
         result => result,
     }
 }
@@ -564,7 +565,7 @@ async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) ->
             })
             .await
         }
-        Err(error) if error.category() == capsid_model::Category::Busy => Err(error),
+        Err(error) if error.category() == capsid_core::Category::Busy => Err(error),
         Err(error) => {
             let reason = reason::of(&error);
             upload(root, member, session, subject, Step::Fail { reason }).await?;
@@ -598,8 +599,8 @@ async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
     })
     .await;
     match imported {
-        Err(error) if error.category() == capsid_model::Category::Busy => Ok(()),
-        Err(error) if error.category() == capsid_model::Category::InvalidInput => {
+        Err(error) if error.category() == capsid_core::Category::Busy => Ok(()),
+        Err(error) if error.category() == capsid_core::Category::InvalidInput => {
             tokio::task::block_in_place(|| volumes::fail_import(root, volume.id, &error))?;
             Err(error)
         }

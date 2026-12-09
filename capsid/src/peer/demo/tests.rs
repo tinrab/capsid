@@ -1,8 +1,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use capsid_model::Category;
+use capsid_core::{Category, millis};
 use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
-use capsid_protocol::duration_ms;
 
 use super::*;
 use crate::testing::Result;
@@ -21,7 +20,7 @@ fn config(peers: Vec<Peer>) -> Result<Config> {
         relays: vec![],
         relay_server: None,
         limits: Limits {
-            operation_timeout_ms: duration_ms(WAIT),
+            operation_timeout_ms: millis(WAIT),
             ..Limits::default()
         },
     })

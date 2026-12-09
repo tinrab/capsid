@@ -1,10 +1,10 @@
 use std::{
     io,
     net::SocketAddr,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
 };
 
-use capsid_model::Category;
+use capsid_core::Category;
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
     rr::{RData, Record, rdata::A},
@@ -218,14 +218,12 @@ async fn test_newly_protected_address_invalidates_mixed_and_already_resolved_tar
     let protected = Arc::new(Mutex::new(Some(BTreeSet::new())));
     let current = Arc::clone(&protected);
     let resolver = public_resolver([])?.with_live_protection(LiveProtection::new(move || {
-        current
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        capsid_core::sync::lock(&current)
             .clone()
             .ok_or_else(|| Error::internal("node protection is unavailable"))
     }))?;
     let set = |value: Option<BTreeSet<Ipv4Addr>>| {
-        *protected.lock().unwrap_or_else(PoisonError::into_inner) = value;
+        *capsid_core::sync::lock(&protected) = value;
     };
     let public = IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4));
     let destination = destination()?;

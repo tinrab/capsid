@@ -10,9 +10,10 @@ use capsid_cluster_protocol::{
     Route,
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
 };
+use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
-use capsid_host::{ServiceTask, StateLayout, diagnostic};
+use capsid_host::{ServiceTask, StateLayout};
 use capsid_identity::{Connectivity, Membership, PeerDigest, private_read};
 use capsid_membership::{
     self as membership, Renewer,
@@ -20,14 +21,14 @@ use capsid_membership::{
     renew_locked,
 };
 use capsid_model::{
-    AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
+    AgentTag, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
     cluster::{Labels, Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
 };
 use capsid_network::protection;
 use capsid_placement::node::{Capability, Ingress, Report};
-use capsid_protocol::{ErrorReport, reason};
+use capsid_protocol::reason;
 use capsid_recovery as recovery;
 use capsid_runtime::Drivers;
 use capsid_worker::{Host, PrivateGateway, Worker, WorkerConfig};

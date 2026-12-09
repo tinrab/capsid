@@ -10,16 +10,20 @@ use std::{
 
 use capsid_artifact::{ArtifactCache, Writer, WriterKind, image};
 use capsid_attempt::ProcessState;
+use capsid_core::{
+    Category,
+    units::{MIB, mib},
+};
 use capsid_disk::{self as disk, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{PreparationDir, StateLayout};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
-    AttemptId, Category, MIB, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
+    AttemptId, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
     image::{ConversionKey, ImportRequest, PreparedRecord, ResolvedSource, Stage},
     logs::RetainedLog,
-    mib, process_defaults,
+    process_defaults,
     time::BootId,
     versions,
 };
@@ -777,7 +781,7 @@ fn claim_conversion(
 }
 
 fn wait(child: &mut Child, deadline: Instant, what: &str) -> Result<()> {
-    capsid_host::poll_until(
+    capsid_core::poll_until(
         deadline.saturating_duration_since(Instant::now()),
         POLL_INTERVAL,
         || Ok::<_, io::Error>(child.try_wait()?.map(drop)),

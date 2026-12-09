@@ -1,7 +1,8 @@
 use std::path::Path;
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_identity::{Connectivity, private_read};
 use capsid_model::{ClusterId, NodeId, cluster::Role, versions};
 use capsid_p2p::{Config, Identity, IdentityStore, MemoryReservation, PeerId};

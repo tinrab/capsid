@@ -8,8 +8,9 @@ use std::{
 };
 
 use capsid_authority::{Authority, Commits};
+use capsid_core::Category;
 use capsid_host::{StateLayout, secret::Keyring};
-use capsid_model::{Category, OperationKind, RequestId, time::UnixMillis};
+use capsid_model::{OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::secrets::{SecretValue, SecretValues, SecretsRequest};
 use capsid_store::{
     NewInstance,

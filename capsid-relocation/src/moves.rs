@@ -2,6 +2,7 @@ use std::path::Path;
 
 use capsid_cluster_registry::placement::{placement_candidates, restore_candidates};
 use capsid_controller::Context;
+use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, OperationKind, RequestId,
@@ -11,7 +12,7 @@ use capsid_model::{
     volume::{self, Volume, backup::RestoreRequest},
 };
 use capsid_placement::node::Capability;
-use capsid_protocol::{ErrorReport, reason};
+use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance};
 
 // The state a move takes after a step fails: it reverts, and a failed revert

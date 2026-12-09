@@ -7,8 +7,9 @@ use capsid_client::Attachment;
 use capsid_cluster_protocol::{
     BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination,
 };
+use capsid_core::{IgnoreNotFound, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, diagnostic, present};
+use capsid_host::{StateLayout, present};
 use capsid_identity::{Identity as ClusterIdentity, Info, private_read};
 use capsid_model::{ClusterId, versions};
 use capsid_network::protection;

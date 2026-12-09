@@ -6,7 +6,8 @@ use std::{
     path::PathBuf,
 };
 
-use capsid_model::{Category, SecretReference};
+use capsid_core::Category;
+use capsid_model::SecretReference;
 
 use super::*;
 use crate::{secret::shamir::MAX_SHARES, testing};

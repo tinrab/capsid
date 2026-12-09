@@ -4,8 +4,9 @@ use std::{
 };
 
 use capsid_cluster_protocol::{Enrollment, Grant, Route, TOKEN_LENGTH};
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, present, remove_synced};
+use capsid_host::{StateLayout, present, remove_synced};
 use capsid_identity::{Certificate, Info, MemberInfo, Membership, SigningRequest, private_read};
 use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
 use capsid_p2p::{Config, Identity, PeerId};
@@ -25,7 +26,7 @@ struct Pending {
     grant: Grant,
     node: NodeId,
     key: String,
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     csr: Vec<u8>,
 }
 

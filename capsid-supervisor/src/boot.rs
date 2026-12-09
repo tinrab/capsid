@@ -11,6 +11,7 @@ use std::{
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint as checkpoint;
+use capsid_core::{ErrorReport, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims};
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
@@ -18,10 +19,10 @@ use capsid_fault as fault;
 use capsid_host::{AttemptDir, FileLock, InstanceDir, StateLayout, secret::LaunchEnvironment};
 use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
-    logs::LogStream, mib, versions,
+    logs::LogStream, versions,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
-use capsid_protocol::{ErrorReport, network::PROXY_ADDRESS, reason};
+use capsid_protocol::{network::PROXY_ADDRESS, reason};
 use capsid_publication::TcpPorts;
 use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,

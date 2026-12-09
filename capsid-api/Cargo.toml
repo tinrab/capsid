@@ -13,6 +13,7 @@ categories = ["web-programming::http-server"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 aws-lc-rs.workspace = true
 axum.workspace = true
 capsid-artifact.workspace = true

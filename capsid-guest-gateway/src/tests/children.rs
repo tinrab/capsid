@@ -1,6 +1,7 @@
 use capsid_authority::Authority;
+use capsid_core::Category;
 use capsid_host::StateLayout;
-use capsid_model::{AttemptId, Category, RequestId, Valid, time::UnixMillis};
+use capsid_model::{AttemptId, RequestId, Valid, time::UnixMillis};
 use capsid_store::{
     ChildDefinition, ControllerStore,
     testing::{

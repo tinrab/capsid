@@ -6,8 +6,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::Result;
-use capsid_host::IgnoreNotFound;
 
 use crate::staging::Purpose;
 
@@ -37,13 +37,16 @@ pub fn sweep_staging(directory: &Path) -> Result<()> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
-        let staged = name.to_string_lossy().strip_prefix('.').is_some_and(|name| {
-            name.rsplit_once('.').is_some_and(|(_, purpose)| {
-                [Purpose::Fetch, Purpose::Receive, Purpose::Import]
-                    .iter()
-                    .any(|kind| kind.as_str() == purpose)
-            })
-        });
+        let staged = name
+            .to_string_lossy()
+            .strip_prefix('.')
+            .is_some_and(|name| {
+                name.rsplit_once('.').is_some_and(|(_, purpose)| {
+                    [Purpose::Fetch, Purpose::Receive, Purpose::Import]
+                        .iter()
+                        .any(|kind| kind.as_str() == purpose)
+                })
+            });
         if !staged {
             continue;
         }

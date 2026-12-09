@@ -15,7 +15,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::diagnostic;
+use capsid_core::diagnostic;
 
 const MAX_LOGGED_ERRORS: usize = 16;
 

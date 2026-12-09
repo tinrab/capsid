@@ -1,10 +1,7 @@
 use std::{borrow::Cow, error::Error as StdError, io};
 
-use capsid_model::{
-    Category,
-    api::{ErrorBody, NOT_LEADER},
-};
-use capsid_protocol::ErrorReport as _;
+use capsid_core::{Category, ErrorReport as _};
+use capsid_model::api::{ErrorBody, NOT_LEADER};
 use hyper::StatusCode;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -115,10 +112,10 @@ impl Error {
             Self::Io(error) => io_category(error),
             Self::Host(error) => error.category(),
             Self::Model(error) => error.category(),
-            Self::Protocol(error) => Category::from_protocol(error),
+            Self::Protocol(error) => error.category(),
             Self::Digest(_) => Category::InvalidInput,
             Self::Files(error) => files_category(error),
-            Self::Image(error) => Category::from_failure(error.category()),
+            Self::Image(error) => Category::from(error.category()),
         }
     }
 

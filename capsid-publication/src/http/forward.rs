@@ -9,8 +9,9 @@ use std::{
 };
 
 use capsid_client::Framed;
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_host::{lock, net::hop};
+use capsid_host::net::hop;
 use capsid_model::{PublishedPort, publication::Failure};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{

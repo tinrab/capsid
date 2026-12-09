@@ -63,7 +63,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         id: "no-library-printing",
         fixable: false,
-        description: "Keep println! and eprintln! out of library crates; report through capsid_host::diagnostic.",
+        description: "Keep println! and eprintln! out of library crates; report through capsid_core::diagnostic.",
         check: conventions::check_printing,
     },
     Rule {

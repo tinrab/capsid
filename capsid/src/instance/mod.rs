@@ -9,10 +9,11 @@ mod terminal;
 use std::{io::Write, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Attempt, AttemptId, Category, Instance, Isolation, NodeId, ObservedState, Operation,
-    OperationKind, OperationState, RequestId, StartupStage,
+    Attempt, AttemptId, Instance, Isolation, NodeId, ObservedState, Operation, OperationKind,
+    OperationState, RequestId, StartupStage,
     api::{InstanceRequest, route},
     issuer::Credential,
     relocation::{MoveRequest, Relocation, State, VolumeMove},

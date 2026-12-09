@@ -52,7 +52,7 @@ pub struct GossipMessage {
 
     pub id: String,
 
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub data: Vec<u8>,
 }
 

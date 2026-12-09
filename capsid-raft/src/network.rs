@@ -33,7 +33,7 @@ pub struct Chunk {
     vote: Vote<MemberId>,
     meta: SnapshotMeta<MemberId, BasicNode>,
     offset: u64,
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     data: Vec<u8>,
     done: bool,
 }

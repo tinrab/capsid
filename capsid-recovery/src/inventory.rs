@@ -10,11 +10,12 @@ use std::{
 };
 
 use capsid_authority::Authority;
+use capsid_core::{IgnoreNotFound, units::MIB};
 use capsid_disk::{self as disk, Disk, RecoveryInventory};
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
+use capsid_host::{FileLock, StateLayout};
 use capsid_model::{
-    AttemptId, InstanceId, MIB, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
+    AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
     image::Preparation,
     time::BootId,
     versions,

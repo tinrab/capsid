@@ -64,7 +64,7 @@ pub use capsid_protocol::{
     WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use egress::{EgressPolicy, PolicyReference};
-pub use error::{Category, Error, Result};
+pub use error::{Error, Result};
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, PendingReason, StartupStage,
 };
@@ -83,21 +83,6 @@ pub use spec::{
     ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, process_defaults,
 };
 pub use valid::{Valid, Validate};
-
-pub const MIB: u64 = 1024 * 1024;
-
-// Bytes in `count` mebibytes, saturating at `u64::MAX`.
-pub fn mib(count: u64) -> u64 {
-    count.saturating_mul(MIB)
-}
-
-pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
-}
-
-pub(crate) fn one<T: From<u8>>() -> T {
-    T::from(1)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

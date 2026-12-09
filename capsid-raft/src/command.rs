@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 pub struct Command {
     pub database: String,
 
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub changeset: Vec<u8>,
 }
 

@@ -3,6 +3,7 @@ use std::fs;
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{Enrollment, Renewal, Route};
 use capsid_cluster_registry::Registry;
+use capsid_core::{Category, encoding};
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{
     Certificate, ControlTransport, Credentials, Identity, MemberInfo, SigningRequest, SubjectName,
@@ -10,11 +11,11 @@ use capsid_identity::{
 };
 use capsid_membership as membership;
 use capsid_model::{
-    Category, NodeId, RequestId,
+    NodeId, RequestId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_protocol::{ContentDigest, encoding};
+use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{Service, testing::Result};

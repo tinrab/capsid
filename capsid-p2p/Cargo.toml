@@ -13,6 +13,7 @@ categories = ["network-programming"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-protocol.workspace = true
 futures-util = { workspace = true, features = ["io"] }
 libp2p = { workspace = true, features = [

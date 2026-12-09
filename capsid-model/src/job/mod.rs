@@ -1,12 +1,12 @@
 pub mod group;
 pub mod schedule;
 
+use capsid_core::Category;
 use capsid_protocol::{ExitOutcome, reason};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Category, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId,
-    WorkloadId,
+    AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId, WorkloadId,
     error::{Error, Result},
     failure::Uncertainty,
     placement::Blocked,

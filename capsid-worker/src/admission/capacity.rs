@@ -1,11 +1,12 @@
 use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 
+use capsid_core::{Category, IgnoreNotFound, units::mib};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_model::{
-    Category, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
-    StartupStage, mib,
+    Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
+    StartupStage,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_network::protection;

@@ -1,9 +1,10 @@
 use std::path::Path;
 
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_membership::Renewer;
-use capsid_model::{AgentTag, Category, ProcessIdentity, cluster::Role, time::BootId};
+use capsid_model::{AgentTag, ProcessIdentity, cluster::Role, time::BootId};
 use capsid_worker_journal::WorkerJournal;
 
 // One run of a service proxy or relay process, which owns the node's journal

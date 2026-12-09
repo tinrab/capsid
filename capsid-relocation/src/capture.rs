@@ -3,14 +3,15 @@ use std::{fs, path::Path};
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint::{CaptureFailure, CaptureIntent, verify_manifest};
 use capsid_controller::Context;
+use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout};
+use capsid_host::{AttemptDir, StateLayout};
 use capsid_model::{
     ObservedState,
     checkpoint::{Checkpoint, Manifest, State},
     versions,
 };
-use capsid_protocol::{ErrorReport, reason};
+use capsid_protocol::reason;
 use capsid_transfer::MANIFEST;
 use capsid_worker_journal::WorkerJournal;
 

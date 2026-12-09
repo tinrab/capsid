@@ -5,12 +5,12 @@ use std::{
 };
 
 use capsid_authority::Transaction;
+use capsid_core::is_default;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{Checkpoint, RestoreSource},
     execution::{COLLECTION_BATCH, Command, MAX_COMMAND_BYTES, Observation, Receipt},
-    is_default,
     logs::LogStream,
     management::Intent,
     versions,

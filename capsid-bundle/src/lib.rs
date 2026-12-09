@@ -11,11 +11,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use capsid_core::{IgnoreNotFound, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_file::Snapshot;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, MIB, RequestId,
+    AttemptId, RequestId,
     bundle::{Bundle, MAX_BYTES, MAX_ENTRIES, Mount},
 };
 use capsid_protocol::{

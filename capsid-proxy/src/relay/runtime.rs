@@ -17,9 +17,10 @@ use capsid_cluster_protocol::{
     DATA_PROTOCOL, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, RelayConnectivity, Route,
     relay::{MAX_RELAY_WORKERS, RelayAssignment, RelayPoll},
 };
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::{
-    IgnoreNotFound, StateLayout,
+    StateLayout,
     net::{self, ErrorLog, SESSION_LIFETIME},
 };
 use capsid_identity::private_read;
@@ -215,7 +216,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
         let name = client
             .server_name()
             .ok_or_else(|| Error::denied("relay requires worker SNI"))?;
-        let routes = capsid_host::read(&context.routes);
+        let routes = capsid_core::sync::read(&context.routes);
         let (deadline, routes) = routes
             .as_ref()
             .ok_or_else(|| Error::busy("relay has no controller authorization yet"))?;
@@ -489,7 +490,8 @@ impl<'a> Relay<'a> {
         self.status.workers = snapshot.workers.len();
         self.status.connected = true;
         self.status.error = None;
-        *capsid_host::write(&self.routes) = Some((Instant::now() + ROUTE_LEASE, snapshot.workers));
+        *capsid_core::sync::write(&self.routes) =
+            Some((Instant::now() + ROUTE_LEASE, snapshot.workers));
         self.sequence = self
             .sequence
             .checked_add(1)

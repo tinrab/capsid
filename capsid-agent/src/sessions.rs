@@ -9,9 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result, Server, files::nonblocking, transport::Transport};
 use capsid_protocol::{
-    AttemptId, ErrorReport, ExitOutcome, FrameDecoder, ports, read_frame,
+    AttemptId, ExitOutcome, FrameDecoder, ports, read_frame,
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
     write_frame,
 };
@@ -53,15 +54,15 @@ pub(crate) struct Registry(Arc<Mutex<BTreeMap<String, SharedState>>>);
 
 impl Registry {
     pub(crate) fn insert(&self, exec_id: String, session: &Session) {
-        capsid_guest::lock(&self.0).insert(exec_id, session.shared());
+        capsid_core::sync::lock(&self.0).insert(exec_id, session.shared());
     }
 
     pub(crate) fn remove(&self, exec_id: &str) {
-        capsid_guest::lock(&self.0).remove(exec_id);
+        capsid_core::sync::lock(&self.0).remove(exec_id);
     }
 
     fn get(&self, exec_id: &str) -> Option<SharedState> {
-        capsid_guest::lock(&self.0).get(exec_id).cloned()
+        capsid_core::sync::lock(&self.0).get(exec_id).cloned()
     }
 }
 
@@ -219,12 +220,12 @@ impl Session {
     }
 
     pub(crate) fn active(&self) -> bool {
-        let state = capsid_guest::lock(&self.state);
+        let state = capsid_core::sync::lock(&self.state);
         state.outcome.is_none() || !state.drained
     }
 
     pub(crate) fn exited(&mut self, outcome: ExitOutcome) -> bool {
-        let mut state = capsid_guest::lock(&self.state);
+        let mut state = capsid_core::sync::lock(&self.state);
         if state.outcome.is_some() {
             return false;
         }
@@ -234,7 +235,7 @@ impl Session {
     }
 
     pub(crate) fn tick(&mut self) {
-        let mut state = capsid_guest::lock(&self.state);
+        let mut state = capsid_core::sync::lock(&self.state);
         if state.outcome.is_none() {
             deliver_controls(&mut state, self.input.as_ref(), self.pid);
             write_input(&mut state, &mut self.input);
@@ -495,7 +496,7 @@ struct Attachment(Arc<Mutex<State>>);
 
 impl Drop for Attachment {
     fn drop(&mut self) {
-        capsid_guest::lock(&self.0).attached = false;
+        capsid_core::sync::lock(&self.0).attached = false;
     }
 }
 
@@ -529,16 +530,16 @@ fn attach(
 
         // Leave bytes in the transport when the command cannot accept more input.
         let can_read = {
-            let state = capsid_guest::lock(&state);
+            let state = capsid_core::sync::lock(&state);
             state.input.len() <= BUFFER_BYTES - CHUNK && state.signals.len() < 16
         };
         if can_read && let Some(input) = decoder.read::<Input>(&mut socket)? {
             progress = true;
-            capsid_guest::lock(&state).apply(input)?;
+            capsid_core::sync::lock(&state).apply(input)?;
         }
 
         let event = if pending.is_none() && !terminal_sent {
-            capsid_guest::lock(&state).event(offset)
+            capsid_core::sync::lock(&state).event(offset)
         } else {
             None
         };
@@ -555,7 +556,7 @@ fn attach(
                     if frame.written == frame.bytes.len() {
                         offset = frame.next;
                         terminal_sent = frame.terminal;
-                        capsid_guest::lock(&state).sent = offset;
+                        capsid_core::sync::lock(&state).sent = offset;
                         pending = None;
                     }
                 }
@@ -588,7 +589,7 @@ fn claim(
         return Err(Rejection::Unknown);
     };
     {
-        let mut claimed = capsid_guest::lock(&state);
+        let mut claimed = capsid_core::sync::lock(&state);
         if claimed.attached {
             return Err(Rejection::Busy);
         }
@@ -718,7 +719,7 @@ mod tests {
         assert!(!previous.exited(ExitOutcome::Signal(15)));
         assert!(current.exited(ExitOutcome::Signal(15)));
         assert_eq!(
-            capsid_guest::lock(&previous.shared()).outcome,
+            capsid_core::sync::lock(&previous.shared()).outcome,
             Some(ExitOutcome::Code(7))
         );
         Ok(())

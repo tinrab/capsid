@@ -1,9 +1,10 @@
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Category, IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
+    IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
     api::{CacheUsage, CommitRequest, ShareRequest, route},
     image::{
         Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PushReceipt,
@@ -178,7 +179,7 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
             match &operation.state {
                 pull::State::Ready => Ok(Some(operation)),
                 pull::State::Failed { reason, category } => Err(Error::new(
-                    Category::from_failure(*category),
+                    Category::from(*category),
                     category.diagnostic("image acquisition", reason),
                 )),
                 _ => Ok(None),
@@ -427,7 +428,7 @@ async fn wait_preparation(
                 }
                 PreparationState::Ready { .. } => Ok(Some(preparation)),
                 PreparationState::Failed { reason, category } => Err(Error::new(
-                    Category::from_failure(*category),
+                    Category::from(*category),
                     category.diagnostic("image preparation", reason),
                 )),
                 PreparationState::Unknown { reason } => Err(Error::internal(reason.clone())),

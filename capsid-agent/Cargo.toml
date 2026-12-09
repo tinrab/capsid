@@ -12,6 +12,7 @@ categories = ["virtualization"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-file.workspace = true
 capsid-guest.workspace = true
 capsid-protocol.workspace = true

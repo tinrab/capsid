@@ -6,7 +6,7 @@ use std::{
     str::FromStr,
 };
 
-use capsid_protocol::named_enum;
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -26,15 +26,6 @@ named_enum! {
         Worker = "worker",
         Proxy = "proxy",
         Controller = "controller",
-    }
-}
-
-impl FromStr for Role {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("role must be worker, proxy, or controller"))
     }
 }
 

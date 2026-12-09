@@ -1,10 +1,11 @@
 use capsid_artifact::ArtifactCache;
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Destination};
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    Category, InstanceSpec, Name, NamedCreation, RequestId, VolumeMountRequest,
+    InstanceSpec, Name, NamedCreation, RequestId, VolumeMountRequest,
     api::Creation,
     image::PreparedRecord,
     run::RunStage,
@@ -264,9 +265,10 @@ mod tests {
     use std::fs;
 
     use capsid_controller::testing;
+    use capsid_core::Category;
     use capsid_host::StateLayout;
     use capsid_model::{
-        Category, RequestId, Valid,
+        RequestId, Valid,
         time::UnixMillis,
         workload::{AcquisitionState, Kind, Spec},
     };

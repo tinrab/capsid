@@ -6,9 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_model::{AttemptId, versions, volume::Ownership};
 
 use crate::{
@@ -60,7 +61,7 @@ impl DiskClaims {
                 .ok_or_else(|| Error::internal("missing formatter authorization pipe"))?
                 .write_all(b"G")?;
             let stop = root.attempt(self.record.owner.attempt).stop();
-            capsid_host::poll_until(
+            capsid_core::poll_until(
                 deadline.saturating_duration_since(Instant::now()),
                 FORMAT_POLL_INTERVAL,
                 || {

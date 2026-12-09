@@ -1,3 +1,5 @@
+use capsid_core::Category;
+
 use crate::digest::DigestError;
 
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +40,14 @@ impl Error {
     // a caller; a guest that refuses a forward is an internal fault.
     pub fn is_invalid_input(&self) -> bool {
         !matches!(self, Self::Rejected)
+    }
+
+    pub fn category(&self) -> Category {
+        if self.is_invalid_input() {
+            Category::InvalidInput
+        } else {
+            Category::Internal
+        }
     }
 }
 

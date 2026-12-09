@@ -9,7 +9,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_guest::{Error, Result, files, poll_until};
+use capsid_core::poll_until;
+use capsid_guest::{Error, Result, files};
 use capsid_protocol::volume::{Mount, validate_mounts};
 use nix::{
     errno::Errno,
@@ -138,7 +139,7 @@ impl Mounted {
 
     pub(crate) fn freeze(&mut self, device: u8, thaw_after: Duration) -> Result<()> {
         let root = self.writable_root(device)?.try_clone()?;
-        let mut frozen = capsid_guest::lock(&self.frozen);
+        let mut frozen = capsid_core::sync::lock(&self.frozen);
         if frozen.contains_key(&device) {
             return Ok(());
         }
@@ -154,7 +155,7 @@ impl Mounted {
         let shared = Arc::clone(&self.frozen);
         thread::spawn(move || {
             thread::sleep(thaw_after);
-            let mut frozen = capsid_guest::lock(&shared);
+            let mut frozen = capsid_core::sync::lock(&shared);
             if frozen.get(&device) == Some(&freeze) {
                 let _ = set_frozen(&root, false);
                 frozen.remove(&device);
@@ -167,7 +168,7 @@ impl Mounted {
     // thawed it, so that the host discards a copy it made meanwhile.
     pub(crate) fn thaw(&mut self, device: u8) -> Result<()> {
         let root = self.writable_root(device)?;
-        let mut frozen = capsid_guest::lock(&self.frozen);
+        let mut frozen = capsid_core::sync::lock(&self.frozen);
         if frozen.remove(&device).is_none() {
             return Err(Error::Conflict("the volume was not frozen"));
         }
@@ -177,7 +178,10 @@ impl Mounted {
     }
 
     pub(crate) fn unmount(&mut self) -> Result<()> {
-        let devices: Vec<u8> = capsid_guest::lock(&self.frozen).keys().copied().collect();
+        let devices: Vec<u8> = capsid_core::sync::lock(&self.frozen)
+            .keys()
+            .copied()
+            .collect();
         for device in devices {
             self.thaw(device)?;
         }

@@ -1,6 +1,6 @@
 use std::num::NonZeroU16;
 
-use capsid_protocol::named_enum;
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -136,11 +136,10 @@ pub struct Inspection {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::Category;
+
     use super::*;
-    use crate::{
-        Category,
-        testing::{Result, valid_name},
-    };
+    use crate::testing::{Result, valid_name};
 
     #[test]
     fn test_concurrency_limit_is_reported_as_invalid_input() -> Result {

@@ -1,11 +1,12 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_cluster_registry::{Moment, Registry, Worker};
+use capsid_core::Category;
 use capsid_error as error;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{Identity, PeerDigest, private_read};
 use capsid_model::{
-    AgentId, AgentTag, AttemptId, Category, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
+    AgentId, AgentTag, AttemptId, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
     publication::{Publication, Route},
     time::UnixMillis,
     versions,

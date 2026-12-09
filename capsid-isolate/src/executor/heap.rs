@@ -1,6 +1,6 @@
 use std::{fs, sync::Mutex};
 
-use capsid_guest::lock;
+use capsid_core::sync::lock;
 
 use crate::error::{Error, Result};
 

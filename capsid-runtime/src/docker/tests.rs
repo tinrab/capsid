@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use bollard::models::MountType;
+use capsid_core::Category;
 use capsid_model::{
-    AttemptId, Category, InstanceId, InstanceSpec, Isolation, Resources, Runtime, RuntimeMode,
+    AttemptId, InstanceId, InstanceSpec, Isolation, Resources, Runtime, RuntimeMode,
 };
 use capsid_protocol::boot::Network;
 

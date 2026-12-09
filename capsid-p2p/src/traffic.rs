@@ -1,7 +1,4 @@
-use std::{
-    sync::{Mutex, PoisonError},
-    time::Duration,
-};
+use std::{sync::Mutex, time::Duration};
 
 use tokio::time::Instant;
 
@@ -31,7 +28,7 @@ impl Traffic {
     }
 
     pub(crate) fn take(&self, maximum: usize) -> (usize, Instant) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = capsid_core::sync::lock(&self.state);
         let now = Instant::now();
         if now >= state.next {
             state.bytes = self.capacity;
@@ -44,7 +41,7 @@ impl Traffic {
     }
 
     pub(crate) fn refund(&self, bytes: usize) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = capsid_core::sync::lock(&self.state);
         state.bytes = state.bytes.saturating_add(bytes as u64).min(self.capacity);
     }
 }

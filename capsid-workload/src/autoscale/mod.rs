@@ -7,9 +7,9 @@ use std::{
 };
 
 use capsid_controller::Context;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_database::StoreError;
 use capsid_error::{Error, Result};
-use capsid_host::diagnostic;
 use capsid_model::{
     DesiredState, ObserverId,
     autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
@@ -17,7 +17,7 @@ use capsid_model::{
     time::{BootTime, UnixMillis},
     workload::{State, Workload},
 };
-use capsid_protocol::{ErrorReport, reason};
+use capsid_protocol::reason;
 use capsid_publication as publication;
 use capsid_store::ControllerStore;
 

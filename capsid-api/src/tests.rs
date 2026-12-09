@@ -1,6 +1,7 @@
 use std::fs;
 
 use capsid_controller::{Core, Request, execute};
+use capsid_core::Category;
 use capsid_egress::{
     access::{Definition, Destination, Operation},
     grants::{
@@ -9,8 +10,8 @@ use capsid_egress::{
 };
 use capsid_host::StateLayout;
 use capsid_model::{
-    Category, EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
-    OperationKind, RequestId, RunSpec, Valid,
+    EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState, OperationKind,
+    RequestId, RunSpec, Valid,
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
 };

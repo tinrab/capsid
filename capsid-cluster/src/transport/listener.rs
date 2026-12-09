@@ -17,14 +17,14 @@ use capsid_client::Stream;
 use capsid_cluster_protocol::HttpError;
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{self as error, Error, Result};
-use capsid_host::{ServiceTask, StateLayout, diagnostic, secret::Keyring};
+use capsid_host::{ServiceTask, StateLayout, secret::Keyring};
 use capsid_identity::{ControlTransport, Identity, PeerDigest};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
 use capsid_network::protection;
 use capsid_p2p::Incoming;
-use capsid_protocol::ErrorReport;
 use hyper::{http::StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{

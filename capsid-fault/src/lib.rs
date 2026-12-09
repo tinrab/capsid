@@ -6,11 +6,10 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
-use capsid_model::{
-    AttemptId, Category, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId,
-};
+use capsid_model::{AttemptId, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId};
 use serde::Serialize;
 
 const ENABLED: bool = cfg!(feature = "fault-injection");

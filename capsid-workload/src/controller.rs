@@ -3,10 +3,11 @@ use std::path::Path;
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_cluster_registry::placement::{placement_candidates, worker_inventory};
 use capsid_controller::Context;
+use capsid_core::Category;
 use capsid_error::Result;
 use capsid_fault as fault;
 use capsid_model::{
-    Category, Instance, RequestId, WorkloadId,
+    Instance, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
     cluster::Role,
     placement::Blocked,

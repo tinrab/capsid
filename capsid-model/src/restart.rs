@@ -1,6 +1,5 @@
-use std::str::FromStr;
-
-use capsid_protocol::{ExitOutcome, named_enum};
+use capsid_core::named_enum;
+use capsid_protocol::ExitOutcome;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -31,16 +30,6 @@ impl Policy {
             ));
         }
         Ok(())
-    }
-}
-
-impl FromStr for Policy {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::from_name(value).ok_or_else(|| {
-            Error::invalid("restart policy requires never, on_failure, or unless_stopped")
-        })
     }
 }
 

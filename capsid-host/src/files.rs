@@ -7,12 +7,12 @@ use std::{
     str,
 };
 
-use capsid_model::Category;
+use capsid_core::IgnoreNotFound;
 use capsid_protocol::read_bounded;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-use crate::error::{Categorized, Error, Result};
+use crate::error::{Error, Result};
 
 const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
 
@@ -91,36 +91,6 @@ pub fn file_kind(path: &Path) -> io::Result<FileKind> {
 // Whether anything, including a symlink, exists at the path.
 pub fn present(path: &Path) -> io::Result<bool> {
     Ok(fs::symlink_metadata(path).ignore_not_found()?.is_some())
-}
-
-pub trait IgnoreNotFound<T> {
-    type Error;
-
-    fn ignore_not_found(self) -> Result<Option<T>, Self::Error>;
-}
-
-impl<T> IgnoreNotFound<T> for io::Result<T> {
-    type Error = io::Error;
-
-    fn ignore_not_found(self) -> io::Result<Option<T>> {
-        match self {
-            Ok(value) => Ok(Some(value)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-impl<T, E: Categorized> IgnoreNotFound<T> for Result<T, E> {
-    type Error = E;
-
-    fn ignore_not_found(self) -> Result<Option<T>, E> {
-        match self {
-            Ok(value) => Ok(Some(value)),
-            Err(error) if error.category() == Category::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
 }
 
 // Shares the source's extents where the filesystem supports reflinks, and

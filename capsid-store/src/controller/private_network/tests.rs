@@ -754,7 +754,7 @@ fn test_a_caller_sees_how_many_backends_are_ready_and_nothing_it_may_not_call() 
             .private_service_view(caller.id, name)
             .err()
             .ok_or("expected an error")?;
-        assert_eq!(error.category(), capsid_model::Category::NotFound, "{name}");
+        assert_eq!(error.category(), capsid_core::Category::NotFound, "{name}");
     }
     Ok(())
 }

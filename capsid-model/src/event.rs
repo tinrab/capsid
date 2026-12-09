@@ -82,7 +82,8 @@ impl FromStr for Kind {
 
     fn from_str(value: &str) -> Result<Self> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|kind| kind.as_str() == value)
             .ok_or_else(|| {
                 let expected = Self::ALL.map(Self::as_str).join(", ");

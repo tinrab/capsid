@@ -277,7 +277,7 @@ impl Broker {
             key: issued.key,
         };
         let id = delegation.ticket.id;
-        let mut entries = capsid_host::lock(&self.entries);
+        let mut entries = capsid_core::sync::lock(&self.entries);
         if self.stop.is_cancelled()
             || at_capacity(&entries, plan.worker, &delegation.ticket.operation)
         {
@@ -334,7 +334,7 @@ impl Broker {
 
     // Expires a direct ticket at its deadline; returns whether it is still held.
     fn reap(&self, id: TicketId) -> bool {
-        let mut entries = capsid_host::lock(&self.entries);
+        let mut entries = capsid_core::sync::lock(&self.entries);
         let Some(entry) = entries.get(&id) else {
             return false;
         };
@@ -349,7 +349,7 @@ impl Broker {
     }
 
     pub fn direct_target(&self, request: &DirectRequest) -> Result<(Target, Access, Plan)> {
-        let entries = capsid_host::lock(&self.entries);
+        let entries = capsid_core::sync::lock(&self.entries);
         let entry = entries
             .get(&request.ticket)
             .ok_or_else(|| Error::denied("unknown or expired attachment grant"))?;
@@ -362,7 +362,7 @@ impl Broker {
     }
 
     pub fn direct_apply(&self, request: &DirectRequest, ready: bool) -> Result<Reply> {
-        let mut entries = capsid_host::lock(&self.entries);
+        let mut entries = capsid_core::sync::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
             .ok_or_else(|| Error::denied("attachment grant expired"))?;

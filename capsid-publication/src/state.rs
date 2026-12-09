@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, PublisherDir, StateLayout};
+use capsid_host::{PublisherDir, StateLayout};
 use capsid_model::{
     PublishedPort, WorkloadId,
     publication::{Http, Publication, Route},

@@ -1,8 +1,9 @@
 use std::{os::unix::process::CommandExt, path::Path, process::Command};
 
+use capsid_core::units::mib;
 use capsid_error::Result;
 use capsid_host::limit_resources;
-use capsid_model::{AttemptId, mib};
+use capsid_model::AttemptId;
 use capsid_network::{Budget, owned_lease};
 use capsid_protocol::network;
 use rustix::process::Resource;

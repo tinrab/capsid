@@ -16,6 +16,7 @@ include.workspace = true
 sql = ["dep:rusqlite"]
 
 [dependencies]
+capsid-core.workspace = true
 aws-lc-rs.workspace = true
 base64.workspace = true
 capsid-host.workspace = true

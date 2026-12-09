@@ -6,7 +6,8 @@ pub mod target;
 
 use std::{borrow::Cow, error::Error as StdError, fmt, io};
 
-use capsid_model::{Category, api::NOT_LEADER, placement::Refusal};
+use capsid_core::Category;
+use capsid_model::{api::NOT_LEADER, placement::Refusal};
 
 pub use epoch::AuthorityEpoch;
 
@@ -334,4 +335,10 @@ fn io_category(error: &io::Error) -> Category {
             }
         })
         .unwrap_or_else(|| Category::from_io_kind(error.kind()))
+}
+
+impl From<capsid_core::UnknownName> for StoreError {
+    fn from(error: capsid_core::UnknownName) -> Self {
+        Self::Model(error.into())
+    }
 }

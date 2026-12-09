@@ -13,6 +13,7 @@ categories = ["virtualization", "os::linux-apis"]
 include.workspace = true
 
 [dependencies]
+capsid-core.workspace = true
 capsid-file.workspace = true
 capsid-protocol.workspace = true
 capsid-relay.workspace = true

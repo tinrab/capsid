@@ -9,11 +9,10 @@ use std::{
 };
 
 use axum::{Extension, Router, extract::ConnectInfo};
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::diagnostic;
 use capsid_identity::Identity;
 use capsid_model::time::UnixMillis;
-use capsid_protocol::ErrorReport;
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},

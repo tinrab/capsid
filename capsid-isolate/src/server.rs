@@ -1,7 +1,7 @@
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
+use capsid_core::ErrorReport;
 use capsid_model::script::SCRIPT_HEADER;
-use capsid_protocol::ErrorReport;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Response, StatusCode,

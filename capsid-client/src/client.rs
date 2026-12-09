@@ -7,10 +7,11 @@ use std::{
     time::Duration,
 };
 
-use capsid_host::{lock, with_deadline};
+use capsid_core::{Category, sync::lock};
+use capsid_host::with_deadline;
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
-    Category, InstanceId, NodeId, RequestId, SecretReference, TransferId,
+    InstanceId, NodeId, RequestId, SecretReference, TransferId,
     api::{self, SecretMetadata, route},
 };
 use capsid_protocol::{ContentDigest, Hasher, copy};

@@ -6,13 +6,12 @@ use std::{
 
 use capsid_bundle as bundle;
 use capsid_controller::{Context, Core, Job};
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::children;
-use capsid_host::diagnostic;
 use capsid_job::{self as job, runs};
 use capsid_placement::reservation::Reservations;
 use capsid_preparation::pull;
-use capsid_protocol::ErrorReport;
 use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::Requester;
 use capsid_supervisor::snapshot;

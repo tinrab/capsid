@@ -5,7 +5,8 @@ use std::{
     str::FromStr,
 };
 
-use capsid_protocol::{named_enum, session};
+use capsid_core::{is_default, named_enum};
+use capsid_protocol::session;
 use jiff::{Timestamp, civil::Time, tz::Offset};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -14,7 +15,6 @@ use crate::{
     cluster::Labels,
     durable,
     error::{Error, Result},
-    is_default,
     job::group,
     ledger,
     name::NameRule,
@@ -287,15 +287,6 @@ named_enum! {
     }
 }
 
-impl FromStr for Share {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("a share is private, subtree, or cluster"))
-    }
-}
-
 // A project and the projects above it, top first: what finds the image names
 // its ancestors share with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,26 +470,6 @@ pub fn queue_refusal(
 }
 
 impl Limit {
-    pub const ALL: [Self; 17] = [
-        Self::Vcpus,
-        Self::MemoryMib,
-        Self::Gpus,
-        Self::Instances,
-        Self::DiskMib,
-        Self::SnapshotMib,
-        Self::Sessions,
-        Self::Networks,
-        Self::Ledgers,
-        Self::Pools,
-        Self::DurableClasses,
-        Self::Scripts,
-        Self::Workloads,
-        Self::JobGroups,
-        Self::Workspaces,
-        Self::Tokens,
-        Self::Projects,
-    ];
-
     pub fn unit(self) -> &'static str {
         match self {
             Self::Vcpus => "vCPUs",
@@ -572,18 +543,6 @@ impl Limit {
             Self::Sessions => Some(session::MAX_ACTIVE as u64 / 2),
             limit => limit.cluster_cap().map(|cap| cap.div_ceil(DEFAULT_SHARE)),
         }
-    }
-}
-
-impl FromStr for Limit {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value).ok_or_else(|| {
-                Error::invalid(
-                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, durable_classes, scripts, workloads, job_groups, workspaces, tokens, or projects",
-                )
-            })
     }
 }
 
@@ -746,7 +705,7 @@ impl Usage {
     }
 
     pub fn add(&mut self, other: &Self) {
-        for limit in Limit::ALL {
+        for &limit in Limit::ALL {
             let slot = self.slot(limit);
             *slot = slot.saturating_add(other.get(limit));
         }
@@ -755,7 +714,7 @@ impl Usage {
     // The first limit that `level` of `terms` sets and that `needed` more
     // would pass, where `self` is what the level's subtree holds.
     pub fn exceeds(&self, needed: &Self, terms: &Terms, level: usize) -> Option<Shortfall> {
-        Limit::ALL.into_iter().find_map(|limit| {
+        Limit::ALL.iter().copied().find_map(|limit| {
             let maximum = terms.level_limit(level, limit)?.value;
             let wanted = needed.get(limit);
             let used = self.get(limit);
@@ -827,15 +786,6 @@ impl FromStr for RuntimeChoice {
 impl fmt::Display for RuntimeChoice {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}/{}", self.runtime, self.isolation)
-    }
-}
-
-impl FromStr for EgressMode {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("project egress is none, policies, or public"))
     }
 }
 

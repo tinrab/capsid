@@ -169,7 +169,7 @@ pub(crate) fn check_printing(file: &File, context: &Context<'_>) -> Vec<Diagnost
                     "no-library-printing",
                     mac.path.span(),
                     "a library writes to a standard stream",
-                    "Report background failures through `capsid_host::diagnostic`, and return everything else to the caller.",
+                    "Report background failures through `capsid_core::diagnostic`, and return everything else to the caller.",
                 ));
             }
 
@@ -234,7 +234,7 @@ pub(crate) fn check_poison(file: &File, context: &Context<'_>) -> Vec<Diagnostic
                     "no-poison-propagation",
                     call.method.span(),
                     "a poisoned lock fails every later holder",
-                    "Lock through `capsid_host::lock`, `read`, or `write`, or `capsid_guest::lock`, which continue with the guarded value.",
+                    "Lock through `capsid_core::sync::lock`, `read`, or `write`, which continue with the guarded value.",
                 ));
             }
         }

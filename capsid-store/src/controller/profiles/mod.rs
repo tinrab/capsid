@@ -70,7 +70,7 @@ pub(crate) fn remove_owned(connection: &Connection, owner: ProjectId) -> Result<
 // Refuses a profile of `owner` that gives more than the owner has.
 fn check_within(connection: &Connection, owner: ProjectId, profile: &Profile) -> Result<()> {
     let terms = projects::terms(connection, owner)?;
-    for limit in Limit::ALL {
+    for &limit in Limit::ALL {
         if let (Some(value), Some(maximum)) = (profile.quota.get(limit), terms.limit(limit))
             && value > maximum
         {
@@ -83,7 +83,7 @@ fn check_within(connection: &Connection, owner: ProjectId, profile: &Profile) ->
         }
     }
 
-    for ceiling in Ceiling::ALL {
+    for &ceiling in Ceiling::ALL {
         let maximum = terms.ceiling(ceiling);
         if let Some(value) = profile.ceilings.get(ceiling)
             && value > maximum

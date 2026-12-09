@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
-use capsid_protocol::{ContentDigest, Probe, named_enum};
+use capsid_core::named_enum;
+use capsid_protocol::{ContentDigest, Probe};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -58,7 +59,7 @@ pub struct ClassSpec {
     #[serde(default = "idle_default")]
     pub idle_ms: u64,
 
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub idle: Idle,
 
     // How long a request waits for a sandbox to start and become ready.
@@ -255,7 +256,7 @@ pub struct Durable {
     pub state: State,
 
     // Replace the instance at the next stop, whatever its revision.
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub replace: bool,
 
     // The sandbox stays up until this time; each request moves it later.

@@ -1,11 +1,12 @@
 use std::{fs, future::Future, os::unix::fs::PermissionsExt, path::Path};
 
+use capsid_core::{IgnoreNotFound, units::mib};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, VolumeId,
     checkpoint::Artifact,
-    mib, versions,
+    versions,
     volume::{Source, Volume},
 };
 use capsid_protocol::reason;

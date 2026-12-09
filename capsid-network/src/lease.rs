@@ -10,9 +10,10 @@ use std::{
 };
 
 use capsid_attempt::{network::NetworkOptions, private_network};
+use capsid_core::IgnoreNotFound;
 use capsid_egress::gateway;
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout};
+use capsid_host::{AttemptDir, StateLayout};
 use capsid_identity::private_read;
 use capsid_model::{AttemptId, ProcessIdentity, time::BootId, versions};
 use capsid_protocol::{boot::Network, network};
@@ -311,7 +312,7 @@ impl NetworkLease {
         self.daemons.push(daemon);
         self.record.write(&self.directory)?;
         let started =
-            capsid_host::poll_until(kind.startup_timeout(), daemons::POLL_INTERVAL, || {
+            capsid_core::poll_until(kind.startup_timeout(), daemons::POLL_INTERVAL, || {
                 self.probe(kind)
             })?;
         if started.is_none() {

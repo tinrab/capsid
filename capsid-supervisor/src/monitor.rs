@@ -8,9 +8,10 @@ use std::{
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent};
 use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent};
+use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout, secret::LaunchEnvironment};
+use capsid_host::{StateLayout, secret::LaunchEnvironment};
 use capsid_model::{
     ObservedState, StartupStage,
     logs::{LogStream, RetainedLog},
@@ -20,7 +21,7 @@ use capsid_model::{
 };
 use capsid_network::NetworkLease;
 use capsid_protocol::{
-    ErrorReport, GuestAction, GuestResult, GuestState,
+    GuestAction, GuestResult, GuestState,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     reason,
 };

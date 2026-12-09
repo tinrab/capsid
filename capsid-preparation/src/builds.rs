@@ -8,12 +8,12 @@ use std::{
 };
 
 use capsid_attempt::ProcessState;
+use capsid_core::units::mib;
 use capsid_error::{Error, Result};
 use capsid_host::{HostMemory, PreparationDir, StateLayout, systemd};
 use capsid_model::{
     AttemptId, PreparationId, RuntimeMode,
     image::{Preparation, Stage, State},
-    mib,
     worker::CleanupState,
 };
 use capsid_placement::reservation::Reservations;

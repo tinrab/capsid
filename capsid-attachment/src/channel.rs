@@ -90,7 +90,7 @@ pub(crate) struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Some(entry) = capsid_host::lock(&self.broker.entries).remove(&self.id) {
+        if let Some(entry) = capsid_core::sync::lock(&self.broker.entries).remove(&self.id) {
             entry.cancel.cancel();
         }
     }

@@ -39,7 +39,7 @@ pub struct RetainedLog {
 
     pub end: u64,
 
-    #[serde(with = "capsid_protocol::encoding")]
+    #[serde(with = "capsid_core::encoding")]
     pub bytes: Vec<u8>,
 }
 

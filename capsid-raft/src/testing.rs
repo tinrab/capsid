@@ -8,11 +8,12 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::sync::lock;
 use rusqlite::{Connection, session::Session};
 
 use crate::{
     BasicNode, Command, MemberId, Outcome, Raft, Request, Response, Timing, Transport, initialize,
-    lock, propose, serve, start,
+    propose, serve, start,
 };
 
 pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;

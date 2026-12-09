@@ -101,12 +101,12 @@ pub(crate) struct Terminal {
 pub(crate) enum OutputEvent {
     Stdout {
         offset: u64,
-        #[serde(with = "capsid_protocol::encoding")]
+        #[serde(with = "capsid_core::encoding")]
         data: Vec<u8>,
     },
     Stderr {
         offset: u64,
-        #[serde(with = "capsid_protocol::encoding")]
+        #[serde(with = "capsid_core::encoding")]
         data: Vec<u8>,
     },
     Gap {

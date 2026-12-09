@@ -1,8 +1,9 @@
 use std::{collections::BTreeSet, fs::File, io, path::Path};
 
+use capsid_core::IgnoreNotFound;
 use capsid_guest::{
     Error, Result,
-    files::{self, IgnoreNotFound, write_atomic},
+    files::{self, write_atomic},
 };
 use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF, read_bounded};
 use nix::unistd::{Gid, Uid};

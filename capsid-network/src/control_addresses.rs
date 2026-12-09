@@ -4,8 +4,9 @@ use std::{
     path::Path,
 };
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::Result;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_identity::{Connectivity, Identity, Membership, private_read};
 use capsid_p2p::Config as PeerConfig;
 

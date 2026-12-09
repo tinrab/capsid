@@ -6,8 +6,9 @@ use capsid_cluster_registry::{
     self as registry, Registry, Worker, controllers, ensure_capacity,
     poll::{self, generation_fits},
 };
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_identity::{Certificate, PeerDigest};
 use capsid_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,

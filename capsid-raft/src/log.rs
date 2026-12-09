@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use capsid_core::sync::lock;
 use openraft::{
     Entry, LogId, LogState, OptionalSend, RaftLogReader, StorageError, Vote,
     storage::{LogFlushed, RaftLogStorage},
@@ -12,7 +13,7 @@ use openraft::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{MemberId, Result, TypeConfig, error::storage, lock};
+use crate::{MemberId, Result, TypeConfig, error::storage};
 
 pub(crate) const PURGED: &str = "purged";
 

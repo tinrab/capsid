@@ -1,6 +1,7 @@
+use capsid_core::units::mib;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, ProjectId, WorkspaceId, mib,
+    DesiredState, Instance, ProjectId, WorkspaceId,
     project::Limit,
     volume::{self, Filesystem, Volume},
     workspace::{self, CreateRequest, Quota, State, Workspace},

@@ -8,8 +8,9 @@ use capsid_artifact::{
     testing::{configure, publish_image},
 };
 use capsid_authority::Authority;
+use capsid_core::{Category, units::MIB};
 use capsid_model::{
-    Category, InstanceSpec, MIB, ObservedState, Runtime, RuntimeMode, TransferId,
+    InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId,
     image::{ConversionKey, ObjectSpec},
 };
 use capsid_protocol::image::ImageDefaults;

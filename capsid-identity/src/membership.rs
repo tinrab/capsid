@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_core::IgnoreNotFound;
+use capsid_host::StateLayout;
 use capsid_model::cluster::Endpoint;
 use serde::{Deserialize, Serialize};
 

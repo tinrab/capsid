@@ -1,9 +1,10 @@
 use std::io;
 
 use axum::http::StatusCode;
+use capsid_core::{Category, ErrorReport as _};
 use capsid_database::StoreError;
-use capsid_model::{Category, PendingReason};
-use capsid_protocol::{ErrorReport as _, image::FailureCategory};
+use capsid_model::PendingReason;
+use capsid_protocol::image::FailureCategory;
 
 use crate::{Error, io_category, leader, testing::Result};
 

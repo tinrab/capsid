@@ -13,9 +13,10 @@ categories = ["encoding", "virtualization"]
 include.workspace = true
 
 [features]
-sql = ["dep:rusqlite"]
+sql = ["dep:rusqlite", "capsid-core/sql"]
 
 [dependencies]
+capsid-core.workspace = true
 base64.workspace = true
 capsid-oci-spec.workspace = true
 rusqlite = { workspace = true, optional = true }

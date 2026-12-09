@@ -25,8 +25,8 @@ fn logging_macro(stmt: &Stmt) -> Option<&Macro> {
             | "std::eprintln"
             | "diagnostic::error"
             | "diagnostic::warning"
-            | "capsid_host::diagnostic::error"
-            | "capsid_host::diagnostic::warning"
+            | "capsid_core::diagnostic::error"
+            | "capsid_core::diagnostic::warning"
     )
     .then_some(mac)
 }

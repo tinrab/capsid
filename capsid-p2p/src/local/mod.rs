@@ -10,7 +10,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_protocol::{ErrorReport, FRAME_HEADER_BYTES, encoding, frame_length};
+use capsid_core::{ErrorReport, encoding};
+use capsid_protocol::{FRAME_HEADER_BYTES, frame_length};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{

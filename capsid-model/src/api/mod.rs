@@ -2,11 +2,12 @@ pub mod route;
 
 use std::borrow::Cow;
 
+use capsid_core::Category;
 use capsid_protocol::{ExecOverrides, copy, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Category, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec,
+    AttemptId, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec,
     RuntimeMode, SecretReference, bundle, project::Share,
 };
 

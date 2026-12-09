@@ -16,6 +16,7 @@ include.workspace = true
 sql = ["dep:rusqlite", "capsid-protocol/sql"]
 
 [dependencies]
+capsid-core.workspace = true
 capsid-oci-spec = { workspace = true, features = ["distribution"] }
 capsid-protocol.workspace = true
 croner.workspace = true

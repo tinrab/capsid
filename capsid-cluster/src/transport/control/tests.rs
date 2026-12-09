@@ -6,10 +6,11 @@ use std::{
 use capsid_authority::Authority;
 use capsid_cluster_protocol::BindRequest;
 use capsid_cluster_registry::Registry;
+use capsid_core::Category;
 use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
-use capsid_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
+use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::oneshot,

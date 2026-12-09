@@ -1,9 +1,10 @@
 use std::{collections::BTreeMap, io::Write, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Category, ProjectId,
+    ProjectId,
     access::Whoami,
     api::route,
     cluster::Labels,
@@ -365,7 +366,8 @@ struct Used {
 
 fn usage(inspection: &Inspection) -> Vec<Used> {
     Limit::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .map(|limit| Used {
             limit: limit.as_str(),
             used: inspection.usage.get(limit),

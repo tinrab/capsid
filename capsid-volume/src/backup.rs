@@ -5,11 +5,12 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
+use capsid_core::{Category, IgnoreNotFound};
 use capsid_disk::{Disk, DiskLease, Holder};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 use capsid_model::{
-    BackupId, Category,
+    BackupId,
     volume::{
         Volume,
         backup::{Backup, FREEZE_MS},

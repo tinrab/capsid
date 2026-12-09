@@ -120,7 +120,7 @@ impl Monitor {
                         Target::Http { port, path } => check(*port, path, timeout),
                         Target::Tcp { port } => connect(*port, timeout),
                     };
-                    let mut state = capsid_guest::lock(&output);
+                    let mut state = capsid_core::sync::lock(&output);
                     state.status.observe(
                         result,
                         timing.success_threshold,
@@ -152,7 +152,7 @@ impl Monitor {
             return unavailable(CheckResult::WorkerStopped);
         }
 
-        let state = capsid_guest::lock(&self.state);
+        let state = capsid_core::sync::lock(&self.state);
         if state
             .checked_at
             .is_some_and(|last| last.elapsed() > self.stale_after)

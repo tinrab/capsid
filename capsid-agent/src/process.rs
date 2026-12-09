@@ -62,7 +62,7 @@ impl Process {
     }
 
     pub(crate) fn state(&self) -> ExecState {
-        let output = capsid_guest::lock(&self.output);
+        let output = capsid_core::sync::lock(&self.output);
         match (self.outcome, output.drained) {
             (Some(outcome), 2) => ExecState::Exited {
                 outcome,
@@ -110,7 +110,7 @@ impl Sink {
             Some(prefix) => format!("[{prefix}] {message}\n"),
             None => format!("{message}\n"),
         };
-        capsid_guest::lock(&self.buffer).append(line.as_bytes());
+        capsid_core::sync::lock(&self.buffer).append(line.as_bytes());
     }
 }
 
@@ -153,7 +153,7 @@ impl Lines {
     }
 
     fn write(&self, line: &[u8], buffer: &Mutex<LogBuffer>) {
-        let mut buffer = capsid_guest::lock(buffer);
+        let mut buffer = capsid_core::sync::lock(buffer);
         buffer.append(&self.prefix);
         buffer.append(line);
     }
@@ -314,11 +314,11 @@ fn capture(
             if let Some(sink) = &logs {
                 match &mut lines {
                     Some(lines) => lines.push(bytes, &sink.buffer),
-                    None => capsid_guest::lock(&sink.buffer).append(bytes),
+                    None => capsid_core::sync::lock(&sink.buffer).append(bytes),
                 }
             }
 
-            let mut output = capsid_guest::lock(&output);
+            let mut output = capsid_core::sync::lock(&output);
             let target = if stderr {
                 &mut output.stderr
             } else {
@@ -335,6 +335,6 @@ fn capture(
             lines.finish(&sink.buffer);
         }
 
-        capsid_guest::lock(&output).drained += 1;
+        capsid_core::sync::lock(&output).drained += 1;
     });
 }

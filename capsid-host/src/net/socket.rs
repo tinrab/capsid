@@ -9,15 +9,13 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::IgnoreNotFound;
 use tokio::{
     io::{Interest, unix::AsyncFd},
     net::{TcpStream, UnixListener, UnixStream},
 };
 
-use crate::{
-    error::{Error, Result},
-    files::IgnoreNotFound,
-};
+use crate::error::{Error, Result};
 
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(3);
 

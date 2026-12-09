@@ -1,12 +1,12 @@
 use capsid_cluster_protocol::sessions;
 use capsid_cluster_registry::{Moment, Worker};
+use capsid_core::Category;
 use capsid_egress::access;
 use capsid_error as error;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
-    OperationKind, RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis,
-    versions,
+    AgentId, AgentTag, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
+    RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis, versions,
 };
 use capsid_placement::node::{Capability, Capacity};
 use capsid_store::{
@@ -493,7 +493,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
 #[test]
 fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another_request() -> Result
 {
-    use capsid_model::Category;
+    use capsid_core::Category;
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;

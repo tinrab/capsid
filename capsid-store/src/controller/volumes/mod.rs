@@ -5,9 +5,10 @@ mod sync;
 
 pub use catalog::VolumeReferences;
 
+use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    NodeId, ProjectId, VolumeId, VolumeMount, VolumeMountRequest, mib,
+    NodeId, ProjectId, VolumeId, VolumeMount, VolumeMountRequest,
     time::UnixMillis,
     volume::{State, Volume},
 };

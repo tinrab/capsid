@@ -172,7 +172,7 @@ fn execute(
         })
         .stderr(stderr.try_clone()?)
         .spawn()?;
-    let Some(status) = capsid_host::poll_until(TIMEOUT, POLL_INTERVAL, || child.try_wait())? else {
+    let Some(status) = capsid_core::poll_until(TIMEOUT, POLL_INTERVAL, || child.try_wait())? else {
         child.kill()?;
         child.wait()?;
         return Err(Error::timed_out(format!(

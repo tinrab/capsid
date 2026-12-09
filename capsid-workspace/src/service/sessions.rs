@@ -6,7 +6,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_guest::{Error, Result, poll_until, process::stat};
+use capsid_core::poll_until;
+use capsid_guest::{Error, Result, process::stat};
 use capsid_protocol::{
     VERSION, WorkspaceGrantId,
     workspace::{Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
@@ -57,7 +58,7 @@ pub(crate) fn recover(journal: &Journal, boot: Uuid) -> Result<()> {
         }
     }
 
-    poll_until(TERMINATION_TIMEOUT, TERMINATION_POLL, || {
+    poll_until::<_, Error>(TERMINATION_TIMEOUT, TERMINATION_POLL, || {
         for session in journal.sessions.values() {
             if start_ticks(session.pid)? == Some(session.start_ticks) {
                 return Ok(None);
@@ -196,7 +197,7 @@ impl Service {
             }
         }
 
-        poll_until(TERMINATION_TIMEOUT, TERMINATION_POLL, || {
+        poll_until::<_, Error>(TERMINATION_TIMEOUT, TERMINATION_POLL, || {
             let mut pending = false;
             for id in &ids {
                 if let Some(child) = self.children.get_mut(id) {

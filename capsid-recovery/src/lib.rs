@@ -4,8 +4,9 @@ mod remote;
 
 use std::{fs, path::Path};
 
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::StateLayout;
 
 pub use crate::{
     history::check_worker_history,

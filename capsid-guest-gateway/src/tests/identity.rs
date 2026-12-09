@@ -1,6 +1,7 @@
 use capsid_authority::Authority;
+use capsid_core::Category;
 use capsid_host::{StateLayout, secret::Keyring};
-use capsid_model::{Category, OperationKind, RequestId, time::UnixMillis};
+use capsid_model::{OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::identity::{CertificateRequest, TokenRequest};
 use capsid_store::{
     NewInstance,

@@ -4,6 +4,7 @@ use std::{path::PathBuf, slice};
 
 use capsid_authority::Authority;
 use capsid_controller::Core;
+use capsid_core::Category;
 use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     grants::{Handle, Issue, Scope, Target},
@@ -12,7 +13,7 @@ use capsid_host::StateLayout;
 #[cfg(feature = "fault-injection")]
 use capsid_model::PendingReason;
 use capsid_model::{
-    Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
+    EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
 };

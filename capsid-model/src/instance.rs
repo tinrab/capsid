@@ -1,11 +1,12 @@
 use std::fmt;
 
+use capsid_core::{Category, is_default};
 use capsid_protocol::{ExitOutcome, check, lifecycle::SidecarStatus, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Category, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId,
-    ProjectId, WorkloadId, access::Principal, is_default, restart::Control,
+    AttemptId, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId, ProjectId,
+    WorkloadId, access::Principal, restart::Control,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

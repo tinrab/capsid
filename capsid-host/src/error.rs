@@ -1,13 +1,8 @@
 use std::{borrow::Cow, error::Error as StdError, io, num::TryFromIntError};
 
-use capsid_model::Category;
-use capsid_protocol::ErrorReport as _;
+use capsid_core::{Categorized, Category, ErrorReport as _};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
-
-pub trait Categorized {
-    fn category(&self) -> Category;
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -97,7 +92,7 @@ impl Error {
         match self {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
             Self::Io(error) => Category::from_io_kind(error.kind()),
-            Self::Protocol(error) => Category::from_protocol(error),
+            Self::Protocol(error) => error.category(),
             Self::Model(error) => error.category(),
         }
     }

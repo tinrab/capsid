@@ -1,12 +1,9 @@
-use std::str::FromStr;
-
-use capsid_protocol::named_enum;
+use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     EgressPolicy, PublishedPort,
     error::{Error, Result},
-    is_default,
 };
 
 named_enum! {
@@ -95,15 +92,6 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
     Ok(())
 }
 
-impl FromStr for Runtime {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("runtime requires firecracker, docker, or host"))
-    }
-}
-
 #[cfg(feature = "sql")]
 impl rusqlite::ToSql for Runtime {
     fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
@@ -129,15 +117,6 @@ named_enum! {
         #[default]
         Standard = "standard",
         Gvisor = "gvisor",
-    }
-}
-
-impl FromStr for Isolation {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::from_name(value)
-            .ok_or_else(|| Error::invalid("isolation requires standard or gvisor"))
     }
 }
 

@@ -5,8 +5,9 @@ use capsid_attachment::{
     selection::{Purpose, Selection, select},
 };
 use capsid_attempt::logs::local;
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, boot_time};
+use capsid_host::{StateLayout, boot_time};
 use capsid_model::{
     AttemptId, Instance, RequestId,
     job::State,

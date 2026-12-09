@@ -51,10 +51,10 @@ mod workspace;
 use std::process::ExitCode;
 
 use capsid_client::Client;
+use capsid_core::{Category, ErrorReport};
 use capsid_daemon::internal;
 use capsid_error::Result;
-use capsid_model::{Category, api::ALL_PROJECTS};
-use capsid_protocol::ErrorReport;
+use capsid_model::api::ALL_PROJECTS;
 use clap::Parser;
 
 use crate::cli::{Cli, Commands};

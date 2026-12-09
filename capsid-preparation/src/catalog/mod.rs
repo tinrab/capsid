@@ -7,12 +7,13 @@ use std::{
 };
 
 use capsid_artifact::Roots;
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
-    AttemptId, IMAGE_ALIAS, MIB, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
+    AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
     image::{Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, State},
     project::{Lineage, Share, queue_refusal},
     time::BootId,

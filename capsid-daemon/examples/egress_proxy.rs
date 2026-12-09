@@ -136,11 +136,11 @@ impl Fixture {
             Action::Close { .. } => "close",
             _ => "",
         };
-        let mut store = capsid_host::lock(&self.store);
+        let mut store = capsid_core::sync::lock(&self.store);
         let response = store
             .egress_request(&self.handle, action, UnixMillis::now())
             .map_err(StoreError::into_io)?;
-        let mut loss = capsid_host::lock(&self.loss);
+        let mut loss = capsid_core::sync::lock(&self.loss);
         if matches!(*loss, ReplyLoss::Armed(selected) if selected == stage) {
             let Reply::Reservation(reservation) = response.reply else {
                 return Err(io::Error::other("selected action returned no reservation"));
@@ -319,7 +319,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     stop.cancel();
     serving.await?;
     print(
-        &capsid_host::lock(&authority.store)
+        &capsid_core::sync::lock(&authority.store)
             .find_egress_grant(id)
             .map_err(io::Error::other)?,
         "stopped",

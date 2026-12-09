@@ -5,6 +5,7 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_model::{
     IdempotentRequest, Validate,
@@ -14,7 +15,6 @@ use capsid_model::{
         Spec,
     },
 };
-use capsid_protocol::ErrorReport;
 use clap::Subcommand;
 
 use crate::{

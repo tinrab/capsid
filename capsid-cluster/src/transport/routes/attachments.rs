@@ -3,14 +3,11 @@ use std::sync::Arc;
 use capsid_attachment::{Access, AttachmentPoll, Claimed, PREPARE_TTL, Target, direct::Handshake};
 use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
 use capsid_cluster_registry::Moment;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{
-    diagnostic,
-    net::{self, hop, read_frame},
-};
+use capsid_host::net::{self, hop, read_frame};
 use capsid_identity::PeerDigest;
 use capsid_model::cluster::WorkerSession;
-use capsid_protocol::ErrorReport;
 use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},

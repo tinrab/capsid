@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use capsid_guest::lock;
+use capsid_core::sync::lock;
 use capsid_model::{
     script::{MAX_METERED_SCRIPTS, MeterReport, ScriptMeter},
     time::UnixMillis,

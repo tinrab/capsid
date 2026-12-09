@@ -1,12 +1,9 @@
 use std::time::{Duration, Instant};
 
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
-use capsid_host::{
-    diagnostic,
-    secret::{Keyring, SealingKey},
-};
+use capsid_host::secret::{Keyring, SealingKey};
 use capsid_model::time::UnixMillis;
-use capsid_protocol::ErrorReport;
 use capsid_store::{ControllerStore, NewSeal};
 
 use crate::actor::{due, report};

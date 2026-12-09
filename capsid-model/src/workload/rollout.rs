@@ -1,9 +1,9 @@
+use capsid_core::one;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     InstanceId, NodeId, RequestId, RevisionId,
     error::{Error, Result},
-    one,
     publication::{SPLIT_PERCENT, Split},
     time::{BootTime, UnixMillis},
     workload::MAX_REPLICAS,
@@ -140,7 +140,7 @@ pub struct UpdateStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<UnixMillis>,
 
-    #[serde(default, skip_serializing_if = "crate::is_default")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub promoted: bool,
 
     // The percentage of traffic the canaries take until promotion.

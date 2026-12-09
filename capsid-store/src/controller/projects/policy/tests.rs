@@ -4,9 +4,10 @@ use std::{
     num::NonZeroU16,
 };
 
+use capsid_core::Category;
 use capsid_database::StoreError;
 use capsid_model::{
-    Category, EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
+    EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
     cluster::Labels,
     placement::Tolerations,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},

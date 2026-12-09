@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_guest::lock;
+use capsid_core::sync::lock;
 use rustix::time::{ClockId, clock_gettime};
 
 // How often the watchdog asks a running isolate to check its CPU time.

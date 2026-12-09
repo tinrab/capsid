@@ -10,13 +10,14 @@ use std::{
 };
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use capsid_core::{IgnoreNotFound, units::MIB};
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout, systemd};
+use capsid_host::{StateLayout, systemd};
 use capsid_model::{
-    AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, MIB, ObservedState, RequestId,
-    Runtime, RuntimeMode, Validate,
+    AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
+    RuntimeMode, Validate,
     management::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
     time::UnixMillis,
     versions,

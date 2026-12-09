@@ -101,7 +101,8 @@ impl Origin {
 
 #[cfg(test)]
 mod tests {
-    use capsid_model::{Category, ClusterId, time::UnixMillis, versions};
+    use capsid_core::Category;
+    use capsid_model::{ClusterId, time::UnixMillis, versions};
 
     use super::*;
     use crate::testing::Result as TestResult;

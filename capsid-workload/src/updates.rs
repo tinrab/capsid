@@ -1,11 +1,12 @@
 use std::io;
 
 use capsid_controller::Context;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateLayout;
 use capsid_model::{
-    Category, DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
+    DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
     logs::{LogStream, RetainedLog},
     run::State as RunState,
     workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},

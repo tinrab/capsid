@@ -4,6 +4,7 @@ use std::{
     str::FromStr,
 };
 
+use capsid_core::is_default;
 use capsid_protocol::{
     ContentDigest, ExecOverrides, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
     identity::Delivery,
@@ -18,7 +19,7 @@ use crate::{
     VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     cluster::Labels,
     error::{Error, Result},
-    event, is_default,
+    event,
     ledger::Binding,
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},

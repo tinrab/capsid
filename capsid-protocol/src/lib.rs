@@ -6,7 +6,6 @@ pub mod checkpoint;
 pub mod console;
 pub mod copy;
 mod digest;
-pub mod encoding;
 mod error;
 pub mod forwarding;
 mod frame;
@@ -15,21 +14,17 @@ pub mod identity;
 mod ids;
 pub mod image;
 pub mod lifecycle;
-mod names;
 pub mod network;
 pub mod path;
 pub mod ports;
 mod process;
 pub mod reason;
-mod report;
 pub mod secrets;
 pub mod session;
 #[cfg(test)]
 mod testing;
 pub mod volume;
 pub mod workspace;
-
-use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -56,7 +51,6 @@ pub use process::{
     MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_VALUE_BYTES, MAX_USER_BYTES, Probe,
     ProcessSettings, Signal, TcpProbe, Timing, validate_process_input,
 };
-pub use report::{ErrorReport, Report, truncate};
 
 pub const VERSION: u32 = 8;
 
@@ -66,9 +60,4 @@ pub const VERSION: u32 = 8;
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Versioned {
     pub version: u32,
-}
-
-// Milliseconds for a record or wire field, saturating at `u64::MAX`.
-pub fn duration_ms(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }

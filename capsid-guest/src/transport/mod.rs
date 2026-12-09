@@ -19,7 +19,7 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 use socket2::Socket;
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
-use crate::files::IgnoreNotFound;
+use capsid_core::IgnoreNotFound;
 
 #[derive(Debug, Clone)]
 pub enum Transport {

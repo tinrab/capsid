@@ -3,13 +3,14 @@ mod routes;
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, diagnostic, net};
+use capsid_host::{ServiceTask, net};
 use capsid_model::{
     AttemptId, Instance, Isolation, ProcessIdentity, Runtime, RuntimeMode, api::route,
     cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
 };
-use capsid_protocol::{ErrorReport, ports};
+use capsid_protocol::ports;
 use capsid_worker::InstanceFeed;
 use capsid_workspace_host::storage;
 use hyper::server::conn::http1;

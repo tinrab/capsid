@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest};
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, remove_synced};
+use capsid_host::{StateLayout, remove_synced};
 use capsid_identity::{MemberInfo, SigningRequest, private_read};
 use capsid_model::{RequestId, cluster::Role};
 use serde::{Deserialize, Serialize};

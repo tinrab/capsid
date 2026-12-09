@@ -7,8 +7,9 @@ use std::{
 };
 
 use capsid_attempt::{ProcessState, Snapshot as Status, network::NetworkOptions};
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
+use capsid_host::{FileLock, StateLayout};
 use capsid_identity::private_read;
 use capsid_model::versions;
 use serde::{Deserialize, Serialize};

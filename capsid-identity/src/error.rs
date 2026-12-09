@@ -1,7 +1,6 @@
 use std::{borrow::Cow, io};
 
-use capsid_host::Categorized;
-use capsid_model::Category;
+use capsid_core::{Categorized, Category};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 

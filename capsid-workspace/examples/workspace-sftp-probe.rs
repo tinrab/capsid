@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_protocol::ErrorReport;
+use capsid_core::ErrorReport;
 use nix::{
     sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags},
     unistd::{self, Gid, Uid},

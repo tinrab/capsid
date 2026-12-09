@@ -7,6 +7,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub use backup::{Restored, backup, backup_index, restore, seed};
+use capsid_core::sync::lock;
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftSnapshotBuilder, Snapshot, SnapshotMeta,
     StorageError, StoredMembership, storage::RaftStateMachine,
@@ -16,12 +18,9 @@ use rusqlite::{
     backup::Progress, params, session::ConflictAction,
 };
 
-pub use backup::{Restored, backup, backup_index, restore, seed};
-
 use crate::{
     BasicNode, Error, MemberId, Outcome, Result, TypeConfig,
     error::storage,
-    lock,
     log::{self, connect, first_index, last_index, read_meta, write_meta},
     snapshot::{self, Files},
 };

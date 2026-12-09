@@ -17,14 +17,14 @@ use std::fs;
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{Grant, Route};
 use capsid_cluster_registry::{self as registry, Registry};
+use capsid_core::{Category, encoding};
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{ControlTransport, Credentials, private_read};
 use capsid_model::{
-    Category, ClusterId, NodeId, RequestId,
+    ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
     versions,
 };
-use capsid_protocol::encoding;
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 

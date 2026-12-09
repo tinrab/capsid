@@ -10,14 +10,9 @@ mod log;
 mod network;
 mod snapshot;
 
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
-use capsid_protocol::duration_ms;
+use capsid_core::millis;
 pub use command::{Command, Outcome};
 pub use database::{
     Restored, applied_index, backup, backup_index, caught_up, replicated_tables, restore, seed,
@@ -50,12 +45,6 @@ pub struct Timing {
     pub snapshot_entries: u64,
 }
 
-// A holder that panicked leaves the guarded connection or state consistent
-// between statements, so later callers continue with it.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 pub async fn start<T: Transport>(
     id: MemberId,
     log: &Path,
@@ -64,10 +53,10 @@ pub async fn start<T: Transport>(
     timing: Timing,
 ) -> Result<Raft> {
     let store = DatabaseStore::open(databases, log)?;
-    let election = duration_ms(timing.election);
+    let election = millis(timing.election);
     let config = Config {
         cluster_name: "capsid".into(),
-        heartbeat_interval: duration_ms(timing.heartbeat),
+        heartbeat_interval: millis(timing.heartbeat),
         election_timeout_min: election,
         election_timeout_max: election.saturating_mul(2),
         snapshot_policy: SnapshotPolicy::LogsSinceLast(timing.snapshot_entries),
