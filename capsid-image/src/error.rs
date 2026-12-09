@@ -93,11 +93,7 @@ impl fmt::Display for Limit {
     }
 }
 
-impl From<rustix::io::Errno> for Error {
-    fn from(error: rustix::io::Errno) -> Self {
-        Self::Io(error.into())
-    }
-}
+capsid_core::errno_conversion!(Error);
 
 impl Error {
     capsid_core::failure_constructors!();

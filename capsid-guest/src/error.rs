@@ -49,11 +49,7 @@ impl From<nix::errno::Errno> for Error {
     }
 }
 
-impl From<rustix::io::Errno> for Error {
-    fn from(error: rustix::io::Errno) -> Self {
-        Self::Io(error.into())
-    }
-}
+capsid_core::errno_conversion!(Error);
 
 impl From<capsid_core::thread::Panicked> for Error {
     fn from(error: capsid_core::thread::Panicked) -> Self {

@@ -52,8 +52,4 @@ impl Categorized for Error {
     }
 }
 
-impl From<rustix::io::Errno> for Error {
-    fn from(error: rustix::io::Errno) -> Self {
-        Self::Io(error.into())
-    }
-}
+capsid_core::errno_conversion!(Error);
