@@ -179,6 +179,7 @@ pub(crate) struct WorkerArgs {
 }
 
 pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitCode> {
+    capsid_host::raise_descriptor_limit()?;
     let settings = args.labels.settings()?;
     daemon::serve(daemon::Config {
         state_dir: args.state_dir,
@@ -197,6 +198,7 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
 }
 
 pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
+    capsid_host::raise_descriptor_limit()?;
     let connectivity = match args.ingress_endpoint {
         Some(endpoint) => Some(Connectivity::Direct(endpoint)),
         None if args.libp2p_ingress => Some(Connectivity::Libp2p),

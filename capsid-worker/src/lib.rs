@@ -22,9 +22,10 @@ use std::{
 
 use capsid_attempt::network::NetworkOptions;
 use capsid_checkpoint as checkpoint;
-use capsid_core::{ErrorReport, diagnostic, files, len_u64, procfs};
+use capsid_core::{ErrorReport, diagnostic, files, len_u64, procfs, units::GIB};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, Runtime, RuntimeMode, checkpoint::Compatibility, time::BootId,
@@ -158,6 +159,17 @@ pub struct Worker {
     cpu_overcommit: NonZeroU8,
 }
 
+// What a worker that only pretends to run its sandboxes has room for.
+const SIMULATED_CAPACITY: Capacity = Capacity {
+    logical_cpus: 256,
+    vcpus: 1024,
+    memory_total_mib: 1024 * 1024,
+    memory_available_mib: 1024 * 1024,
+    storage_total_bytes: 16 * 1024 * GIB,
+    storage_available_bytes: 16 * 1024 * GIB,
+    gpus: 0,
+};
+
 impl Worker {
     fn egress(&self) -> Result<&Source> {
         self.egress
@@ -209,9 +221,25 @@ impl Worker {
             .saturating_mul(u64::from(self.cpu_overcommit.get())))
     }
 
-    pub fn inspect_node(&self) -> Result<Report> {
+    fn capacity(&self) -> Result<Capacity> {
+        if fault::simulated(&self.root) {
+            return Ok(SIMULATED_CAPACITY);
+        }
+
         let memory = procfs::meminfo()?;
         let filesystem = statvfs(&*self.root)?;
+        Ok(Capacity {
+            logical_cpus: thread::available_parallelism()?.get(),
+            vcpus: self.vcpus()?,
+            memory_total_mib: memory.total_mib,
+            memory_available_mib: memory.available_mib,
+            storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
+            storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
+            gpus: self.drivers.gpus().len(),
+        })
+    }
+
+    pub fn inspect_node(&self) -> Result<Report> {
         Ok(Report {
             restore: self.restore_compatibility(),
             peer_network: self.budget.peer_network(),
@@ -232,15 +260,7 @@ impl Worker {
             runtimes: self.drivers.runtimes(),
             diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
             minimum_isolation: self.drivers.minimum_isolation(),
-            capacity: Capacity {
-                logical_cpus: thread::available_parallelism()?.get(),
-                vcpus: self.vcpus()?,
-                memory_total_mib: memory.total_mib,
-                memory_available_mib: memory.available_mib,
-                storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
-                storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
-                gpus: self.drivers.gpus().len(),
-            },
+            capacity: self.capacity()?,
         })
     }
 

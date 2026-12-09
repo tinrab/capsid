@@ -5,7 +5,7 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use capsid_core::sync;
@@ -15,6 +15,10 @@ use tokio::sync::watch;
 use crate::work::Changed;
 
 pub const MAX_READ_WAIT: Duration = Duration::from_secs(30);
+
+// How long after a controller starts to lead its workers may take to connect
+// to it: a few of their polls.
+const RETURN_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub struct Commits {
@@ -31,6 +35,8 @@ pub struct Commits {
     workloads: Mutex<Changed<WorkloadId>>,
 
     room: AtomicBool,
+
+    led_since: Mutex<Option<Instant>>,
 
     routes: watch::Sender<u64>,
 }
@@ -61,6 +67,7 @@ impl Default for Commits {
             workers: Mutex::default(),
             workloads: Mutex::new(Changed::All),
             room: AtomicBool::new(true),
+            led_since: Mutex::default(),
             routes: watch::Sender::new(0),
         }
     }
@@ -144,12 +151,23 @@ impl Commits {
 
     // A controller that starts to lead has missed the commits of the last
     // leader, so it looks at everything once.
-    pub fn forget(&self) {
+    pub fn lead(&self) {
+        *sync::lock(&self.led_since) = Some(Instant::now());
+        self.forget();
+    }
+
+    pub(crate) fn forget(&self) {
         self.workloads_changed(Changed::All);
         for worker in sync::lock(&self.workers).values_mut() {
             worker.work = Changed::All;
             worker.changed.send_modify(bump);
         }
+    }
+
+    // Whether workers may still be on their way to this leader. Their sessions
+    // end with the last one, so until then they look offline.
+    pub fn workers_returning(&self) -> bool {
+        sync::lock(&self.led_since).is_some_and(|since| since.elapsed() < RETURN_TIME)
     }
 
     // Takes the workloads that the control loop now looks at.

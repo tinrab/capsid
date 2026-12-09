@@ -3,7 +3,7 @@ use super::*;
 pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(
         &[route::WORKLOADS],
-        dispatch(workloads::List, &mut world.core),
+        dispatch(workloads::List { after: None }, &mut world.core).map(|page| page.records),
     )?;
     cases.refused(
         &[route::WORKLOADS],

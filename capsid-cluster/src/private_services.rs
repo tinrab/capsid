@@ -30,6 +30,10 @@ use tokio_rustls::server;
 // caller's worker tries the next; all of them share `CONNECT_TIMEOUT`.
 const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
 
+// From all sandboxes of this worker; each takes up to
+// `forwarding::MAX_CONNECTIONS` of them.
+const MAX_CONNECTIONS: usize = 1024;
+
 // Half of what the reply to a worker's poll may hold, which also carries its
 // commands.
 const MAX_TABLE_BYTES: usize = EXECUTION_BODY_LIMIT / 2;
@@ -127,7 +131,7 @@ impl Gateway {
         let task = ServiceTask::spawn("private worker gateway", move |stop| async move {
             let result = net::serve_connections(
                 listener,
-                forwarding::MAX_CONNECTIONS,
+                MAX_CONNECTIONS,
                 stop,
                 "private service connection denied or failed",
                 move |stream| {

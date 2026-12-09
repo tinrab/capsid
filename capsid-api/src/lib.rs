@@ -25,6 +25,7 @@ mod keyring;
 mod ledgers;
 mod metrics;
 mod networks;
+mod pages;
 mod peer;
 mod pools;
 mod profiles;

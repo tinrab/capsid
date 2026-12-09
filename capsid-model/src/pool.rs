@@ -16,7 +16,7 @@ use crate::{
 
 pub const MAX_POOLS: u64 = 32;
 
-pub const MAX_MEMBERS: u16 = 16;
+pub const MAX_MEMBERS: u16 = 256;
 
 // The most members that are not removed across every pool in the cluster.
 pub const MAX_LIVE_MEMBERS: u64 = 4096;
@@ -100,9 +100,9 @@ impl Validate for Spec {
             || self.max_lease_ms > MAX_LEASE_MS
             || !(100..=300_000).contains(&self.ready_timeout_ms)
         {
-            return Err(Error::invalid(
-                "pool requires ready <= max_total, max_total 1..16, and 0 < lease_ms <= max_lease_ms <= 86400000",
-            ));
+            return Err(Error::invalid(format!(
+                "pool requires ready <= max_total, max_total 1..{MAX_MEMBERS}, and 0 < lease_ms <= max_lease_ms <= {MAX_LEASE_MS}"
+            )));
         }
         self.run().validate()
     }

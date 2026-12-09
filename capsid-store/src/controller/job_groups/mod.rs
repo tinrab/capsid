@@ -3,7 +3,11 @@ mod manage;
 mod submit;
 
 use capsid_authority::Changed;
-use capsid_database::{Resource, Result, StoreError, records, target::Target};
+use capsid_database::{
+    Resource, Result, StoreError,
+    records::{self, Page},
+    target::Target,
+};
 use capsid_model::{
     Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
     job::{
@@ -37,6 +41,17 @@ const UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER: &str =
     "UPDATE job_group_members SET queue_order = ?1 WHERE workload = ?2";
 
 const LAST_QUEUE_ORDER: &str = "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members";
+
+const PAGE: &str = concat!(
+    "
+    SELECT id, record FROM job_groups
+    WHERE name IS NOT NULL
+        AND (?2 IS NULL OR id > ?2)
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY id"
+);
 
 const LIST_JOB_GROUPS: &str = concat!(
     "SELECT record FROM job_groups
@@ -396,6 +411,10 @@ impl ControllerStore {
 
     pub fn find_job_group(&self, target: impl Into<Target<JobGroupId>>) -> Result<Group> {
         named::find_named::<Group>(&self.connection, self.scope, target)
+    }
+
+    pub fn page_job_groups(&self, after: Option<&str>) -> Result<Page<Group>> {
+        records::page(&self.connection, PAGE, params![self.scope.glob(), after])
     }
 
     pub fn list_job_groups(&self) -> Result<Vec<Group>> {

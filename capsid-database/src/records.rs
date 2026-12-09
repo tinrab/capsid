@@ -48,6 +48,47 @@ pub fn list<T: DeserializeOwned>(
         .collect()
 }
 
+// Part of a list in the order of its IDs, and the ID to go on after.
+#[derive(Debug)]
+pub struct Page<T> {
+    pub records: Vec<T>,
+
+    pub next: Option<String>,
+}
+
+pub const PAGE_RECORDS: usize = 500;
+
+// Below what a client takes in one reply, with room for the last record.
+const PAGE_BYTES: usize = 4 * 1024 * 1024;
+
+// Reads the query's IDs and records until the page is full.
+pub fn page<T: DeserializeOwned>(
+    connection: &Connection,
+    sql: &str,
+    params: impl Params,
+) -> Result<Page<T>> {
+    let mut statement = connection.prepare_cached(sql)?;
+    let mut rows = statement.query(params)?;
+    let (mut records, mut bytes, mut last) = (Vec::new(), 0, None);
+    while let Some(row) = rows.next()? {
+        if records.len() >= PAGE_RECORDS || bytes >= PAGE_BYTES {
+            return Ok(Page {
+                records,
+                next: last,
+            });
+        }
+
+        let record: String = row.get(1)?;
+        bytes += record.len();
+        records.push(decode(&record)?);
+        last = Some(row.get(0)?);
+    }
+    Ok(Page {
+        records,
+        next: None,
+    })
+}
+
 pub fn values<T: FromSql>(
     connection: &Connection,
     sql: &str,

@@ -15,7 +15,13 @@ use crate::{
 
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 
-pub const ACTIVE_CAPACITY: u64 = 128;
+// The instances that may run on one worker at a time.
+pub const ACTIVE_CAPACITY: u64 = 1024;
+
+// The instances one worker keeps, stopped ones included. Only this one is also
+// checked by the worker, which hears of a stop later than the controller and
+// must not refuse what the controller accepted.
+pub const KEPT_CAPACITY: u64 = 8 * ACTIVE_CAPACITY;
 
 pub const HISTORY_CAPACITY: u64 = 16;
 

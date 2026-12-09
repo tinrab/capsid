@@ -321,7 +321,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
     let limits = Http {
         body_bytes: 1,
         buffer_bytes: 1024,
-        max_active: 64,
+        max_active: 1024,
         ..Http::default()
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing.clone())?;
@@ -392,7 +392,7 @@ fn test_http_dispatch_falls_through_from_a_busy_canary_to_the_other_revision() -
     let limits = Http {
         body_bytes: 1,
         buffer_bytes: 1024,
-        max_active: 64,
+        max_active: 1024,
         ..Http::default()
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing)?;
@@ -408,8 +408,8 @@ fn test_http_dispatch_falls_through_from_a_busy_canary_to_the_other_revision() -
         reason = "the leases hold their connection slots until the test ends"
     )]
     let mut leases = Vec::new();
-    let mut cursor = 1;
     for _ in 0..forwarding::MAX_CONNECTIONS {
+        let mut cursor = 1;
         let mut lease = ports
             .shared
             .admit()
@@ -422,6 +422,7 @@ fn test_http_dispatch_falls_through_from_a_busy_canary_to_the_other_revision() -
         );
         leases.push(lease);
     }
+    let mut cursor = 1;
     let mut busy = ports
         .shared
         .admit()

@@ -3,12 +3,13 @@ pub mod route;
 use std::borrow::Cow;
 
 use capsid_core::Category;
-use capsid_protocol::{ExecOverrides, copy, session};
+use capsid_protocol::{ExecOverrides, copy, forwarding, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
-    RunSpec, RuntimeMode, SecretReference, bundle, project::Share,
+    RunSpec, RuntimeMode, SecretReference, bundle, execution, job::group, pool, project::Share,
+    workload,
 };
 
 pub const VERSION: u32 = 1;
@@ -29,6 +30,9 @@ pub const FOLLOWER_HEADER: &str = "x-capsid-follower";
 // The node of the leader a follower knows, which clients holding API
 // endpoints by node move to.
 pub const LEADER_NODE_HEADER: &str = "x-capsid-leader-node";
+
+// On part of a list: the `after` that reads on from it.
+pub const NEXT_HEADER: &str = "x-capsid-next";
 
 pub const TRANSFER_HEADER: &str = "x-capsid-transfer";
 
@@ -298,9 +302,41 @@ pub struct Health {
     #[serde(default)]
     pub remote_attachment_channels: Option<AttachmentUsage>,
 
-    pub max_published_ports: usize,
+    pub limits: Limits,
+}
 
-    pub max_routed_targets: usize,
+// The limits a client may want to know before it asks for more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    pub workloads: u64,
 
-    pub historical_attempt_capacity: u64,
+    pub replicas: u16,
+
+    pub pool_members: u16,
+
+    pub pool_wait_ms: u64,
+
+    pub group_concurrency: u16,
+
+    pub instances_per_worker: u64,
+
+    pub published_ports: usize,
+
+    pub connections_per_replica: usize,
+
+    pub attempt_history: u64,
+}
+
+impl Limits {
+    pub const CURRENT: Self = Self {
+        workloads: workload::MAX_WORKLOADS,
+        replicas: workload::MAX_REPLICAS,
+        pool_members: pool::MAX_MEMBERS,
+        pool_wait_ms: pool::MAX_WAIT_MS,
+        group_concurrency: group::MAX_CONCURRENCY,
+        instances_per_worker: execution::ACTIVE_CAPACITY,
+        published_ports: forwarding::MAX_PORTS,
+        connections_per_replica: forwarding::MAX_CONNECTIONS,
+        attempt_history: execution::HISTORY_CAPACITY,
+    };
 }

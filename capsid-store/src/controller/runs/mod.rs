@@ -4,7 +4,7 @@ use capsid_model::{
     NodeId, ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
     ProjectId, RequestId, RunSpec, StartupStage,
     api::Creation,
-    execution::ACTIVE_CAPACITY,
+    execution::{ACTIVE_CAPACITY, KEPT_CAPACITY},
     restart::Control,
     run::{self, RunIntent, RunSource, RunStage},
     time::UnixMillis,
@@ -29,7 +29,7 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-const MAX_PENDING_RUNS: u64 = 128;
+const MAX_PENDING_RUNS: u64 = 1024;
 
 const PENDING_RUNS: &str = concat!(
     "
@@ -173,6 +173,10 @@ const NAME_IN_USE: &str = "
         OR EXISTS(SELECT 1 FROM run_intents WHERE name = ?1 AND project = ?2)";
 
 const ACTIVE_ON_WORKER: &str = "
+    SELECT COUNT(*) FROM instances
+    WHERE worker = ?1 AND state NOT IN ('stopped', 'failed', 'removed')";
+
+const KEPT_ON_WORKER: &str = "
     SELECT COUNT(*) FROM instances
     WHERE worker = ?1 AND state <> 'removed'";
 
@@ -567,9 +571,14 @@ fn place(
     };
     placement::admit_node(tx, worker)?;
     records::ensure_capacity(tx, ACTIVE_ON_WORKER, [worker], ACTIVE_CAPACITY, || {
-        StoreError::quota_exceeded(
-            "worker accepted-instance capacity reached; remove stopped instances before adding work",
-        )
+        StoreError::quota_exceeded(format!(
+            "worker runs {ACTIVE_CAPACITY} instances, the most it may"
+        ))
+    })?;
+    records::ensure_capacity(tx, KEPT_ON_WORKER, [worker], KEPT_CAPACITY, || {
+        StoreError::quota_exceeded(format!(
+            "worker keeps {KEPT_CAPACITY} instances, the most it may; remove stopped ones"
+        ))
     })?;
     Ok(Placed::Worker(worker))
 }

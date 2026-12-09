@@ -185,6 +185,12 @@ pub fn service_capacity(root: &StateRoot, request: RequestId) -> Result<()> {
     )
 }
 
+// Whether this worker only pretends to run its sandboxes, so that a suite can
+// have many more than the machine holds. All else about the worker is real.
+pub fn simulated(root: &StateRoot) -> bool {
+    matches!(Fault::armed(root, "simulate_sandboxes"), Ok(Some(_)))
+}
+
 pub fn restart_delay(root: &StateRoot, normal: Duration) -> Duration {
     if matches!(Fault::armed(root, "restart_fast_backoff"), Ok(Some(_))) {
         FAST_RESTART_DELAY

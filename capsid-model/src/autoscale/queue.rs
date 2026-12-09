@@ -142,3 +142,39 @@ pub enum Operation {
         target: PublicationTarget,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+
+    use super::*;
+    use crate::{AttemptId, InstanceId, RevisionId, workload::MAX_REPLICAS};
+
+    #[test]
+    fn test_a_report_of_the_most_workers_fits_an_api_request() -> Result {
+        const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+        let report = Report {
+            authority: Authority {
+                reporter: ReporterId::new(),
+                epoch: ReporterEpoch::new(),
+                policy_generation: u64::MAX,
+            },
+            sequence: u64::MAX,
+            queued: u64::MAX,
+            active: u64::MAX,
+            oldest_waiting_ms: Some(u64::MAX),
+            workers: (0..MAX_REPLICAS)
+                .map(|_| Activity {
+                    target: PublicationTarget {
+                        revision: RevisionId::new(),
+                        instance: InstanceId::new(),
+                        attempt: AttemptId::new(),
+                    },
+                    active: u32::MAX,
+                })
+                .collect(),
+        };
+        assert!(serde_json::to_vec(&report)?.len() < MAX_REQUEST_BODY_BYTES);
+        Ok(())
+    }
+}

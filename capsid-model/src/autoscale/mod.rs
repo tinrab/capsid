@@ -10,9 +10,14 @@ use crate::{
     error::{Error, Result},
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
     time::UnixMillis,
+    workload::MAX_REPLICAS,
 };
 
-pub(crate) const REPLICA_BOUNDS: &str = "autoscale replica bounds require 0 <= min_replicas <= max_replicas and 1 <= max_replicas <= 16";
+pub(crate) fn replica_bounds() -> Error {
+    Error::invalid(format!(
+        "autoscale replica bounds require 0 <= min_replicas <= max_replicas and 1 <= max_replicas <= {MAX_REPLICAS}"
+    ))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -46,7 +51,7 @@ impl Default for Policy {
 impl Validate for Policy {
     fn validate(&self) -> Result<()> {
         if self.max_replicas == 0 || self.min_replicas > self.max_replicas {
-            return Err(Error::invalid(REPLICA_BOUNDS));
+            return Err(replica_bounds());
         }
 
         self.source.validate()?;

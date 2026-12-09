@@ -71,7 +71,7 @@ const DELETE_OUTBOX: &str = "DELETE FROM execution_outbox WHERE instance = ?1";
 
 const OBSERVATION: &str = "worker observation sequence";
 
-const ACTIVE_INTENTS: &str = "
+const KEPT_INTENTS: &str = "
     SELECT COUNT(*) FROM execution_intents
     WHERE json_extract(record, '$.instance.observed.kind') <> 'removed'";
 
@@ -663,10 +663,10 @@ fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<()> {
     let command = &delivery.command;
     records::ensure_capacity(
         connection,
-        ACTIVE_INTENTS,
+        KEPT_INTENTS,
         [],
-        execution::ACTIVE_CAPACITY,
-        || StoreError::quota_exceeded("worker accepted instance capacity reached"),
+        execution::KEPT_CAPACITY,
+        || StoreError::quota_exceeded("worker keeps as many instances as it can"),
     )?;
     if command.instance.previous_attempt.is_some() || command.attempts.len() != 1 {
         return Err(StoreError::conflict(

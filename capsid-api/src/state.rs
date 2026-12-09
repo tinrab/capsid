@@ -3,6 +3,7 @@ use std::{
     net::SocketAddr,
     os::fd::{AsFd, OwnedFd},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -22,7 +23,7 @@ use capsid_host::{StateRoot, net, secret::Keyring};
 use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
 use hyper::upgrade;
 use hyper_util::rt;
-use tokio::{net::UnixListener, sync::Semaphore};
+use tokio::{net::UnixListener, sync::Semaphore, time};
 
 use crate::{activity, delegations, metrics, rates, sessions, tokens::Caller, transfers};
 
@@ -72,6 +73,8 @@ pub(crate) struct ApiState {
     pub(crate) caller: Option<Arc<Caller>>,
 }
 
+const RETURN_INTERVAL: Duration = Duration::from_millis(100);
+
 pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
 
 pub(crate) fn octet_stream(body: impl IntoResponse) -> Response {
@@ -91,6 +94,22 @@ impl ApiState {
             activity::note_request(id);
         }
         self.controller.call_as(caller.requester(), request).await
+    }
+
+    // Makes a request that needs a worker online. A worker that is still on its
+    // way back to a new leader gets the time to connect.
+    pub(crate) async fn call_worker<R: Request>(
+        &self,
+        request: impl Fn() -> R,
+    ) -> Result<R::Reply> {
+        loop {
+            match self.call(request()).await {
+                Err(error) if error.is_busy() && self.commits.workers_returning() => {
+                    time::sleep(RETURN_INTERVAL).await;
+                }
+                answer => return answer,
+            }
+        }
     }
 
     // A control request's reply as the JSON body of the answer.

@@ -37,7 +37,9 @@ use crate::{
     admission,
     attachments::{self, Client},
     control::instances::{self as control, StartReply},
-    octet_stream, tcp,
+    octet_stream,
+    pages::{Listed, PageQuery},
+    tcp,
 };
 
 const START_REDIRECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -95,8 +97,9 @@ async fn run(state: ApiState, Json(mut request): Json<RunRequest>) -> Result<Jso
     state.reply(control::Run { request }).await
 }
 
-async fn list(state: ApiState) -> Result<Json<Vec<Instance>>> {
-    state.reply(control::List).await
+async fn list(state: ApiState, Query(query): Query<PageQuery>) -> Result<Listed<Instance>> {
+    let after = query.after;
+    state.call(control::List { after }).await.map(Listed)
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Instance>> {

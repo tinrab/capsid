@@ -25,7 +25,9 @@ impl Validate for Budget {
     fn validate(&self) -> Result<()> {
         let (Self::MinReady(count) | Self::MaxUnavailable(count)) = *self;
         if count > MAX_REPLICAS {
-            return Err(Error::invalid("disruption budget counts must be 0..16"));
+            return Err(Error::invalid(format!(
+                "disruption budget counts must be 0..{MAX_REPLICAS}"
+            )));
         }
         Ok(())
     }
@@ -115,7 +117,7 @@ mod tests {
         assert!(
             serde_json::from_str::<Budget>(r#"{"min_ready": 2, "max_unavailable": 1}"#).is_err()
         );
-        assert!(Budget::MaxUnavailable(17).validate().is_err());
+        assert!(Budget::MaxUnavailable(MAX_REPLICAS + 1).validate().is_err());
         Ok(())
     }
 }

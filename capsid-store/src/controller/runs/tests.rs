@@ -1,7 +1,7 @@
 use crate::testing::new_instance;
 use std::io;
 
-use capsid_core::testing::Result;
+use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
@@ -10,7 +10,7 @@ use capsid_model::{
 };
 
 use crate::{
-    controller::*,
+    controller::{runs::MAX_PENDING_RUNS, *},
     testing::{self, valid_name},
 };
 
@@ -73,7 +73,7 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
     let mut store = testing::store()?;
     let first = RequestId::new();
     store.begin_run(first, input("first"), source())?;
-    for index in 1..128 {
+    for index in 1..MAX_PENDING_RUNS {
         store.begin_run(
             RequestId::new(),
             input(&format!("pending-{index}")),
@@ -88,7 +88,7 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
     assert!(store.get_run_intent(overflow)?.is_none());
     store.cancel_run(first)?;
     store.begin_run(overflow, input("overflow"), source())?;
-    assert_eq!(store.list_pending_runs()?.len(), 128);
+    assert_eq!(len_u64(store.list_pending_runs()?.len()), MAX_PENDING_RUNS);
     Ok(())
 }
 

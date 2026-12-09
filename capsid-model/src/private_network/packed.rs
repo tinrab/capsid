@@ -1,0 +1,258 @@
+use std::{collections::BTreeMap, net::Ipv4Addr, num::NonZeroU16};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    InstanceId, ServiceId,
+    error::{Error, Result},
+    private_network::{CallRoute, Canary, Endpoint, HttpRule, Identity, Routes, ServeRoute},
+};
+
+// Replicas of one workload reach the same backends and admit the same callers,
+// so the stored and sent form of `Routes` holds each of those lists once.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Packed {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    backends: Vec<Backends>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    callers: Vec<Callers>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    calls: Vec<Call>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    serves: Vec<Serve>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Backends {
+    endpoints: Vec<Endpoint>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    canary: Option<Canary>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Callers {
+    endpoints: Vec<Endpoint>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    http: Vec<HttpRule>,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    identities: BTreeMap<InstanceId, Identity>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    caller: Endpoint,
+
+    address: Ipv4Addr,
+
+    port: NonZeroU16,
+
+    service: ServiceId,
+
+    // A position in `backends`.
+    to: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Serve {
+    backend: Endpoint,
+
+    service: ServiceId,
+
+    port: NonZeroU16,
+
+    // A position in `callers`.
+    from: usize,
+}
+
+fn position<T: PartialEq>(lists: &mut Vec<T>, list: T) -> usize {
+    if let Some(known) = lists.iter().position(|known| *known == list) {
+        return known;
+    }
+
+    lists.push(list);
+    lists.len() - 1
+}
+
+fn at<T: Clone>(lists: &[T], position: usize) -> Result<T> {
+    lists
+        .get(position)
+        .cloned()
+        .ok_or_else(|| Error::invalid("private route names a list that is not in its table"))
+}
+
+impl From<Routes> for Packed {
+    fn from(routes: Routes) -> Self {
+        let (mut backends, mut callers) = (Vec::new(), Vec::new());
+        let calls = routes
+            .calls
+            .into_iter()
+            .map(|route| Call {
+                caller: route.caller,
+                address: route.address,
+                port: route.port,
+                service: route.service,
+                to: position(
+                    &mut backends,
+                    Backends {
+                        endpoints: route.backends,
+                        canary: route.canary,
+                    },
+                ),
+            })
+            .collect();
+        let serves = routes
+            .serves
+            .into_iter()
+            .map(|route| Serve {
+                backend: route.backend,
+                service: route.service,
+                port: route.port,
+                from: position(
+                    &mut callers,
+                    Callers {
+                        endpoints: route.callers,
+                        http: route.http,
+                        identities: route.identities,
+                    },
+                ),
+            })
+            .collect();
+        Self {
+            backends,
+            callers,
+            calls,
+            serves,
+        }
+    }
+}
+
+impl TryFrom<Packed> for Routes {
+    type Error = Error;
+
+    fn try_from(packed: Packed) -> Result<Self> {
+        let calls = packed
+            .calls
+            .into_iter()
+            .map(|call| {
+                let Backends { endpoints, canary } = at(&packed.backends, call.to)?;
+                Ok(CallRoute {
+                    caller: call.caller,
+                    address: call.address,
+                    port: call.port,
+                    service: call.service,
+                    backends: endpoints,
+                    canary,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let serves = packed
+            .serves
+            .into_iter()
+            .map(|serve| {
+                let Callers {
+                    endpoints,
+                    http,
+                    identities,
+                } = at(&packed.callers, serve.from)?;
+                Ok(ServeRoute {
+                    backend: serve.backend,
+                    service: serve.service,
+                    port: serve.port,
+                    callers: endpoints,
+                    http,
+                    identities,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { calls, serves })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+
+    use super::*;
+    use crate::{AttemptId, NodeId, workload::MAX_REPLICAS};
+
+    fn endpoints(count: u16) -> Vec<Endpoint> {
+        (0..count)
+            .map(|_| Endpoint {
+                instance: InstanceId::new(),
+                attempt: AttemptId::new(),
+                node: NodeId::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_replicas_share_their_lists_and_every_route_reads_back() -> Result {
+        const LIST_BYTES: usize = 64 * 1024;
+        let port = NonZeroU16::new(8080).ok_or("zero port")?;
+        let service = ServiceId::new();
+        let (callers, backends) = (endpoints(MAX_REPLICAS), endpoints(MAX_REPLICAS));
+        let mut routes = Routes {
+            calls: callers
+                .iter()
+                .map(|caller| CallRoute {
+                    caller: *caller,
+                    address: Ipv4Addr::new(198, 19, 0, 1),
+                    port,
+                    service,
+                    backends: backends.clone(),
+                    canary: None,
+                })
+                .collect(),
+            serves: backends
+                .iter()
+                .map(|backend| ServeRoute {
+                    backend: *backend,
+                    service,
+                    port,
+                    callers: callers.clone(),
+                    http: Vec::new(),
+                    identities: BTreeMap::new(),
+                })
+                .collect(),
+        };
+        // One backend admits fewer, and keeps a list of its own.
+        routes.serves[0].callers.truncate(1);
+        let packed = Packed::from(routes.clone());
+        assert_eq!((packed.backends.len(), packed.callers.len()), (1, 2));
+
+        let bytes = serde_json::to_vec(&routes)?;
+        assert!(bytes.len() < 8 * LIST_BYTES, "{}", bytes.len());
+        assert_eq!(serde_json::from_slice::<Routes>(&bytes)?, routes);
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_route_to_a_missing_list_is_refused() -> Result {
+        let mut packed = Packed::from(Routes {
+            calls: vec![CallRoute {
+                caller: endpoints(1)[0],
+                address: Ipv4Addr::LOCALHOST,
+                port: NonZeroU16::MIN,
+                service: ServiceId::new(),
+                backends: endpoints(1),
+                canary: None,
+            }],
+            serves: Vec::new(),
+        });
+        packed.backends.clear();
+        let bytes = serde_json::to_vec(&packed)?;
+        assert!(serde_json::from_slice::<Routes>(&bytes).is_err());
+        Ok(())
+    }
+}

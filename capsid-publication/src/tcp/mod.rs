@@ -4,7 +4,7 @@ use std::{
 
 use capsid_error::Result;
 use capsid_host::net;
-use capsid_model::{AttemptId, PublishedPort};
+use capsid_model::{AttemptId, PublishedPort, publication::Tcp};
 use capsid_protocol::forwarding;
 use capsid_runtime::Channel;
 use tokio::{
@@ -14,6 +14,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    conversion::to_usize,
     listener::{self, ServerThread},
     routing::{Backends, ConnectionCount, Connections, Endpoint, Routing, Upstream},
 };
@@ -23,6 +24,7 @@ pub struct TcpPorts {
     listeners: Vec<(StdTcpListener, PublishedPort)>,
     bindings: Vec<PublishedPort>,
     connections: Connections,
+    admitted: usize,
     server: Option<ServerThread>,
 }
 
@@ -36,8 +38,16 @@ impl TcpPorts {
             bindings: listeners.iter().map(|(_, port)| port.clone()).collect(),
             listeners,
             connections: Connections::default(),
+            // One attempt takes no more than this.
+            admitted: forwarding::MAX_CONNECTIONS,
             server: None,
         }
+    }
+
+    // Ports of a service share its limit between its replicas.
+    pub fn limited(mut self, limits: &Tcp) -> Result<Self> {
+        self.admitted = to_usize(limits.max_connections, "TCP connection limit")?;
+        Ok(self)
     }
 
     pub fn start(&mut self, channel: Channel, attempt: AttemptId) -> Result<()> {
@@ -56,10 +66,10 @@ impl TcpPorts {
         }
 
         let listeners = mem::take(&mut self.listeners);
-        let connections = self.connections.clone();
+        let (connections, admitted) = (self.connections.clone(), self.admitted);
         self.server = Some(ServerThread::spawn(
             "TCP publication service",
-            move |stop| serve(listeners, routing, connections, stop),
+            move |stop| serve(listeners, routing, connections, admitted, stop),
         )?);
         Ok(())
     }
@@ -88,9 +98,10 @@ async fn serve(
     listeners: Vec<(StdTcpListener, PublishedPort)>,
     routing: Routing,
     connections: Connections,
+    admitted: usize,
     stop: CancellationToken,
 ) -> Result<()> {
-    let permits = Arc::new(Semaphore::new(forwarding::MAX_CONNECTIONS));
+    let permits = Arc::new(Semaphore::new(admitted));
     listener::serve_ports(listeners, |listener, binding| {
         serve_port(
             listener,
@@ -141,8 +152,13 @@ fn select(
     connections: &Connections,
 ) -> Option<(Endpoint, NonZeroU16, ConnectionCount)> {
     let backends = routing.read();
-    let (endpoint, port) = backends.candidates(binding, cursor).into_iter().next()?;
-    Some((endpoint.clone(), port, connections.open(endpoint.attempt)))
+    backends
+        .candidates(binding, cursor)
+        .into_iter()
+        .find_map(|(endpoint, port)| {
+            let count = connections.open(endpoint.attempt)?;
+            Some((endpoint.clone(), port, count))
+        })
 }
 
 async fn forward(

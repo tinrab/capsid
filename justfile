@@ -229,6 +229,11 @@ test-placement *args:
 test-ha *args:
     {{ python }} scripts/test_ha.py "$@"
 
+# Run 1,000 simulated sandboxes on eight workers and lose the leader meanwhile; needs a fault-injection build.
+[positional-arguments]
+test-scale *args:
+    {{ python }} scripts/test_scale.py "$@"
+
 # Build the guest protocol examples as an OCI layout archive with Docker buildx.
 build-ledger-image output:
     docker buildx build --build-context sdk=sdk/python --output type=oci,dest={{ output }} examples/ledgers

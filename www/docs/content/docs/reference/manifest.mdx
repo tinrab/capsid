@@ -34,7 +34,7 @@ In TOML, put plain fields like `replicas` before the first `[table]`.
 | ---------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`     | required  | Up to 63 characters. Deploying the same name again updates the workload                                                                              |
 | `kind`     | required  | `service`, `job`, or `system`                                                                                                                        |
-| `replicas` | 1         | How many copies to run, 0 to 16. Jobs and system workloads leave it out                                                                              |
+| `replicas` | 1         | How many copies to run, 0 to 256. Jobs and system workloads leave it out                                                                              |
 | `failover` | `retain`  | When a worker can't be reached: `retain` waits for it, `replace_unreachable` starts a replacement. The second needs a service with cluster placement |
 | `ordering` | `ordered` | For services with `[volumes]`: `ordered` starts replicas one after another, `parallel` all at once                                                   |
 
@@ -159,6 +159,16 @@ There can be at most 32 rules.
 | `headers` | Headers a request must have. `*` means any value       |
 | `upgrade` | `true` allows upgrades, such as WebSocket              |
 
+### `[tcp]`
+
+`max_connections` is how many connections the published ports take at once, all replicas together.
+The default is 1,024, which is also the most.
+One replica takes up to 128 of them.
+When every replica is full, new connections are closed.
+
+Services with `[http]` have their own `max_connections`, and can't have this table.
+Like `[http]`, it can't change later: remove the service and deploy it again.
+
 ### `[http]`
 
 Makes the published ports speak HTTP, so that Capsid can hold a request while a replica starts.
@@ -166,9 +176,9 @@ It's for services that publish on a loopback address.
 
 | Field                   | Default | Range                  |
 | ----------------------- | ------- | ---------------------- |
-| `max_connections`       | 64      | 1 to 128               |
-| `max_waiting`           | 32      | 1 to 128               |
-| `max_active`            | 16      | 1 to 64                |
+| `max_connections`       | 64      | 1 to 1,024             |
+| `max_waiting`           | 32      | 1 to 1,024             |
+| `max_active`            | 16      | 1 to 1,024             |
 | `header_bytes`          | 16,384  | 8,192 to 65,536        |
 | `body_bytes`            | 1 MiB   | up to 8 MiB            |
 | `buffer_bytes`          | 8 MiB   | `body_bytes` to 16 MiB |
@@ -285,11 +295,11 @@ A worker that matches but is full gets its replica when there's room.
 | Field                  | Default     | Range          | Meaning                                                          |
 | ---------------------- | ----------- | -------------- | ---------------------------------------------------------------- |
 | `strategy`             | `rolling`   |                | `stop_before_start` stops the old replica first                  |
-| `max_parallel`         | 1           | 1 to 16        | Replicas to replace at once                                      |
+| `max_parallel`         | 1           | 1 to 256       | Replicas to replace at once                                      |
 | `ready_timeout_ms`     | 60,000      | 100 to 600,000 | How long a new replica has to get ready                          |
 | `min_healthy_ms`       | 0           | up to 600,000  | How long it must stay ready before it takes over                 |
 | `drain_timeout_ms`     | 5,000       | up to 300,000  | How long the old one has to finish its connections               |
-| `canary`               | 0           | 0 to 16        | Replicas to replace before waiting for `capsid workload promote` |
+| `canary`               | 0           | 0 to 256       | Replicas to replace before waiting for `capsid workload promote` |
 | `canary_traffic`       | their share | 1 to 99        | Percent of the traffic for the canaries                          |
 | `progress_deadline_ms` | 0, none     | up to a day    | Fails an update that replaces nothing for this long              |
 | `auto_revert`          | `false`     |                | Goes back to the last healthy version after a failure            |
@@ -304,7 +314,7 @@ System workloads also stop the old replica first.
 | Field                  | Default | Meaning                                               |
 | ---------------------- | ------- | ----------------------------------------------------- |
 | `min_replicas`         | 1       | 0 is possible with an `http` or `queue` source        |
-| `max_replicas`         | 2       | Up to 16                                              |
+| `max_replicas`         | 2       | Up to 256                                             |
 | `scale_up_window_ms`   | 5,000   | How long the load must be high                        |
 | `scale_down_window_ms` | 60,000  | How long it must be low. Longer than the other window |
 | `cooldown_ms`          | 15,000  | The least time between two changes                    |

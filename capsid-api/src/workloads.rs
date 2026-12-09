@@ -29,6 +29,7 @@ use crate::{
     admission,
     control::workloads as control,
     instances::exec_outcome,
+    pages::{Listed, PageQuery},
 };
 
 async fn deploy(
@@ -56,8 +57,9 @@ async fn plan(state: ApiState, Json(mut request): Json<PlanRequest>) -> Result<J
     Ok(Json(plan))
 }
 
-async fn list(state: ApiState) -> Result<Json<Vec<Workload>>> {
-    state.reply(control::List).await
+async fn list(state: ApiState, Query(query): Query<PageQuery>) -> Result<Listed<Workload>> {
+    let after = query.after;
+    state.call(control::List { after }).await.map(Listed)
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {

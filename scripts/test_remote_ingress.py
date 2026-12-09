@@ -6,6 +6,7 @@ import datetime
 import http.client
 import json
 import os
+import select
 import shutil
 import socket
 import ssl
@@ -447,30 +448,35 @@ def main():
         report.check(
             "worker_identity_undeclared_ports_and_stale_attempt_grants_cannot_receive_application_bytes"
         )
+        limit = session.json("limits")["connections_per_replica"]
         held = []
         try:
-            for _ in range(17):
-                try:
-                    stream = direct(config, config["ports"]["8080"])
-                except (ssl.SSLError, ConnectionError):
-                    break
+            # The TLS handshake ends before the guest decides, so a stream
+            # counts as admitted only if the guest has not closed it.
+            for _ in range(limit):
+                stream = direct(config, config["ports"]["8080"])
                 held.append(stream)
                 streams.append(stream)
-            assert 0 < len(held) <= 16, (
-                "worker admitted more than its documented data connection limit"
-            )
+            time.sleep(1)
+            closed, _, _ = select.select(held, [], [], 0)
+            assert not closed, f"{len(closed)} of {limit} streams were refused"
             report["data_connections_held"] = len(held)
             reject(config, config["ports"]["8080"])
             started = time.monotonic()
             session.command("exec", selected["id"], "--", "/bin/busybox", "true")
             assert time.monotonic() - started < 10
+            send_data(
+                held[-1],
+                b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )
+            assert b"200" in read_data(held[-1])[:64]
         finally:
             for stream in held:
                 stream.close()
                 streams.remove(stream)
         session.wait(lambda: direct_ready(config), timeout=10)
         report.check(
-            "a_saturated_worker_data_listener_rejects_excess_connections_without_blocking_exec_and_reclaims_admission_after_disconnect"
+            "a_saturated_replica_rejects_excess_connections_without_blocking_exec_and_reclaims_admission_after_disconnect"
         )
         short = signed(config, seconds=5)
         stream = direct(config, short)

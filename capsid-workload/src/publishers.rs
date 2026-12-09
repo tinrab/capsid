@@ -88,7 +88,11 @@ impl Publishers {
 
         state.clear_stop()?;
         let http = revision.spec.http.as_ref();
-        state.configure(&revision.spec.launch.published_ports, http)?;
+        state.configure(
+            &revision.spec.launch.published_ports,
+            http,
+            &revision.spec.tcp,
+        )?;
         if http.is_some() {
             let control = store.get_autoscale(workload.id)?;
             state.write_http_policy(

@@ -256,7 +256,9 @@ async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<Exi
 
 async fn scale(client: &Client, args: ScaleArgs, output: Output) -> Result<ExitCode> {
     if args.replicas > MAX_REPLICAS {
-        return Err(Error::invalid("service replicas must be 0..16"));
+        return Err(Error::invalid(format!(
+            "service replicas must be 0..{MAX_REPLICAS}"
+        )));
     }
 
     let request = ScaleRequest {
@@ -525,7 +527,8 @@ async fn traffic(
 }
 
 async fn list(client: &Client, output: Output) -> Result<ExitCode> {
-    let workloads: Vec<Workload> = client.get(route::WORKLOADS).await?;
+    let mut workloads: Vec<Workload> = client.list(route::WORKLOADS).await?;
+    workloads.sort_by(|one, other| one.name.cmp(&other.name));
     let mut table = Table::listing(client, display::WORKLOAD_COLUMNS).await?;
     display::workload_rows(&mut table, &workloads);
     output.table(&workloads, table)?;

@@ -388,7 +388,7 @@ async fn settled(
 
 // The project's script hosts that take traffic.
 async fn script_hosts(client: &Client) -> Result<Vec<Instance>> {
-    let instances: Vec<Instance> = client.get(route::INSTANCES).await?;
+    let instances: Vec<Instance> = client.list(route::INSTANCES).await?;
     Ok(instances
         .into_iter()
         .filter(|instance| instance.spec.script_host && instance.serves_traffic())

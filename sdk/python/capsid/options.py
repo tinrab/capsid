@@ -35,8 +35,7 @@ CHILD_SLOT_TIMEOUT = 600
 CHILD_SLOT_INTERVAL = 0.2
 
 ANSWER_INTERVAL = 0.2
-# Matches `capsid_model::pool`: at most 16 members, and claims wait at most 20 s.
-MAX_POOL = 16
+# Matches `capsid_model::pool::MAX_WAIT_MS`.
 CLAIM_WAIT_SECONDS = 20
 LEASE_SECONDS = 3600
 STOP_TIMEOUT = 60
@@ -52,10 +51,6 @@ PIP_INSTALL = [
     "--disable-pip-version-check",
     "--root-user-action=ignore",
 ]
-# Matches `capsid_model::job::group::MAX_CONCURRENCY`.
-MAX_GROUP_CONCURRENCY = 16
-# Matches the CLI's service replica bound.
-MAX_REPLICAS = 16
 DEPLOY_TIMEOUT = 600
 GROUP_POLL_SECONDS = 0.5
 

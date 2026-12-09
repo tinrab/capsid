@@ -61,6 +61,7 @@ HOST = [
     ("http-activation", "images", "test_http_activation.py", [UNJAILED]),
     ("warm-sandbox-pools", "images", "test_warm_sandbox_pools.py", [UNJAILED]),
     ("ha", "cluster", "test_ha.py", [UNJAILED]),
+    ("scale", "cluster", "test_scale.py", [UNJAILED]),
     ("p2p-network", "cluster", "test_p2p.py", []),
     ("p2p-capsid-proxy", "cluster", "test_p2p_capsid.py", ["--proxy", "--files"]),
     ("p2p-capsid-relay", "cluster", "test_p2p_capsid.py", ["--relay"]),

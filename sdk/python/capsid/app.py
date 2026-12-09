@@ -39,8 +39,6 @@ from capsid.options import (
     DEFAULT_IMAGE,
     IDLE,
     LEASE_SECONDS,
-    MAX_POOL,
-    MAX_REPLICAS,
     PIP_INSTALL,
     STOP_TIMEOUT,
     Options,
@@ -120,8 +118,8 @@ class App:
         """
         if schedule is None and (timezone or concurrency != "skip"):
             raise ValueError("timezone and concurrency apply only with a schedule")
-        if not 0 <= warm <= MAX_POOL:
-            raise ValueError(f"warm takes 0 to {MAX_POOL} sandboxes")
+        if warm < 0:
+            raise ValueError("warm takes 0 or more sandboxes")
         if warm and secrets:
             raise ValueError(
                 "warm sandboxes take no secrets; Capsid pools have none yet"
@@ -179,8 +177,8 @@ class App:
         replica can run that many calls of the app's functions at once, as
         child jobs of its sandbox.
         """
-        if not 1 <= replicas <= MAX_REPLICAS:
-            raise ValueError(f"replicas takes 1 to {MAX_REPLICAS}")
+        if replicas < 1:
+            raise ValueError("replicas takes 1 or more")
         options = Options(
             image=image or self.image,
             packages=tuple(sorted({*self.packages, *packages})),
@@ -325,6 +323,9 @@ class App:
 
     def _pool(self, declared):
         options = declared.options
+        most = self.cli.limits()["pool_members"]
+        if options.warm > most:
+            raise ValueError(f"warm takes at most {most} sandboxes")
         # Pools never pull, so a function without packages pulls its image
         # here, as a package build does through its builder.
         if not options.packages:
@@ -336,7 +337,7 @@ class App:
                 f"name = {json.dumps(name)}",
                 f"image = {json.dumps(self._image(options))}",
                 f"ready = {options.warm}",
-                f"max_total = {min(MAX_POOL, 2 * options.warm)}",
+                f"max_total = {min(most, 2 * options.warm)}",
                 f"lease_ms = {LEASE_SECONDS * 1000}",
                 f"max_lease_ms = {LEASE_SECONDS * 1000}",
                 f"egress = {json.dumps(options.egress)}",

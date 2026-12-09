@@ -43,7 +43,9 @@ pub(crate) fn increment(value: u64) -> Result<u64> {
 
 pub(crate) fn validate_count(count: u16, exclusive: bool) -> Result<()> {
     if count > MAX_REPLICAS {
-        return Err(StoreError::invalid("service replicas must be 0..16"));
+        return Err(StoreError::invalid(format!(
+            "service replicas must be 0..{MAX_REPLICAS}"
+        )));
     }
 
     if count > 1 && exclusive {
@@ -71,9 +73,9 @@ pub(crate) fn validate_template_change(
         ));
     }
 
-    if current.http != next.http {
+    if current.http != next.http || current.tcp != next.tcp {
         return Err(StoreError::conflict(
-            "HTTP publication mode and limits are immutable; remove and redeploy to change them",
+            "HTTP and TCP publication mode and limits are immutable; remove and redeploy to change them",
         ));
     }
 

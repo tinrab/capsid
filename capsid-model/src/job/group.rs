@@ -36,7 +36,9 @@ pub struct Spec {
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
         if self.concurrency.get() > MAX_CONCURRENCY {
-            return Err(Error::invalid("group concurrency must be 1..16"));
+            return Err(Error::invalid(format!(
+                "group concurrency must be 1..{MAX_CONCURRENCY}"
+            )));
         }
         Ok(())
     }

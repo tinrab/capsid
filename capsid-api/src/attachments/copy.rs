@@ -48,7 +48,7 @@ pub(crate) async fn open_copy(
     let deadline = time::Instant::now() + STOPPED_WAIT;
     loop {
         let target = state
-            .call(CopyEndpoint {
+            .call_worker(|| CopyEndpoint {
                 target: selected.clone(),
                 request: request.clone(),
             })

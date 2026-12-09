@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::named_enum;
+use capsid_core::{named_enum, range};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -20,6 +20,34 @@ pub const MAX_ROUTED_ATTEMPTS: usize = MAX_REPLICAS as usize;
 
 // How old a publisher's connection sample may be before observers ignore it.
 pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
+
+// The most connections a published service may ask for, and the default for TCP.
+pub const MAX_SERVICE_CONNECTIONS: u32 = 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tcp {
+    pub max_connections: u32,
+}
+
+impl Default for Tcp {
+    fn default() -> Self {
+        Self {
+            max_connections: MAX_SERVICE_CONNECTIONS,
+        }
+    }
+}
+
+impl Validate for Tcp {
+    fn validate(&self) -> Result<()> {
+        range::check(
+            "tcp max_connections",
+            self.max_connections,
+            1..=MAX_SERVICE_CONNECTIONS,
+        )?;
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -96,9 +124,10 @@ impl Http {
 
 impl Validate for Http {
     fn validate(&self) -> Result<()> {
-        if !(1..=128).contains(&self.max_connections)
-            || !(1..=128).contains(&self.max_waiting)
-            || !(1..=64).contains(&self.max_active)
+        let requests = 1..=MAX_SERVICE_CONNECTIONS;
+        if !requests.contains(&self.max_connections)
+            || !requests.contains(&self.max_waiting)
+            || !requests.contains(&self.max_active)
             || !(8192..=65536).contains(&self.header_bytes)
             || !(1..=8 * 1024 * 1024).contains(&self.body_bytes)
             || !(self.body_bytes..=16 * 1024 * 1024).contains(&self.buffer_bytes)
@@ -314,6 +343,20 @@ mod tests {
             instance: InstanceId::new(),
             attempt: AttemptId::new(),
         }
+    }
+
+    #[test]
+    fn test_a_route_to_the_most_replicas_fits_a_state_file() -> capsid_core::testing::Result {
+        const MAX_STATE_FILE_BYTES: usize = 512 * 1024;
+        let route = Route {
+            version: versions::STATE_RECORD,
+            generation: u64::MAX,
+            targets: (0..MAX_ROUTED_ATTEMPTS).map(|_| target()).collect(),
+            split: None,
+        };
+        assert!(route.valid());
+        assert!(serde_json::to_vec_pretty(&route)?.len() < MAX_STATE_FILE_BYTES / 4);
+        Ok(())
     }
 
     #[test]

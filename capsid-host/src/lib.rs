@@ -36,8 +36,9 @@ pub use layout::{
 pub use lock_file::{FileLock, lock_file, lock_state, try_lock_file, try_lock_file_shared};
 pub use process::{
     bind_to_owner, boot_id, boot_time, detach_supervisor_session, effective_capabilities,
-    inspect_process, limit_resources, process_identity, process_is_live, reap, receive_start_token,
-    send_start_token, terminate_and_confirm, terminate_process, wait_bounded,
+    inspect_process, limit_resources, process_identity, process_is_live, raise_descriptor_limit,
+    reap, receive_start_token, send_start_token, terminate_and_confirm, terminate_process,
+    wait_bounded,
 };
 pub use shutdown::Shutdown;
 pub use space::{DISK_HEADROOM, available_disk_bytes, keeps_disk_headroom};

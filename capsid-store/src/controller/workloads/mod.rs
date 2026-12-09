@@ -13,7 +13,11 @@ pub(crate) mod system;
 use std::collections::BTreeMap;
 
 use capsid_core::len_u64;
-use capsid_database::{Resource, Result, StoreError, records, target::Target};
+use capsid_database::{
+    Resource, Result, StoreError,
+    records::{self, Page},
+    target::Target,
+};
 use capsid_model::{
     Instance, InstanceId, JobRunId, Operation, OperationKind, ReplicaId, RequestId, RevisionId,
     VolumeId, WorkloadId,
@@ -100,6 +104,17 @@ const WORKLOAD_REVISIONS_BY_WORKLOAD: &str =
 
 const WORKLOAD_LAUNCH_EXISTS_BY_REQUEST: &str =
     "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)";
+
+const PAGE: &str = concat!(
+    "
+    SELECT id, record FROM workload_records
+    WHERE name IS NOT NULL
+        AND (?2 IS NULL OR id > ?2)
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY id"
+);
 
 const LIST_WORKLOADS: &str = concat!(
     "SELECT record FROM workload_records
@@ -419,6 +434,10 @@ impl ControllerStore {
 
     pub fn find_workload_revision(&self, id: RevisionId) -> Result<Revision> {
         revision(&self.connection, id)
+    }
+
+    pub fn page_workloads(&self, after: Option<&str>) -> Result<Page<Workload>> {
+        records::page(&self.connection, PAGE, params![self.scope.glob(), after])
     }
 
     pub fn list_workloads(&self) -> Result<Vec<Workload>> {

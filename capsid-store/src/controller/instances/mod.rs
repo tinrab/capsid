@@ -1,5 +1,9 @@
 use capsid_core::len_u64;
-use capsid_database::{Resource, Result, StoreError, records, target::Target};
+use capsid_database::{
+    Resource, Result, StoreError,
+    records::{self, Page},
+    target::Target,
+};
 use capsid_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
     ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId,
@@ -27,6 +31,17 @@ use crate::{
 
 pub(crate) const INSTANCE_BY_CREATION: &str =
     "SELECT record FROM instances WHERE creation_request = ?1";
+
+const PAGE: &str = concat!(
+    "
+    SELECT id, record FROM instances
+    WHERE name IS NOT NULL
+        AND (?2 IS NULL OR id > ?2)
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY id"
+);
 
 const LIVE_INSTANCES: &str = concat!(
     "
@@ -353,6 +368,10 @@ impl ControllerStore {
 
     pub fn find_instance(&self, target: impl Into<Target<InstanceId>>) -> Result<Instance> {
         named::find_named(&self.connection, self.scope, target)
+    }
+
+    pub fn page_instances(&self, after: Option<&str>) -> Result<Page<Instance>> {
+        records::page(&self.connection, PAGE, params![self.scope.glob(), after])
     }
 
     pub fn list_instances(&self) -> Result<Vec<Instance>> {

@@ -1,4 +1,5 @@
 mod http;
+mod packed;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,6 +24,7 @@ use crate::{
 pub use self::http::{
     CALLER_HEADER, HttpRequest, HttpRule, Identity, MAX_HTTP_RULES, normalize_path,
 };
+use self::packed::Packed;
 
 pub const MAX_PORTS: usize = 16;
 
@@ -548,8 +550,7 @@ pub struct Endpoint {
 }
 
 // A caller's way to one service port, with the backends it may use.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallRoute {
     pub caller: Endpoint,
 
@@ -561,7 +562,6 @@ pub struct CallRoute {
 
     pub backends: Vec<Endpoint>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canary: Option<Canary>,
 }
 
@@ -576,8 +576,7 @@ pub struct Canary {
 }
 
 // A backend's service port, with the callers it admits.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeRoute {
     pub backend: Endpoint,
 
@@ -589,10 +588,8 @@ pub struct ServeRoute {
 
     // The port's HTTP rules, and who each caller is, as the rules and the
     // `capsid-caller` header name it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub http: Vec<HttpRule>,
 
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub identities: BTreeMap<InstanceId, Identity>,
 }
 
@@ -600,12 +597,10 @@ pub struct ServeRoute {
 // compiles: where its callers may connect, and who may reach its backends.
 // Both ends of a connection decide from their own copy.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(into = "Packed", try_from = "Packed")]
 pub struct Routes {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<CallRoute>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub serves: Vec<ServeRoute>,
 }
 

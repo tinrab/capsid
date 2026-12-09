@@ -120,7 +120,8 @@ async fn finish(client: &Client, path: &str, request_id: RequestId, output: Outp
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {
-    let groups: Vec<Group> = client.get(route::JOB_GROUPS).await?;
+    let mut groups: Vec<Group> = client.list(route::JOB_GROUPS).await?;
+    groups.sort_by(|one, other| one.spec.name.cmp(&other.spec.name));
     let mut table = Table::listing(client, "ID\tNAME\tLIMIT\tSTATE").await?;
     for group in &groups {
         table.project_row(

@@ -5,7 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{Entries, PublisherDir, StateRoot};
 use capsid_model::{
     PublishedPort, WorkloadId,
-    publication::{Http, Publication, Route},
+    publication::{Http, Publication, Route, Tcp},
     versions,
 };
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,7 @@ pub(crate) struct Config {
     pub ports: Vec<PublishedPort>,
     #[serde(default)]
     pub http: Option<Http>,
+    pub tcp: Tcp,
 }
 
 capsid_host::versioned!(Config => versions::STATE_RECORD, Policy => versions::STATE_RECORD);
@@ -152,18 +153,20 @@ impl<'a> PublisherState<'a> {
         load_route(&self.directory.route()).ignore_not_found()
     }
 
-    pub fn configure(&self, ports: &[PublishedPort], http: Option<&Http>) -> Result<()> {
+    pub fn configure(&self, ports: &[PublishedPort], http: Option<&Http>, tcp: &Tcp) -> Result<()> {
         let config = Config {
             schema_version: versions::STATE_RECORD,
             workload: self.id,
             ports: ports.to_vec(),
             http: http.cloned(),
+            tcp: tcp.clone(),
         };
         match capsid_host::read_json_optional::<Config>(&self.directory.config())? {
             Some(old)
                 if old.schema_version == versions::STATE_RECORD
                     && old.workload == self.id
                     && old.http == config.http
+                    && old.tcp == config.tcp
                     && PublishedPort::same_bindings(&old.ports, &config.ports) =>
             {
                 Ok(())

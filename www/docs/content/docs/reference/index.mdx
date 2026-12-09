@@ -19,6 +19,14 @@ To learn how to do something, start with the [guides](/docs/guides).
 
 For commands, run `capsid COMMAND --help`.
 
+## Limits
+
+`capsid limits` prints how many workloads, replicas, pool members, and connections your cluster takes.
+A quota in a project's [profile](/docs/reference/profiles) can be lower.
+
+A worker runs up to 1,024 instances at a time.
+Stopped ones don't count, but they keep their disk until you remove them.
+
 ## Request IDs
 
 Commands that change something print a request ID.

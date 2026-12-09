@@ -1,4 +1,5 @@
 use capsid_controller::{Context, Request};
+use capsid_database::records::Page;
 use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, RequestId, Valid,
@@ -28,13 +29,15 @@ impl Request for Create {
     }
 }
 
-pub(crate) struct List;
+pub(crate) struct List {
+    pub after: Option<String>,
+}
 
 impl Request for List {
-    type Reply = Vec<group::Group>;
+    type Reply = Page<group::Group>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<group::Group>> {
-        Ok(context.store.list_job_groups()?)
+    fn run(self, context: Context<'_>) -> Result<Page<group::Group>> {
+        Ok(context.store.page_job_groups(self.after.as_deref())?)
     }
 }
 

@@ -40,8 +40,8 @@ impl ApiState {
         attempt: Option<AttemptId>,
         purpose: Purpose,
     ) -> Result<Selection> {
-        self.call(Select {
-            target,
+        self.call_worker(|| Select {
+            target: target.clone(),
             attempt,
             purpose,
         })

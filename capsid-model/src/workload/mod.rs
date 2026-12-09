@@ -30,17 +30,20 @@ use crate::{
     failure::Retirement,
     job::{Settings, schedule},
     placement::Blocked,
-    publication::Http,
+    publication::{Http, Tcp},
     time::UnixMillis,
     volume::{Claim, Owner},
 };
 
-pub const MAX_WORKLOADS: u64 = 128;
+pub const MAX_WORKLOADS: u64 = 4096;
 
-pub const MAX_REPLICAS: u16 = 16;
+pub const MAX_REPLICAS: u16 = 256;
+
+// Live and retiring replicas together, so that an update can replace them all.
+pub const MAX_OWNED_REPLICAS: usize = 2 * MAX_REPLICAS as usize;
 
 // The workers one system workload covers.
-pub const MAX_SYSTEM_REPLICAS: u16 = 64;
+pub const MAX_SYSTEM_REPLICAS: u16 = MAX_REPLICAS;
 
 pub const MAX_CLAIMS: usize = 4;
 
@@ -119,6 +122,9 @@ pub struct Template {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<Http>,
 
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tcp: Tcp,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Settings>,
 
@@ -189,7 +195,9 @@ impl Validate for Spec {
         }
 
         if self.replicas > MAX_REPLICAS {
-            return Err(Error::invalid("service replicas must be 0..16"));
+            return Err(Error::invalid(format!(
+                "service replicas must be 0..{MAX_REPLICAS}"
+            )));
         }
 
         if self.replicas > 1 && self.template.launch.has_exclusive_storage() {
@@ -205,7 +213,7 @@ impl Template {
     pub fn validate_autoscale(&self, policy: &autoscale::Policy) -> Result<()> {
         policy.validate()?;
         if policy.max_replicas > MAX_REPLICAS {
-            return Err(Error::invalid(autoscale::REPLICA_BOUNDS));
+            return Err(autoscale::replica_bounds());
         }
 
         if matches!(policy.source, autoscale::Source::Http { .. }) != self.http.is_some() {
@@ -369,6 +377,14 @@ impl Template {
 impl Validate for Template {
     fn validate(&self) -> Result<()> {
         let launch = &self.launch;
+        self.tcp.validate()?;
+        if self.tcp != Tcp::default() && (self.http.is_some() || launch.published_ports.is_empty())
+        {
+            return Err(Error::invalid(
+                "[tcp] requires published ports, and [http] has its own max_connections",
+            ));
+        }
+
         if let Some(http) = &self.http {
             http.validate()?;
             if self.kind != Kind::Service
@@ -686,8 +702,6 @@ pub struct Revision {
     pub mounts: Vec<VolumeMount>,
 }
 
-pub const MAX_OWNED_REPLICAS: usize = 128;
-
 #[cfg(test)]
 mod tests {
     use capsid_core::{Category, testing::Result};
@@ -824,7 +838,7 @@ mod tests {
         for patch in [
             serde_json::json!({"min_replicas":0}),
             serde_json::json!({"min_replicas":3}),
-            serde_json::json!({"max_replicas":17}),
+            serde_json::json!({"max_replicas":MAX_REPLICAS + 1}),
             serde_json::json!({"source":{"kind":"connections","lower_connections":8,"upper_connections":8}}),
             serde_json::json!({"scale_up_window_ms":0}),
             serde_json::json!({"cooldown_ms":86_400_001}),

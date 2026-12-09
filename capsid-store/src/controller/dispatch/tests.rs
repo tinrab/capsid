@@ -385,13 +385,12 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
         instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
+    // Stopped, it no longer counts, though the worker keeps it.
+    store.create_instance(new_instance(request, small_spec("remote")).on(node))?;
     assert!(matches!(
-        store.create_instance(new_instance(request, small_spec("remote")).on(node)),
+        store.create_instance(new_instance(RequestId::new(), small_spec("another")).on(node)),
         Err(ref error) if error.category() == Category::QuotaExceeded
     ));
-    store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
-    store.create_instance(new_instance(request, small_spec("remote")).on(node))?;
     Ok(())
 }
 

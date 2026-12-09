@@ -23,7 +23,6 @@ from capsid.options import (
     DEPLOY_TIMEOUT,
     GROUP_POLL_SECONDS,
     LEASE_SECONDS,
-    MAX_GROUP_CONCURRENCY,
     MAX_INLINE_ARGUMENTS,
     PYTHON,
     RUNNER,
@@ -144,7 +143,8 @@ class Function:
                     yield call.result()
 
     def _cluster_map(self, inputs, concurrency, order):
-        group = _Group(self, min(concurrency, MAX_GROUP_CONCURRENCY))
+        most = self.app.cli.limits()["group_concurrency"]
+        group = _Group(self, min(concurrency, most))
         try:
             for item in inputs:
                 group.submit(*self._prepare((item,), {}))

@@ -1,5 +1,6 @@
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Request};
+use capsid_database::records::Page;
 use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -131,13 +132,15 @@ impl Request for Plan {
     }
 }
 
-pub(crate) struct List;
+pub(crate) struct List {
+    pub after: Option<String>,
+}
 
 impl Request for List {
-    type Reply = Vec<Workload>;
+    type Reply = Page<Workload>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Workload>> {
-        Ok(context.store.list_workloads()?)
+    fn run(self, context: Context<'_>) -> Result<Page<Workload>> {
+        Ok(context.store.page_workloads(self.after.as_deref())?)
     }
 }
 

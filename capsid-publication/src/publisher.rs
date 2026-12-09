@@ -106,7 +106,7 @@ impl Ports {
             return Ok(Self::Http(HttpPorts::bind(&config.ports, limits, routing)?));
         }
 
-        let mut ports = TcpPorts::bind(&config.ports)?;
+        let mut ports = TcpPorts::bind(&config.ports)?.limited(&config.tcp)?;
         ports.start_routed(routing)?;
         Ok(Self::Tcp(ports))
     }

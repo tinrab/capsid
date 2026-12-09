@@ -139,6 +139,28 @@ pub fn effective_capabilities() -> Result<u64> {
     })
 }
 
+// A service under systemd starts with 1024, and each connection it passes on
+// takes two.
+const SERVICE_DESCRIPTORS: u64 = 16 * 1024;
+
+// Raises the open files this process may have, as far as the host allows it.
+pub fn raise_descriptor_limit() -> io::Result<()> {
+    let inherited = process::getrlimit(Resource::Nofile);
+    let allowed = inherited.maximum.map_or(SERVICE_DESCRIPTORS, |maximum| {
+        maximum.min(SERVICE_DESCRIPTORS)
+    });
+    if inherited.current.is_some_and(|current| current < allowed) {
+        process::setrlimit(
+            Resource::Nofile,
+            Rlimit {
+                current: Some(allowed),
+                ..inherited
+            },
+        )?;
+    }
+    Ok(())
+}
+
 // Lowers each limit of this process to at most the given value, keeping a
 // lower inherited one.
 pub fn limit_resources(limits: &[(Resource, u64)]) -> io::Result<()> {

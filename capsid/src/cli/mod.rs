@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
-    events, hook, identity, image, instance, issuer, job_group, keyring, ledger, node,
+    events, hook, identity, image, instance, issuer, job_group, keyring, ledger, limits, node,
     output::Output, peer, pool, private_network, profile, project, proxy, recovery, registry,
     script, secret, service, session, ssh, token, usage, volume, workload, workspace,
 };
@@ -214,6 +214,9 @@ pub(crate) enum DaemonCommands {
     )]
     Events(events::EventsArgs),
 
+    #[command(about = "Show the limits of this daemon's cluster")]
+    Limits,
+
     #[command(about = "What the selected project used, or every project with --all-projects")]
     Usage(usage::UsageArgs),
 }
@@ -256,6 +259,7 @@ impl DaemonCommands {
             }
             Self::Activity(args) => activity::run(args, client, output).await,
             Self::Events(args) => events::run(args, client, output).await,
+            Self::Limits => limits::run(client, output).await,
             Self::Usage(args) => usage::run(args, client, output).await,
         }
     }

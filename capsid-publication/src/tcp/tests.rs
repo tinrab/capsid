@@ -351,13 +351,13 @@ fn test_a_failed_selected_backend_never_replays_the_connection_on_another_target
 }
 
 #[test]
-fn test_draining_counts_include_handshakes_and_release_independent_attempts() {
+fn test_draining_counts_include_handshakes_and_release_independent_attempts() -> Result {
     let connections = Connections::default();
     let old = AttemptId::new();
     let new = AttemptId::new();
-    let first = connections.open(old);
-    let second = connections.open(old);
-    let replacement = connections.open(new);
+    let first = connections.open(old).ok_or("a replica was full")?;
+    let second = connections.open(old).ok_or("a replica was full")?;
+    let replacement = connections.open(new).ok_or("a replica was full")?;
     assert_eq!(connections.snapshot().get(&old), Some(&2));
     drop(first);
     assert_eq!(connections.snapshot().get(&old), Some(&1));
@@ -366,4 +366,37 @@ fn test_draining_counts_include_handshakes_and_release_independent_attempts() {
     assert_eq!(connections.snapshot().get(&new), Some(&1));
     drop(replacement);
     assert!(connections.snapshot().is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_full_replica_is_passed_over_until_one_of_its_connections_ends() -> Result {
+    let binding: PublishedPort = "18080:80".parse().map_err(io::Error::other)?;
+    let (full, free) = (AttemptId::new(), AttemptId::new());
+    let connections = Connections::default();
+    let mut held = (0..forwarding::MAX_CONNECTIONS)
+        .map(|_| connections.open(full).ok_or("full too early"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let alone = Routing::new(Backends::create(
+        vec![endpoint(full, vec![binding.clone()])],
+        None,
+    )?);
+    let both = Routing::new(Backends::create(
+        vec![
+            endpoint(full, vec![binding.clone()]),
+            endpoint(free, vec![binding.clone()]),
+        ],
+        None,
+    )?);
+    let mut cursor = 0;
+    assert!(select(&alone, &binding, &mut cursor, &connections).is_none());
+    for _ in 0..4 {
+        let (target, _, _count) =
+            select(&both, &binding, &mut cursor, &connections).ok_or("no replica had room")?;
+        assert_eq!(target.attempt, free);
+    }
+
+    held.pop();
+    assert!(select(&alone, &binding, &mut cursor, &connections).is_some());
+    Ok(())
 }

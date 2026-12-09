@@ -400,6 +400,10 @@ impl Worker {
             return Ok(());
         }
 
+        if fault::simulated(&self.root) {
+            return self.simulate(instance);
+        }
+
         if let Err(error) = fault::admit(&self.root, instance.attempt)
             .and_then(|()| self.validate(&instance.spec))
             .and_then(|()| self.admit(instance, all))
@@ -412,6 +416,22 @@ impl Worker {
         if let Err(error) = self.prepare_and_launch(instance) {
             return self.launch_failed(instance, directory, &error);
         }
+        Ok(())
+    }
+
+    // Without a supervisor or files of its own, the attempt later stops and goes
+    // like one that never launched.
+    fn simulate(&mut self, instance: &Instance) -> Result<()> {
+        self.reserve_attempt(instance)?;
+        self.journal.observe_execution(
+            instance.id,
+            instance.attempt,
+            ObservedState::Running {
+                application_ready: true,
+                readiness: None,
+                sidecars: Vec::new(),
+            },
+        )?;
         Ok(())
     }
 

@@ -392,7 +392,8 @@ async fn inspect(
 }
 
 async fn list(client: &Client, output: Output) -> Result<ExitCode> {
-    let instances: Vec<Instance> = client.get(route::INSTANCES).await?;
+    let mut instances: Vec<Instance> = client.list(route::INSTANCES).await?;
+    instances.sort_by(|one, other| one.spec.name.cmp(&other.spec.name));
     let mut table =
         Table::listing(client, "NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT").await?;
     for instance in &instances {

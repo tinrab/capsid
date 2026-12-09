@@ -549,7 +549,10 @@ struct Usage {
 
 impl Usage {
     fn add(&mut self, demand: &Demand, memory_mib: u64, restarting: bool, dormant: bool) {
-        self.active += 1;
+        if !dormant {
+            self.active += 1;
+        }
+
         if !restarting {
             self.gpus = self.gpus.saturating_add(u64::from(demand.resources.gpus));
         }

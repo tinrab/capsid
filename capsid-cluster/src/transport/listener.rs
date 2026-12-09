@@ -292,9 +292,8 @@ impl Accepting {
             .await
         {
             Ok(epoch) => {
-                // The last leader's commits never passed through here.
                 if let Some(execution) = self.connection.execution.get() {
-                    execution.commits.forget();
+                    execution.commits.lead();
                 }
 
                 let lead = &self.connection.lead;

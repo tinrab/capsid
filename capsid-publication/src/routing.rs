@@ -6,13 +6,17 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_core::sync::{lock, read, write};
+use capsid_core::{
+    len_u64,
+    sync::{lock, read, write},
+};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::{self, MAX_ROUTED_ATTEMPTS, PublicationTarget, Split},
 };
+use capsid_protocol::forwarding;
 use capsid_runtime::Channel;
 
 // One ready attempt that published connections may be routed to.
@@ -151,12 +155,19 @@ impl Routing {
 pub(crate) struct Connections(Arc<Mutex<BTreeMap<AttemptId, u32>>>);
 
 impl Connections {
-    pub(crate) fn open(&self, attempt: AttemptId) -> ConnectionCount {
-        *lock(&self.0).entry(attempt).or_default() += 1;
-        ConnectionCount {
+    // Counts a connection to an attempt, unless it has as many as it takes.
+    pub(crate) fn open(&self, attempt: AttemptId) -> Option<ConnectionCount> {
+        let mut counts = lock(&self.0);
+        let count = counts.entry(attempt).or_default();
+        if len_u64(forwarding::MAX_CONNECTIONS) <= u64::from(*count) {
+            return None;
+        }
+
+        *count += 1;
+        Some(ConnectionCount {
             connections: self.clone(),
             attempt,
-        }
+        })
     }
 
     pub(crate) fn snapshot(&self) -> BTreeMap<AttemptId, u32> {

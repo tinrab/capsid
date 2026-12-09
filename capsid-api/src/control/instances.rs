@@ -10,6 +10,7 @@ use capsid_cluster_registry::placement::{
     placement_candidates, require_online_worker, require_private_worker, require_worker,
 };
 use capsid_controller::{Context, InstanceUse, Request};
+use capsid_database::records::Page;
 use capsid_error::{Error, Result};
 use capsid_job::runs;
 use capsid_model::{
@@ -141,13 +142,15 @@ impl Request for Create {
     }
 }
 
-pub(crate) struct List;
+pub(crate) struct List {
+    pub after: Option<String>,
+}
 
 impl Request for List {
-    type Reply = Vec<Instance>;
+    type Reply = Page<Instance>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Instance>> {
-        Ok(context.store.list_instances()?)
+    fn run(self, context: Context<'_>) -> Result<Page<Instance>> {
+        Ok(context.store.page_instances(self.after.as_deref())?)
     }
 }
 

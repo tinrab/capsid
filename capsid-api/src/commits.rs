@@ -62,7 +62,12 @@ async fn commit(
 ) -> Result<Json<Preparation>> {
     let permit = state.session(&state.uploads, "commit")?;
     let caller = state.caller()?.clone();
-    let base = state.call(Source { caller, target }).await?;
+    let base = state
+        .call_worker(|| Source {
+            caller: caller.clone(),
+            target: target.clone(),
+        })
+        .await?;
     let scratch = scratch::create(&state.root, "commit")?;
     let layer_path = scratch.path().join(LAYER_FILE);
     let (digest, bytes) = capsid_host::with_deadline(

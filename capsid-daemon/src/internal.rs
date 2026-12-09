@@ -26,6 +26,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         } => disk::run_formatter(state, instance, attempt, staging, owner),
         Task::PrepareVolume { id } => volume::run_provisioner(state, id),
         Task::PublishService { workload } => {
+            capsid_host::raise_descriptor_limit()?;
             publication::serve_publisher(state, workload, &Remotes)
         }
         Task::Supervise { attempt } => capsid_supervisor::run(state, attempt),

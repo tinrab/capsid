@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::testing::{new_instance, node};
 use capsid_authority::{Authority, Changed};
 use capsid_core::{Category, len_u64, testing::Result};
@@ -1027,5 +1029,31 @@ fn test_commits_name_the_workloads_they_concern() -> Result {
         UnixMillis::now(),
     )?;
     assert_eq!(commits.take_workloads(), Changed::All);
+    Ok(())
+}
+
+#[test]
+fn test_pages_hold_each_workload_of_a_project_once() -> Result {
+    const COUNT: usize = records::PAGE_RECORDS + 7;
+    let mut store = testing::store()?;
+    for index in 0..COUNT {
+        let mut input = spec()?;
+        input.template.name = format!("service-{index}");
+        store.deploy_workload(RequestId::new(), Valid::create(input)?, UnixMillis::now())?;
+    }
+
+    let first = store.page_workloads(None)?;
+    assert_eq!(first.records.len(), records::PAGE_RECORDS);
+    let next = first.next.ok_or("the first page is the last")?;
+    let second = store.page_workloads(Some(&next))?;
+    assert!(second.next.is_none());
+    let listed: BTreeSet<WorkloadId> = first
+        .records
+        .iter()
+        .chain(&second.records)
+        .map(|workload| workload.id)
+        .collect();
+    assert_eq!(listed.len(), COUNT);
+    assert_eq!(first.records.len() + second.records.len(), COUNT);
     Ok(())
 }

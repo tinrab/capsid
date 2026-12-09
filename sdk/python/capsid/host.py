@@ -48,6 +48,7 @@ class Cli:
         self.context = context
         self.credentials = None if credentials is None else os.path.abspath(credentials)
         self.project = project
+        self._limits: dict[str, int] | None = None
 
     def _argv(self, argv):
         command = [self.binary, "--json"]
@@ -87,6 +88,12 @@ class Cli:
     def json(self, *argv: object, timeout: float | None = None) -> Any:
         """Run a command and parse its `--json` output."""
         return json.loads(self.output(*argv, timeout=timeout) or b"null")
+
+    def limits(self) -> dict[str, int]:
+        """The daemon's limits, such as `replicas` and `pool_members`, asked for once."""
+        if self._limits is None:
+            self._limits = self.json("limits")
+        return self._limits
 
     def stream(self, *argv: object, timeout: float | None = None) -> tuple[int, str]:
         """Run a command with its standard output on this process's, and return its status.

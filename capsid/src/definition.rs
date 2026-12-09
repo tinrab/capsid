@@ -150,7 +150,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("workload.toml");
         for suffix in [
-            "replicas=17",
+            "replicas=257",
             "restart='always'",
             "unknown=true",
             "[resources]\ncpus=1",

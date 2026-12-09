@@ -10,7 +10,7 @@ use crate::{
     scope::in_scope,
 };
 
-const MAX_PENDING_ACQUISITIONS: u64 = 128;
+const MAX_PENDING_ACQUISITIONS: u64 = 1024;
 
 const PENDING: &str = concat!(
     "

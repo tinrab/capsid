@@ -95,15 +95,22 @@ pub struct Client {
     pub(crate) project: Option<String>,
 }
 
+struct Buffered {
+    bytes: Vec<u8>,
+
+    // Where a list goes on.
+    next: Option<String>,
+}
+
 struct Sent {
-    result: Result<Vec<u8>>,
+    result: Result<Buffered>,
 
     // A follower refused the request, so it can go to the next controller.
     refused_by_follower: bool,
 }
 
 enum Answer {
-    Reply(Bytes),
+    Reply { bytes: Bytes, next: Option<String> },
 
     Delegated(Bytes),
 }
@@ -402,6 +409,7 @@ impl Client {
         self.send_with_headers(method, path, body, length, HeaderMap::new())
             .await
             .result
+            .map(|reply| reply.bytes)
     }
 
     // Sends a buffered request, and again to the next controller each time a
@@ -412,7 +420,7 @@ impl Client {
         path: &str,
         bytes: Bytes,
         headers: HeaderMap,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Buffered> {
         let attempts = match &self.endpoint {
             Endpoint::Https(https) => https.servers(),
             _ => 1,
@@ -467,7 +475,7 @@ impl Client {
         length: u64,
         headers: HeaderMap,
         refused_by_follower: &mut bool,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Buffered> {
         // Artifact upload and manifest publication verify bounded image data.
         // Give them the upload protocol's deadline rather than the short control
         // RPC deadline; neither a timeout nor reconnect replays the mutation.
@@ -529,13 +537,28 @@ impl Client {
                 if reply.delegated() {
                     return Ok(Answer::Delegated(reply.delegation().await?));
                 }
-                Ok(Answer::Reply(reply.body(exchange::MAX_REPLY_BYTES).await?))
+                let next = reply
+                    .response
+                    .headers()
+                    .get(api::NEXT_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                Ok(Answer::Reply {
+                    bytes: reply.body(exchange::MAX_REPLY_BYTES).await?,
+                    next,
+                })
             },
         )
         .await??;
         match answer {
-            Answer::Reply(bytes) => Ok(bytes.to_vec()),
-            Answer::Delegated(delegation) => self.delegate()?.control(self, &delegation).await,
+            Answer::Reply { bytes, next } => Ok(Buffered {
+                bytes: bytes.to_vec(),
+                next,
+            }),
+            Answer::Delegated(delegation) => Ok(Buffered {
+                bytes: self.delegate()?.control(self, &delegation).await?,
+                next: None,
+            }),
         }
     }
 
@@ -545,8 +568,26 @@ impl Client {
     }
 
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
-        self.send_buffered(Method::GET, path, Bytes::new(), HeaderMap::new())
-            .await
+        Ok(self
+            .send_buffered(Method::GET, path, Bytes::new(), HeaderMap::new())
+            .await?
+            .bytes)
+    }
+
+    // Every record of a list that comes in pages.
+    pub async fn list<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
+        let mut records = Vec::new();
+        let mut page = path.to_owned();
+        loop {
+            let reply = self
+                .send_buffered(Method::GET, &page, Bytes::new(), HeaderMap::new())
+                .await?;
+            records.extend(serde_json::from_slice::<Vec<T>>(&reply.bytes)?);
+            let Some(next) = reply.next else {
+                return Ok(records);
+            };
+            page = format!("{path}?after={next}");
+        }
     }
 
     pub async fn post<T: Serialize, R: DeserializeOwned>(
@@ -585,7 +626,7 @@ impl Client {
         let reply = self
             .send_buffered(Method::POST, &path, Bytes::copy_from_slice(value), headers)
             .await?;
-        Ok(serde_json::from_slice(&reply)?)
+        Ok(serde_json::from_slice(&reply.bytes)?)
     }
 
     // A POST to a route whose path names everything it acts on.
@@ -596,15 +637,18 @@ impl Client {
     // A bodyless POST whose reply is bytes rather than JSON, such as a
     // snapshot file.
     pub async fn post_empty_for_bytes(&self, path: &str) -> Result<Vec<u8>> {
-        self.send_buffered(Method::POST, path, Bytes::new(), HeaderMap::new())
-            .await
+        Ok(self
+            .send_buffered(Method::POST, path, Bytes::new(), HeaderMap::new())
+            .await?
+            .bytes)
     }
 
     async fn post_bytes<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<T> {
         Ok(serde_json::from_slice(
             &self
                 .send_buffered(Method::POST, path, Bytes::from(bytes), HeaderMap::new())
-                .await?,
+                .await?
+                .bytes,
         )?)
     }
 

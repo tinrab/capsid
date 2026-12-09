@@ -2,7 +2,7 @@ use crate::testing::new_instance;
 use std::{fs, slice};
 
 use capsid_authority::Authority;
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, Valid,
@@ -107,7 +107,8 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
     )?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
-    for incident in 0..64 {
+    // Each loss adds a replacement for both replicas, until there is no room.
+    for incident in 0..len_u64(MAX_OWNED_REPLICAS / 2) {
         let id = NodeId::new();
         let current = store.find_workload("service")?;
         bind(&mut store, &current, id)?;

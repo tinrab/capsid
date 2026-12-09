@@ -10,7 +10,7 @@ use capsid_membership::{
 };
 use capsid_model::{
     AgentTag, AttemptId, NodeId, ProcessIdentity, PublishedPort, WorkloadId, cluster::Role,
-    time::BootId, versions,
+    publication::Tcp, time::BootId, versions,
 };
 use capsid_protocol::reason;
 use capsid_publication::{
@@ -412,7 +412,7 @@ impl<'a> ServiceProxy<'a> {
             })
             .collect::<Result<Vec<_>>>()?;
         if self.publications.is_none() {
-            let mut ports = TcpPorts::bind(&self.definition.ports)?;
+            let mut ports = TcpPorts::bind(&self.definition.ports)?.limited(&Tcp::default())?;
             ports.start_routed(self.routing.clone())?;
             self.publications = Some(ports);
         }

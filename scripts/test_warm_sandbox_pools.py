@@ -474,9 +474,7 @@ path = "/tmp/pool-ready"
             ),
             timeout=10,
         )
-        assert (
-            expiring["state"]["selection"]["expires_at"] > time.time() * 1000 + 500
-        )
+        assert expiring["state"]["selection"]["expires_at"] > time.time() * 1000 + 500
         assert not terminal(root)
         session.crash_daemon()
         wait_until(lambda: terminal(root), 20, description="offline process state")

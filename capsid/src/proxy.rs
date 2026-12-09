@@ -76,6 +76,7 @@ pub(crate) async fn run(command: Command, output: Output) -> Result<ExitCode> {
                     ));
                 }
             };
+            capsid_host::raise_descriptor_limit()?;
             relay::serve(&state_dir, connectivity).await?;
         }
         Command::RelayStatus(args) => output.describe(&relay::status(&args.state_dir)?)?,
@@ -87,7 +88,10 @@ pub(crate) async fn run(command: Command, output: Output) -> Result<ExitCode> {
             state_dir,
             service,
             ports,
-        } => proxy::serve(&state_dir, service, ports).await?,
+        } => {
+            capsid_host::raise_descriptor_limit()?;
+            proxy::serve(&state_dir, service, ports).await?;
+        }
         Command::Status(args) => output.describe(&proxy::status(&args.state_dir)?)?,
         Command::Membership(command) => return membership::run(command, Role::Proxy, output).await,
     }
