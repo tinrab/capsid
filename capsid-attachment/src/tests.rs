@@ -2,16 +2,24 @@ use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_cluster_protocol::Claim;
 use capsid_core::{Category, testing::Result};
-use capsid_error as error;
+use capsid_error::{self as error, Error};
 use capsid_model::{
+    AttemptId, InstanceId, NodeId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
+    cluster::WorkerSession,
+    logs::LogStream,
     management::{Observation, State},
     time::UnixMillis,
+};
+use capsid_placement::node::Capability;
+use capsid_protocol::{
+    GuestAction, copy,
+    workspace::{GrantSpec, StorageRequest},
 };
 use capsid_store::{
     NewInstance,
     testing::{management::Fixture, reporting, small_spec, store},
 };
-use tokio::io::AsyncReadExt as _;
+use tokio::{io::AsyncReadExt as _, task};
 
 use super::*;
 

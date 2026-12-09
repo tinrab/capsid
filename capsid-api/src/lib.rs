@@ -37,6 +37,7 @@ mod scripts;
 mod secrets;
 mod server;
 mod sessions;
+mod state;
 mod tcp;
 mod tls;
 mod tokens;
@@ -46,142 +47,13 @@ mod volumes;
 mod workloads;
 mod workspaces;
 
-use std::{
-    collections::HashSet,
-    os::fd::{AsFd, OwnedFd},
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
-
-use axum::{
-    Json,
-    http::{HeaderMap, header},
-    response::{IntoResponse, Response},
-};
-use capsid_artifact::ArtifactCache;
-use capsid_authority::Commits;
-use capsid_client::Stream;
-use capsid_cluster::Service;
-use capsid_controller::{self as controller, Request};
-use capsid_error::{Error, Result};
-use capsid_host::{net, secret::Keyring};
-use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
 pub use server::{Config, bind, serve};
-use tokio::sync::Semaphore;
-
-use crate::{access::Transport, tokens::Caller};
+pub(crate) use state::{
+    ApiState, GuestEndpoint, OCTET_STREAM, PeerSocket, client_disconnected, octet_stream,
+    proxy_session,
+};
 
 pub const UPLOAD_CONCURRENCY: u32 = 2;
-
-struct GuestEndpoint {
-    channel: capsid_runtime::Channel,
-
-    attempt: AttemptId,
-}
-
-#[derive(Clone)]
-struct PeerSocket(Option<Arc<OwnedFd>>);
-
-impl PeerSocket {
-    fn of(socket: impl AsFd) -> Self {
-        Self(socket.as_fd().try_clone_to_owned().ok().map(Arc::new))
-    }
-}
-
-impl
-    axum::extract::connect_info::Connected<
-        axum::serve::IncomingStream<'_, tokio::net::UnixListener>,
-    > for PeerSocket
-{
-    fn connect_info(stream: axum::serve::IncomingStream<'_, tokio::net::UnixListener>) -> Self {
-        Self::of(stream.io())
-    }
-}
-
-#[derive(Clone)]
-struct ApiState {
-    keyring: Keyring,
-    cluster: Arc<Service>,
-    root: Arc<PathBuf>,
-    controller: controller::Channel,
-    uploads: Arc<Semaphore>,
-    sessions: Arc<Semaphore>,
-    copies: Arc<Semaphore>,
-    egress_calls: Arc<Semaphore>,
-    management_attachments: Arc<Mutex<HashSet<AttemptId>>>,
-    mode: RuntimeMode,
-    cache: ArtifactCache,
-
-    commits: Arc<Commits>,
-
-    api_listen: Option<std::net::SocketAddr>,
-
-    open_sessions: Arc<sessions::Sessions>,
-
-    transfers: Arc<transfers::Transfers>,
-
-    delegations: Arc<delegations::Delegations>,
-
-    rates: Arc<rates::Rates>,
-
-    requests: Arc<metrics::Requests>,
-
-    // Set for each request by its extractor; the router's own copy has none.
-    caller: Option<Arc<Caller>>,
-}
-
-const OCTET_STREAM: &str = "application/octet-stream";
-
-fn octet_stream(body: impl IntoResponse) -> Response {
-    ([(header::CONTENT_TYPE, OCTET_STREAM)], body).into_response()
-}
-
-impl ApiState {
-    fn caller(&self) -> Result<&Caller> {
-        self.caller
-            .as_deref()
-            .ok_or_else(|| Error::internal("an API call ran outside a request"))
-    }
-
-    async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
-        let caller = self.caller()?;
-        if let Some(id) = request.request_id() {
-            activity::note_request(id);
-        }
-        self.controller.call_as(caller.requester(), request).await
-    }
-
-    // A control request's reply as the JSON body of the answer.
-    async fn reply<R: Request>(&self, request: R) -> Result<Json<R::Reply>> {
-        self.call(request).await.map(Json)
-    }
-
-    // The request's transfer, claimed for its caller.
-    fn transfer(&self, headers: &HeaderMap) -> Result<Option<TransferId>> {
-        let transfer = net::header(headers, TRANSFER_HEADER, "transfer session ID")?;
-        if let Some(transfer) = transfer {
-            self.transfers.claim(transfer, &self.caller()?.principal)?;
-        }
-        Ok(transfer)
-    }
-}
-
-async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {
-    Ok(net::peer_closed(&*descriptor).await?)
-}
-
-async fn proxy_session(
-    upgraded: hyper::upgrade::Upgraded,
-    mut guest: impl Stream,
-    descriptor: Arc<OwnedFd>,
-) -> Result<()> {
-    let mut client = hyper_util::rt::TokioIo::new(upgraded);
-    let relay = async { net::copy(&mut client, &mut guest).await.map(|_| ()) };
-    tokio::select! {
-        result = relay => Ok(result?),
-        result = client_disconnected(descriptor) => Ok(result?),
-    }
-}
 
 #[cfg(test)]
 mod testing;

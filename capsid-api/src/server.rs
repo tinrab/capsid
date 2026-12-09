@@ -28,8 +28,8 @@ use tokio::{net::UnixListener, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ApiState, PeerSocket, Transport,
-    access::{self, Gate, Routes},
+    ApiState, PeerSocket,
+    access::{self, Gate, Routes, Transport},
     activity, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
     durables, egress, events, grants, groups, health, hooks, identity, images, instances, issuers,
