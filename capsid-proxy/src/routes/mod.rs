@@ -2,6 +2,7 @@ pub mod fencing;
 
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
+use capsid_cluster_protocol::{Call, Route as ClusterRoute};
 use capsid_cluster_registry::{
     self as registry, Registry, Worker, controllers, ensure_capacity,
     poll::{self, generation_fits},
@@ -51,6 +52,22 @@ pub struct RoutePoll {
     pub service: String,
     pub ports: Vec<PublishedPort>,
     pub observation: Observation,
+}
+
+impl Call for RoutePoll {
+    type Reply = RouteAssignment;
+
+    fn route(&self) -> ClusterRoute {
+        ClusterRoute::ProxyRoutes
+    }
+}
+
+impl Call for Close {
+    type Reply = Released;
+
+    fn route(&self) -> ClusterRoute {
+        ClusterRoute::ProxyClose
+    }
 }
 
 // The controller's acknowledgement that a proxy actor released its listeners.

@@ -5,7 +5,7 @@ use std::{path::Path, time::Duration};
 pub(crate) use activation::check_activation;
 pub use activation::{Activation, activate, configure_profile};
 use capsid_cluster_protocol::{
-    BindRequest, Binding, Check, RelayConnectivity, Route, control_destination, node_role,
+    AsNode, BindRequest, Binding, Check, RelayConnectivity, control_destination, node_role,
 };
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
@@ -241,12 +241,14 @@ pub async fn bind_membership(root: &Path, role: Role, member: &Membership) -> Re
             request
         }
     };
-    let binding: Binding = capsid_cluster_protocol::request(
+    let binding: Binding = capsid_cluster_protocol::call(
         root,
         &member.cluster,
         Some(member.credentials()),
-        Route::PeerBinding(node_role(role)?),
-        &request,
+        &AsNode {
+            role: node_role(role)?,
+            request: &request,
+        },
     )
     .await?;
     if binding.version != versions::STATE_RECORD
@@ -288,14 +290,16 @@ pub(crate) async fn current_binding(
     member: &Membership,
     peer: PeerId,
 ) -> Result<Binding> {
-    let binding: Binding = capsid_cluster_protocol::request(
+    let binding: Binding = capsid_cluster_protocol::call(
         root,
         &member.cluster,
         Some(member.credentials()),
-        Route::PeerAuthority(node_role(member.certificate.member.role)?),
-        &Check {
-            version: versions::STATE_RECORD,
-            peer,
+        &AsNode {
+            role: node_role(member.certificate.member.role)?,
+            request: &Check {
+                version: versions::STATE_RECORD,
+                peer,
+            },
         },
     )
     .await?;

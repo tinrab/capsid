@@ -1,4 +1,5 @@
 mod binding;
+mod call;
 mod client;
 pub mod relay;
 mod route;
@@ -21,9 +22,8 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 
 pub use binding::{BindRequest, Binding, Check, ReplaceRequest};
-pub use client::{
-    any_controller, attachment_connect, connect_tls, connect_worker, request, request_bytes,
-};
+pub use call::{AsNode, Call, IdentityQuery, NodeCall, call};
+pub use client::{any_controller, attachment_connect, connect_tls, connect_worker, request_bytes};
 pub use route::{Audience, Route, Traffic};
 
 pub const BODY_LIMIT: usize = 32 * 1024;

@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_cluster_protocol::{Renewal, Route, node_role};
+use capsid_cluster_protocol::{AsNode, Renewal, node_role};
 use capsid_core::{Category, IgnoreNotFound};
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, present, remove_synced};
@@ -134,12 +134,14 @@ pub async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> {
             pending
         }
     };
-    let certificate: Certificate = capsid_cluster_protocol::request(
+    let certificate: Certificate = capsid_cluster_protocol::call(
         root,
         &membership.cluster,
         Some(membership.credentials()),
-        Route::Renew(node_role(role)?),
-        &pending.request,
+        &AsNode {
+            role: node_role(role)?,
+            request: &pending.request,
+        },
     )
     .await?;
     if certificate.member.node != membership.certificate.member.node

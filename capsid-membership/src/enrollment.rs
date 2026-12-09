@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_cluster_protocol::{Enrollment, Grant, Route, TOKEN_LENGTH};
+use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, present, remove_synced};
@@ -240,14 +240,8 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         token: pending.grant.token.clone(),
         csr: pending.csr,
     };
-    let certificate: Certificate = capsid_cluster_protocol::request(
-        &root,
-        &pending.grant.cluster,
-        None,
-        Route::Enroll,
-        &request,
-    )
-    .await?;
+    let certificate: Certificate =
+        capsid_cluster_protocol::call(&root, &pending.grant.cluster, None, &request).await?;
     if certificate.member.cluster != pending.grant.cluster.id
         || certificate.member.node != node
         || certificate.member.role != role

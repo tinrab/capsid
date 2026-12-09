@@ -14,7 +14,7 @@ use std::{
 
 use capsid_client::Stream;
 use capsid_cluster_protocol::{
-    DATA_PROTOCOL, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, RelayConnectivity, Route,
+    DATA_PROTOCOL, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, RelayConnectivity,
     relay::{MAX_RELAY_WORKERS, RelayAssignment, RelayPoll},
 };
 use capsid_core::IgnoreNotFound;
@@ -442,11 +442,10 @@ impl<'a> Relay<'a> {
             destination: self.status.destination,
             workers: self.acknowledged.clone(),
         });
-        let response = capsid_cluster_protocol::request::<RelayAssignment>(
+        let response = capsid_cluster_protocol::call(
             self.root,
             &member.cluster,
             Some(member.credentials()),
-            Route::ProxyRelay,
             request,
         )
         .await;

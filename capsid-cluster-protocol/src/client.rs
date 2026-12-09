@@ -132,7 +132,7 @@ async fn attachment_once(
     .await?
 }
 
-pub async fn request<T: DeserializeOwned>(
+pub(crate) async fn request<T: DeserializeOwned>(
     root: &Path,
     info: &Info,
     credentials: Option<Credentials<'_>>,

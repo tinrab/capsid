@@ -6,6 +6,7 @@ use capsid_attachment::{
     self as attachment, Access, Broker, Target, direct,
     workspace::{self, Phase, Source},
 };
+use capsid_cluster_protocol::{Call, Route};
 use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
@@ -194,6 +195,22 @@ impl<C: WorkerCall> Request for WorkerRequest<C> {
             },
         };
         self.call.execute(worker, context.keyring)
+    }
+}
+
+impl Call for WorkerPoll {
+    type Reply = Polled;
+
+    fn route(&self) -> Route {
+        Route::Execution
+    }
+}
+
+impl Call for Upload {
+    type Reply = bool;
+
+    fn route(&self) -> Route {
+        Route::Upload
     }
 }
 

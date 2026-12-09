@@ -4,7 +4,7 @@ mod workspaces;
 use std::{num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
 use capsid_cluster_protocol::{
-    Audience, BULK_PROTOCOL, BindRequest, Check, Enrollment, LEADER_HEADER, Renewal, Route,
+    Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, LEADER_HEADER, Renewal, Route,
     Traffic,
     sessions::{Connect, Disconnect, Heartbeat},
 };
@@ -106,30 +106,32 @@ pub(crate) async fn handle(
                 .unwrap_or_else(|error| failure(&error))
         }
         Route::Egress | Route::EgressCredential => egress(request, route, peer, connection).await,
-        Route::Execution => json_reply(
-            worker::<WorkerPoll>(request, route, peer, connection, "invalid execution poll").await,
-        ),
+        Route::Execution => {
+            worker_call::<WorkerPoll>(request, route, peer, connection, "invalid execution poll")
+                .await
+        }
         Route::Artifact => reply(
             worker::<Artifact>(request, route, peer, connection, "invalid artifact request").await,
             BINARY,
         ),
-        Route::Upload => json_reply(
-            worker::<Upload>(request, route, peer, connection, "invalid upload request").await,
-        ),
+        Route::Upload => {
+            worker_call::<Upload>(request, route, peer, connection, "invalid upload request").await
+        }
         Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
-        Route::ProxyRoutes | Route::ProxyOutbound => json_reply(
-            worker::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll").await,
-        ),
-        Route::ProxyClose => json_reply(
-            worker::<Close>(
+        Route::ProxyRoutes | Route::ProxyOutbound => {
+            worker_call::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll")
+                .await
+        }
+        Route::ProxyClose => {
+            worker_call::<Close>(
                 request,
                 route,
                 peer,
                 connection,
                 "invalid proxy close request",
             )
-            .await,
-        ),
+            .await
+        }
         Route::ProxyRelay => reply(
             registry(request, route, peer, connection, proxy_relay).await,
             JSON,
@@ -233,6 +235,21 @@ async fn worker<C: WorkerCall + DeserializeOwned>(
     let peer = connection.admit(route, peer).await?;
     let call: C = parse(&body(request, route).await?, invalid)?;
     submit(connection, peer, call).await
+}
+
+// A worker call that answers with the reply its client's `Call` expects.
+async fn worker_call<C>(
+    request: Request<Incoming>,
+    route: Route,
+    peer: Option<PeerDigest>,
+    connection: &Connection,
+    invalid: &'static str,
+) -> Response<Full<Bytes>>
+where
+    C: Call + WorkerCall<Reply = <C as Call>::Reply> + DeserializeOwned,
+    <C as Call>::Reply: Serialize,
+{
+    json_reply(worker::<C>(request, route, peer, connection, invalid).await)
 }
 
 async fn direct(

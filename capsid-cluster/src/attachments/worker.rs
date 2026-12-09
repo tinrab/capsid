@@ -13,7 +13,7 @@ use capsid_attachment::{
     direct::Handshake,
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
-use capsid_cluster_protocol::{Claim, Route};
+use capsid_cluster_protocol::Claim;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated};
 use capsid_error::{Error, Result};
 use capsid_host::{
@@ -135,11 +135,10 @@ impl SessionWork<WorkerSession> for Tickets {
 
         let result = async {
             let member = load_membership(&self.root, Role::Worker)?;
-            capsid_cluster_protocol::request::<Vec<Ticket>>(
+            capsid_cluster_protocol::call(
                 &self.root,
                 &member.cluster,
                 Some(member.credentials()),
-                Route::Attachments,
                 &AttachmentPoll { session },
             )
             .await

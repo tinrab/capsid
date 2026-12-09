@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use capsid_cluster_protocol::Route;
+use capsid_cluster_protocol::{Call, Route};
 use capsid_error::Result;
 use capsid_membership::load_membership;
 use capsid_model::cluster::{Role, WorkerSession};
@@ -15,13 +15,20 @@ pub struct GuestCallRequest {
     pub call: GuestCall,
 }
 
+impl Call for GuestCallRequest {
+    type Reply = GuestReply;
+
+    fn route(&self) -> Route {
+        Route::Guest
+    }
+}
+
 pub async fn call(root: &Path, session: WorkerSession, call: GuestCall) -> Result<GuestReply> {
     let member = load_membership(root, Role::Worker)?;
-    capsid_cluster_protocol::request(
+    capsid_cluster_protocol::call(
         root,
         &member.cluster,
         Some(member.credentials()),
-        Route::Guest,
         &GuestCallRequest { session, call },
     )
     .await

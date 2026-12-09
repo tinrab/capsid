@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
-use capsid_cluster_protocol::{Enrollment, Renewal, Route, sessions::Availability};
+use capsid_cluster_protocol::{AsNode, Enrollment, Renewal, sessions::Availability};
 use capsid_cluster_registry::{Registry, placement::require_worker};
 use capsid_core::{Category, files, testing::Result};
 use capsid_host::{StateLayout, testing::free_address};
@@ -164,16 +164,11 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
         sequence: NonZeroU64::new(2).ok_or("zero")?,
         report,
     };
-    let error = capsid_cluster_protocol::request::<Ack>(
-        &worker,
-        &after.cluster,
-        Some(after.credentials()),
-        Route::Heartbeat,
-        &delayed,
-    )
-    .await
-    .err()
-    .ok_or("accepted stale incarnation")?;
+    let error =
+        capsid_cluster_protocol::call(&worker, &after.cluster, Some(after.credentials()), &delayed)
+            .await
+            .err()
+            .ok_or("accepted stale incarnation")?;
     assert_eq!(error.category(), Category::Conflict);
     assert_ne!(third.session.agent.id, second.session.agent.id);
     newer.disconnect().await;
@@ -199,12 +194,14 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
         &worker.renewal_pending(),
         &serde_json::json!({"request":request,"key":key.key}),
     )?;
-    let accepted: Certificate = capsid_cluster_protocol::request(
+    let accepted: Certificate = capsid_cluster_protocol::call(
         &worker,
         &before.cluster,
         Some(before.credentials()),
-        Route::Renew(Role::Worker),
-        &request,
+        &AsNode {
+            role: Role::Worker,
+            request: &request,
+        },
     )
     .await?;
     assert!(

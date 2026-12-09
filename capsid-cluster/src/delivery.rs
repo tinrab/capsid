@@ -333,14 +333,9 @@ async fn poll(
         },
     };
     let member = load_membership(root, Role::Worker)?;
-    let reply: Polled = capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::Execution,
-        &request,
-    )
-    .await?;
+    let reply: Polled =
+        capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), &request)
+            .await?;
     if reply.session != session {
         return Err(Error::invalid(
             "execution reply belongs to another worker session",
@@ -497,14 +492,7 @@ async fn upload(
         subject,
         step,
     };
-    capsid_cluster_protocol::request(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::Upload,
-        &request,
-    )
-    .await
+    capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), &request).await
 }
 
 async fn export(root: &Path, session: WorkerSession, id: CheckpointId) -> Result<()> {

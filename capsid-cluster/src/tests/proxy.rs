@@ -1,13 +1,12 @@
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_cluster_protocol::{Enrollment, Renewal, Route};
+use capsid_cluster_protocol::{AsNode, Enrollment, IdentityQuery, Renewal};
 use capsid_cluster_registry::Registry;
 use capsid_core::{Category, encoding, files, testing::Result};
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{
-    Certificate, ControlTransport, Credentials, Identity, MemberInfo, SigningRequest, SubjectName,
-    private_read,
+    Certificate, ControlTransport, Credentials, Identity, SigningRequest, SubjectName, private_read,
 };
 use capsid_membership as membership;
 use capsid_model::{
@@ -78,12 +77,14 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
             SubjectName::Dns(capsid_identity::proxy_name(first.node)),
         ]
     );
-    let denied = capsid_cluster_protocol::request::<MemberInfo>(
+    let denied = capsid_cluster_protocol::call(
         root.path(),
         &info,
         Some(before.credentials()),
-        Route::Identity(Role::Worker),
-        &(),
+        &AsNode {
+            role: Role::Worker,
+            request: &IdentityQuery,
+        },
     )
     .await
     .err()
@@ -150,8 +151,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         csr,
     };
     let accepted: Certificate =
-        capsid_cluster_protocol::request(root.path(), &info, None, Route::Enroll, &enrollment)
-            .await?;
+        capsid_cluster_protocol::call(root.path(), &info, None, &enrollment).await?;
     assert!(!state.membership().exists());
     assert_eq!(
         capsid_membership::join(&state, &file, None, Role::Proxy)
@@ -168,15 +168,17 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         &state.renewal_pending(),
         &serde_json::json!({"request":renewal,"key":new_key.key}),
     )?;
-    let accepted: Certificate = capsid_cluster_protocol::request(
+    let accepted: Certificate = capsid_cluster_protocol::call(
         root.path(),
         &info,
         Some(Credentials {
             certificate: &accepted.certificate,
             key: &key.key,
         }),
-        Route::Renew(Role::Proxy),
-        &renewal,
+        &AsNode {
+            role: Role::Proxy,
+            request: &renewal,
+        },
     )
     .await?;
     assert_eq!(

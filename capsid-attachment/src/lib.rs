@@ -7,6 +7,7 @@ pub mod workspace;
 
 use std::{num::NonZeroU16, time::Duration};
 
+use capsid_cluster_protocol::{Call, Route};
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -272,6 +273,14 @@ pub async fn request_local(
 #[serde(deny_unknown_fields)]
 pub struct AttachmentPoll {
     pub session: WorkerSession,
+}
+
+impl Call for AttachmentPoll {
+    type Reply = Vec<Ticket>;
+
+    fn route(&self) -> Route {
+        Route::Attachments
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
