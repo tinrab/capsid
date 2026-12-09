@@ -1,6 +1,7 @@
 mod keyring;
 mod launch;
 mod private;
+mod random;
 mod shamir;
 mod value;
 
@@ -22,6 +23,7 @@ pub use capsid_protocol::secrets::MAX_SECRET_BYTES;
 pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
 pub use private::{read_private, read_private_at};
+pub use random::random_hex;
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::Value;
 

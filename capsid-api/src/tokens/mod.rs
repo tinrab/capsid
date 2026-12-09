@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
+use capsid_host::secret::random_hex;
 use capsid_model::{
     ProjectId,
     access::{Action, Bearer, Object, ObjectTarget, Principal, Subject, TOKEN_SECRET_BYTES, Verb},
@@ -107,9 +108,7 @@ pub(crate) fn secret_digest(secret: &str) -> String {
 }
 
 pub(crate) fn new_secret() -> Result<String> {
-    let mut bytes = [0_u8; TOKEN_SECRET_BYTES];
-    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| Error::internal("random source failed"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(random_hex(TOKEN_SECRET_BYTES)?)
 }
 
 // The caller a bearer names, acting in the project it selects: by default a

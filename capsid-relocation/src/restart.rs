@@ -155,12 +155,13 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
         return Ok(());
     }
 
-    if plan.not_before.boot_id != context.boot.boot_id {
+    if let Some(not_before) = plan.not_before.rebased(&context.boot, plan.delay_ms) {
         let mut control = instance.restart.clone();
-        let mut rebased = Box::new(plan.clone());
-        rebased.not_before = context.boot.after(plan.delay_ms);
         control.phase = Phase::Backoff {
-            plan: rebased,
+            plan: Box::new(Plan {
+                not_before,
+                ..plan.clone()
+            }),
             waiting: None,
         };
         return save(context.store, instance, control);

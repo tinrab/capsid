@@ -2,6 +2,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH};
 use capsid_error::{Error, Result};
+use capsid_host::secret::random_hex;
 use capsid_identity::{CERT_TTL, Certificate, Identity};
 use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
@@ -133,9 +134,7 @@ impl Registry {
             )));
         }
 
-        let mut bytes = [0_u8; TOKEN_LENGTH / 2];
-        aws_lc_rs::rand::fill(&mut bytes).map_err(|_| Error::internal("random source failed"))?;
-        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let token = random_hex(TOKEN_LENGTH / 2)?;
         let expires_at = current + Duration::from_secs(u64::from(ttl));
         let tx = self.connection.write()?;
         tx.execute("DELETE FROM tokens WHERE expires<?1", [current - CERT_TTL])?;

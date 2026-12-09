@@ -435,11 +435,12 @@ fn retry(
         return step.write(context.store, state);
     }
 
-    if plan.not_before.boot_id != context.boot.boot_id {
-        let mut rebased = plan.clone();
-        rebased.not_before = context.boot.after(plan.delay_ms);
+    if let Some(not_before) = plan.not_before.rebased(&context.boot, plan.delay_ms) {
         let state = State::Retrying {
-            plan: Box::new(rebased),
+            plan: Box::new(RetryPlan {
+                not_before,
+                ..plan.clone()
+            }),
             blocked: None,
         };
         return step.write(context.store, state);

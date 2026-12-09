@@ -1,0 +1,16 @@
+use std::fmt::Write;
+
+use zeroize::Zeroizing;
+
+use crate::error::{Error, Result};
+
+// `bytes` random bytes from the system source, as lowercase hex.
+pub fn random_hex(bytes: usize) -> Result<String> {
+    let mut random = Zeroizing::new(vec![0_u8; bytes]);
+    aws_lc_rs::rand::fill(&mut random).map_err(|_| Error::internal("random source failed"))?;
+    let mut text = String::with_capacity(bytes * 2);
+    for byte in random.iter() {
+        let _ = write!(text, "{byte:02x}");
+    }
+    Ok(text)
+}

@@ -14,7 +14,6 @@ include.workspace = true
 
 [dependencies]
 capsid-core.workspace = true
-aws-lc-rs.workspace = true
 capsid-authority.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-database.workspace = true

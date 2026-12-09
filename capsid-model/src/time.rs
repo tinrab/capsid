@@ -174,6 +174,12 @@ impl BootTime {
         }
     }
 
+    // A deadline from another boot counts its delay again from `boot`, since
+    // the clock it counted on is gone; one from this boot stays as it is.
+    pub fn rebased(&self, boot: &Self, delay_ms: u64) -> Option<Self> {
+        (self.boot_id != boot.boot_id).then(|| boot.after(delay_ms))
+    }
+
     pub fn reached_by(&self, boot: &Self) -> bool {
         self.boot_id == boot.boot_id && self.ms <= boot.ms
     }

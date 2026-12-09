@@ -677,7 +677,6 @@ dependencies = [
 name = "capsid-api"
 version = "0.1.0-alpha.2"
 dependencies = [
- "aws-lc-rs",
  "axum",
  "capsid-artifact",
  "capsid-attachment",
@@ -976,7 +975,6 @@ dependencies = [
 name = "capsid-cluster-registry"
 version = "0.1.0-alpha.2"
 dependencies = [
- "aws-lc-rs",
  "capsid-authority",
  "capsid-cluster-protocol",
  "capsid-core",
