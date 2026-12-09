@@ -31,7 +31,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &mut world.core,
     )
     .err()
-    .ok_or("world.a missing project was found")?;
+    .ok_or("a missing project was found")?;
     let hidden = dispatch(
         projects::Get {
             caller: world.caller.clone(),

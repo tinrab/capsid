@@ -1,8 +1,8 @@
 use super::*;
 
 pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
-    let deploy: SubjectTarget = format!("world.token/{}", world.token.id).parse()?;
-    for object in ["project/team-a", "world.instance/app", "volume/data"] {
+    let deploy: SubjectTarget = format!("token/{}", world.token.id).parse()?;
+    for object in ["project/team-a", "instance/app", "volume/data"] {
         cases.hidden(
             &[route::ACCESS],
             dispatch(

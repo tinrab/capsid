@@ -157,9 +157,9 @@ mod tests {
             &directory.route(),
             &serde_json::json!({"version":versions::STATE_RECORD,"generation":1,"targets":[]}),
         )?;
-        let mut snapshot = serde_json::json!({"version":versions::STATE_RECORD,"workload":workload.id,"host_boot_id":boot.boot_id,
+        let mut snapshot = serde_json::json!({"schema_version":versions::STATE_RECORD,"workload":workload.id,"host_boot_id":boot.boot_id,
             "process":capsid_host::process_identity(process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
-            "metrics":{"version":versions::STATE_RECORD,"collected_at":boot},
+            "metrics":{"schema_version":versions::STATE_RECORD,"collected_at":boot},
             "http":{"limits":Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
         runtime.scale(&state, &mut store, policy.clone(), UnixMillis::now(), &boot)?;

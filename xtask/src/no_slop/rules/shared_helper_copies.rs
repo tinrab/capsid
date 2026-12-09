@@ -120,6 +120,7 @@ fn boxes_errors(item: &ItemType) -> bool {
         name: "Box",
         found: false,
     };
+    mentions.visit_generics(&item.generics);
     mentions.visit_type(&item.ty);
     mentions.found
 }

@@ -1,5 +1,6 @@
 use std::{
     collections::HashSet,
+    error,
     fmt::Write as _,
     fs,
     sync::{Arc, Mutex},
@@ -81,7 +82,10 @@ impl Registry {
     }
 }
 
-async fn serve(listener: TcpListener, registry: Arc<Mutex<Registry>>) -> Result {
+// The server runs in a spawned task, so its error must be `Send`.
+type ServerResult<T = ()> = Result<T, Box<dyn error::Error + Send + Sync>>;
+
+async fn serve(listener: TcpListener, registry: Arc<Mutex<Registry>>) -> ServerResult {
     let origin = format!("http://{}", listener.local_addr()?);
     loop {
         let (mut stream, _) = listener.accept().await?;
@@ -110,7 +114,7 @@ async fn serve(listener: TcpListener, registry: Arc<Mutex<Registry>>) -> Result 
     }
 }
 
-async fn read_request(stream: &mut TcpStream) -> Result<Seen> {
+async fn read_request(stream: &mut TcpStream) -> ServerResult<Seen> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
