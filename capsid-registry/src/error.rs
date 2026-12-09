@@ -1,6 +1,9 @@
+use std::{io, result};
+
 use capsid_core::{Categorized, Category, Failure};
 use capsid_image::Limit;
 use capsid_protocol::image::FailureCategory;
+use reqwest::header::{InvalidHeaderValue, ToStrError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -14,10 +17,10 @@ pub enum Error {
     Url(#[from] url::ParseError),
 
     #[error("invalid registry header")]
-    Header(#[from] reqwest::header::InvalidHeaderValue),
+    Header(#[from] InvalidHeaderValue),
 
     #[error("unreadable registry header")]
-    HeaderText(#[from] reqwest::header::ToStrError),
+    HeaderText(#[from] ToStrError),
 
     #[error("invalid registry JSON")]
     Json(#[from] serde_json::Error),
@@ -38,10 +41,10 @@ pub enum Error {
     Image(#[from] capsid_image::Error),
 
     #[error("registry staging")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 }
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 impl Error {
     capsid_core::failure_constructors!();

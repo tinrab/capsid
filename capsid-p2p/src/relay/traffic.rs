@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, sync};
 use tokio::time::Instant;
 
 use crate::{
@@ -58,7 +58,7 @@ impl Traffic {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        capsid_core::sync::lock(&self.state)
+        sync::lock(&self.state)
     }
 
     pub(crate) fn direction(self: &Arc<Self>) -> Result<Ticket> {
@@ -169,6 +169,7 @@ impl Drop for Ticket {
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
+    use tokio::time;
 
     use super::*;
 
@@ -190,7 +191,7 @@ mod tests {
             }
         }
         for _ in 0..6 {
-            tokio::time::sleep(QUANTUM + Duration::from_millis(5)).await;
+            time::sleep(QUANTUM + Duration::from_millis(5)).await;
             for (index, ticket) in tickets.iter().enumerate() {
                 let (bytes, epoch) = ticket.take(1)?;
                 counts[index] += bytes;

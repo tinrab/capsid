@@ -136,6 +136,8 @@ fn malformed(name: &'static str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::process;
+
     use super::*;
     use crate::testing::Result;
 
@@ -153,7 +155,7 @@ mod tests {
 
     #[test]
     fn test_this_process_is_live_and_a_missing_one_is_not_found() -> Result {
-        assert!(!stat(std::process::id())?.exited());
+        assert!(!stat(process::id())?.exited());
         let missing = stat(u32::MAX).map(|_| ());
         assert!(missing.is_err_and(|error| error.kind() == io::ErrorKind::NotFound));
         Ok(())

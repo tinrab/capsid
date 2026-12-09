@@ -10,13 +10,15 @@ use std::{
 
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
-use capsid_checkpoint as checkpoint;
+use capsid_checkpoint::restore;
 use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims};
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{AttemptDir, FileLock, InstanceDir, StateRoot, secret::LaunchEnvironment};
+use capsid_host::{
+    AttemptDir, FileLock, InstanceDir, StateRoot, output, secret::LaunchEnvironment,
+};
 use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
     logs::LogStream, versions,
@@ -30,6 +32,7 @@ use capsid_runtime::{
     firecracker::{self, VmmFiles},
 };
 use capsid_task::{Invocation, Task};
+use rustix::process::geteuid;
 
 use crate::{files as management, host, monitor::Monitor, snapshot, startup};
 
@@ -446,7 +449,7 @@ impl Attempt<'_> {
         let private = state.instance(config.instance);
         files::private_directory(&private)?;
         if config.restore.is_some() {
-            checkpoint::restore::prepare(state, config, &root)?;
+            restore::prepare(state, config, &root)?;
         }
 
         let disk = private.private_disk();
@@ -524,7 +527,7 @@ impl Attempt<'_> {
                 owner: capsid_host::NOBODY,
             },
             (RuntimeConfig::Firecracker(_), _) => GuestLink::Tap {
-                owner: rustix::process::geteuid().as_raw(),
+                owner: geteuid().as_raw(),
             },
         };
         let plan = NetworkPlan {
@@ -600,7 +603,7 @@ impl Attempt<'_> {
         environment: Option<LaunchEnvironment>,
     ) -> Result<()> {
         if self.config.restore.is_some() {
-            checkpoint::restore::load(self.config, root)?;
+            restore::load(self.config, root)?;
         }
 
         if let Some(clone) = &self.clone {
@@ -748,7 +751,7 @@ fn capture_serial(
         .stderr
         .take()
         .ok_or_else(|| Error::internal("missing VMM stderr"))?;
-    Ok(Some(capsid_host::output::capture(
+    Ok(Some(output::capture(
         stdout,
         stderr,
         directory.log(LogStream::Serial),

@@ -79,6 +79,8 @@ impl Allowance {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing;
+
     use super::*;
 
     #[test]
@@ -107,7 +109,7 @@ mod tests {
     }
 
     #[test]
-    fn test_manifest_names_exactly_one_count() -> capsid_core::testing::Result {
+    fn test_manifest_names_exactly_one_count() -> testing::Result {
         let budget: Budget = serde_json::from_str(r#"{"min_ready": 2}"#)?;
         assert_eq!(budget, Budget::MinReady(2));
         assert!(

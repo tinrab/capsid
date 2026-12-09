@@ -35,6 +35,7 @@ fn supported(
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
+    use capsid_oci_spec::image::Platform;
     use serde_json::json;
 
     use super::*;
@@ -55,7 +56,7 @@ mod tests {
             if let (Some(value), Some(changes)) = (value.as_object_mut(), changes.as_object()) {
                 value.extend(changes.clone());
             }
-            let platform: capsid_oci_spec::image::Platform = serde_json::from_value(value)?;
+            let platform: Platform = serde_json::from_value(value)?;
             assert_eq!(
                 supported(
                     &platform.os,

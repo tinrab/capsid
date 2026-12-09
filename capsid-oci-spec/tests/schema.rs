@@ -1,6 +1,11 @@
 #![allow(clippy::unwrap_used)]
 #![cfg(feature = "image")]
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    error, fs,
+    io::{self, ErrorKind},
+    path::PathBuf,
+};
 
 use serde_json::Value;
 
@@ -10,11 +15,11 @@ impl jsonschema::Retrieve for LocalSchemas {
     fn retrieve(
         &self,
         uri: &jsonschema::Uri<String>,
-    ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Value, Box<dyn error::Error + Send + Sync>> {
         let key = uri.as_str().rsplit('/').next().unwrap_or("");
         self.0.get(key).cloned().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
+            io::Error::new(
+                ErrorKind::NotFound,
                 "schema reference is not in the pinned local bundle",
             )
             .into()
@@ -28,12 +33,12 @@ fn validate(group: &str, file: &str, value: &Value) {
         .join(group)
         .join("schema");
     let mut schemas: BTreeMap<String, Value> = BTreeMap::new();
-    for entry in std::fs::read_dir(&root).unwrap() {
+    for entry in fs::read_dir(&root).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|ext| ext == "json") {
             schemas.insert(
                 path.file_name().unwrap().to_string_lossy().into_owned(),
-                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+                serde_json::from_slice(&fs::read(path).unwrap()).unwrap(),
             );
         }
     }

@@ -12,7 +12,7 @@ use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::Hasher;
 use futures_util::{Stream, StreamExt};
 use hyper::body::Bytes;
-use tokio::io::AsyncWriteExt;
+use tokio::{fs::File as AsyncFile, io::AsyncWriteExt, task};
 
 use crate::{ArtifactCache, TransferReceipt, Writer, WriterKind};
 
@@ -22,10 +22,7 @@ enum UploadTarget {
     // The cache already holds the object; the upload is only verified.
     Cached,
 
-    Staged {
-        file: tokio::fs::File,
-        temporary: PathBuf,
-    },
+    Staged { file: AsyncFile, temporary: PathBuf },
 }
 
 // One artifact upload, from its cache writer to a published object.
@@ -67,7 +64,7 @@ impl Upload {
             writer,
             object: object.clone(),
             destination: UploadTarget::Staged {
-                file: tokio::fs::File::from_std(file),
+                file: AsyncFile::from_std(file),
                 temporary,
             },
         })
@@ -113,7 +110,7 @@ impl Upload {
             }
         };
         let Self { writer, object, .. } = self;
-        tokio::task::spawn_blocking(move || {
+        task::spawn_blocking(move || {
             let _held = held;
             if let Some(temporary) = temporary {
                 writer.publish(&object, &temporary)?;

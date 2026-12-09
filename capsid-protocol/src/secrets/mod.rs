@@ -1,6 +1,11 @@
 pub mod credentials;
 
-use std::{collections::BTreeMap, fmt, num::NonZeroU64, str::FromStr};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    num::NonZeroU64,
+    str::{self, FromStr},
+};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
@@ -218,7 +223,7 @@ pub(crate) fn validate_file_name(name: &str) -> Result<()> {
 pub fn validate_environment_value(value: &[u8]) -> Result<()> {
     if value.len() > MAX_ENVIRONMENT_VALUE_BYTES
         || value.contains(&0)
-        || std::str::from_utf8(value).is_err()
+        || str::from_utf8(value).is_err()
     {
         return Err(Error::invalid(
             "a secret in the environment must be UTF-8 without NUL, at most 4096 bytes",

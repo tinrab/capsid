@@ -5,9 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::sync;
 use libp2p::{
     PeerId,
-    gossipsub::{DataTransform, Message, RawMessage, TopicHash},
+    gossipsub::{DataTransform, IdentTopic, Message, RawMessage, TopicHash},
 };
 
 use crate::{Config, Error};
@@ -39,7 +40,7 @@ impl Admission {
             topics: config
                 .topics
                 .iter()
-                .map(|topic| libp2p::gossipsub::IdentTopic::new(config.topic(topic)).hash())
+                .map(|topic| IdentTopic::new(config.topic(topic)).hash())
                 .collect(),
             maximum_bytes: config.limits.gossip_bytes,
             per_second: config.limits.gossip_per_second,
@@ -65,7 +66,7 @@ impl DataTransform for Admission {
             ));
         }
 
-        let mut rate = capsid_core::sync::lock(&self.rate);
+        let mut rate = sync::lock(&self.rate);
         if rate.start.elapsed() >= RATE_WINDOW {
             rate.start = Instant::now();
             rate.count = 0;

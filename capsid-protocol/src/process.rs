@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt, num::NonZeroU16, str::FromStr};
+use std::{collections::BTreeMap, fmt, num::NonZeroU16, result, str::FromStr};
 
 use capsid_core::range;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -218,7 +218,7 @@ impl Timing {
     fn fill<'de, D: Deserializer<'de>>(
         deserializer: D,
         defaults: Self,
-    ) -> std::result::Result<Self, D::Error> {
+    ) -> result::Result<Self, D::Error> {
         let fields = TimingFields::deserialize(deserializer)?;
         Ok(Self {
             interval_ms: fields.interval_ms.unwrap_or(defaults.interval_ms),
@@ -232,11 +232,11 @@ impl Timing {
         })
     }
 
-    fn network<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn network<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<Self, D::Error> {
         Self::fill(deserializer, Self::NETWORK)
     }
 
-    fn command<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn command<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<Self, D::Error> {
         Self::fill(deserializer, Self::COMMAND)
     }
 
@@ -258,7 +258,7 @@ impl Probe {
     pub fn http(input: &str) -> Result<Self> {
         let (port, path) = input
             .split_once(':')
-            .ok_or(Error::invalid("HTTP readiness expects PORT:/path"))?;
+            .ok_or_else(|| Error::invalid("HTTP readiness expects PORT:/path"))?;
         let probe = Self::Http(HttpProbe {
             port: port
                 .parse()

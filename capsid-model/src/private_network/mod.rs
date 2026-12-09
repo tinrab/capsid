@@ -733,7 +733,7 @@ mod tests {
             http: Vec::new(),
         };
         network.validate_attachment(&attachment)?;
-        assert!(attachment.allow.is_empty());
+        assert_eq!(attachment.allow, [] as [ServicePort; 0]);
         attachment.allow.push("db:5433".parse()?);
         assert!(network.validate_attachment(&attachment).is_err());
         attachment.allow.clear();

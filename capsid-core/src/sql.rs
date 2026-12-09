@@ -27,6 +27,8 @@ macro_rules! sql_text {
 
 #[cfg(all(test, feature = "sql"))]
 mod tests {
+    use std::result;
+
     use rusqlite::{Connection, Error};
     use serde::{Deserialize, Serialize};
 
@@ -51,7 +53,7 @@ mod tests {
     }
 
     impl Label {
-        fn create(value: String) -> std::result::Result<Self, EmptyLabel> {
+        fn create(value: String) -> result::Result<Self, EmptyLabel> {
             if value.is_empty() {
                 return Err(EmptyLabel);
             }

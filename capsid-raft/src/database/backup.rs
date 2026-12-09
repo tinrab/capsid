@@ -30,9 +30,9 @@ pub async fn backup(raft: &Raft, log: &Path) -> Result<File> {
         .metrics(|metrics| metrics.snapshot >= applied, "snapshot")
         .await
         .map_err(Error::Wait)?;
-    let (_, file) = Files::new(log).current()?.ok_or(Error::corrupt(
-        "invalid snapshot: the member published no snapshot",
-    ))?;
+    let (_, file) = Files::new(log)
+        .current()?
+        .ok_or_else(|| Error::corrupt("invalid snapshot: the member published no snapshot"))?;
     Ok(file)
 }
 
@@ -59,9 +59,9 @@ impl Restored {
 // Writes each named database from a backup into a new file.
 pub fn restore(databases: &[(&str, &Path)], backup: &mut impl Read) -> Result<Restored> {
     let meta = snapshot::read_meta(backup)?;
-    let last_log_id = meta.last_log_id.ok_or(Error::corrupt(
-        "invalid snapshot: the backup holds no entry",
-    ))?;
+    let last_log_id = meta
+        .last_log_id
+        .ok_or_else(|| Error::corrupt("invalid snapshot: the backup holds no entry"))?;
     if let Some((_, path)) = databases.iter().find(|(_, path)| path.exists()) {
         return Err(Error::conflict(format!(
             "a restore writes only new files; {} exists",

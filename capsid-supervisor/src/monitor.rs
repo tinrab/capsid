@@ -488,7 +488,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 });
                 self.deadlines
                     .terminal
-                    .get_or_insert(Instant::now() + TERMINAL_GRACE);
+                    .get_or_insert_with(|| Instant::now() + TERMINAL_GRACE);
             }
             GuestState::LaunchFailed { message } => {
                 return self.kill(ObservedState::Failed {

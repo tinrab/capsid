@@ -1,4 +1,10 @@
-use std::{collections::HashSet, path::PathBuf, time::Duration};
+use std::{
+    collections::HashSet,
+    error,
+    fs::{self, File},
+    path::PathBuf,
+    time::Duration,
+};
 
 use capsid_model::RegistryReference;
 use capsid_registry::{RegistryClient, RegistryOptions, ResolvedImage};
@@ -28,11 +34,11 @@ struct Args {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn error::Error>> {
     let args = Args::parse();
     let mut roots = Vec::new();
     for path in args.ca {
-        roots.push(std::fs::read(path)?);
+        roots.push(fs::read(path)?);
     }
 
     let client = RegistryClient::create(RegistryOptions {
@@ -46,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let requested = args.reference;
     let mut session = client.session(requested.clone(), None)?;
     let image = if let Some(path) = args.plan_in {
-        let bytes = capsid_protocol::read_bounded(std::fs::File::open(path)?, MAX_PLAN_BYTES)?;
+        let bytes = capsid_protocol::read_bounded(File::open(path)?, MAX_PLAN_BYTES)?;
         serde_json::from_slice::<ResolvedImage>(&bytes)?
     } else {
         session.resolve().await?
@@ -56,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if let Some(path) = args.plan_out {
-        std::fs::write(path, serde_json::to_vec(&image)?)?;
+        fs::write(path, serde_json::to_vec(&image)?)?;
     }
 
     if let Some(path) = args.layout {

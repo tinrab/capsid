@@ -1,7 +1,11 @@
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, Shutdown, TcpStream},
-    os::unix::net::{UnixListener, UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::net::{UnixListener, UnixStream},
+    },
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -133,7 +137,7 @@ struct Guest {
 
 impl Guest {
     fn create(
-        root: &std::path::Path,
+        root: &Path,
         marker: &'static [u8],
         binding: PublishedPort,
         paused: bool,
@@ -153,9 +157,8 @@ impl Guest {
                     Ok((stream, _)) => {
                         let (sender, gate) = (sender.clone(), Arc::clone(&gate));
                         connections.spawn(move |stop| {
-                            let mut wire = capsid_relay::Handshake::new(
-                                std::os::fd::OwnedFd::from(stream).into(),
-                            );
+                            let mut wire =
+                                capsid_relay::Handshake::new(OwnedFd::from(stream).into());
                             let request = testing::accept_forwarding(&mut wire)?;
                             let accepted =
                                 request.attempt == attempt && request.port == binding.guest_port;
@@ -173,7 +176,7 @@ impl Guest {
                                 application.shutdown(Shutdown::Write)
                             });
                             let result = capsid_relay::relay(
-                                std::os::fd::OwnedFd::from(raw).into(),
+                                OwnedFd::from(raw).into(),
                                 wire.into_socket(),
                                 stop,
                             );

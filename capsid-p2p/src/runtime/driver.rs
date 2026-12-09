@@ -2,18 +2,20 @@ use std::{mem, sync::Arc, time::Duration};
 
 use capsid_core::millis;
 use futures_util::StreamExt;
+use libp2p::core::transport::ListenerId;
 use libp2p::{
-    Multiaddr, PeerId,
-    core::transport::ListenerId,
-    gossipsub, identify,
+    Multiaddr, PeerId, gossipsub, identify,
     multiaddr::Protocol,
-    relay,
+    relay::client,
     swarm::{
         ConnectionId, SwarmEvent,
         dial_opts::{DialOpts, PeerCondition},
     },
 };
-use tokio::{sync::oneshot, time::Instant};
+use tokio::{
+    sync::oneshot,
+    time::{self, Instant, MissedTickBehavior},
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -68,8 +70,8 @@ impl Driver {
     }
 
     async fn drive(&mut self) -> Result<()> {
-        let mut tick = tokio::time::interval(MAINTENANCE);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut tick = time::interval(MAINTENANCE);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             let command = tokio::select! {
                 () = self.cancelled.cancelled() => return Ok(()),
@@ -233,7 +235,7 @@ impl Driver {
         self.opens.spawn(async move {
             let result = tokio::select! {
                 () = reply.closed() => return,
-                result = tokio::time::timeout_at(deadline, response) => match result {
+                result = time::timeout_at(deadline, response) => match result {
                     Err(_) => Err(Error::Timeout),
                     Ok(Err(_)) => Err(Error::Closed),
                     Ok(Ok(Err(error))) => Err(error),
@@ -245,7 +247,7 @@ impl Driver {
     }
 
     fn accept(
-        &mut self,
+        &self,
         protocol: String,
         peer: PeerId,
         stream: libp2p::Stream,
@@ -379,7 +381,7 @@ impl Driver {
                 message_id,
                 message,
             }) => self.validate_message(propagation_source, message_id, message),
-            BehaviourEvent::RelayClient(relay::client::Event::ReservationReqAccepted {
+            BehaviourEvent::RelayClient(client::Event::ReservationReqAccepted {
                 relay_peer_id,
                 ..
             }) => self.status.send_modify(|status| {
@@ -548,7 +550,7 @@ impl Driver {
         self.validations.spawn(async move {
             let accepted = tokio::select! {
                 () = cancellation.cancelled() => false,
-                result = tokio::time::timeout(VALIDATION_TIMEOUT, validator(message.clone())) => result.unwrap_or(false),
+                result = time::timeout(VALIDATION_TIMEOUT, validator(message.clone())) => result.unwrap_or(false),
             };
             Validation { message, id, via, accepted }
         });
@@ -657,7 +659,7 @@ impl Driver {
         }
     }
 
-    fn update_connections(&mut self) {
+    fn update_connections(&self) {
         let connections = self.connections.values().cloned().collect();
         self.status
             .send_modify(|status| status.connections = connections);

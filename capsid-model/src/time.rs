@@ -5,6 +5,8 @@ use std::{
 };
 
 use capsid_core::{millis, units::SECOND_MS};
+#[cfg(feature = "sql")]
+use rusqlite::types::{FromSql, FromSqlResult, ToSqlOutput, ValueRef};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -96,15 +98,15 @@ impl fmt::Display for UnixMillis {
 
 #[cfg(feature = "sql")]
 impl rusqlite::ToSql for UnixMillis {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
         rusqlite::ToSql::to_sql(&self.0)
     }
 }
 
 #[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for UnixMillis {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        <u64 as rusqlite::types::FromSql>::column_result(value).map(Self)
+impl FromSql for UnixMillis {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        <u64 as FromSql>::column_result(value).map(Self)
     }
 }
 
@@ -151,14 +153,14 @@ impl fmt::Display for BootId {
 
 #[cfg(feature = "sql")]
 impl rusqlite::ToSql for BootId {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
         rusqlite::ToSql::to_sql(&self.0)
     }
 }
 
 #[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for BootId {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+impl FromSql for BootId {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         String::column_result(value).map(Self)
     }
 }

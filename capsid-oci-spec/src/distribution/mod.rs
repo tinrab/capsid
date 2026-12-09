@@ -4,6 +4,8 @@ mod reference;
 pub use models::{ErrorInfo, ErrorResponse, TagList};
 pub use reference::{Reference, Registry, RepositoryName, Selector, Tag};
 
+#[cfg(feature = "image")]
+use crate::image::ImageIndex;
 use crate::{Validate, ValidationError, validation::identifier};
 
 pub const SPEC_VERSION: &str = "1.1.1";
@@ -51,7 +53,7 @@ fn code_valid(value: &str) -> Result<(), ValidationError> {
 }
 
 #[cfg(feature = "image")]
-pub type ReferrersResponse = crate::image::ImageIndex;
+pub type ReferrersResponse = ImageIndex;
 
 fn validate_tag_list(value: &TagList) -> Result<(), ValidationError> {
     value

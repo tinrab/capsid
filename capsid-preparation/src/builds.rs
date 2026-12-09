@@ -151,7 +151,7 @@ impl Controller {
             }
 
             snapshot = final_snapshot;
-            job.resolution = snapshot.resolution.clone();
+            job.resolution.clone_from(&snapshot.resolution);
             if let Some(reason) = formatter_unconfirmed(&snapshot.formatter)? {
                 job.state = State::Unknown {
                     reason: reason.to_owned(),
@@ -160,7 +160,7 @@ impl Controller {
             }
         }
 
-        job.resolution = snapshot.resolution.clone();
+        job.resolution.clone_from(&snapshot.resolution);
         let interrupted = |reason: &str| State::Failed {
             category: FailureCategory::Interrupted,
             reason: reason.to_owned(),
@@ -198,11 +198,7 @@ impl Controller {
         Ok(true)
     }
 
-    fn remove_resources(
-        &mut self,
-        job: &mut Preparation,
-        directory: &PreparationDir,
-    ) -> Result<()> {
+    fn remove_resources(&self, job: &mut Preparation, directory: &PreparationDir) -> Result<()> {
         let config: Config = capsid_host::read_json(&directory.config())?;
         if config.mode == RuntimeMode::Jailed && systemd::cgroup_directory(config.attempt).exists()
         {

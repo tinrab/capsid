@@ -9,7 +9,7 @@ use std::{
 
 use capsid_core::{IgnoreNotFound, Scratch, frame, sync::lock};
 use openraft::SnapshotMeta;
-use tokio::io::AsyncWriteExt;
+use tokio::{fs::File as AsyncFile, io::AsyncWriteExt};
 
 use crate::{BasicNode, Error, MemberId, Result};
 
@@ -61,7 +61,7 @@ impl Files {
         &self,
         meta: &Meta,
         payload: impl FnOnce(&mut File) -> Result<()>,
-    ) -> Result<tokio::fs::File> {
+    ) -> Result<AsyncFile> {
         let partial = self.partial();
         let mut file = File::create_new(partial.path())?;
         write_meta(&mut file, meta)?;
@@ -69,7 +69,7 @@ impl Files {
         self.publish(partial, file)
     }
 
-    pub(crate) fn receive(&self) -> Result<tokio::fs::File> {
+    pub(crate) fn receive(&self) -> Result<AsyncFile> {
         let partial = self.partial();
         let file = File::options()
             .read(true)
@@ -79,16 +79,16 @@ impl Files {
         // Dropping the previous transfer's partial file removes it.
         let previous = lock(&self.receiving).replace(partial);
         drop(previous);
-        Ok(tokio::fs::File::from_std(file))
+        Ok(AsyncFile::from_std(file))
     }
 
-    pub(crate) async fn install(&self, meta: &Meta, mut file: tokio::fs::File) -> Result<File> {
+    pub(crate) async fn install(&self, meta: &Meta, mut file: AsyncFile) -> Result<File> {
         // Writes to a tokio file may still be in flight.
         file.flush().await?;
         let mut file = file.into_std().await;
-        let partial = lock(&self.receiving).take().ok_or(Error::corrupt(
-            "invalid snapshot: no snapshot is being received",
-        ))?;
+        let partial = lock(&self.receiving)
+            .take()
+            .ok_or_else(|| Error::corrupt("invalid snapshot: no snapshot is being received"))?;
         file.seek(SeekFrom::Start(0))?;
         let received = read_meta(&mut file)?;
         if received.snapshot_id != meta.snapshot_id || received.last_log_id != meta.last_log_id {
@@ -118,14 +118,14 @@ impl Files {
         Ok(file)
     }
 
-    fn publish(&self, partial: Scratch, file: File) -> Result<tokio::fs::File> {
+    fn publish(&self, partial: Scratch, file: File) -> Result<AsyncFile> {
         file.sync_all()?;
         drop(file);
         partial.persist(&self.current)?;
         if let Some(directory) = self.current.parent() {
             File::open(directory)?.sync_all()?;
         }
-        Ok(tokio::fs::File::from_std(File::open(&self.current)?))
+        Ok(AsyncFile::from_std(File::open(&self.current)?))
     }
 
     pub(crate) fn current(&self) -> Result<Option<(Meta, File)>> {

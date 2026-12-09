@@ -403,6 +403,10 @@ fn test_http_dispatch_falls_through_from_a_busy_canary_to_the_other_revision() -
     });
     // At 99 percent, every pick but the first of each hundred tries the
     // canary first.
+    #[expect(
+        clippy::collection_is_never_read,
+        reason = "the leases hold their connection slots until the test ends"
+    )]
     let mut leases = Vec::new();
     let mut cursor = 1;
     for _ in 0..forwarding::MAX_CONNECTIONS {

@@ -1,7 +1,7 @@
 mod policy;
 mod quota;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, result};
 
 use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -284,9 +284,11 @@ pub struct UpdateRequest {
 
 // A field that is present, even as `null`, is a change; serde would otherwise
 // read `null` as an absent field and drop the clear.
-pub(crate) fn present<'de, T, D>(
-    deserializer: D,
-) -> std::result::Result<Option<Option<T>>, D::Error>
+#[expect(
+    clippy::option_option,
+    reason = "the patch fields it deserializes tell an absent field from an explicit null"
+)]
+pub(crate) fn present<'de, T, D>(deserializer: D) -> result::Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,

@@ -10,6 +10,7 @@ use capsid_error::{Error, Result};
 
 pub use controller::{Catalog, Controller, reservation, reservations, reserves_resources};
 pub use provision::run_provisioner;
+use rustix::fs;
 
 use crate::conversion::to_u64;
 
@@ -20,7 +21,7 @@ const XFS_MAGIC: u64 = 0x5846_5342;
 const BTRFS_MAGIC: u64 = 0x9123_683e;
 
 pub fn check_backend(path: &Path) -> Result<()> {
-    match to_u64(rustix::fs::statfs(path)?.f_type, "filesystem type")? {
+    match to_u64(fs::statfs(path)?.f_type, "filesystem type")? {
         EXT4_MAGIC | XFS_MAGIC | BTRFS_MAGIC => Ok(()),
         _ => Err(Error::unsupported(
             "named local volumes require ext4, XFS, or Btrfs storage; shared, volatile, and unqualified filesystem backends are unsupported",

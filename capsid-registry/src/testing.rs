@@ -1,2 +1,3 @@
-pub(crate) type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> =
-    std::result::Result<T, E>;
+use std::{error, result};
+
+pub(crate) type Result<T = (), E = Box<dyn error::Error + Send + Sync>> = result::Result<T, E>;

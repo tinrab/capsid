@@ -15,7 +15,7 @@ use capsid_model::{
     image::{ConversionKey, ObjectSpec},
 };
 use capsid_protocol::image::ImageDefaults;
-use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
+use capsid_runtime::{Firecracker, Purpose, RuntimeConfig, testing};
 use capsid_store::{NewInstance, testing::valid_name};
 
 use super::*;
@@ -41,7 +41,7 @@ fn catalog(root: &StateRoot) -> Result<Controller> {
     Ok(Controller::open(
         root,
         RuntimeMode::DiagnosticUnjailed,
-        capsid_runtime::testing::drivers(),
+        testing::drivers(),
         None,
         BuilderConcurrency::default(),
     )?)

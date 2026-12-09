@@ -269,6 +269,8 @@ pub fn normalize_path(path: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing;
+
     use super::*;
 
     #[test]
@@ -320,7 +322,7 @@ mod tests {
         }
     }
 
-    fn rule(path: &str) -> capsid_core::testing::Result<HttpRule> {
+    fn rule(path: &str) -> testing::Result<HttpRule> {
         Ok(HttpRule {
             service: "api:8080".parse()?,
             path: path.into(),
@@ -345,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rules_match_paths_methods_callers_and_headers() -> capsid_core::testing::Result {
+    fn test_rules_match_paths_methods_callers_and_headers() -> testing::Result {
         let web = Identity {
             instance: "web-0".parse()?,
             workload: Some("web".into()),
@@ -389,8 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rules_validate_paths_methods_and_headers_and_parse_the_flag()
-    -> capsid_core::testing::Result {
+    fn test_rules_validate_paths_methods_and_headers_and_parse_the_flag() -> testing::Result {
         for path in ["v1", "/v1//x", "/v1/../x", "/v1/*/x", "/v1*"] {
             assert!(rule(path)?.validate().is_err(), "{path}");
         }
@@ -425,7 +426,7 @@ mod tests {
         assert_eq!(parsed.path, "/v1/orders/*");
         assert_eq!(HttpRule::parse_flag("api:8080 /")?.methods.len(), 0);
         let narrowed = HttpRule::parse_flag("api:8080 /admin/* instance/ops,workload/web")?;
-        assert!(narrowed.methods.is_empty());
+        assert_eq!(narrowed.methods, [] as [String; 0]);
         assert_eq!(narrowed.callers.len(), 2);
         assert!(HttpRule::parse_flag("api:8080").is_err());
         assert!(HttpRule::parse_flag("api:8080 GET POST /").is_err());

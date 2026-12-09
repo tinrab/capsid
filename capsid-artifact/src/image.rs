@@ -408,7 +408,7 @@ pub fn file_digest(path: &Path) -> Result<ContentDigest, ImageError> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{os::unix::fs::symlink, path::PathBuf};
 
     use capsid_core::testing::Result;
     use capsid_model::TransferId;
@@ -564,7 +564,7 @@ mod tests {
         let image = PreparedImage::load(&path)?;
         let bytes = image.transfer_manifest()?;
         fs::rename(root.path().join("data"), outside.path().join("data"))?;
-        std::os::unix::fs::symlink(
+        symlink(
             outside.path().join("data"),
             root.path().join(image.kernel.digest.hex()),
         )?;

@@ -1,4 +1,4 @@
-use std::io;
+use std::{io, result};
 
 use capsid_core::{Categorized, Category, Failure};
 use openraft::{
@@ -12,7 +12,7 @@ use openraft::{
 
 use crate::MemberId;
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

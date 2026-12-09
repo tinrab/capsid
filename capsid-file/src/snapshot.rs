@@ -10,7 +10,10 @@ use std::{
 };
 
 use capsid_protocol::{ContentDigest, HashingReader, HashingWriter};
-use rustix::fs::{self, FileType, Mode, OFlags};
+use rustix::{
+    fs::{self, FileType, Mode, OFlags},
+    io::Errno,
+};
 use tempfile::TempDir;
 
 use crate::{
@@ -421,7 +424,7 @@ impl Publisher<'_> {
             let selected = self
                 .selected
                 .as_ref()
-                .ok_or(Error::invalid("missing destination root directory"))?;
+                .ok_or_else(|| Error::invalid("missing destination root directory"))?;
             let (path, name) = entry.split();
             (selected.directory(path)?, cstring(name)?)
         };
@@ -448,7 +451,7 @@ impl Publisher<'_> {
     ) -> Result<()> {
         let created = match fs::mkdirat(&parent.fd, name, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
             Ok(()) => true,
-            Err(rustix::io::Errno::EXIST) => false,
+            Err(Errno::EXIST) => false,
             Err(error) => return Err(error.into()),
         };
         let directory = if index == 0 {
@@ -499,7 +502,7 @@ impl Publisher<'_> {
         let root = self
             .selected
             .as_ref()
-            .ok_or(Error::invalid("missing copied directory root"))?;
+            .ok_or_else(|| Error::invalid("missing copied directory root"))?;
         let mut failure = None;
         for (path, mode) in directories.into_iter().rev() {
             if let Err(error) = finish_directory(root, &path, mode, self.owner, self.durability) {

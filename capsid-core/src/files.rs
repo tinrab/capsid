@@ -14,6 +14,7 @@ use rustix::{
     fs::{AtFlags, CWD, Mode, OFlags, fstat, fsync, mkdirat, openat, renameat, unlinkat},
     io::Errno,
     path::Arg,
+    process,
 };
 use uuid::Uuid;
 
@@ -162,7 +163,7 @@ pub fn directory_at(parent: impl AsFd, name: impl Arg) -> io::Result<OwnedFd> {
 }
 
 fn owned_privately(uid: u32, mode: u32) -> bool {
-    uid == rustix::process::geteuid().as_raw() && mode & GROUP_AND_OTHER_BITS == 0
+    uid == process::geteuid().as_raw() && mode & GROUP_AND_OTHER_BITS == 0
 }
 
 fn not_private(path: Option<&Path>) -> io::Error {

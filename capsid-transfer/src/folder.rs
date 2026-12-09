@@ -10,6 +10,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{FETCHED, MANIFEST};
 use capsid_model::checkpoint::Artifact;
 use serde::{Deserialize, Serialize};
+use tokio::task;
 
 use crate::{
     extent::{Part, advance, read_extent},
@@ -68,14 +69,14 @@ where
 {
     let bytes = request(Part::Manifest, 0).await?;
     let manifest = accept(&bytes)?;
-    let staged = tokio::task::block_in_place(|| Staging::create(staging, manifest.files()))?;
+    let staged = task::block_in_place(|| Staging::create(staging, manifest.files()))?;
     pull(&staged, &mut request).await?;
     let mut extras = vec![(MANIFEST, bytes.as_slice())];
     if retention == Retention::Sweep {
         extras.push((FETCHED, b"".as_slice()));
     }
 
-    tokio::task::block_in_place(|| staged.publish(target, &extras))?;
+    task::block_in_place(|| staged.publish(target, &extras))?;
     Ok(manifest)
 }
 
@@ -99,7 +100,7 @@ where
     for (name, artifact) in manifest.files() {
         let mut offset = 0;
         while offset < artifact.size_bytes {
-            let reply = tokio::task::block_in_place(|| read_extent(&folder.join(&name), offset))?;
+            let reply = task::block_in_place(|| read_extent(&folder.join(&name), offset))?;
             let (next, _) = advance(offset, artifact.size_bytes, &reply)?;
             send(Step::Extent {
                 name: name.clone(),

@@ -2,10 +2,13 @@ mod annotations;
 mod models;
 mod vocabulary;
 
+use std::collections::BTreeMap;
+
 pub use annotations::*;
 pub use models::*;
 pub use vocabulary::*;
 
+use base64::engine::general_purpose;
 use capsid_core::len_u64;
 
 use crate::{ValidationError, validation::timestamp};
@@ -136,7 +139,7 @@ fn validate_descriptor(value: &Descriptor) -> Result<(), ValidationError> {
 
     if let Some(data) = &value.data {
         use base64::Engine;
-        let decoded = base64::engine::general_purpose::STANDARD
+        let decoded = general_purpose::STANDARD
             .decode(data)
             .map_err(|_| ValidationError::invalid("expected RFC 4648 base64").at("data"))?;
         if len_u64(decoded.len()) != value.size.get() {
@@ -153,9 +156,7 @@ fn validate_descriptor(value: &Descriptor) -> Result<(), ValidationError> {
     Ok(())
 }
 
-fn annotations_valid(
-    value: &std::collections::BTreeMap<String, String>,
-) -> Result<(), ValidationError> {
+fn annotations_valid(value: &BTreeMap<String, String>) -> Result<(), ValidationError> {
     if value.keys().any(String::is_empty) {
         return Err(
             ValidationError::invalid("annotation keys must not be empty").at("annotations"),

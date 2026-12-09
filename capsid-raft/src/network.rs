@@ -1,4 +1,8 @@
-use std::{error, future::Future, io};
+use std::{
+    error,
+    future::{self, Future},
+    io,
+};
 
 use openraft::{
     SnapshotMeta, Vote,
@@ -121,12 +125,16 @@ pub(crate) struct Connection<T> {
 impl<T: Transport> RaftNetworkFactory<TypeConfig> for Network<T> {
     type Network = Connection<T>;
 
-    async fn new_client(&mut self, target: MemberId, node: &BasicNode) -> Self::Network {
-        Connection {
+    fn new_client(
+        &mut self,
+        target: MemberId,
+        node: &BasicNode,
+    ) -> impl Future<Output = Self::Network> + Send {
+        future::ready(Connection {
             transport: self.transport.clone(),
             target,
             node: node.clone(),
-        }
+        })
     }
 }
 

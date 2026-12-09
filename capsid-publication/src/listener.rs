@@ -7,7 +7,7 @@ use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
 use capsid_model::PublishedPort;
 use socket2::{Domain, Protocol, Socket, Type};
-use tokio::{net::TcpListener as TokioListener, task::JoinSet};
+use tokio::{net::TcpListener as TokioListener, runtime::Builder, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 const BACKLOG: i32 = 128;
@@ -73,7 +73,7 @@ impl ServerThread {
         let token = stop.clone();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
             // no-slop-allow: no-runtime-builder -- a server thread serves synchronous owners on a runtime of its own
-            tokio::runtime::Builder::new_current_thread()
+            Builder::new_current_thread()
                 .enable_all()
                 .build()?
                 .block_on(serve(token))

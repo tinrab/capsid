@@ -4,6 +4,7 @@ use capsid_core::{files, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{RequestId, image::PreparedRecord, project::queue_share};
 use capsid_protocol::image::ImageDefaults;
+use capsid_runtime::testing;
 use tempfile::TempDir;
 
 use super::*;
@@ -22,7 +23,7 @@ fn open(root: &StateRoot, assets: &Path) -> Result<Controller> {
     Ok(Controller::open(
         root,
         RuntimeMode::DiagnosticUnjailed,
-        capsid_runtime::testing::drivers(),
+        testing::drivers(),
         Some(assets),
         BuilderConcurrency::default(),
     )?)

@@ -10,6 +10,7 @@ use std::{
 use capsid_core::sync::lock;
 pub(crate) use capsid_core::testing::Result;
 use rusqlite::{Connection, session::Session};
+use tokio::time;
 
 use crate::{
     BasicNode, Command, MemberId, Outcome, Raft, Request, Response, Timing, Transport, initialize,
@@ -252,7 +253,7 @@ pub(crate) async fn wait<T>(mut probe: impl FnMut() -> Option<T>) -> Result<T> {
         if let Some(value) = probe() {
             return Ok(value);
         }
-        tokio::time::sleep(POLL).await;
+        time::sleep(POLL).await;
     }
     Err("condition was not reached within 10 seconds".into())
 }

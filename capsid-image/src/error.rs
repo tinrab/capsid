@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, fmt, io};
+use std::{error::Error as StdError, fmt, io, result};
 
 use capsid_core::{Categorized, Category, Failure};
 use capsid_protocol::{DigestError, image::FailureCategory};
@@ -27,7 +27,7 @@ pub enum Error {
     Limit(Limit),
 }
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {

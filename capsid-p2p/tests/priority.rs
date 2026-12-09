@@ -1,12 +1,17 @@
 mod testing;
 
-use std::{collections::BTreeSet, io, time::Duration};
+use std::{collections::BTreeSet, error, fs, io, time::Duration};
 
 use capsid_p2p::{
     Config, Error, Identity, Limits, LocalReply, LocalRequest, LocalServer, Management, Peer,
     PeerId, Runtime, connect_control, connect_local, receive_local,
 };
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _, split},
+    sync::{Notify, Semaphore, oneshot},
+    task::{self, JoinSet},
+    time,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::testing::{Result, listening};
@@ -84,9 +89,9 @@ async fn test_control_survives_full_outgoing_bulk_and_application_stream_pools()
             a.handle().request(b_id, "control-v1", b"heartbeat").await?,
             b"accepted"
         );
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     };
-    let (served, requested) = tokio::time::timeout(Duration::from_secs(2), async {
+    let (served, requested) = time::timeout(Duration::from_secs(2), async {
         tokio::join!(serving, requesting)
     })
     .await?;
@@ -150,9 +155,9 @@ async fn test_private_control_and_inspection_survive_full_application_subscriber
         .await?;
         let reply: LocalReply = receive_local(&mut stream).await?;
         assert!(matches!(reply, LocalReply::Response { bytes } if bytes == b"yes"));
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     };
-    let (served, requested) = tokio::time::timeout(Duration::from_secs(2), async {
+    let (served, requested) = time::timeout(Duration::from_secs(2), async {
         tokio::join!(serving, requesting)
     })
     .await?;
@@ -206,7 +211,7 @@ async fn test_closed_local_subscribers_release_capacity_without_another_message(
         subscribers.push(stream);
     }
     drop(subscribers);
-    let admitted = tokio::time::timeout(Duration::from_secs(2), async {
+    let admitted = time::timeout(Duration::from_secs(2), async {
         loop {
             let mut stream = connect_local(
                 &directory,
@@ -221,7 +226,7 @@ async fn test_closed_local_subscribers_release_capacity_without_another_message(
                 assert_eq!(message, "peer or protocol is not authorized");
                 break Ok::<_, Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await;
@@ -260,16 +265,16 @@ async fn test_closed_local_request_cancels_an_unanswered_peer_stream() -> Result
         },
     )
     .await?;
-    let mut request = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
+    let mut request = time::timeout(Duration::from_secs(5), incoming.recv())
         .await?
         .ok_or("missing remote request")?
         .stream;
     assert_eq!(request.read_frame().await?, b"wait-for-response");
     assert_eq!(a.handle().active_streams(), 1);
     drop(client);
-    let released = tokio::time::timeout(Duration::from_secs(2), async {
+    let released = time::timeout(Duration::from_secs(2), async {
         while a.handle().active_streams() != 0 {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     })
     .await;
@@ -307,17 +312,17 @@ async fn test_local_request_write_half_close_preserves_the_response() -> Result 
     )
     .await?;
     client.shutdown().await?;
-    let mut request = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
+    let mut request = time::timeout(Duration::from_secs(5), incoming.recv())
         .await?
         .ok_or("missing remote request")?
         .stream;
     assert_eq!(request.read_frame().await?, b"half-close");
     // Keep the response pending across several cancellation checks.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    time::sleep(Duration::from_millis(100)).await;
     assert_eq!(a.handle().active_streams(), 1);
     request.write_frame(b"response\0\xff").await?;
     request.shutdown().await?;
-    let reply = tokio::time::timeout(
+    let reply = time::timeout(
         Duration::from_secs(2),
         receive_local::<LocalReply>(&mut client),
     )
@@ -347,7 +352,7 @@ async fn test_bulk_rate_limit_does_not_delay_control_requests() -> Result {
     let mut incoming = b.take_incoming()?;
     let mut data = a.handle().open(b_id, "data-v1").await?;
     let mut receiver = incoming.recv().await.ok_or("missing bulk stream")?.stream;
-    let (started, ready) = tokio::sync::oneshot::channel();
+    let (started, ready) = oneshot::channel();
     let sending = async {
         data.write_all(&[1; 64]).await?;
         started
@@ -385,17 +390,17 @@ async fn test_bulk_rate_limit_does_not_delay_control_requests() -> Result {
                 a.handle().request(b_id, "control-v1", b"control").await?,
                 b"yes"
             );
-            Ok::<_, Box<dyn std::error::Error>>(())
+            Ok::<_, Box<dyn error::Error>>(())
         };
-        let (served, requested) = tokio::time::timeout(Duration::from_millis(750), async {
+        let (served, requested) = time::timeout(Duration::from_millis(750), async {
             tokio::join!(serving, requesting)
         })
         .await?;
         served?;
         requested?;
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     };
-    let (sent, received, controlled) = tokio::time::timeout(Duration::from_secs(4), async {
+    let (sent, received, controlled) = time::timeout(Duration::from_secs(4), async {
         tokio::join!(sending, receiving, control)
     })
     .await?;
@@ -424,14 +429,14 @@ async fn test_control_waiters_are_bounded_and_cancellation_releases_capacity() -
         held.push(a.handle().open(b_id, protocol).await?);
         remote.push(incoming.recv().await.ok_or("missing held stream")?);
     }
-    let mut waiters = tokio::task::JoinSet::new();
+    let mut waiters = JoinSet::new();
     for _ in 0..4 {
         let handle = a.handle();
         waiters.spawn(async move { handle.open(b_id, "control-v1").await });
     }
-    tokio::time::timeout(Duration::from_secs(2), async {
+    time::timeout(Duration::from_secs(2), async {
         while a.handle().waiting_control_opens() != 4 {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     })
     .await?;
@@ -526,9 +531,9 @@ async fn test_application_connections_leave_room_for_a_new_control_peer() -> Res
                 .await?,
             b"accepted"
         );
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     };
-    let (served, requested) = tokio::time::timeout(Duration::from_secs(2), async {
+    let (served, requested) = time::timeout(Duration::from_secs(2), async {
         tokio::join!(serving, requesting)
     })
     .await?;
@@ -571,9 +576,9 @@ async fn test_split_bulk_readers_and_writers_keep_independent_wakeups() -> Resul
         .await
         .ok_or("missing full duplex stream")?
         .stream;
-    let (mut left_read, mut left_write) = tokio::io::split(left);
-    let (mut right_read, mut right_write) = tokio::io::split(right);
-    let mut work = tokio::task::JoinSet::new();
+    let (mut left_read, mut left_write) = split(left);
+    let (mut right_read, mut right_write) = split(right);
+    let mut work = JoinSet::new();
     work.spawn(async move {
         let mut bytes = Vec::new();
         left_read.read_to_end(&mut bytes).await?;
@@ -594,11 +599,11 @@ async fn test_split_bulk_readers_and_writers_keep_independent_wakeups() -> Resul
         right_write.write_all(b"right-to-left\0\xff").await?;
         right_write.shutdown().await
     });
-    tokio::time::timeout(Duration::from_secs(3), async {
+    time::timeout(Duration::from_secs(3), async {
         while let Some(result) = work.join_next().await {
             result??;
         }
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     })
     .await??;
     assert_eq!(a.handle().active_streams(), 0);
@@ -615,8 +620,8 @@ async fn test_full_gossip_validation_pool_leaves_control_requests_usable() -> Re
     let a = Identity::create(&root.path().join("a"))?;
     let b = Identity::create(&root.path().join("b"))?;
     let (a_id, b_id) = (a.peer_id(), b.peer_id());
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Semaphore::new(0));
     let validator: capsid_p2p::Validator = {
         let entered = Arc::clone(&entered);
         let release = Arc::clone(&release);
@@ -641,23 +646,23 @@ async fn test_full_gossip_validation_pool_leaves_control_requests_usable() -> Re
     let mut events = b.handle().events();
     a.handle().subscribe("objects").await?;
     b.handle().subscribe("objects").await?;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    time::timeout(Duration::from_secs(5), async {
         while a
             .handle()
             .publish("objects", b"held-validation".to_vec())
             .await
             .is_err()
         {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            time::sleep(Duration::from_millis(10)).await;
         }
         entered.notified().await;
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     })
     .await??;
     a.handle()
         .publish("objects", b"overloaded-validation".to_vec())
         .await?;
-    tokio::time::timeout(Duration::from_secs(1), async {
+    time::timeout(Duration::from_secs(1), async {
         while b
             .handle()
             .status()
@@ -667,7 +672,7 @@ async fn test_full_gossip_validation_pool_leaves_control_requests_usable() -> Re
             .unwrap_or_default()
             == 0
         {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     })
     .await?;
@@ -687,20 +692,20 @@ async fn test_full_gossip_validation_pool_leaves_control_requests_usable() -> Re
             a.handle().request(b_id, "control-v1", b"heartbeat").await?,
             b"accepted"
         );
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn error::Error>>(())
     };
-    let (served, requested) = tokio::time::timeout(Duration::from_secs(1), async {
+    let (served, requested) = time::timeout(Duration::from_secs(1), async {
         tokio::join!(serving, requesting)
     })
     .await?;
     served?;
     requested?;
     release.add_permits(1);
-    tokio::time::timeout(Duration::from_secs(1), async {
+    time::timeout(Duration::from_secs(1), async {
         loop {
             if let capsid_p2p::Event::Gossip(message) = events.recv().await? {
                 assert_eq!(message.data, b"held-validation");
-                break Ok::<_, Box<dyn std::error::Error>>(());
+                break Ok::<_, Box<dyn error::Error>>(());
             }
         }
     })
@@ -716,8 +721,8 @@ async fn test_local_shutdown_reports_replaced_socket_without_deleting_its_replac
     let directory = root.path().join("peer");
     let runtime = Runtime::start(Identity::create(&directory)?, config(vec![]), None)?;
     let server = LocalServer::bind(runtime.handle(), &directory)?;
-    std::fs::remove_file(directory.join("control.sock"))?;
-    std::fs::write(directory.join("control.sock"), b"replacement-owner-data")?;
+    fs::remove_file(directory.join("control.sock"))?;
+    fs::write(directory.join("control.sock"), b"replacement-owner-data")?;
     let cancellation = CancellationToken::new();
     cancellation.cancel();
     let result = server.run(cancellation).await;
@@ -726,7 +731,7 @@ async fn test_local_shutdown_reports_replaced_socket_without_deleting_its_replac
     );
     assert!(!directory.join("peer.sock").exists());
     assert_eq!(
-        std::fs::read(directory.join("control.sock"))?,
+        fs::read(directory.join("control.sock"))?,
         b"replacement-owner-data"
     );
     runtime.shutdown().await?;

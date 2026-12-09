@@ -3,15 +3,16 @@ use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 use capsid_core::{Category, IgnoreNotFound, len_u64, procfs, units::mib};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_membership::p2p;
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
-    StartupStage,
+    StartupStage, restart,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_network::protection;
 use capsid_placement::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations};
 use capsid_preparation::pull::{ACQUISITION_RESERVATION, AcquisitionAdmission};
-use rustix::fs::MetadataExt;
+use rustix::fs::{MetadataExt, statvfs};
 
 use crate::{
     Worker,
@@ -39,7 +40,7 @@ impl AcquisitionAdmission for Worker {
             total_mib: total,
             available_mib: available,
         } = procfs::meminfo()?;
-        let disk = rustix::fs::statvfs(&*self.root)?;
+        let disk = statvfs(&*self.root)?;
         Ok(
             if !shared.fits_memory(total, needed.memory_mib)
                 || !Reservations::default().fits_memory(available, needed.memory_mib)
@@ -120,10 +121,10 @@ impl Worker {
         config: &capsid_p2p::Config,
         all: &[Instance],
     ) -> Result<()> {
-        let config = capsid_membership::p2p::normalize_peer_profile(config)?;
+        let config = p2p::normalize_peer_profile(config)?;
         let extra_protection = config.ip_addresses().into_iter().filter_map(|ip| match ip {
             IpAddr::V4(ip) => Some(ip),
-            _ => None,
+            IpAddr::V6(_) => None,
         });
         protection::publish(
             &self.root,
@@ -137,7 +138,7 @@ impl Worker {
             .saturating_sub(previous.map_or(0, |old| old.memory_mib));
         self.admit_capacity(extra, self.reservations(all, None)?, 0)?;
         self.reserve_peer_network(Some(reservation))?;
-        if let Err(error) = capsid_membership::p2p::install_peer_profile(&self.root, &config) {
+        if let Err(error) = p2p::install_peer_profile(&self.root, &config) {
             self.admission.peer_network = previous;
             return Err(error);
         }
@@ -260,7 +261,7 @@ impl Worker {
     pub fn reserve_upload(&mut self, bytes: u64, all: &[Instance]) -> Result<UploadAllocation> {
         let auxiliary = self.auxiliary().ok_or_else(|| Error::busy("shared resource reservations are unavailable; retry after node state can be inspected"))?;
         let shared = self.reservations(all, None)? + auxiliary;
-        let disk = rustix::fs::statvfs(&*self.root)?;
+        let disk = statvfs(&*self.root)?;
         let block = NonZeroU64::new(disk.f_frsize)
             .ok_or_else(|| Error::internal("filesystem reported a zero allocation block size"))?
             .get();
@@ -385,7 +386,7 @@ impl Worker {
             )),
         };
         if let Some((exists, what)) = retained {
-            if !exists && !capsid_model::restart::unallocated_admission(instance) {
+            if !exists && !restart::unallocated_admission(instance) {
                 return Err(Error::conflict(format!(
                     "retained instance {what} is missing; refusing to create an empty replacement"
                 )));
@@ -405,7 +406,7 @@ impl Worker {
             }
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
-                    && capsid_model::restart::unallocated_admission(instance) => {}
+                    && restart::unallocated_admission(instance) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(Error::conflict(
                     "retained instance writable disk is missing; refusing to create an empty replacement",
@@ -425,7 +426,7 @@ impl Worker {
         self.admit_resources(
             &instance.spec,
             self.reservations(all, Some(instance.id))?,
-            if capsid_model::restart::unallocated_admission(instance) {
+            if restart::unallocated_admission(instance) {
                 u64::from(instance.spec.resources.writable_mib)
             } else {
                 0
@@ -469,7 +470,7 @@ impl Worker {
             return Err(Error::from(PendingReason::MemoryCapacity));
         }
 
-        let disk = rustix::fs::statvfs(&*self.root)?;
+        let disk = statvfs(&*self.root)?;
         let available = disk.f_bavail.saturating_mul(disk.f_frsize);
         if !shared.fits_disk(available, mib(disk_mib)) {
             return Err(Error::from(PendingReason::DiskCapacity));

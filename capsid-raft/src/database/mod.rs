@@ -2,8 +2,10 @@ mod backup;
 
 use std::{
     fs::File,
+    future,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    result,
     sync::{Arc, Mutex},
 };
 
@@ -17,6 +19,7 @@ use rusqlite::{
     Connection, Error as SqliteError, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension,
     backup::Progress, params, session::ConflictAction,
 };
+use tokio::fs;
 
 use crate::{
     BasicNode, Error, MemberId, Outcome, Result, TypeConfig,
@@ -297,9 +300,10 @@ impl DatabaseStore {
     }
 
     fn restore_from_snapshot(&self, database: &Database) -> Result<u64> {
-        let (meta, mut file) = self.snapshots.current()?.ok_or(Error::corrupt(
-            "invalid snapshot: purged entries have no snapshot",
-        ))?;
+        let (meta, mut file) = self
+            .snapshots
+            .current()?
+            .ok_or_else(|| Error::corrupt("invalid snapshot: purged entries have no snapshot"))?;
         snapshot::read_meta(&mut file)?;
         let mut found = false;
         read_copies(&mut file, |name, size, copy| {
@@ -377,7 +381,7 @@ impl DatabaseStore {
     async fn install(
         &self,
         meta: &SnapshotMeta<MemberId, BasicNode>,
-        snapshot: tokio::fs::File,
+        snapshot: fs::File,
     ) -> Result<()> {
         let mut file = self.snapshots.install(meta, snapshot).await?;
         let mut restored = Vec::new();
@@ -408,60 +412,66 @@ impl DatabaseStore {
     fn current(&self) -> Result<Option<Snapshot<TypeConfig>>> {
         Ok(self.snapshots.current()?.map(|(meta, file)| Snapshot {
             meta,
-            snapshot: Box::new(tokio::fs::File::from_std(file)),
+            snapshot: Box::new(fs::File::from_std(file)),
         }))
     }
 }
 
 impl RaftSnapshotBuilder<TypeConfig> for DatabaseStore {
-    async fn build_snapshot(
+    fn build_snapshot(
         &mut self,
-    ) -> std::result::Result<Snapshot<TypeConfig>, StorageError<MemberId>> {
-        self.build().map_err(storage)
+    ) -> impl Future<Output = result::Result<Snapshot<TypeConfig>, StorageError<MemberId>>> + Send
+    {
+        future::ready(self.build().map_err(storage))
     }
 }
 
 impl RaftStateMachine<TypeConfig> for DatabaseStore {
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> std::result::Result<Applied, StorageError<MemberId>> {
-        self.state().map_err(storage)
+    fn applied_state(
+        &mut self,
+    ) -> impl Future<Output = result::Result<Applied, StorageError<MemberId>>> + Send {
+        future::ready(self.state().map_err(storage))
     }
 
-    async fn apply<I>(
+    fn apply<I>(
         &mut self,
         entries: I,
-    ) -> std::result::Result<Vec<Outcome>, StorageError<MemberId>>
+    ) -> impl Future<Output = result::Result<Vec<Outcome>, StorageError<MemberId>>> + Send
     where
         I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        self.apply_entries(entries.into_iter().collect())
-            .map_err(storage)
+        future::ready(
+            self.apply_entries(entries.into_iter().collect())
+                .map_err(storage),
+        )
     }
 
-    async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
-        self.clone()
+    fn get_snapshot_builder(&mut self) -> impl Future<Output = Self::SnapshotBuilder> + Send {
+        future::ready(self.clone())
     }
 
-    async fn begin_receiving_snapshot(
+    fn begin_receiving_snapshot(
         &mut self,
-    ) -> std::result::Result<Box<tokio::fs::File>, StorageError<MemberId>> {
-        Ok(Box::new(self.snapshots.receive().map_err(storage)?))
+    ) -> impl Future<Output = result::Result<Box<fs::File>, StorageError<MemberId>>> + Send {
+        future::ready(self.snapshots.receive().map(Box::new).map_err(storage))
     }
 
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta<MemberId, BasicNode>,
-        snapshot: Box<tokio::fs::File>,
-    ) -> std::result::Result<(), StorageError<MemberId>> {
+        snapshot: Box<fs::File>,
+    ) -> result::Result<(), StorageError<MemberId>> {
         self.install(meta, *snapshot).await.map_err(storage)
     }
 
-    async fn get_current_snapshot(
+    fn get_current_snapshot(
         &mut self,
-    ) -> std::result::Result<Option<Snapshot<TypeConfig>>, StorageError<MemberId>> {
-        self.current().map_err(storage)
+    ) -> impl Future<Output = result::Result<Option<Snapshot<TypeConfig>>, StorageError<MemberId>>> + Send
+    {
+        future::ready(self.current().map_err(storage))
     }
 }
 

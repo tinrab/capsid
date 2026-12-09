@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    fs::remove_file,
     path::{Path, PathBuf},
     slice,
 };
@@ -18,7 +19,11 @@ use capsid_oci_spec::{
 use capsid_protocol::{ContentDigest, Hasher};
 use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::{
+    fs::{self, OpenOptions},
+    io::AsyncWriteExt,
+    time,
+};
 
 use crate::{
     Error, RegistrySession, Result,
@@ -67,7 +72,7 @@ impl Documents for Collected<'_> {
             .0
             .iter()
             .find(|entry| entry.descriptor.digest == descriptor.digest)
-            .ok_or(Error::invalid("resolution is missing metadata"))?;
+            .ok_or_else(|| Error::invalid("resolution is missing metadata"))?;
         verify(descriptor, &entry.bytes)?;
         Ok(entry.bytes.clone())
     }
@@ -187,7 +192,7 @@ impl RegistrySession {
             .get("mediaType")
             .and_then(|value| value.as_str())
             .or(header_type.as_deref())
-            .ok_or(Error::invalid("manifest has no media type"))?
+            .ok_or_else(|| Error::invalid("manifest has no media type"))?
             .parse::<MediaType>()?;
         if Document::of(&media).is_none() {
             return Err(Error::invalid("unsupported registry manifest media type"));
@@ -275,7 +280,7 @@ impl RegistrySession {
             .get(Endpoint::Blobs, descriptor.digest.as_ref())
             .await?;
         check_length(&response, descriptor.size.get())?;
-        let mut file = tokio::fs::OpenOptions::new()
+        let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
@@ -289,7 +294,7 @@ impl RegistrySession {
                 return Err(Error::integrity());
             }
 
-            tokio::time::timeout_at(self.deadline, file.write_all(&chunk))
+            time::timeout_at(self.deadline, file.write_all(&chunk))
                 .await
                 .map_err(|_| Error::deadline())??;
         }
@@ -298,7 +303,7 @@ impl RegistrySession {
             return Err(Error::integrity());
         }
 
-        tokio::time::timeout_at(self.deadline, file.sync_all())
+        time::timeout_at(self.deadline, file.sync_all())
             .await
             .map_err(|_| Error::deadline())??;
         partial.0 = None;
@@ -312,14 +317,14 @@ impl RegistrySession {
             ));
         }
 
-        tokio::fs::create_dir(root).await?;
+        fs::create_dir(root).await?;
         let blobs = root.join(BLOBS_DIR);
-        tokio::fs::create_dir_all(&blobs).await?;
+        fs::create_dir_all(&blobs).await?;
         let mut written = HashSet::new();
         for metadata in &image.metadata {
             let digest = ContentDigest::try_from(&metadata.descriptor.digest)?;
             if written.insert(digest.clone()) {
-                tokio::fs::write(blobs.join(digest.hex()), &metadata.bytes).await?;
+                fs::write(blobs.join(digest.hex()), &metadata.bytes).await?;
             }
         }
 
@@ -331,7 +336,7 @@ impl RegistrySession {
         }
 
         for (name, bytes) in layout_files(image.manifest.clone())? {
-            tokio::fs::write(root.join(name), bytes).await?;
+            fs::write(root.join(name), bytes).await?;
         }
         Ok(())
     }
@@ -342,7 +347,7 @@ struct Partial(Option<PathBuf>);
 impl Drop for Partial {
     fn drop(&mut self) {
         if let Some(path) = &self.0 {
-            let _ = std::fs::remove_file(path);
+            let _ = remove_file(path);
         }
     }
 }

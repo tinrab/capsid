@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
-    time::Instant,
+    time::{self, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -304,7 +304,7 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, binding: PublishedPo
         .half_close(false);
     let serving = builder.serve_connection(TokioIo::new(stream), service);
     tokio::pin!(serving);
-    let mut timer = tokio::time::interval(DEADLINE_CHECK_INTERVAL);
+    let mut timer = time::interval(DEADLINE_CHECK_INTERVAL);
     loop {
         tokio::select! {
             result = &mut serving => {

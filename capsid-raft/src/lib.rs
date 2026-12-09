@@ -22,6 +22,7 @@ pub use log::LogStore;
 pub use network::{Request, Response, Transport, serve};
 pub use openraft::{BasicNode, ChangeMembers, ServerState};
 use openraft::{Config, SnapshotPolicy};
+use tokio::fs::File;
 
 use crate::{database::DatabaseStore, network::Network};
 
@@ -29,7 +30,7 @@ openraft::declare_raft_types!(
     pub TypeConfig:
         D = Command,
         R = Outcome,
-        SnapshotData = tokio::fs::File,
+        SnapshotData = File,
 );
 
 pub type MemberId = u64;

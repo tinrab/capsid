@@ -1,1 +1,3 @@
-pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use std::{error, result};
+
+pub type Result<T = (), E = Box<dyn error::Error>> = result::Result<T, E>;

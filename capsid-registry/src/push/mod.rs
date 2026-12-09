@@ -78,7 +78,7 @@ fn location(response: &Response) -> Result<Url> {
     let value = response
         .headers()
         .get(header::LOCATION)
-        .ok_or(Error::invalid("blob upload has no location"))?
+        .ok_or_else(|| Error::invalid("blob upload has no location"))?
         .to_str()?;
     if value.len() > MAX_LOCATION_BYTES {
         return Err(Error::Limit(Limit::UploadLocationBytes));

@@ -12,6 +12,7 @@ use capsid_model::{
 };
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
+use rustix::fs::statvfs;
 
 use crate::Worker;
 
@@ -19,7 +20,7 @@ pub(crate) const METADATA_HEADROOM: u64 = 16 * MIB;
 
 pub fn admit_metadata(root: &StateRoot) -> Result<()> {
     for path in [root.controller_db(), root.worker_db()] {
-        let space = rustix::fs::statvfs(path.as_path())?;
+        let space = statvfs(path.as_path())?;
         if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
             return Err(Error::busy(
                 "insufficient metadata disk headroom; free storage before starting another attempt",
@@ -131,7 +132,7 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::process::{self, Command};
 
     use capsid_attempt::ProcessState;
     use capsid_core::{files, testing::Result};
@@ -200,7 +201,7 @@ mod tests {
             schema_version: versions::STATE_RECORD,
             attempt: attempt.id,
             host_boot_id: worker.boot.clone(),
-            supervisor: capsid_host::process_identity(std::process::id())?,
+            supervisor: capsid_host::process_identity(process::id())?,
             runtime: ProcessState::NotStarted,
             disk_claims: capsid_attempt::DiskClaimState::Unclaimed,
             observed: ObservedState::Stopped { outcome: None },
@@ -209,7 +210,7 @@ mod tests {
         assert!(worker.collect_attempt(&mut store, &attempt).is_err());
         assert!(path.join("sentinel").exists());
         snapshot.supervisor = ProcessIdentity {
-            pid: std::process::id(),
+            pid: process::id(),
             start_ticks: 0,
         };
         let mut child = Command::new("sleep").arg("30").spawn()?;

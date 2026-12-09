@@ -17,7 +17,7 @@ use capsid_core::{
 use capsid_disk::{self as disk, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{PreparationDir, StateRoot};
+use capsid_host::{PreparationDir, StateRoot, output};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
     AttemptId, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
@@ -237,7 +237,7 @@ fn execute(
     let vm = runtime_dir(root, config);
     stage_vm(root, directory, config, snapshot, &vm)?;
     let (status, selection) = run_builder(root, directory, config, snapshot, &vm)?;
-    let result = builder_report(directory, config, &status)?;
+    let result = builder_report(directory, config, status)?;
     let selected = selection
         .ok_or_else(|| Error::internal("builder committed without a source resolution"))?;
     if selected.resolution.manifest != result.resolution.manifest
@@ -414,11 +414,7 @@ fn run_builder(
             .stderr
             .take()
             .ok_or_else(|| Error::internal("missing builder stderr"))?;
-        capture = Some(capsid_host::output::capture(
-            stdout,
-            stderr,
-            directory.serial(),
-        ));
+        capture = Some(output::capture(stdout, stderr, directory.serial()));
         selection = negotiate(root, directory, config, snapshot, &mut child, deadline)?;
         wait(&mut child, deadline, "image preparation")
     })();
@@ -456,7 +452,7 @@ fn reported_failure(directory: &PreparationDir, config: &Config) -> Option<Image
 fn builder_report(
     directory: &PreparationDir,
     config: &Config,
-    status: &ExitStatus,
+    status: ExitStatus,
 ) -> Result<Report> {
     if !status.success() {
         return Err(Error::internal(format!("builder VMM exited: {status}")));

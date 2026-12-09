@@ -10,7 +10,7 @@ use std::{
 use capsid_core::len_u64;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    time::{Instant, Sleep},
+    time::{self, Instant, Sleep},
 };
 use tokio_util::{
     compat::{Compat, FuturesAsyncReadCompatExt},
@@ -86,9 +86,9 @@ struct Guard {
 impl Guard {
     fn new(deadline: Instant, cancellation: CancellationToken) -> Self {
         Self {
-            deadline: Box::pin(tokio::time::sleep_until(deadline)),
+            deadline: Box::pin(time::sleep_until(deadline)),
             cancelled: Box::pin(cancellation.cancelled_owned()),
-            ready: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            ready: Box::pin(time::sleep(Duration::ZERO)),
         }
     }
 

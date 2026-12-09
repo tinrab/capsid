@@ -7,17 +7,21 @@ use std::{
         unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    result,
     time::Duration,
 };
 
 use capsid_core::{ErrorReport, IgnoreNotFound, encoding};
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::{
+    event::{self, PollFd, PollFlags, Timespec},
+    process,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{UnixListener, UnixStream, unix::SocketAddr},
     task::JoinSet,
-    time::error::Elapsed,
+    time::{self, error::Elapsed},
 };
 use tokio_util::sync::CancellationToken;
 pub use tunnel::Tunnel;
@@ -168,7 +172,7 @@ impl LocalServer {
                 accepted = self.endpoint.application.listener.accept() => {
                     application.admit(accepted, &self.handle, deadline)
                 }
-                accepted = accept_control(&self.endpoint.control) => {
+                accepted = accept_control(self.endpoint.control.as_ref()) => {
                     control.admit(accepted, &self.handle, deadline)
                 }
                 Some(result) = application.tasks.join_next(), if !application.tasks.is_empty() => {
@@ -192,7 +196,7 @@ impl LocalServer {
     }
 }
 
-type ClientResult = std::result::Result<Result<()>, Elapsed>;
+type ClientResult = result::Result<Result<()>, Elapsed>;
 
 struct Clients {
     access: Access,
@@ -229,15 +233,14 @@ impl Clients {
 
         let handle = handle.clone();
         let access = self.access;
-        self.tasks.spawn(async move {
-            tokio::time::timeout(deadline, client(stream, handle, access)).await
-        });
+        self.tasks
+            .spawn(async move { time::timeout(deadline, client(stream, handle, access)).await });
         Ok(())
     }
 }
 
 async fn client(mut stream: UnixStream, handle: Handle, access: Access) -> Result<()> {
-    let request: LocalRequest = tokio::time::timeout(REQUEST_TIMEOUT, receive_local(&mut stream))
+    let request: LocalRequest = time::timeout(REQUEST_TIMEOUT, receive_local(&mut stream))
         .await
         .map_err(|_| Error::Timeout)
         .and_then(|result| result)
@@ -274,7 +277,7 @@ async fn client_closed(descriptor: OwnedFd) -> Result<()> {
         // A write half-close still permits a response. Wait for full hangup so
         // quiet subscriptions and unanswered requests cancel without losing it.
         let mut events = [PollFd::new(&descriptor, hangup)];
-        rustix::event::poll(
+        event::poll(
             &mut events,
             Some(&Timespec {
                 tv_sec: 0,
@@ -286,7 +289,7 @@ async fn client_closed(descriptor: OwnedFd) -> Result<()> {
             return Ok(());
         }
 
-        tokio::time::sleep(HANGUP_POLL).await;
+        time::sleep(HANGUP_POLL).await;
     }
 }
 
@@ -427,7 +430,7 @@ impl Endpoint {
 
     fn bind(directory: &Path, handle: &Handle) -> Result<Self> {
         let metadata = fs::symlink_metadata(directory)?;
-        let user = rustix::process::getuid().as_raw();
+        let user = process::getuid().as_raw();
         if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
             return Err(Error::invalid("local peer directory must be private"));
         }
@@ -507,10 +510,10 @@ impl Drop for Socket {
 fn same_user(stream: &UnixStream) -> bool {
     stream
         .peer_cred()
-        .is_ok_and(|credentials| credentials.uid() == rustix::process::getuid().as_raw())
+        .is_ok_and(|credentials| credentials.uid() == process::getuid().as_raw())
 }
 
-async fn accept_control(socket: &Option<Socket>) -> io::Result<(UnixStream, SocketAddr)> {
+async fn accept_control(socket: Option<&Socket>) -> io::Result<(UnixStream, SocketAddr)> {
     match socket {
         Some(socket) => socket.listener.accept().await,
         None => future::pending().await,

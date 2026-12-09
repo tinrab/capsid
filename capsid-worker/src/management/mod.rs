@@ -213,7 +213,7 @@ impl Controller {
             .try_fold(Reservations::default(), |sum, job| {
                 let runtime = match &job.config.purpose {
                     Purpose::Files { runtime, .. } => runtime.as_ref(),
-                    _ => None,
+                    Purpose::Application => None,
                 };
                 Ok(sum
                     + Reservations {
@@ -283,7 +283,7 @@ impl Controller {
         &mut self,
         instance: &Instance,
         boot: Boot,
-        worker: &mut Worker,
+        worker: &Worker,
         all: &[Instance],
     ) -> Result<AttemptId> {
         if self.busy(instance.id) || self.jobs.len() >= MAX_JOBS {

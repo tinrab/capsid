@@ -38,7 +38,8 @@ mod derived {
 
     use super::{
         Gossip, NetworkBehaviour, Toggle, allow_block_list, connection_limits, identify, ping,
-        relay, streams,
+        relay::{self, client},
+        streams,
     };
 
     #[derive(NetworkBehaviour)]
@@ -50,7 +51,7 @@ mod derived {
         pub ping: ping::Behaviour,
         pub identify: identify::Behaviour,
         pub gossip: Toggle<Gossip>,
-        pub relay_client: relay::client::Behaviour,
+        pub relay_client: client::Behaviour,
         pub relay_server: Toggle<relay::Behaviour>,
     }
 }
