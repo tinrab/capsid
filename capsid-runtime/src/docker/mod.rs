@@ -873,6 +873,7 @@ struct ClientRuntime(Option<tokio::runtime::Runtime>);
 
 impl ClientRuntime {
     fn create() -> Result<Self> {
+        // no-slop-allow: no-runtime-builder -- the engine's own runtime, which synchronous callers inside other runtimes wait on
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("capsid-docker")

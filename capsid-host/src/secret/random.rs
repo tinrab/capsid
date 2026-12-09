@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 // `bytes` random bytes from the system source, as lowercase hex.
 pub fn random_hex(bytes: usize) -> Result<String> {
     let mut random = Zeroizing::new(vec![0_u8; bytes]);
+    // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
     aws_lc_rs::rand::fill(&mut random).map_err(|_| Error::internal("random source failed"))?;
     let mut text = String::with_capacity(bytes * 2);
     for byte in random.iter() {

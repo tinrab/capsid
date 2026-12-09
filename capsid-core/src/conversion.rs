@@ -11,6 +11,7 @@ pub fn len_u64(value: usize) -> u64 {
 // Milliseconds for a record or wire field, saturating at `u64::MAX`, which
 // is hundreds of millions of years.
 pub fn millis(duration: Duration) -> u64 {
+    // no-slop-allow: no-saturating-try-from -- saturating is the meaning; `u64::MAX` milliseconds is hundreds of millions of years
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 

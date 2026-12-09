@@ -29,6 +29,7 @@ impl LaunchEnvironment {
 
     pub fn insert_secret(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
         validate_environment_value(bytes)?;
+        // no-slop-allow: no-discarded-error -- the UTF-8 error gives a byte offset into the secret value
         let value = std::str::from_utf8(bytes)
             .map_err(|_| Error::invalid("secret environment values must be UTF-8"))?;
         self.values.insert(name.to_owned(), value.to_owned());
@@ -113,6 +114,7 @@ impl LaunchEnvironment {
                 value.zeroize();
             }
         }
+        // no-slop-allow: no-discarded-error -- encoding into memory fails only when the frame is too large, which the message says
         result.map_err(|_| {
             Error::invalid("resolved application launch exceeds the guest frame limit")
         })

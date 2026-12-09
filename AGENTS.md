@@ -21,21 +21,21 @@ Run Python through `uv`; the justfile does this for every script.
 
 ## Commands
 
-| Task                                                      | Command                                                        |
-| --------------------------------------------------------- | -------------------------------------------------------------- |
-| Format Rust and Python                                    | `just format` (`just format-check` only checks)                |
-| Type-check every target and feature                       | `just check`                                                   |
-| Formatting, links, Ruff, then Clippy with denied lints    | `just lint` (`--fix`, `--package <crate>`)                     |
-| Workspace tests and doctests, then host-only Python tests | `just test` (a filter runs only matching Rust tests)           |
-| Build the binaries                                        | `just build`                                                   |
-| Run the CLI from the checkout                             | `just run <args>`, such as `just run doctor`                   |
-| An acceptance suite                                       | `just test-cli --report-dir <dir>`                             |
-| Every acceptance suite, after building fixtures           | `just test-all <report-dir>` (`--only <suite or group>`)       |
-| Build the root-capable test VM, then drive it             | `just vm-build`, `just vm up`, `just vm run <recipe>`          |
-| Repository syntax rules                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`) |
+| Task                                                            | Command                                                        |
+| --------------------------------------------------------------- | -------------------------------------------------------------- |
+| Format Rust and Python                                          | `just format` (`just format-check` only checks)                |
+| Type-check every target and feature                             | `just check`                                                   |
+| Formatting, links, Ruff, no-slop, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                     |
+| Workspace tests and doctests, then host-only Python tests       | `just test` (a filter runs only matching Rust tests)           |
+| Build the binaries                                              | `just build`                                                   |
+| Run the CLI from the checkout                                   | `just run <args>`, such as `just run doctor`                   |
+| An acceptance suite                                             | `just test-cli --report-dir <dir>`                             |
+| Every acceptance suite, after building fixtures                 | `just test-all <report-dir>` (`--only <suite or group>`)       |
+| Build the root-capable test VM, then drive it                   | `just vm-build`, `just vm up`, `just vm run <recipe>`          |
+| Repository syntax rules                                         | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`) |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
-- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff.
+- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff, then `cargo xtask no-slop`, then Clippy.
 - Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
@@ -187,7 +187,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ## The no-slop checker
 
-`cargo xtask no-slop` must report no findings.
+`cargo xtask no-slop` must report no errors; warn-level rules, such as `no-discarded-error`, list sites to review.
 It reads written Rust syntax without building the crates.
 Its rules live in `xtask/src/no_slop/rules/`, one module per rule, registered in `rules/mod.rs`; levels and exclusions are in `[workspace.metadata.no-slop]` in the root `Cargo.toml`.
 `xtask/src/no_slop/UPSTREAM.md` records where the copy came from, which rules are off and why, and where it differs from upstream.
@@ -208,7 +208,12 @@ The rules include:
 - paths never climb with `super::super::`; name the item from `crate::`;
 - `io::Error::other` and `io::Error::new` never take a written message (a literal or `format!`) outside tests and examples; return the crate's typed error, wrapped in `io::Error::new` where a trait requires `io::Result`;
 - literal durations such as `Duration::from_secs(5)` are named constants, not written in function bodies, outside tests;
-- function bodies name items through imports rather than `crate::a::b` paths (`no-inline-crate-paths`).
+- function bodies name items through imports rather than `crate::a::b` paths (`no-inline-crate-paths`);
+- a failed integer conversion returns the out-of-range error, never `try_from(..).unwrap_or(X::MAX)` (`no-saturating-try-from`);
+- `lock`, `IgnoreNotFound`, `is_default` (also for zero), the test `Result` alias, and the `KIB`, `MIB`, and `GIB` constants come from `capsid-core`, never a copy (`no-shared-helper-copies`);
+- Tokio runtimes are built in `main` or through `capsid-daemon`'s `runtime::block_on`, outside tests and examples (`no-runtime-builder`);
+- unit conversions scale by named constants such as `SECOND_MS`, never a written `1000`, `1_000_000`, or `1_000_000_000` (`no-unit-literal-math`);
+- `map_err(|_| ..)` keeps the original error as a source or says why it carries nothing (`no-discarded-error`, a warning).
 
 Exceptions take the form `// no-slop-allow: <rule> -- <reason>` on the line before the target.
 

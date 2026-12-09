@@ -220,6 +220,7 @@ impl fmt::Debug for SealingKey {
 impl SealingKey {
     pub fn random() -> Result<Self> {
         let mut bytes = Zeroizing::new([0; KEY_BYTES]);
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         aws_lc_rs::rand::fill(bytes.as_mut())
             .map_err(|_| Error::internal("key generation failed"))?;
         Ok(Self(bytes))
@@ -262,6 +263,7 @@ impl SealingKey {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        // no-slop-allow: no-discarded-error -- the slice error says only that the length differs, which the message states
         let bytes: [u8; KEY_BYTES] = bytes
             .try_into()
             .map_err(|_| Error::invalid("a sealing key must be 32 bytes"))?;
@@ -275,6 +277,7 @@ impl SealingKey {
     }
 
     fn aead(&self) -> Result<RandomizedNonceKey> {
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         RandomizedNonceKey::new(&AES_256_GCM, self.0.as_ref())
             .map_err(|_| Error::invalid("invalid sealing key"))
     }
@@ -285,6 +288,7 @@ impl SealingKey {
         }
 
         let mut ciphertext = Zeroizing::new(plaintext.to_vec());
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let nonce = self
             .aead()?
             .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)
@@ -304,10 +308,12 @@ impl SealingKey {
             return Err(Error::invalid("invalid secret envelope"));
         }
 
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let nonce =
             Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])
                 .map_err(|_| Error::invalid("invalid secret envelope"))?;
         let mut plaintext = Zeroizing::new(envelope[HEADER.len() + NONCE_BYTES..].to_vec());
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let length = self
             .aead()?
             .open_in_place(nonce, Aad::from(context.aad()), &mut plaintext)

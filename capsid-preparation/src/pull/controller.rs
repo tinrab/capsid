@@ -488,6 +488,7 @@ fn acquire_until_cancelled(
     events: &SyncSender<Event>,
     cancelled: oneshot::Receiver<()>,
 ) -> Result<()> {
+    // no-slop-allow: no-runtime-builder -- a pull runs on its own thread and blocks on synchronous channels inside its async acquisition
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

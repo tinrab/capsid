@@ -116,26 +116,26 @@ Use host Rust inside `nix develop`, or the same environment through direnv. The 
 
 Use [justfile](../justfile) recipes as the entry points for development checks:
 
-| Command                                    | Purpose                                                                                                                                  |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `just`                                     | List available recipes.                                                                                                                  |
-| `just format`                              | Format workspace Rust and project Python sources.                                                                                        |
-| `just format-check`                        | Check Rust and Python formatting without changing files.                                                                                 |
-| `just lint`                                | Check formatting, documentation links, and Python lint, then run workspace Clippy across all targets and features, with warnings denied. |
-| `just check`                               | Type-check all workspace targets and features with the lockfile.                                                                         |
-| `just build`                               | Build the workspace with normal features and the lockfile.                                                                               |
-| `just build --release`                     | Build the workspace in release mode.                                                                                                     |
-| `just test`                                | Run workspace tests and doctests with all features and the lockfile, then the host-only Python tests.                                    |
-| `just test private_network`                | Run Rust tests matching a filter.                                                                                                        |
-| `just run --help`                          | Run the `capsid` package's `capsid` executable.                                                                                          |
-| `just fixtures`                            | Build the fixtures the acceptance suites read; each rebuilds only when its inputs change.                                                |
-| `just test-all REPORT_DIR`                 | Build with fault injection, refresh fixtures, and run every host acceptance suite.                                                       |
-| `just vm run test-all /results/all --root` | Run the acceptance suites that need root in the test VM.                                                                                 |
-| `just test-network REPORT_DIR`             | Run the networking acceptance suites.                                                                                                    |
+| Command                                    | Purpose                                                                                                                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `just`                                     | List available recipes.                                                                                                                                            |
+| `just format`                              | Format workspace Rust and project Python sources.                                                                                                                  |
+| `just format-check`                        | Check Rust and Python formatting without changing files.                                                                                                           |
+| `just lint`                                | Check formatting, documentation links, and Python lint, then run `cargo xtask no-slop` and workspace Clippy across all targets and features, with warnings denied. |
+| `just check`                               | Type-check all workspace targets and features with the lockfile.                                                                                                   |
+| `just build`                               | Build the workspace with normal features and the lockfile.                                                                                                         |
+| `just build --release`                     | Build the workspace in release mode.                                                                                                                               |
+| `just test`                                | Run workspace tests and doctests with all features and the lockfile, then the host-only Python tests.                                                              |
+| `just test private_network`                | Run Rust tests matching a filter.                                                                                                                                  |
+| `just run --help`                          | Run the `capsid` package's `capsid` executable.                                                                                                                    |
+| `just fixtures`                            | Build the fixtures the acceptance suites read; each rebuilds only when its inputs change.                                                                          |
+| `just test-all REPORT_DIR`                 | Build with fault injection, refresh fixtures, and run every host acceptance suite.                                                                                 |
+| `just vm run test-all /results/all --root` | Run the acceptance suites that need root in the test VM.                                                                                                           |
+| `just test-network REPORT_DIR`             | Run the networking acceptance suites.                                                                                                                              |
 
 `build`, `test`, `run`, `fixtures`, and `test-all` accept additional arguments, such as `--only network` or `--force python`. Invoke these variadic recipes separately so a following recipe name does not become an argument.
 
-[scripts/dev.py](../scripts/dev.py) runs the checks that `just lint` runs before Clippy.
+[scripts/dev.py](../scripts/dev.py) runs the checks that `just lint` runs before no-slop and Clippy.
 Keep command descriptions aligned with the recipes.
 The justfile has a recipe for every acceptance suite.
 
@@ -145,11 +145,13 @@ The root [Cargo.toml](../Cargo.toml) defines the workspace baseline:
 
 - `unsafe_code = "deny"`.
 - `unreachable_pub`, `unused_extern_crates`, `unused_import_braces`, and `unused_qualifications` at `warn`.
-- `clippy::unwrap_used`, `clippy::expect_used`, and `clippy::clone_on_ref_ptr` at `warn`.
+- `clippy::pedantic` at `warn` with priority -1, with the cast lints `cast_lossless`, `cast_possible_truncation`, `cast_possible_wrap`, and `cast_sign_loss` named on their own.
+- `clippy::absolute_paths`, `clippy::unwrap_used`, `clippy::expect_used`, `clippy::clone_on_ref_ptr`, and a subset of `clippy::nursery` at `warn`.
+- A few pedantic lints at `allow`, each with its reason beside it.
 
 Workspace members inherit these through `[lints] workspace = true`. `just lint` denies warnings across every workspace target and feature, including tests. Fix diagnostics before considering an exception.
 
-Keep lint exceptions narrow and explain the reason. Prefer `#[expect(..., reason = "...")]` when the diagnostic should remain present. Use `#[allow(..., reason = "...")]` when it can legitimately vary. Do not add broad warning exemptions or enable entire Clippy restriction, pedantic, or nursery groups during an unrelated change.
+Keep lint exceptions narrow and explain the reason. Prefer `#[expect(..., reason = "...")]` when the diagnostic should remain present. Use `#[allow(..., reason = "...")]` when it can legitimately vary. Do not add broad warning exemptions or enable the entire Clippy restriction or nursery groups.
 
 ## Crate boundaries
 

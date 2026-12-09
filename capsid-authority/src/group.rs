@@ -67,6 +67,7 @@ pub(crate) struct Group {
 }
 
 pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
+    // no-slop-allow: no-runtime-builder -- the raft group owns its runtime and shuts it down with the member
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("capsid-raft")

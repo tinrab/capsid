@@ -258,9 +258,60 @@ unused_import_braces = "warn"
 unused_qualifications = "warn"
 
 [workspace.lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
+pedantic = { level = "warn", priority = -1 }
+absolute_paths = "warn"
 clone_on_ref_ptr = "warn"
+expect_used = "warn"
+unwrap_used = "warn"
+# Integer conversions go through the checked `to_*` helpers, `len_u64`, and `millis`; pedantic
+# includes these, and naming them keeps them on if the group's level changes.
+cast_lossless = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"
+# Nursery lints that find defects or needless work with few false positives.
+branches_sharing_code = "warn"
+clear_with_drain = "warn"
+coerce_container_to_any = "warn"
+collection_is_never_read = "warn"
+debug_assert_with_mut_call = "warn"
+derive_partial_eq_without_eq = "warn"
+equatable_if_let = "warn"
+fallible_impl_from = "warn"
+iter_on_empty_collections = "warn"
+iter_on_single_items = "warn"
+iter_with_drain = "warn"
+needless_collect = "warn"
+needless_pass_by_ref_mut = "warn"
+or_fun_call = "warn"
+path_buf_push_overwrite = "warn"
+read_zero_byte_vec = "warn"
+set_contains_or_insert = "warn"
+significant_drop_in_scrutinee = "warn"
+string_lit_as_bytes = "warn"
+trait_duplication_in_bounds = "warn"
+type_repetition_in_bounds = "warn"
+unnecessary_struct_initialization = "warn"
+unused_peekable = "warn"
+unused_rounding = "warn"
+use_self = "warn"
+useless_let_if_seq = "warn"
+# Pedantic lints the workspace allows.
+cast_precision_loss = "allow" # `u64` has no lossless conversion to `f64`; the ratios and estimates that convert accept rounding above 2^53.
+implicit_hasher = "allow" # No crate is a library for outside callers, so a hasher type parameter would never be supplied.
+missing_errors_doc = "allow" # The workspace writes no documentation comments.
+missing_panics_doc = "allow" # The workspace writes no documentation comments.
+must_use_candidate = "allow" # The style guide reserves `#[must_use]` for values whose loss is a likely mistake, not every pure function.
+return_self_not_must_use = "allow" # The style guide reserves `#[must_use]` for values whose loss is a likely mistake, not every builder method.
+similar_names = "allow" # Pairs such as `request` and `requests`, or `stdin` and `stdout`, are the clearest names.
+struct_excessive_bools = "allow" # Specs and records mirror independent boolean settings of the API and stored formats.
+struct_field_names = "allow" # Record fields share the `_ms` and `_bytes` unit suffixes the conventions require.
+too_many_lines = "allow" # Functions split where they mix steps; tests and dispatch matches run long without doing so.
 
 [workspace.metadata.no-slop.rules]
+no-discarded-error = "warn"
 no-inline-crate-paths = "error"
+no-runtime-builder = "error"
+no-saturating-try-from = "error"
+no-shared-helper-copies = "error"
+no-unit-literal-math = "error"

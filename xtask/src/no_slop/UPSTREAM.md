@@ -28,14 +28,20 @@ The `xtask` package is a workspace member left out of `default-members`.
 
 Policy in the root `Cargo.toml`:
 
-- `no-inline-crate-paths` is `error`.
+- `no-inline-crate-paths`, `no-saturating-try-from`, `no-shared-helper-copies`, `no-runtime-builder`, and `no-unit-literal-math` are `error`.
+- `no-discarded-error` is `warn`.
 
-`no-source-in-error-display` is on: an error's message leaves out its source, and every boundary that turns an error into text, such as the API response body, the CLI, diagnostics, persisted reasons, and guest reports, formats it with `capsid_protocol::ErrorReport::report`, which joins the source chain as `a: b: c`.
+`just lint` runs the scanner after the formatting checks and before Clippy, passing its `--fix` and `--package` on.
+
+`no-source-in-error-display` is on: an error's message leaves out its source, and every boundary that turns an error into text, such as the API response body, the CLI, diagnostics, persisted reasons, and guest reports, formats it with `capsid_core::ErrorReport::report`, which joins the source chain as `a: b: c`.
 
 Local deviations to keep:
 
 - `capitalized` in `rules/error_messages.rs` accepts a message that opens with an acronym or a constant name, such as `HTTP`, `SSH`, or `CAPSID_NATIVE_CAPSID`, since lowercasing them makes the message wrong.
 - The rules `require-tests-module-last` and `require-mods-before-imports`, copied from Singe's installed copy of the scanner on 2026-11-16.
+- Each rule has its own module.
+  Upstream's `rules/comments.rs` is split into `rules/comments/decorative.rs`, `boilerplate.rs`, and `todos.rs`, with the comment scan they share in `rules/comments/mod.rs`; `rules/vague_names.rs` is split into `rules/vague_type_names.rs` and `rules/vague_module_names.rs`.
+- `source::spans` is the one tokenize loop; `source::comments` and `fix::tokens` both read it.
 - `super::super::` paths in the rule modules are written from `crate::no_slop::` instead, which `no-super-super-paths` requires.
 - Local rules, one module each with unit tests that run through `testing::findings`:
     - `no-path-attributes` (`rules/path_attributes.rs`) rejects `#[path]` on a module.
@@ -49,8 +55,15 @@ Local deviations to keep:
       Signatures, `use` declarations, and two-segment paths such as `crate::Error` are accepted.
     - `no-doc-comments` (`rules/doc_comments.rs`) rejects `///`, `//!`, `/**`, and `/*!` comments.
       It replaces upstream's `require-sentence-per-line`, which formatted doc comments the workspace does not allow.
-    - The rules in `rules/conventions.rs` check conventions of the style guide that are Capsid's own:
-      `require-derive-order`, `require-shared-test-result`, `require-store-result`, `no-library-printing`, `no-poison-propagation`, and `no-literal-routes`.
+    - Rules for conventions of the style guide that are Capsid's own:
+      `require-derive-order` (`rules/derive_order.rs`), `require-store-result` (`rules/store_results.rs`), `no-library-printing` (`rules/library_printing.rs`), `no-poison-propagation` (`rules/poison_propagation.rs`), and `no-literal-routes` (`rules/literal_routes.rs`).
       `no-library-printing` skips the programs whose standard streams are their interface (`capsid`, the guest programs, and `xtask`), `main.rs` files, and anything outside a package's `src/`.
+    - `no-saturating-try-from` (`rules/saturating_conversions.rs`) rejects `X::try_from(..)` or `.try_into()`, optionally through `.ok()`, followed by `unwrap_or(T::MAX)`, `unwrap_or(T::MIN)`, or `unwrap_or_else(|_| T::MAX)`, outside tests.
+    - `no-shared-helper-copies` (`rules/shared_helper_copies.rs`) rejects, outside `capsid-core`, a free `is_zero` or `is_default` function, a `lock` function that takes a `Mutex` or names `PoisonError`, an `IgnoreNotFound` trait, a `KIB`, `MIB`, or `GIB` constant, and a `Result` or `TestResult` alias that boxes its error.
+      It replaces `require-shared-test-result`, which kept one test alias per crate; the alias now lives only in `capsid_core::testing`.
+    - `no-runtime-builder` (`rules/runtime_builders.rs`) rejects `Builder::new_current_thread`, `Builder::new_multi_thread`, and `Runtime::new` calls outside `capsid-daemon/src/runtime.rs`, `main.rs` files, `tests/`, `examples/`, `benches/`, and test code.
+      The other runtimes each carry a local exception that says why the code owns one.
+    - `no-unit-literal-math` (`rules/unit_literal_math.rs`) rejects `*`, `/`, `*=`, `/=`, and the checked, saturating, wrapping, and rounding multiply and divide methods with a literal `1000`, `1_000_000`, or `1_000_000_000`, outside tests.
+    - `no-discarded-error` (`rules/discarded_errors.rs`) reports `map_err(|_| ..)` outside tests; the sites in `capsid-host/src/secret`, whose aws-lc-rs errors carry no detail, keep local exceptions.
 - `no-log-and-return` also recognizes `capsid_host::diagnostic::error!` and `warning!`, the workspace's only logging.
 - Upstream's `no-dense-statement-runs` is removed: it found 974 runs, had no fix, and was off from the start.

@@ -128,6 +128,7 @@ struct Shared {
 }
 
 fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
+    // no-slop-allow: no-runtime-builder -- each executor thread owns the runtime its V8 isolates run on
     let started = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

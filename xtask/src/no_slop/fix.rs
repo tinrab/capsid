@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use ra_ap_rustc_lexer::{self, FrontmatterAllowed, TokenKind};
+use ra_ap_rustc_lexer::TokenKind;
 
 use super::{
     check_file,
@@ -111,20 +111,14 @@ pub(crate) fn apply_edits(source: &str, mut edits: Vec<TextEdit>) -> Result<Stri
 }
 
 pub(crate) fn tokens(source: &str) -> Vec<String> {
-    let prepared = source::prepare(source);
-    let mut offset = 0;
-    ra_ap_rustc_lexer::tokenize(&prepared, FrontmatterAllowed::No)
-        .filter_map(|token| {
-            let start = offset;
-            offset += token.len as usize;
-            match token.kind {
-                TokenKind::Whitespace
-                | TokenKind::LineComment { doc_style: None }
-                | TokenKind::BlockComment {
-                    doc_style: None, ..
-                } => None,
-                _ => Some(prepared[start..offset].to_owned()),
-            }
+    source::spans(source)
+        .filter_map(|(kind, range)| match kind {
+            TokenKind::Whitespace
+            | TokenKind::LineComment { doc_style: None }
+            | TokenKind::BlockComment {
+                doc_style: None, ..
+            } => None,
+            _ => Some(source[range].to_owned()),
         })
         .collect()
 }

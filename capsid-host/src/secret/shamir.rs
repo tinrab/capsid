@@ -83,6 +83,7 @@ pub fn split(secret: &[u8], shares: u8, threshold: u8) -> Result<Vec<Share>> {
     }
 
     let mut coefficients = Zeroizing::new(vec![0; secret.len() * usize::from(threshold - 1)]);
+    // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
     aws_lc_rs::rand::fill(&mut coefficients)
         .map_err(|_| Error::internal("share generation failed"))?;
     Ok((1..=shares)
