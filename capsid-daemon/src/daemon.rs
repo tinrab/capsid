@@ -293,6 +293,7 @@ impl Controllers {
                 pruner: self.pruner,
                 management: self.management,
                 pool_claims: capsid_controller::PoolClaimWaiters::default(),
+                failures: capsid_controller::Failures::default(),
                 keyring,
             },
             publishers: self.publishers,

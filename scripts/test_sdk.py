@@ -559,6 +559,13 @@ class Sdk(unittest.TestCase):
         self.assertEqual(len(runs), 2)
         self.assertTrue(all(call[3] == commits[0][2] for call in runs))
 
+    def test_deploying_an_app_builds_its_package_image(self):
+        packages = self.module("packages", PACKAGES)
+        self.assertEqual(packages.app.deploy(), {})
+        self.assertEqual(
+            len([call for call in self.calls() if call[0] == "commit"]), 1
+        )
+
     def test_a_script_exchanges_its_own_classes_with_remote_calls(self):
         script = self.project / "script.py"
         script.write_text(SCRIPT)

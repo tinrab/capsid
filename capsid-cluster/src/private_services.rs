@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, fs, os::unix::net::UnixStream as StdUnixStream,
 
 use capsid_attempt::private_network;
 use capsid_client::Stream;
-use capsid_cluster_protocol::{PRIVATE_SERVICE_ALPN, sessions::Node};
+use capsid_cluster_protocol::{EXECUTION_BODY_LIMIT, PRIVATE_SERVICE_ALPN, sessions::Node};
+use capsid_core::{IgnoreNotFound, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateRoot,
@@ -28,6 +29,10 @@ use tokio_rustls::server;
 // How long one backend's worker may take to accept a connection before the
 // caller's worker tries the next; all of them share `CONNECT_TIMEOUT`.
 const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
+
+// Half of what the reply to a worker's poll may hold, which also carries its
+// commands.
+const MAX_TABLE_BYTES: usize = EXECUTION_BODY_LIMIT / 2;
 
 // What a worker holds of the private service policy: the routes the
 // controller compiled for it, and how to reach the workers their backends
@@ -71,12 +76,22 @@ impl RouteTable {
         Ok(Self { routes, ingress })
     }
 
+    // Refuses a table that a worker could not receive.
     pub(crate) fn digest(&self) -> Result<ContentDigest> {
-        Ok(ContentDigest::of(&serde_json::to_vec(self)?))
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() > MAX_TABLE_BYTES {
+            return Err(Error::quota_exceeded(format!(
+                "the private routes of this worker take {} bytes, more than the {MAX_TABLE_BYTES} a worker holds; spread their callers over more workers",
+                bytes.len()
+            )));
+        }
+        Ok(ContentDigest::of(&bytes))
     }
 
     pub(crate) fn load(root: &StateRoot) -> Result<Option<Self>> {
-        Ok(capsid_host::read_json_optional(&root.private_routes())?)
+        // The stored file ends in a newline.
+        let limit = len_u64(MAX_TABLE_BYTES) + 1;
+        Ok(capsid_host::read_json_within(&root.private_routes(), limit).ignore_not_found()?)
     }
 
     pub(crate) fn store(&self, root: &StateRoot) -> Result<()> {

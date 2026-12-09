@@ -35,7 +35,7 @@ const MAX_IDLE_MS: u64 = DAY_MS;
 
 const MIN_READY_TIMEOUT_MS: u64 = 100;
 
-const MAX_READY_TIMEOUT_MS: u64 = 600_000;
+pub const MAX_READY_TIMEOUT_MS: u64 = 600_000;
 
 fn default_idle_ms() -> u64 {
     300_000

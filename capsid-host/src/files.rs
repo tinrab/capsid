@@ -184,12 +184,17 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let bytes = read_bounded(File::open(path)?, MAX_STATE_FILE_BYTES).map_err(|error| {
+    read_json_within(path, MAX_STATE_FILE_BYTES)
+}
+
+// `read_json` for a file that may be larger than other state.
+pub fn read_json_within<T: DeserializeOwned>(path: &Path, limit: u64) -> io::Result<T> {
+    let bytes = read_bounded(File::open(path)?, limit).map_err(|error| {
         if error.kind() == io::ErrorKind::FileTooLarge {
             // Damaged stored state, as `corrupt` reports it.
             Failure::new(
                 Category::Internal,
-                format!("{} exceeds {MAX_STATE_FILE_BYTES} bytes", path.display()),
+                format!("{} exceeds {limit} bytes", path.display()),
             )
             .into_io()
         } else {

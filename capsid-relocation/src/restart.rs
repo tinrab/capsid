@@ -31,7 +31,10 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             continue;
         }
 
-        advance(context, instance)?;
+        let advanced = advance(context, instance);
+        context
+            .failures
+            .isolate("restart of instance", instance.id, advanced)?;
     }
     Ok(())
 }

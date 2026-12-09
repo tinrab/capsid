@@ -19,7 +19,7 @@ use capsid_store::ControllerStore;
 use capsid_volume as volume;
 use capsid_worker::{Worker, management};
 
-use crate::PoolClaimWaiters;
+use crate::{Failures, PoolClaimWaiters};
 
 // What the control actor owns and lends to requests and controllers as a `Context`.
 pub struct Core {
@@ -31,6 +31,7 @@ pub struct Core {
     pub pruner: Pruner,
     pub management: management::Controller,
     pub pool_claims: PoolClaimWaiters,
+    pub failures: Failures,
     pub keyring: Keyring,
 }
 
@@ -45,6 +46,7 @@ impl Core {
             pruner: &mut self.pruner,
             management: &mut self.management,
             pool_claims: &mut self.pool_claims,
+            failures: &mut self.failures,
             keyring: &self.keyring,
             now: Instant::now(),
             wall: UnixMillis::now(),
@@ -62,6 +64,7 @@ pub struct Context<'a> {
     pub pruner: &'a mut Pruner,
     pub management: &'a mut management::Controller,
     pub pool_claims: &'a mut PoolClaimWaiters,
+    pub failures: &'a mut Failures,
     pub keyring: &'a Keyring,
     pub now: Instant,
     pub wall: UnixMillis,

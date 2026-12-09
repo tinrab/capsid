@@ -12,6 +12,7 @@ use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
     InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId,
     api::{self, SecretMetadata, route},
+    durable::MAX_READY_TIMEOUT_MS,
 };
 use capsid_protocol::{ContentDigest, Hasher, copy};
 use futures_util::TryStreamExt;
@@ -475,8 +476,12 @@ impl Client {
         let commit = method == Method::POST
             && (route::within(route::INSTANCES, path) && path.ends_with("/commit")
                 || path == route::IMAGE_PUSHES);
+        let activation = route::within(route::DURABLE_CLASSES, path) && path.ends_with("/activate");
         let deadline = if commit {
             COMMIT_TIMEOUT
+        } else if activation {
+            // The daemon answers within the class's own ready timeout.
+            Duration::from_millis(MAX_READY_TIMEOUT_MS) + CONTROL_TIMEOUT
         } else if image_transfer {
             IMAGE_TRANSFER_TIMEOUT
         } else {

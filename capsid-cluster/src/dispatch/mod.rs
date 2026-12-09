@@ -21,7 +21,7 @@ use capsid_model::{
     volume::remote::{self, Snapshot},
 };
 use capsid_placement::node::{Capability, Report};
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, reason};
 use capsid_proxy::routes::{self as proxy_routes, Close, Released, RoutePoll};
 use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Step};
@@ -66,6 +66,9 @@ pub(crate) struct Polled {
     pub private_networks: Option<Vec<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<RouteTable>,
+    // Why the worker keeps the routes it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_routes_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<Snapshot>,
     pub session: WorkerSession,
@@ -461,19 +464,21 @@ fn poll(worker: Worker<'_>, request: WorkerPoll) -> Result<Polled> {
             },
             command,
         });
-        let (private_networks, private_routes) = if report.has(Capability::PrivateNetworks) {
+        let (mut private_networks, mut private_routes) = (None, None);
+        let mut private_routes_error = None;
+        if report.has(Capability::PrivateNetworks) {
+            private_networks = Some(store.list_private_networks()?);
             let routes = RouteTable::compile(store, &nodes, node)?;
-            let changed = request.private_routes != Some(routes.digest()?);
-            (
-                Some(store.list_private_networks()?),
-                changed.then_some(routes),
-            )
-        } else {
-            (None, None)
-        };
+            match routes.digest() {
+                Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
+                Ok(_) => private_routes = Some(routes),
+                Err(error) => private_routes_error = Some(reason::of(&error)),
+            }
+        }
         Ok(Polled {
             private_networks,
             private_routes,
+            private_routes_error,
             volumes,
             session: request.session,
             acknowledged,

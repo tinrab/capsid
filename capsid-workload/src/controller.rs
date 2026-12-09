@@ -257,21 +257,28 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             continue;
         }
 
-        if workload.system {
-            reconcile_system(context, &workload)?;
-        }
-
+        let advanced = advance(context, &workload);
         context
-            .store
-            .reconcile_workload(workload.id, context.wall)?;
-        let workload = context.store.find_workload(workload.id)?;
-        for replica in &workload.replicas {
-            poll_replica(context, &workload, replica)?;
-        }
-
-        finish_removal(context, workload.id)?;
+            .failures
+            .isolate("workload", &workload.name, advanced)?;
     }
     Ok(())
+}
+
+fn advance(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
+    if workload.system {
+        reconcile_system(context, workload)?;
+    }
+
+    context
+        .store
+        .reconcile_workload(workload.id, context.wall)?;
+    let workload = context.store.find_workload(workload.id)?;
+    for replica in &workload.replicas {
+        let polled = poll_replica(context, &workload, replica);
+        context.failures.isolate("replica", replica.id, polled)?;
+    }
+    finish_removal(context, workload.id)
 }
 
 // Follows the workers a system workload covers; without a cluster there are

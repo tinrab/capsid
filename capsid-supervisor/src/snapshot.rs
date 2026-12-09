@@ -389,10 +389,16 @@ fn freeze(
 
 // Removes the least recently restored snapshots until one more of this size fits.
 fn make_room(state: &StateRoot, memory_bytes: u64) -> Result<()> {
+    let needed = memory_bytes.saturating_mul(2);
+    if needed > BUDGET_BYTES {
+        return Err(Error::quota_exceeded(
+            "the snapshot budget cannot hold this guest's memory",
+        ));
+    }
+
     let mut snapshots = list(state)?;
     snapshots.sort_by_key(|stored| stored.used);
     let mut total: u64 = snapshots.iter().map(|stored| stored.bytes).sum();
-    let needed = memory_bytes.saturating_mul(2);
     let mut index = 0;
     while (total.saturating_add(needed) > BUDGET_BYTES || snapshots.len() - index >= MAX_SNAPSHOTS)
         && index < snapshots.len()
@@ -401,12 +407,6 @@ fn make_room(state: &StateRoot, memory_bytes: u64) -> Result<()> {
         fs::remove_dir_all(&stored.path).ignore_not_found()?;
         total = total.saturating_sub(stored.bytes);
         index += 1;
-    }
-
-    if total.saturating_add(needed) > BUDGET_BYTES {
-        return Err(Error::quota_exceeded(
-            "the snapshot budget cannot hold this guest's memory",
-        ));
     }
     Ok(())
 }
@@ -546,6 +546,7 @@ mod tests {
         assert!(!old.exists());
         assert!(new.exists());
         assert!(make_room(&state_root, 4 * gib).is_err());
+        assert!(new.exists());
         Ok(())
     }
 

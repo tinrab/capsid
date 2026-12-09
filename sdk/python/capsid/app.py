@@ -250,37 +250,17 @@ class App:
         for item in declared:
             options = item.options
             if options.packages and options.source not in self._images:
-                self._images[options.source] = self._environment(options)
+                self._images[options.source] = self._package_image(options)
 
     @contextlib.contextmanager
     def run(self) -> Iterator["App"]:
         """Push the code, build package images, deploy endpoints, fill warm pools, and allow remote calls."""
-        from capsid import bundle
-
-        items: list[Function | Endpoint] = [
-            *self.functions.values(),
-            *self.endpoints.values(),
-        ]
-        roots = {bundle.reference(f.function)[0] for f in items}
-        if len(roots) > 1:
-            raise bundle.BundleError(
-                "an app's functions must share one import root, found "
-                + ", ".join(sorted(map(str, roots)))
-            )
         try:
-            if roots:
-                root = roots.pop()
-                self._code = self._push(lambda target: bundle.stage(root, target))
+            self._prepare_code()
             for declared in self.functions.values():
-                options = declared.options
-                if options.packages and options.source not in self._images:
-                    self._images[options.source] = self._package_image(options)
-                if options.warm:
+                if declared.options.warm:
                     self._pools[declared.__qualname__] = self._pool(declared)
             for endpoint in self.endpoints.values():
-                options = endpoint.options
-                if options.packages and options.source not in self._images:
-                    self._images[options.source] = self._package_image(options)
                 endpoint._deploy()
             yield self
         finally:

@@ -43,6 +43,7 @@ pub fn core(state: &StateRoot) -> Result<Core> {
         pulls: Puller::open(state, Default::default())?,
         management,
         pool_claims: Default::default(),
+        failures: Default::default(),
         keyring: Keyring::default(),
     })
 }

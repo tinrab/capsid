@@ -393,13 +393,12 @@ impl WorkerJournal {
         records::list(&self.connection, LIST_INTENTS, [])
     }
 
+    // The controller stops an instance for a capture in the command that asks
+    // for it. A capture that failed and left the source running takes that stop
+    // back, which the worker learns from the next command.
     pub fn checkpoint_capture_pending(&self, id: InstanceId) -> Result<bool> {
-        Ok(get_intent(&self.connection, id)?.is_some_and(|value| {
-            value
-                .checkpoints
-                .iter()
-                .any(|record| matches!(record.state, State::Creating))
-        }))
+        Ok(get_intent(&self.connection, id)?
+            .is_some_and(|value| value.checkpoints.iter().any(holds_source)))
     }
 
     pub fn checkpoint_restore_source(
@@ -739,6 +738,17 @@ fn next_intent(
         ownership,
         completion,
     })
+}
+
+fn holds_source(checkpoint: &Checkpoint) -> bool {
+    matches!(
+        checkpoint.state,
+        State::Creating
+            | State::Failed {
+                source_running: true,
+                ..
+            }
+    )
 }
 
 fn continues(incoming: &Checkpoint, old: &Checkpoint) -> bool {

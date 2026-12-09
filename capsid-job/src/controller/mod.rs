@@ -3,7 +3,7 @@ use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage,
+    AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, WorkloadId,
     failure::{Retirement, Uncertainty},
     job::{self, Outcome, RetryPlan, Run, Settings, State, schedule::Concurrency},
     placement::Blocked,
@@ -118,14 +118,19 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
         if workload.job.is_some()
             && !matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
         {
-            context
-                .store
-                .schedule_job(workload.id, context.wall, &context.boot)?;
-            let workload = context.store.find_workload(workload.id)?;
-            poll_workload(context, &workload)?;
+            let advanced = schedule_and_poll(context, workload.id);
+            context.failures.isolate("job", &workload.name, advanced)?;
         }
     }
     Ok(())
+}
+
+fn schedule_and_poll(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
+    context
+        .store
+        .schedule_job(id, context.wall, &context.boot)?;
+    let workload = context.store.find_workload(id)?;
+    poll_workload(context, &workload)
 }
 
 fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {

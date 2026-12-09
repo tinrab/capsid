@@ -45,13 +45,62 @@ pub(crate) struct Assignment {
     pub volumes: bool,
 }
 
-// What the delivery task runs: a download for an instance, which stops once
-// the instance is no longer wanted, or an upload of a checkpoint, a volume, or
-// a backup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Work {
-    Download(InstanceId, Option<AttemptId>),
-    Upload,
+// The instance a download is for, and the management grant if it is for one;
+// the download stops once neither is wanted.
+type Wanted = (InstanceId, Option<AttemptId>);
+
+// One kind of transfer, which runs one at a time. Kinds have lanes of their
+// own, so an upload never waits for a download that waits for another worker.
+#[derive(Default)]
+struct Lane {
+    running: JoinSet<Result<()>>,
+    wanted: Option<Wanted>,
+    error: Option<String>,
+}
+
+impl Lane {
+    fn idle(&self) -> bool {
+        self.running.is_empty()
+    }
+
+    fn collect(&mut self) {
+        while let Some(result) = self.running.try_join_next() {
+            self.wanted = None;
+            self.fail(result.map_err(Error::from).flatten().err());
+        }
+    }
+
+    fn fail(&mut self, error: Option<Error>) {
+        self.error = error.map(|error| error.report().to_string());
+    }
+
+    fn start(
+        &mut self,
+        wanted: Option<Wanted>,
+        work: impl Future<Output = Result<()>> + Send + 'static,
+    ) {
+        self.wanted = wanted;
+        self.running.spawn(work);
+    }
+
+    async fn stop(&mut self) {
+        self.running.shutdown().await;
+        self.wanted = None;
+    }
+
+    // Stops a download whose instance or management grant is no longer wanted.
+    async fn prune(&mut self, root: &StateRoot) {
+        let Some((instance, management)) = self.wanted else {
+            return;
+        };
+        let wanted = WorkerJournal::open(&root.worker_db())
+            .map_err(Error::from)
+            .and_then(|journal| wanted(&journal, instance, management));
+        if !matches!(wanted, Ok(true)) {
+            self.stop().await;
+            self.error = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,13 +119,16 @@ impl Delivery {
     pub(crate) fn start(root: StateRoot) -> Result<Self> {
         ArtifactCache::create(&root, None)?;
         let error = Arc::new(Mutex::new(Repeated::default()));
-        let work = Downloads {
+        let work = Transfers {
             root,
             bundles_swept: Every::new(bundle::SWEEP_INTERVAL),
-            running: JoinSet::new(),
-            active: None,
+            images: Lane::default(),
             prefer: ImageRequest::Application,
-            download_error: None,
+            restores: Lane::default(),
+            restored: None,
+            exports: Lane::default(),
+            volumes: Lane::default(),
+            routes_error: None,
             error: Arc::clone(&error),
         };
         let poller = SessionPoller::start("worker execution poll", POLL_INTERVAL, work);
@@ -96,41 +148,103 @@ impl Delivery {
     }
 }
 
-struct Downloads {
+struct Transfers {
     root: StateRoot,
     bundles_swept: Every,
-    running: JoinSet<Result<()>>,
-    active: Option<Work>,
+    // Images and code bundles.
+    images: Lane,
     prefer: ImageRequest,
-    download_error: Option<String>,
+    // Checkpoints that instances here restore from, and the one tried last.
+    restores: Lane,
+    restored: Option<CheckpointId>,
+    // Checkpoints that others restore from.
+    exports: Lane,
+    volumes: Lane,
+    routes_error: Option<String>,
     error: Arc<Mutex<Repeated>>,
 }
 
-impl Downloads {
-    fn collect(&mut self) {
-        while let Some(result) = self.running.try_join_next() {
-            self.active = None;
-            self.download_error = result
-                .map_err(Error::from)
-                .flatten()
-                .err()
-                .map(|error| error.report().to_string());
-        }
+impl Transfers {
+    fn lanes(&mut self) -> [&mut Lane; 4] {
+        [
+            &mut self.images,
+            &mut self.restores,
+            &mut self.exports,
+            &mut self.volumes,
+        ]
     }
 
-    fn start(&mut self, session: WorkerSession, image: Image) {
-        self.active = Some(Work::Download(image.instance, image.management));
+    fn install(&mut self, session: WorkerSession, image: Image) {
         self.prefer = if image.management.is_none() {
             ImageRequest::Management
         } else {
             ImageRequest::Application
         };
         let root = self.root.clone();
-        self.running
-            .spawn(async move { install(&root, session, &image).await });
+        self.images
+            .start(Some((image.instance, image.management)), async move {
+                install(&root, session, &image).await
+            });
     }
 
-    fn sweep_bundles(&mut self) -> Result<()> {
+    fn fetch_bundle(&mut self, session: WorkerSession) -> Result<()> {
+        if let Some((instance, id)) = missing_bundle(&self.root)? {
+            let root = self.root.clone();
+            self.images.start(Some((instance, None)), async move {
+                fetch_bundle(&root, session, instance, &id).await
+            });
+        }
+        Ok(())
+    }
+
+    // One whose source has not exported it yet is tried again after the others.
+    fn restore(&mut self, session: WorkerSession) -> Result<()> {
+        let missing = missing_checkpoints(&self.root)?;
+        let after = missing
+            .iter()
+            .position(|(_, id)| Some(*id) == self.restored)
+            .map_or(0, |last| last + 1);
+        if let Some((instance, id)) = missing.get(after).or(missing.first()).copied() {
+            self.restored = Some(id);
+            let root = self.root.clone();
+            self.restores.start(Some((instance, None)), async move {
+                fetch_checkpoint(&root, session, instance, id).await
+            });
+        }
+        Ok(())
+    }
+
+    fn export(&mut self, session: WorkerSession) -> Result<()> {
+        let exports = WorkerJournal::open(&self.root.worker_db())?.list_checkpoint_exports()?;
+        if let Some(record) = exports.into_iter().next() {
+            let root = self.root.clone();
+            self.exports.start(None, async move {
+                export(&root, session, record.id).await
+            });
+        }
+        Ok(())
+    }
+
+    fn move_volume(&mut self, session: WorkerSession) -> Result<()> {
+        let journal = WorkerJournal::open(&self.root.worker_db())?;
+        let root = self.root.clone();
+        if let Some(volume) = journal.list_volume_exports()?.into_iter().next() {
+            self.volumes.start(None, async move {
+                export_volume(&root, session, &volume).await
+            });
+        } else if let Some(volume) = journal.list_volume_imports()?.into_iter().next() {
+            self.volumes.start(None, async move {
+                import_volume(&root, session, &volume).await
+            });
+        } else if let Some(volume) = journal.list_volume_backups()?.into_iter().next() {
+            self.volumes.start(None, async move {
+                back_up_volume(&root, session, &volume).await
+            });
+        }
+        Ok(())
+    }
+
+    fn sweep(&mut self) -> Result<()> {
         if !self.bundles_swept.due() {
             return Ok(());
         }
@@ -153,149 +267,90 @@ impl Downloads {
         Ok(())
     }
 
-    fn fetch_checkpoint(&mut self, session: WorkerSession, instance: InstanceId, id: CheckpointId) {
-        self.active = Some(Work::Download(instance, None));
-        let root = self.root.clone();
-        self.running
-            .spawn(async move { fetch_checkpoint(&root, session, instance, id).await });
-    }
+    fn start_idle(&mut self, session: WorkerSession) {
+        if self.images.idle()
+            && let Err(error) = self.fetch_bundle(session)
+        {
+            self.images.fail(Some(error));
+        }
 
-    fn export(&mut self, session: WorkerSession, id: CheckpointId) {
-        self.active = Some(Work::Upload);
-        let root = self.root.clone();
-        self.running
-            .spawn(async move { export(&root, session, id).await });
-    }
+        if self.restores.idle()
+            && let Err(error) = self.restore(session)
+        {
+            self.restores.fail(Some(error));
+        }
 
-    fn export_volume(&mut self, session: WorkerSession, volume: Volume) {
-        self.active = Some(Work::Upload);
-        let root = self.root.clone();
-        self.running
-            .spawn(async move { export_volume(&root, session, &volume).await });
-    }
+        if self.exports.idle()
+            && let Err(error) = self.export(session)
+        {
+            self.exports.fail(Some(error));
+        }
 
-    fn back_up_volume(&mut self, session: WorkerSession, volume: Volume) {
-        self.active = Some(Work::Upload);
-        let root = self.root.clone();
-        self.running
-            .spawn(async move { back_up_volume(&root, session, &volume).await });
-    }
-
-    fn import_volume(&mut self, session: WorkerSession, volume: Volume) {
-        self.active = Some(Work::Upload);
-        let root = self.root.clone();
-        self.running
-            .spawn(async move { import_volume(&root, session, &volume).await });
-    }
-
-    fn fetch(&mut self, session: WorkerSession, instance: InstanceId, id: ContentDigest) {
-        self.active = Some(Work::Download(instance, None));
-        let root = self.root.clone();
-        self.running
-            .spawn(async move { fetch_bundle(&root, session, instance, &id).await });
-    }
-
-    // Stops a download whose instance or management grant is no longer wanted.
-    async fn prune(&mut self) {
-        let Some(Work::Download(id, management)) = self.active else {
-            return;
-        };
-        let wanted = WorkerJournal::open(&self.root.worker_db())
-            .map_err(Error::from)
-            .and_then(|journal| wanted(&journal, id, management));
-        if !matches!(wanted, Ok(true)) {
-            self.reset().await;
-            self.download_error = None;
+        if self.volumes.idle()
+            && let Err(error) = self.move_volume(session)
+        {
+            self.volumes.fail(Some(error));
         }
     }
 
-    fn report(&self, control_error: Option<String>) {
+    fn report(&mut self, control_error: Option<String>) {
         let error = control_error
-            .or_else(|| self.download_error.clone())
+            .or_else(|| self.lanes().into_iter().find_map(|lane| lane.error.clone()))
+            .or_else(|| self.routes_error.clone())
             .map(|error| reason::truncate(&error));
         sync::lock(&self.error).update("worker execution poll", error);
     }
 }
 
-impl SessionWork<Assignment> for Downloads {
+impl SessionWork<Assignment> for Transfers {
     async fn poll(&mut self, assignment: Assignment) {
-        self.collect();
-        let image = if self.active.is_some() {
-            ImageRequest::Busy
-        } else {
+        for lane in self.lanes() {
+            lane.collect();
+        }
+
+        let session = assignment.session;
+        let image = if self.images.idle() {
             self.prefer
+        } else {
+            ImageRequest::Busy
         };
-        let result = poll(&self.root, assignment.session, image, assignment.volumes).await;
-        let control_error = match result {
-            Ok(Some(image)) if self.active.is_none() => {
-                self.start(assignment.session, image);
+        let control_error = match poll(&self.root, session, image, assignment.volumes).await {
+            Ok(polled) => {
+                self.routes_error = polled.routes_error;
+                if let Some(image) = polled.image
+                    && self.images.idle()
+                {
+                    self.install(session, image);
+                }
+
+                self.start_idle(session);
                 None
             }
-            Ok(_) => None,
             Err(error) => Some(error.report().to_string()),
         };
-        if self.active.is_none() && control_error.is_none() {
-            match missing_bundle(&self.root) {
-                Ok(Some((instance, id))) => self.fetch(assignment.session, instance, id),
-                Ok(None) => {}
-                Err(error) => self.download_error = Some(error.report().to_string()),
-            }
+        let root = self.root.clone();
+        for lane in self.lanes() {
+            lane.prune(&root).await;
         }
 
-        if self.active.is_none() && control_error.is_none() {
-            match missing_checkpoint(&self.root) {
-                Ok(Some((instance, id))) => self.fetch_checkpoint(assignment.session, instance, id),
-                Ok(None) => {}
-                Err(error) => self.download_error = Some(error.report().to_string()),
-            }
-        }
-
-        if self.active.is_none() && control_error.is_none() {
-            match WorkerJournal::open(&self.root.worker_db())
-                .and_then(|journal| journal.list_checkpoint_exports())
-            {
-                Ok(exports) => {
-                    if let Some(record) = exports.into_iter().next() {
-                        self.export(assignment.session, record.id);
-                    }
-                }
-                Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
-            }
-        }
-
-        if self.active.is_none() && control_error.is_none() {
-            match WorkerJournal::open(&self.root.worker_db()).and_then(|journal| {
-                Ok((
-                    journal.list_volume_exports()?,
-                    journal.list_volume_imports()?,
-                    journal.list_volume_backups()?,
-                ))
-            }) {
-                Ok((exports, imports, backups)) => {
-                    if let Some(volume) = exports.into_iter().next() {
-                        self.export_volume(assignment.session, volume);
-                    } else if let Some(volume) = imports.into_iter().next() {
-                        self.import_volume(assignment.session, volume);
-                    } else if let Some(volume) = backups.into_iter().next() {
-                        self.back_up_volume(assignment.session, volume);
-                    }
-                }
-                Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
-            }
-        }
-
-        self.prune().await;
-        if let Err(error) = self.sweep_bundles() {
-            self.download_error = Some(error.report().to_string());
+        if let Err(error) = self.sweep() {
+            self.images.fail(Some(error));
         }
 
         self.report(control_error);
     }
 
     async fn reset(&mut self) {
-        self.running.shutdown().await;
-        self.active = None;
+        for lane in self.lanes() {
+            lane.stop().await;
+        }
     }
+}
+
+// What a poll leaves for the transfers.
+struct Answer {
+    image: Option<Image>,
+    routes_error: Option<String>,
 }
 
 async fn poll(
@@ -303,7 +358,7 @@ async fn poll(
     session: WorkerSession,
     image: ImageRequest,
     volumes: bool,
-) -> Result<Option<Image>> {
+) -> Result<Answer> {
     let mut journal = WorkerJournal::open(&root.worker_db())?;
     let observation = journal.list_execution_observations()?.into_iter().next();
     let (application, management_image) = if image == ImageRequest::Busy {
@@ -389,7 +444,10 @@ async fn poll(
     if let Some(image) = &reply.image {
         check_image_ownership(&journal, image)?;
     }
-    Ok(reply.image)
+    Ok(Answer {
+        image: reply.image,
+        routes_error: reply.private_routes_error,
+    })
 }
 
 fn prepared(root: &StateRoot, image: &ContentDigest) -> bool {
@@ -443,19 +501,20 @@ fn missing_bundle(root: &StateRoot) -> Result<Option<(InstanceId, ContentDigest)
         }))
 }
 
-fn missing_checkpoint(root: &StateRoot) -> Result<Option<(InstanceId, CheckpointId)>> {
+fn missing_checkpoints(root: &StateRoot) -> Result<Vec<(InstanceId, CheckpointId)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
         .list_restore_sources()?
         .into_iter()
         // An attempt that has launched no longer reads its restore source,
         // which may since have been removed.
-        .find(|(instance, source)| {
+        .filter(|(instance, source)| {
             instance.desired == DesiredState::Running
                 && matches!(instance.observed, ObservedState::Pending { .. })
                 && !checkpoints::present(root, source.checkpoint)
         })
-        .map(|(instance, source)| (instance.id, source.checkpoint)))
+        .map(|(instance, source)| (instance.id, source.checkpoint))
+        .collect())
 }
 
 // A restore on another worker than the checkpoint's source waits here until

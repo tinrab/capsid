@@ -52,7 +52,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let health: Health = client.get(route::HEALTH).await?;
             if health.keyring_sealed {
                 return Err(Error::busy(
-                    "the cluster's keyring is sealed; see capsid cluster keyring",
+                    "the cluster's keyring is sealed; see capsid keyring",
                 ));
             }
 
