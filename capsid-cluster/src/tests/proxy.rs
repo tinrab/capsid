@@ -3,7 +3,7 @@ use std::fs;
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{Enrollment, Renewal, Route};
 use capsid_cluster_registry::Registry;
-use capsid_core::{Category, encoding, testing::Result};
+use capsid_core::{Category, encoding, files, testing::Result};
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{
     Certificate, ControlTransport, Credentials, Identity, MemberInfo, SigningRequest, SubjectName,
@@ -122,7 +122,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     let file = root.path().join("grant.json");
     capsid_host::atomic_json(&file, &grant)?;
     let state = root.path().join("proxy");
-    capsid_host::private_directory(&state)?;
+    files::private_directory(&state)?;
     let mut journal = WorkerJournal::open(&state.worker_db())?;
     let node = journal.node_id()?;
     journal.join_cluster(

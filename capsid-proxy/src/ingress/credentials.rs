@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::{GRANT_CLOCK_SKEW, Identity, Info, ScopedGrant, private_read};
@@ -88,7 +88,7 @@ impl Configuration {
         let file = root
             .publisher(self.workload)
             .ingress_route(self.target.attempt);
-        capsid_host::private_directory(
+        files::private_directory(
             file.parent()
                 .ok_or_else(|| Error::internal("ingress route has no parent"))?,
         )?;
@@ -175,7 +175,7 @@ pub fn retain(root: &Path, workload: WorkloadId, targets: &[PublicationTarget]) 
         let abandoned = file
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(capsid_host::is_atomic_temporary);
+            .is_some_and(files::is_atomic_temporary);
         if abandoned && entry.file_type()?.is_file() {
             // This directory has one writer. A completed prepare has no live atomic-json temp.
             fs::remove_file(file)?;
@@ -246,7 +246,7 @@ pub fn prepare(
         );
     }
 
-    capsid_host::private_directory(
+    files::private_directory(
         path.parent()
             .ok_or_else(|| Error::internal("ingress credential has no parent"))?,
     )?;

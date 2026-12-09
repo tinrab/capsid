@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot};
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, files, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, InstanceId, ObservedState, ProcessIdentity, StartupStage, VolumeId, versions,
@@ -39,7 +39,7 @@ fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_dea
         phase: GroupPhase::Reserved,
     };
     let path = group_path(root.path(), &owner);
-    capsid_host::private_directory(
+    files::private_directory(
         path.parent()
             .ok_or_else(|| io::Error::other("missing parent"))?,
     )?;
@@ -66,7 +66,7 @@ fn test_stale_single_disk_reservation_cannot_hide_its_live_child() -> Result {
     let stale = State::Reserved {
         owner: owner.clone(),
     };
-    capsid_host::private_directory(&root.path().disk_leases())?;
+    files::private_directory(&root.path().disk_leases())?;
     capsid_host::atomic_json(
         &record_path(root.path(), disk),
         &Record::new(
@@ -266,7 +266,7 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
         supervisor: capsid_host::process_identity(parent.0.id())?,
     };
     let old_path = group_path(root.path(), &owner);
-    capsid_host::private_directory(
+    files::private_directory(
         old_path
             .parent()
             .ok_or_else(|| io::Error::other("no parent"))?,

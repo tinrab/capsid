@@ -122,7 +122,7 @@ fn settled(needed: u64, policy: &Policy) -> Progress {
 #[cfg(test)]
 mod tests {
     use capsid_authority::Authority;
-    use capsid_core::testing::Result;
+    use capsid_core::{files, testing::Result};
     use capsid_host::StateLayout;
     use capsid_model::{RequestId, Valid, WorkloadId, time::UnixMillis, versions, workload::Spec};
 
@@ -146,7 +146,7 @@ mod tests {
         let runtime = Controller::new();
         let boot = capsid_host::boot_time()?;
         let directory = root.path().publisher(workload.id);
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         capsid_host::atomic_json(
             &directory.route(),
             &serde_json::json!({"version":versions::STATE_RECORD,"generation":1,"targets":[]}),

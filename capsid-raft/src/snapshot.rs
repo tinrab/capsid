@@ -7,7 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use capsid_core::{Scratch, frame, sync::lock};
+use capsid_core::{IgnoreNotFound, Scratch, frame, sync::lock};
 use openraft::SnapshotMeta;
 use tokio::io::AsyncWriteExt;
 
@@ -129,10 +129,8 @@ impl Files {
     }
 
     pub(crate) fn current(&self) -> Result<Option<(Meta, File)>> {
-        let mut file = match File::open(&self.current) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let Some(mut file) = File::open(&self.current).ignore_not_found()? else {
+            return Ok(None);
         };
         let meta = read_meta(&mut file)?;
         file.seek(SeekFrom::Start(0))?;

@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_artifact::Roots;
-use capsid_core::units::MIB;
+use capsid_core::{files, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_image::MAX_SOURCE_BYTES;
@@ -63,8 +63,8 @@ impl Controller {
         assets: Option<&Path>,
         concurrency: BuilderConcurrency,
     ) -> Result<Self> {
-        capsid_host::private_directory(&root.preparations())?;
-        capsid_host::private_directory(&root.conversions())?;
+        files::private_directory(&root.preparations())?;
+        files::private_directory(&root.conversions())?;
         let catalog = ImageCatalog::open(root)?;
         Ok(Self {
             root: root.to_owned(),
@@ -167,7 +167,7 @@ impl Controller {
 
         if created {
             let directory = self.root.preparation(job.id);
-            capsid_host::private_directory(&directory)?;
+            files::private_directory(&directory)?;
             capsid_host::atomic_json(
                 &directory.config(),
                 &Config {

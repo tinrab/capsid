@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use capsid_cluster_protocol::{Enrollment, Renewal};
+use capsid_core::files;
 use capsid_identity::{Certificate, MemberInfo, SigningRequest};
 use capsid_membership::{join, probe, renew};
 use capsid_model::time::UnixMillis;
@@ -22,7 +23,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     let grant_path = root.path().join("grant.json");
     capsid_host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
-    capsid_host::private_directory(&state)?;
+    files::private_directory(&state)?;
     let mut journal = WorkerJournal::open(&state.worker_db())?;
     let node = journal.node_id()?;
     journal.join_cluster(

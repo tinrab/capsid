@@ -1,12 +1,12 @@
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Write as _},
     os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::Path,
 };
 
-use capsid_core::IgnoreNotFound;
-use capsid_guest::{Error, Result, files::write_atomic};
+use capsid_core::{IgnoreNotFound, files};
+use capsid_guest::{Error, Result};
 use capsid_protocol::WorkspaceId;
 use nix::{
     sys::{
@@ -53,14 +53,18 @@ impl Service {
         File::open(&server)?.sync_all()?;
         let etc = File::open(root.join("etc"))?;
         let passwd = format!("workspace:x:{0}:{0}:workspace:/data:/bin/false\n", item.uid);
-        write_atomic(&etc, "passwd", passwd.as_bytes(), 0o444)?;
+        files::atomic_write_at(&etc, "passwd", 0o444, |file| {
+            file.write_all(passwd.as_bytes())
+        })?;
         let group = format!("workspace:x:{}:\n", item.uid);
-        write_atomic(&etc, "group", group.as_bytes(), 0o444)?;
+        files::atomic_write_at(&etc, "group", 0o444, |file| {
+            file.write_all(group.as_bytes())
+        })?;
         let null = root.join("dev/null");
-        match fs::symlink_metadata(&null) {
-            Ok(metadata) if metadata.rdev() == makedev(1, 3) => {}
-            Ok(_) => return Err(Error::Invalid("invalid workspace null device")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        match fs::symlink_metadata(&null).ignore_not_found()? {
+            Some(metadata) if metadata.rdev() == makedev(1, 3) => {}
+            Some(_) => return Err(Error::Invalid("invalid workspace null device")),
+            None => {
                 mknod(
                     &null,
                     SFlag::S_IFCHR,
@@ -69,7 +73,6 @@ impl Service {
                 )?;
                 fs::set_permissions(&null, fs::Permissions::from_mode(0o666))?;
             }
-            Err(error) => return Err(error.into()),
         }
 
         let mut limit = Dqblk::default();

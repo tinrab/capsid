@@ -7,6 +7,7 @@ use std::{net::SocketAddr, path::Path, sync::Arc};
 use capsid_authority::{Authority, ReplicatedConnection, prepare_join};
 use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Registry;
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, present};
 use capsid_identity::{ControlTransport, Identity, Info, private_read};
@@ -166,7 +167,7 @@ async fn join_cluster(
         return Err(Error::conflict("join reply belongs to another cluster"));
     }
 
-    capsid_host::private_directory(&root.cluster())?;
+    files::private_directory(&root.cluster())?;
     prepare_join(&root.controller_db(), reply.member, &reply.epoch.parse()?)?;
     capsid_host::atomic_json(&root.cluster_identity(), &reply.identity)?;
     Ok(reply.member)

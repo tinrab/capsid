@@ -17,7 +17,7 @@ use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
 use capsid_cluster::{Service, egress_authority};
 use capsid_controller::Channel;
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic, files};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, net::bind_unserved_socket, secret::Keyring};
 use capsid_model::{
@@ -163,7 +163,7 @@ async fn stored_api(state: &ApiState, node: NodeId) -> SocketAddr {
 // Replaces a stale socket left by a stopped daemon, never a live or foreign one.
 pub async fn bind(socket: &Path) -> Result<UnixListener> {
     if let Some(parent) = socket.parent() {
-        capsid_host::private_directory(parent)?;
+        files::private_directory(parent)?;
     }
     Ok(bind_unserved_socket(socket).await?)
 }

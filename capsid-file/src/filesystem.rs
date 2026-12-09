@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use capsid_core::IgnoreNotFound;
 use rustix::{
     fs::{self, AtFlags, Mode, OFlags, ResolveFlags},
     io::Errno,
@@ -111,11 +112,7 @@ impl Root {
     }
 
     pub(crate) fn stat(&self, name: &CStr) -> Result<Option<fs::Stat>> {
-        match fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => Ok(Some(stat)),
-            Err(Errno::NOENT) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        Ok(fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW).ignore_not_found()?)
     }
 }
 

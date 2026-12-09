@@ -3,7 +3,7 @@ mod routes;
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, net};
 use capsid_model::{
@@ -235,11 +235,8 @@ fn owned(context: &Context, peer: u32) -> bool {
     // shim, which runs nothing else.
     context.instance.spec.isolation == Isolation::Gvisor
         && matches!(
-            (
-                capsid_host::parent_pid(peer),
-                capsid_host::parent_pid(context.process.pid),
-            ),
-            (Ok(parent), Ok(shim)) if parent == shim && shim > 1
+            (procfs::stat(peer), procfs::stat(context.process.pid)),
+            (Ok(peer), Ok(container)) if peer.parent == container.parent && container.parent > 1
         )
 }
 

@@ -7,18 +7,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, files};
 use capsid_file::{Durability, Owner, Root, Snapshot, send_failure};
-use capsid_guest::{
-    Error, Result, Server, diagnostic,
-    files::{self as guest_files, TEMPORARY_PREFIX},
-    transport::Transport,
-};
+use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
     AttemptId, ContentDigest, HashingWriter, MAX_FRAME_BYTES, RequestId,
     boot::Platform,
     copy::{self, Ack, Action, Layer, Receipt, Request, Response},
-    ports, read_bounded, read_frame, write_frame,
+    ports, read_bounded, read_frame, reason, write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
@@ -82,8 +78,7 @@ impl Disk {
                 return Err(Error::Corrupt("unrecognized private copy scratch entry"));
             }
 
-            let directory =
-                Root::open(&guest_files::fd_path(&scratch).join(&*name.to_string_lossy()))?;
+            let directory = Root::open(&fd_path(&scratch).join(&*name.to_string_lossy()))?;
             let mut files = Vec::new();
             for child in fs::Dir::read_from(&directory)? {
                 let child = child?;
@@ -129,7 +124,7 @@ impl Disk {
                 ));
             }
 
-            if name.to_bytes().starts_with(TEMPORARY_PREFIX.as_bytes()) {
+            if name.to_str().is_ok_and(files::is_atomic_temporary) {
                 fs::unlinkat(&self.journal, name, AtFlags::empty())?;
                 continue;
             }
@@ -176,14 +171,19 @@ impl Disk {
             return Err(Error::Corrupt("copy journal record exceeds its limit"));
         }
 
-        guest_files::write_atomic(&self.journal, &format!("{id}.json"), &bytes, 0o600)
+        Ok(files::atomic_write_at(
+            &self.journal,
+            &format!("{id}.json"),
+            0o600,
+            |file| file.write_all(&bytes),
+        )?)
     }
 }
 
 fn private_directory(parent: &Root, name: &str) -> Result<Root> {
-    guest_files::ensure_directory_at(parent, name, 0o700)?;
-    let directory = Root::open(&guest_files::fd_path(parent).join(name))?;
-    guest_files::require_private(&directory)?;
+    files::ensure_directory_at(parent, name, 0o700)?;
+    let directory = Root::open(&fd_path(parent).join(name))?;
+    files::require_private(&directory)?;
     Ok(directory)
 }
 
@@ -344,7 +344,7 @@ fn transfer(
         stop,
     };
     let root = Root::open(platform::application_root())?;
-    let scratch = guest_files::fd_path(&disk.scratch);
+    let scratch = fd_path(&disk.scratch);
     match &request.action {
         Action::Layer => send_layer(&mut wire, request.request_id),
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
@@ -382,7 +382,7 @@ fn download(
     respond(wire, &Response::Ready)?;
     let snapshot = match Snapshot::capture(root, path, scratch) {
         Ok(snapshot) => snapshot,
-        Err(error) => return Ok(send_failure(wire, &diagnostic(&error))?),
+        Err(error) => return Ok(send_failure(wire, &reason::of(&error))?),
     };
     let receipt = Receipt {
         request_id,
@@ -391,7 +391,7 @@ fn download(
         bytes: snapshot.size_bytes(),
     };
     if let Err(error) = snapshot.send(wire) {
-        return Ok(send_failure(wire, &diagnostic(&error))?);
+        return Ok(send_failure(wire, &reason::of(&error))?);
     }
     complete(wire, receipt)
 }
@@ -425,7 +425,7 @@ fn stream_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
         write_frame(
             &mut *wire,
             &Layer::Rejected {
-                message: diagnostic(&error),
+                message: reason::of(&error),
             },
         )?;
         return Ok(());
@@ -536,7 +536,7 @@ impl Upload<'_> {
         respond(wire, &Response::Ready)?;
         let snapshot = match Snapshot::receive(wire, self.scratch) {
             Ok(snapshot) => snapshot,
-            Err(error) => return reject(wire, &rejected(&diagnostic(&error))),
+            Err(error) => return reject(wire, &rejected(&reason::of(&error))),
         };
         if snapshot.tree().identity()? != *self.identity {
             return reject(
@@ -550,7 +550,7 @@ impl Upload<'_> {
         let publication = match snapshot.publish(root, path, owner, self.durability) {
             Ok(publication) => publication,
             Err(error) => {
-                let message = diagnostic(&error);
+                let message = reason::of(&error);
                 record.state = State::Uncertain {
                     message: message.clone(),
                 };

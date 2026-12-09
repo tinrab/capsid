@@ -23,7 +23,7 @@ use bollard::{
         RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
-use capsid_core::{ErrorReport, IgnoreNotFound, units::mib};
+use capsid_core::{ErrorReport, IgnoreNotFound, files, units::mib};
 use capsid_host::{IMAGE_MANIFEST, StateLayout};
 use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId};
 use capsid_protocol::{
@@ -253,7 +253,7 @@ async fn create_holder(client: &Client, name: String, body: ContainerCreateBody)
 
 pub(crate) fn reset_channel(state: &Path, instance: InstanceId) -> Result<PathBuf> {
     let channel = channel_directory(state, instance);
-    capsid_host::private_directory(&channel)?;
+    files::private_directory(&channel)?;
     for entry in fs::read_dir(&channel)? {
         let entry = entry?;
         if entry.file_type()?.is_socket() || entry.file_name() == BOOT_FILE {
@@ -760,12 +760,11 @@ fn driver_version(text: &str) -> Option<String> {
 
 pub fn forget_image(state: &Path, id: &ContentDigest, manifest: &ContentDigest) -> Result<()> {
     let directory = state.docker_images();
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     let manifest = manifest.to_string();
-    Ok(capsid_host::atomic_write(
-        &directory.join(id.hex()),
-        |file| file.write_all(manifest.as_bytes()),
-    )?)
+    Ok(files::atomic_write(&directory.join(id.hex()), |file| {
+        file.write_all(manifest.as_bytes())
+    })?)
 }
 
 // A container that is gone or already stopped needs no kill.

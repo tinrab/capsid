@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_guest::{
     ACCEPT_POLL, Error, Result,
     transport::{Listener, Transport},
@@ -18,7 +18,7 @@ use capsid_guest::{
 use capsid_protocol::{
     AttemptId, VERSION, WorkspaceGrantId, WorkspaceId,
     ports::{WORKSPACE_CONTROL, WORKSPACE_DATA},
-    read_frame,
+    read_frame, reason,
     workspace::{
         DataRequest, DataResponse, StorageAction, StorageGrantState, StorageRequest,
         StorageResponse, StorageResult, StorageState,
@@ -81,7 +81,7 @@ impl Service {
         lock.try_lock()
             .map_err(|_| Error::Conflict("another storage service owns this root"))?;
         check_sftp(sftp)?;
-        let boot = capsid_guest::boot::boot_id()?;
+        let boot = procfs::boot_id()?;
         let mut journal = Journal::load(&metadata, boot)?;
         sessions::recover(&journal, boot)?;
         journal.boot = boot;
@@ -242,7 +242,7 @@ impl Service {
             .map_err(Error::from)
             .and_then(|request| self.control(request))
             .unwrap_or_else(|error| StorageResult::Error {
-                message: capsid_guest::diagnostic(&error),
+                message: reason::of(&error),
             });
         let response = StorageResponse {
             version: VERSION,
@@ -257,7 +257,7 @@ impl Service {
             .map_err(Error::from)
             .and_then(|request: DataRequest| self.start_session(&mut stream, request));
         if let Err(error) = result {
-            let message = capsid_guest::diagnostic(&error);
+            let message = reason::of(&error);
             let _ = write_frame(&mut stream, &DataResponse::Error { message });
         }
     }
@@ -281,7 +281,7 @@ impl Service {
             if let Some(stream) = accept_host(control, Duration::ZERO)?
                 && let Err(error) = self.control_connection(stream)
             {
-                eprintln!("storage control: {}", error.report());
+                diagnostic::warning!("storage control: {}", error.report());
             }
 
             self.check_admission()?;
@@ -330,7 +330,7 @@ impl Service {
 impl Drop for Service {
     fn drop(&mut self) {
         if let Err(error) = self.stop_sessions(None) {
-            eprintln!(
+            diagnostic::error!(
                 "storage session termination remains unconfirmed: {}",
                 error.report()
             );

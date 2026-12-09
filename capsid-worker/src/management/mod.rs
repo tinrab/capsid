@@ -10,7 +10,7 @@ use std::{
 };
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use capsid_core::{IgnoreNotFound, units::MIB};
+use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -129,9 +129,9 @@ impl Controller {
         disposal: Disposal,
     ) -> Result<Self> {
         let directory = root.management();
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         let garbage = root.management_garbage();
-        capsid_host::private_directory(&garbage)?;
+        files::private_directory(&garbage)?;
         // Only a job with durable termination proof is renamed here. Partial
         // recursive collection never destroys the active job's recovery record.
         for entry in fs::read_dir(&garbage)? {
@@ -141,7 +141,7 @@ impl Controller {
                 .to_str()
                 .ok_or_else(|| Error::internal("invalid management garbage name"))?
                 .parse::<AttemptId>()?;
-            capsid_host::private_directory(&entry.path())?;
+            files::private_directory(&entry.path())?;
             fs::remove_dir_all(entry.path())?;
         }
 
@@ -165,7 +165,7 @@ impl Controller {
                         let metadata = fs::symlink_metadata(temporary.path())?;
                         let name = temporary.file_name();
                         if !metadata.is_file()
-                            || !name.to_str().is_some_and(capsid_host::is_atomic_temporary)
+                            || !name.to_str().is_some_and(files::is_atomic_temporary)
                         {
                             return Err(Error::internal(
                                 "unrecognized unpublished management metadata; collection refused",
@@ -369,7 +369,7 @@ impl Controller {
             disposal: Disposal::Retain,
             error: None,
         };
-        capsid_host::private_directory(&self.directory(attempt))?;
+        files::private_directory(&self.directory(attempt))?;
         self.save(&job)?;
         self.jobs.insert(attempt, job);
         // Poll owns bootstrap from this point; failure or controller loss never
@@ -507,7 +507,7 @@ impl Controller {
     fn watch(&mut self, job: &mut Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
         let id = job.config.attempt;
         let directory = self.root.attempt(id);
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         if !directory.supervisor().try_exists()? {
             capsid_host::atomic_json(&directory.supervisor(), &job.config)?;
         }

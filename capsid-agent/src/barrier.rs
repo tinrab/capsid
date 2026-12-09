@@ -1,4 +1,5 @@
-use capsid_guest::{Error, Result, process};
+use capsid_core::{IgnoreNotFound, procfs};
+use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
     checkpoint::{Phase, Status},
@@ -59,7 +60,9 @@ impl Barrier {
 
         self.pause.stop_all()?;
         if let Some(main) = main
-            && !process::stat(main)?.is_some_and(|task| !task.exited())
+            && !procfs::stat(main)
+                .ignore_not_found()?
+                .is_some_and(|task| !task.exited())
         {
             return Err(Error::Conflict(
                 "application exited before checkpoint quiescence",

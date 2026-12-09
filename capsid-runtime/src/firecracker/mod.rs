@@ -8,6 +8,7 @@ use std::{
 };
 
 pub use api::{VmState, create_snapshot, load_snapshot, set_state, state};
+use capsid_core::files;
 use capsid_host::{StateLayout, systemd};
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_protocol::boot::{Network, Platform};
@@ -87,7 +88,7 @@ pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
 // Creates the VM root with its boot files and returns it.
 pub fn stage(state: &Path, launch: &LaunchSpec<'_>, files: &BootFiles) -> Result<PathBuf> {
     let root = directory(state, launch);
-    capsid_host::private_directory(&root)?;
+    files::private_directory(&root)?;
     for (artifact, name) in [
         (&files.kernel, KERNEL),
         (&files.runtime, RUNTIME_DISK),

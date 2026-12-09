@@ -11,7 +11,7 @@ use std::{
 use capsid_artifact::{ArtifactCache, Writer, WriterKind, image};
 use capsid_attempt::ProcessState;
 use capsid_core::{
-    Category,
+    Category, files,
     thread::JoinExt as _,
     units::{MIB, mib},
 };
@@ -292,7 +292,7 @@ fn stage_vm(
     snapshot: &mut Snapshot,
     vm: &Path,
 ) -> Result<()> {
-    capsid_host::private_directory(vm)?;
+    files::private_directory(vm)?;
     Channel::in_directory(vm).check()?;
     for (asset, name) in [
         (&config.assets.kernel, KERNEL),
@@ -304,7 +304,7 @@ fn stage_vm(
     }
 
     let input = directory.input();
-    capsid_host::private_directory(&input)?;
+    files::private_directory(&input)?;
     let source = root.artifact(&config.request.archive);
     if ContentDigest::read(File::open(&source)?)? != config.request.archive {
         return Err(Error::from(ImageFailure::new(

@@ -6,8 +6,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::poll_until;
-use capsid_guest::{Error, Result, process::stat};
+use capsid_core::{IgnoreNotFound, poll_until, procfs};
+use capsid_guest::{Error, Result};
 use capsid_protocol::{
     VERSION, WorkspaceGrantId,
     workspace::{Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
@@ -28,7 +28,8 @@ const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
 const TERMINATION_POLL: Duration = Duration::from_millis(10);
 
 fn start_ticks(pid: u32) -> Result<Option<u64>> {
-    Ok(stat(pid)?
+    Ok(procfs::stat(pid)
+        .ignore_not_found()?
         .filter(|stat| !stat.exited())
         .map(|stat| stat.start_ticks))
 }

@@ -7,7 +7,7 @@ use capsid_client::Attachment;
 use capsid_cluster_protocol::{
     BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination,
 };
-use capsid_core::{IgnoreNotFound, diagnostic};
+use capsid_core::{IgnoreNotFound, diagnostic, procfs};
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, present};
 use capsid_identity::{Identity as ClusterIdentity, Info, private_read};
@@ -142,7 +142,7 @@ pub(crate) fn install_prepared(
 }
 
 fn require_memory(memory: MemoryReservation) -> Result<()> {
-    let available = capsid_host::host_memory()?.available_mib;
+    let available = procfs::meminfo()?.available_mib;
     if !Reservations::default().fits_memory(available, memory.memory_mib) {
         return Err(Error::busy("insufficient host memory for peer networking"));
     }

@@ -1,7 +1,5 @@
 use std::{borrow::Cow, error::Error as StdError, io};
 
-use capsid_core::ErrorReport;
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
@@ -51,8 +49,6 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-const MAX_DIAGNOSTIC_CHARS: usize = 256;
-
 impl Error {
     pub fn context(
         message: impl Into<Cow<'static, str>>,
@@ -63,15 +59,6 @@ impl Error {
             source: source.into(),
         }
     }
-}
-
-pub fn diagnostic(error: &(impl StdError + ?Sized)) -> String {
-    error.report().truncated(MAX_DIAGNOSTIC_CHARS)
-}
-
-// Text the guest sends to the host, bounded like a diagnostic.
-pub fn bounded(text: &str) -> String {
-    capsid_core::truncate(text, MAX_DIAGNOSTIC_CHARS)
 }
 
 impl From<nix::errno::Errno> for Error {

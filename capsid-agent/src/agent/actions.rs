@@ -8,7 +8,7 @@ use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
-    path,
+    path, reason,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
@@ -526,10 +526,8 @@ impl Agent {
                 match hook {
                     Ok(hook) => self.pre_stop = Some(hook),
                     Err(error) => {
-                        Sink::named(&self.logs, PRE_STOP).note(&format!(
-                            "could not start: {}",
-                            capsid_guest::diagnostic(&error)
-                        ));
+                        Sink::named(&self.logs, PRE_STOP)
+                            .note(&format!("could not start: {}", reason::of(&error)));
                         self.signal_application()?;
                     }
                 }

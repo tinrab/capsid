@@ -1,10 +1,12 @@
-use std::{collections::BTreeSet, fs::File, io, path::Path};
-
-use capsid_core::IgnoreNotFound;
-use capsid_guest::{
-    Error, Result,
-    files::{self, write_atomic},
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{self, Write as _},
+    path::Path,
 };
+
+use capsid_core::{IgnoreNotFound, files};
+use capsid_guest::{Error, Result};
 use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF, read_bounded};
 use nix::unistd::{Gid, Uid};
 use rustix::{
@@ -45,7 +47,10 @@ fn owner_directory() -> Result<OwnedFd> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )?;
-    files::private_directory_at(&data, platform::IDENTITY_STATE)
+    Ok(files::private_directory_at(
+        &data,
+        platform::IDENTITY_STATE,
+    )?)
 }
 
 pub(crate) fn remember_owner(user: &str, identity: &Identity) -> Result<()> {
@@ -54,7 +59,12 @@ pub(crate) fn remember_owner(user: &str, identity: &Identity) -> Result<()> {
         uid: identity.uid.as_raw(),
         gid: identity.gid.as_raw(),
     })?;
-    write_atomic(owner_directory()?, OWNER_FILE, &bytes, 0o600)
+    Ok(files::atomic_write_at(
+        owner_directory()?,
+        OWNER_FILE,
+        0o600,
+        |file| file.write_all(&bytes),
+    )?)
 }
 
 pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
@@ -97,23 +107,35 @@ pub(crate) struct ApplicationRoot(OwnedFd);
 impl ApplicationRoot {
     pub(crate) fn write_machine_id(&self, attempt: AttemptId) -> Result<()> {
         let machine = format!("{}\n", attempt.as_uuid().simple());
-        write_atomic(self.etc()?, "machine-id", machine.as_bytes(), 0o444)
+        Ok(files::atomic_write_at(
+            self.etc()?,
+            "machine-id",
+            0o444,
+            |file| file.write_all(machine.as_bytes()),
+        )?)
     }
 
     // Gives a sandbox whose image has no machine ID its own, as systemd does
     // on a first boot; a commit leaves the file out of the image again.
     pub(crate) fn ensure_machine_id(&self, attempt: AttemptId) -> Result<()> {
-        match rustix::fs::statat(self.etc()?, "machine-id", AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if stat.st_size > 0 => Ok(()),
-            Ok(_) | Err(Errno::NOENT) => self.write_machine_id(attempt),
-            Err(error) => Err(io::Error::from(error).into()),
+        let existing = rustix::fs::statat(self.etc()?, "machine-id", AtFlags::SYMLINK_NOFOLLOW)
+            .ignore_not_found()?;
+        if existing.is_some_and(|stat| stat.st_size > 0) {
+            return Ok(());
         }
+
+        self.write_machine_id(attempt)
     }
 
     pub(crate) fn configure_dns(&self) -> Result<()> {
         // Replace the leaf itself. Never modify an image hardlink or follow a
         // resolver symlink into the guest's management runtime.
-        write_atomic(self.etc()?, "resolv.conf", RESOLV_CONF.as_bytes(), 0o644)
+        Ok(files::atomic_write_at(
+            self.etc()?,
+            "resolv.conf",
+            0o644,
+            |file| file.write_all(RESOLV_CONF.as_bytes()),
+        )?)
     }
 
     fn etc(&self) -> Result<OwnedFd> {

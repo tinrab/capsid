@@ -6,6 +6,7 @@ use std::{
 
 use capsid_artifact::image;
 use capsid_attempt::SupervisorConfig;
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::AttemptId;
@@ -31,10 +32,10 @@ pub(crate) fn prepare(
             ));
         }
 
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         let staging = directory.host_root_staging();
         host::remove_root(&staging)?;
-        capsid_host::private_directory(&staging)?;
+        files::private_directory(&staging)?;
         let output = Invocation::new(
             state,
             Task::HostUnpack {

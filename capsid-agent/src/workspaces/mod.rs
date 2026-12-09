@@ -11,9 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    AttemptId, ExitOutcome, MAX_USER_BYTES, WorkspaceGrantId, path,
+    AttemptId, ExitOutcome, MAX_USER_BYTES, WorkspaceGrantId, path, reason,
     workspace::{self, Mount, MountState, MountStatus},
 };
 use clap::ValueEnum;
@@ -100,10 +101,7 @@ pub(crate) fn run_cleanup(arguments: &CleanupArguments) -> ExitCode {
     match cleanup(arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!(
-                "workspace cleanup failed: {}",
-                capsid_guest::diagnostic(&error)
-            );
+            eprintln!("workspace cleanup failed: {}", error.report());
             match error {
                 Error::Io(error) if error.raw_os_error() == Some(Errno::EBUSY as i32) => {
                     ExitCode::from(CLEANUP_BUSY)
@@ -450,7 +448,7 @@ impl Mounts {
 impl Entry {
     fn fail(&mut self, error: impl StdError) {
         self.status.state = MountState::Failed;
-        self.status.message = Some(capsid_guest::diagnostic(&error));
+        self.status.message = Some(reason::of(&error));
     }
 
     fn detach_tick(&mut self) -> Result<()> {

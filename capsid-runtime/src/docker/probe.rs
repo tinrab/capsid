@@ -14,7 +14,7 @@ use bollard::{
         RemoveContainerOptions,
     },
 };
-use capsid_host::private_directory;
+use capsid_core::files::private_directory;
 use capsid_protocol::{
     boot::{CONTAINER_CHANNEL, guest_socket, host_socket},
     ports::PROBE,

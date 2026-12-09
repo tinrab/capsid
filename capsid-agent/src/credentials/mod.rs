@@ -10,7 +10,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_guest::{Error, Result, files::write_atomic, transport::Transport};
+use capsid_core::files;
+use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{guest::PATH_PREFIX, ports};
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::{Serialize, de::DeserializeOwned};
@@ -61,7 +62,7 @@ fn chown(file: &File, owner: &Identity) -> Result<()> {
 }
 
 fn replace(directory: &File, name: &str, bytes: &[u8], owner: &Identity) -> Result<()> {
-    write_atomic(directory, name, bytes, FILE_MODE)?;
+    files::atomic_write_at(directory, name, FILE_MODE, |file| file.write_all(bytes))?;
     let file = File::from(openat(
         directory,
         name,

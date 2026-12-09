@@ -31,7 +31,7 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
     )?;
     for attempt in [first.attempt, last.attempt] {
         let directory = root.attempt(attempt);
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         fs::write(directory.join("retained"), "owned attempt")?;
         worker.journal.put(&WorkerRecord {
             instance: first.id,

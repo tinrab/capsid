@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use capsid_artifact::image::{self, PreparedImage};
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateLayout};
 use capsid_model::image::{ConversionKey, PreparedRecord};
@@ -21,7 +22,7 @@ pub(crate) struct Conversion {
 impl Conversion {
     pub(crate) fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
         let directory = root.conversion(key);
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         let lock = capsid_host::try_lock_file(&directory.join(OWNER_LOCK))?
             .ok_or_else(|| Error::busy("conversion is owned by another operation"))?;
         Ok(Self {

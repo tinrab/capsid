@@ -8,10 +8,14 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use capsid_core::diagnostic;
 use capsid_guest::{Result, transport::Transport};
-use capsid_protocol::identity::{
-    BUNDLE_FILE, CERTIFICATE_FILE, CERTIFICATE_PATH, Certificate, CertificateRequest, DIRECTORY,
-    Delivery, KEY_FILE, TOKEN_EXTENSION, TOKEN_PATH, Token, TokenFile, TokenRequest,
+use capsid_protocol::{
+    identity::{
+        BUNDLE_FILE, CERTIFICATE_FILE, CERTIFICATE_PATH, Certificate, CertificateRequest,
+        DIRECTORY, Delivery, KEY_FILE, TOKEN_EXTENSION, TOKEN_PATH, Token, TokenFile, TokenRequest,
+    },
+    reason,
 };
 
 use crate::{
@@ -117,9 +121,8 @@ fn renew(
                     schedule.due = Some(now + renew_after(wall_ms(), expires_at_ms));
                 }
                 Err(failure) => {
-                    let message =
-                        format!("workload identity: {}", capsid_guest::diagnostic(&failure));
-                    eprintln!("{message}");
+                    let message = format!("workload identity: {}", reason::of(&failure));
+                    diagnostic::warning!("{message}");
                     error = Some(message);
                     schedule.due = Some(now + RETRY);
                 }

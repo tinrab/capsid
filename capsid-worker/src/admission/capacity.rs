@@ -1,6 +1,6 @@
 use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 
-use capsid_core::{Category, IgnoreNotFound, units::mib};
+use capsid_core::{Category, IgnoreNotFound, procfs, units::mib};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateLayout;
@@ -72,10 +72,10 @@ impl Worker {
         reservation: Option<capsid_p2p::MemoryReservation>,
     ) -> Result<()> {
         if let Some(reservation) = reservation {
-            let capsid_host::HostMemory {
+            let procfs::Meminfo {
                 total_mib: total,
                 available_mib: available,
-            } = capsid_host::host_memory()?;
+            } = procfs::meminfo()?;
             if !reservation.fits(total) {
                 return Err(Error::invalid("invalid peer networking memory reservation"));
             }
@@ -132,10 +132,10 @@ impl Worker {
                 disk_bytes: 0,
             };
         let needed = ACQUISITION_RESERVATION;
-        let capsid_host::HostMemory {
+        let procfs::Meminfo {
             total_mib: total,
             available_mib: available,
-        } = capsid_host::host_memory()?;
+        } = procfs::meminfo()?;
         let disk = rustix::fs::statvfs(&self.root)?;
         Ok(
             if !shared.fits_memory(total, needed.memory_mib)
@@ -463,10 +463,10 @@ impl Worker {
         let auxiliary = self
             .auxiliary()
             .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;
-        let capsid_host::HostMemory {
+        let procfs::Meminfo {
             total_mib: total_memory,
             available_mib: available_memory,
-        } = capsid_host::host_memory()?;
+        } = procfs::meminfo()?;
         let shared = reserved + auxiliary;
         let publications = Reservations {
             memory_mib: self.admission.publication_memory_mib,

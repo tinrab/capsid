@@ -5,10 +5,14 @@ use std::{
     thread,
 };
 
+use capsid_core::diagnostic;
 use capsid_guest::{Error, Result, transport::Transport};
-use capsid_protocol::secrets::{
-    CredentialBinding, CredentialValues, CredentialsRequest, Part,
-    credentials::{DIRECTORY, PATH},
+use capsid_protocol::{
+    reason,
+    secrets::{
+        CredentialBinding, CredentialValues, CredentialsRequest, Part,
+        credentials::{DIRECTORY, PATH},
+    },
 };
 
 use crate::{
@@ -91,8 +95,8 @@ fn deliver(
                 capsid_core::sync::lock(progress).waiting = Some(waiting)
             }
             Err(failure) => {
-                let message = format!("credentials: {}", capsid_guest::diagnostic(&failure));
-                eprintln!("{message}");
+                let message = format!("credentials: {}", reason::of(&failure));
+                diagnostic::warning!("{message}");
                 capsid_core::sync::lock(progress).waiting = Some(message);
                 thread::sleep(RETRY);
             }

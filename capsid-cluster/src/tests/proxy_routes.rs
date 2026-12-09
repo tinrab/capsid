@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_cluster_registry::{Moment, Registry, Worker};
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, files, testing::Result};
 use capsid_error as error;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{Identity, PeerDigest, private_read};
@@ -49,7 +49,7 @@ impl Fixture {
             targets: Vec::new(),
             split: None,
         };
-        capsid_host::private_directory(&cluster.path().publisher(workload))?;
+        files::private_directory(&cluster.path().publisher(workload))?;
         save_route(&cluster.path().publisher(workload).route(), &route)?;
         Ok(Self {
             cluster,

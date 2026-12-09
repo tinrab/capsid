@@ -7,7 +7,7 @@ use std::{
 
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
-use capsid_core::units::mib;
+use capsid_core::{files, units::mib};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -77,7 +77,7 @@ pub fn capture(
     }
 
     let sources = inspect_sources(root, config)?;
-    capsid_host::private_directory(&destination)?;
+    files::private_directory(&destination)?;
     let stage = create_stage(config, vm)?;
     quiesce(config, vm, intent)?;
     snapshot_machine(config, vm, &stage, &destination)?;
@@ -137,7 +137,7 @@ fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
         ));
     }
 
-    capsid_host::private_directory(&stage)?;
+    files::private_directory(&stage)?;
     if config.mode == RuntimeMode::Jailed {
         capsid_host::chown_nobody(&stage)?;
     }

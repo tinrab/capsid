@@ -3,6 +3,7 @@ use std::{
     process::{self, Child, Command},
 };
 
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateLayout};
 use capsid_model::{AttemptId, ProcessIdentity, volume::Ownership};
@@ -113,7 +114,7 @@ impl DiskLease {
     }
 
     pub fn locked(root: &Path, disk: Disk) -> Result<Self> {
-        capsid_host::private_directory(&root.disk_leases())?;
+        files::private_directory(&root.disk_leases())?;
         let lock = capsid_host::try_lock_file(&lock_path(root, disk))?.ok_or_else(|| {
             Error::busy(format!(
                 "writable disk {} has an active ownership lock",

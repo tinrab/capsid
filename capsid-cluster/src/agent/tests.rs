@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, net::SocketAddr};
 
 use capsid_cluster_protocol::{Enrollment, Renewal, Route, sessions::Availability};
 use capsid_cluster_registry::{Registry, placement::require_worker};
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, files, testing::Result};
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, Membership, SigningRequest};
 use capsid_membership::{RENEW_BEFORE, load_membership};
@@ -30,7 +30,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
         .await?;
     let identity = Identity::load(root.path())?;
     let worker = root.path().join("worker");
-    capsid_host::private_directory(&worker)?;
+    files::private_directory(&worker)?;
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(
         info.id,

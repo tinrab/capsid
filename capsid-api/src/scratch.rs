@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use capsid_core::{IgnoreNotFound, Scratch};
+use capsid_core::{IgnoreNotFound, Scratch, files};
 use capsid_error::Result;
 use capsid_host::StateLayout;
 use uuid::Uuid;
@@ -16,6 +16,6 @@ pub(crate) fn sweep(root: &Path) -> Result<()> {
 pub(crate) fn create(root: &Path, kind: &str) -> Result<Scratch> {
     let name = format!("{kind}-{}", Uuid::new_v4().simple());
     let scratch = Scratch::new(root.imports().join(name));
-    capsid_host::private_directory(scratch.path())?;
+    files::private_directory(scratch.path())?;
     Ok(scratch)
 }

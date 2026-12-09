@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     env,
     fs::{self, File},
-    io::{self, Write},
+    io::Write,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -11,8 +11,9 @@ use std::{
 
 use capsid_attachment::direct::delegated::Delegator;
 use capsid_client::{Client, Credentials, DEFAULT_SOCKET, ssh};
+use capsid_core::{IgnoreNotFound, files::atomic_write};
 use capsid_error::{Error, Result};
-use capsid_host::{atomic_write, lock_file};
+use capsid_host::lock_file;
 use capsid_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -186,10 +187,8 @@ fn directory() -> Result<PathBuf> {
 }
 
 fn read(directory: &Path) -> Result<Config> {
-    let file = match File::open(directory.join("contexts.json")) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
-        Err(error) => return Err(error.into()),
+    let Some(file) = File::open(directory.join("contexts.json")).ignore_not_found()? else {
+        return Ok(Config::default());
     };
     let bytes = read_bounded(file, MAX_CONFIG_BYTES)?;
     let config: Config = serde_json::from_slice(&bytes)

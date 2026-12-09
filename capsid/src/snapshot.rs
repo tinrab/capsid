@@ -7,6 +7,7 @@ use std::{
 
 use capsid_authority::{read_header, restore_snapshot};
 use capsid_client::Client;
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout,
@@ -65,7 +66,7 @@ pub(crate) async fn save(client: &Client, file: &Path, json: bool) -> Result<Exi
         .post_for_bytes(route::CLUSTER_SNAPSHOTS, &serde_json::json!({}))
         .await?;
     let header = read_header(&mut bytes.as_slice())?;
-    capsid_host::atomic_write(file, |out| out.write_all(&bytes))?;
+    files::atomic_write(file, |out| out.write_all(&bytes))?;
     let saved = Saved { path: file, header };
     output::show(json, &saved, |out| {
         writeln!(
@@ -122,7 +123,7 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
 }
 
 fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, json: bool) -> Result<()> {
-    capsid_host::private_directory(state_dir)?;
+    files::private_directory(state_dir)?;
     if state_dir.controller_db().exists() || state_dir.cluster_identity().exists() {
         return Err(Error::conflict(
             "the state directory already holds a controller; restore into an empty one",
@@ -149,14 +150,14 @@ fn restore(file: &Path, state_dir: &Path, seal_file: Option<&Path>, json: bool) 
         fs::remove_dir_all(&staging)?;
     }
 
-    capsid_host::private_directory(&staging)?;
+    files::private_directory(&staging)?;
     let restored = restore_snapshot(
         &mut BufReader::new(File::open(file)?),
         &staging.controller_db(),
         &root,
         |bytes| {
-            capsid_host::private_directory(&staging.cluster()).map_err(io::Error::other)?;
-            capsid_host::atomic_write(&staging.cluster_identity(), |out| out.write_all(bytes))
+            files::private_directory(&staging.cluster()).map_err(io::Error::other)?;
+            files::atomic_write(&staging.cluster_identity(), |out| out.write_all(bytes))
         },
     )
     .map_err(Error::from)
@@ -197,7 +198,7 @@ fn place(staging: &Path, state_dir: &Path) -> Result<()> {
         fs::rename(entry.path(), target)?;
     }
 
-    capsid_host::private_directory(&state_dir.cluster())?;
+    files::private_directory(&state_dir.cluster())?;
     fs::rename(staging.cluster_identity(), state_dir.cluster_identity())?;
     Ok(())
 }

@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, sync::lock};
+use capsid_core::{ErrorReport, diagnostic, sync::lock};
 use capsid_model::{
     job::schedule::Schedule,
     script::{Claimed, CronClaim, HostScript, HostView, LoadedVersion, Validation},
@@ -220,7 +220,7 @@ impl Catalog {
                     self.validate();
                     self.schedule();
                 }
-                Err(error) => eprintln!(
+                Err(error) => diagnostic::warning!(
                     "capsid-isolate: reading the scripts failed: {}",
                     error.report()
                 ),
@@ -239,7 +239,7 @@ impl Catalog {
             };
             match self.guest.send("/script-meters", &report).await {
                 Ok(()) => self.pool.meters.taken(report.sequence),
-                Err(error) => eprintln!(
+                Err(error) => diagnostic::warning!(
                     "capsid-isolate: reporting script meters failed: {}",
                     error.report()
                 ),
@@ -290,7 +290,7 @@ impl Catalog {
             let id = id.clone();
             tokio::spawn(async move {
                 if let Err(error) = catalog.load(id.clone()).await {
-                    eprintln!(
+                    diagnostic::warning!(
                         "capsid-isolate: validating version {id} failed: {}",
                         error.report()
                     );
@@ -367,7 +367,7 @@ impl Catalog {
                 let active = active.clone();
                 tokio::spawn(async move {
                     if let Err(error) = catalog.run_cron(&name, active, index, cron, slot).await {
-                        eprintln!(
+                        diagnostic::warning!(
                             "capsid-isolate: cron of script {name} failed: {}",
                             error.report()
                         );

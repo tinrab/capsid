@@ -1,6 +1,6 @@
-use std::{fs, io, sync::OnceLock};
+use std::{fs, io};
 
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, procfs};
 use capsid_model::{
     ProcessIdentity,
     time::{BootId, BootTime},
@@ -9,58 +9,20 @@ use rustix::process::{Resource, Rlimit};
 
 use crate::error::{Error, Result};
 
-// Fields of /proc/<pid>/stat counted after the command name: the state, then
-// the parent's PID; the start time is the 22nd field overall.
-const PARENT_FIELD: usize = 1;
-
-const START_TICKS_FIELD: usize = 19;
-
 pub fn boot_id() -> io::Result<BootId> {
-    static BOOT_ID: OnceLock<BootId> = OnceLock::new();
-    if let Some(boot) = BOOT_ID.get() {
-        return Ok(boot.clone());
-    }
-
-    let boot = BootId::new(fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim());
-    Ok(BOOT_ID.get_or_init(|| boot).clone())
+    Ok(BootId::new(procfs::boot_id()?.to_string()))
 }
 
 pub fn process_identity(pid: u32) -> Result<ProcessIdentity> {
     inspect_process(pid)?.ok_or_else(|| Error::not_found("process is no longer live"))
 }
 
-fn stat_fields(pid: u32) -> Result<Vec<String>> {
-    let text = fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    Ok(text
-        .rsplit_once(')')
-        .ok_or_else(|| Error::invalid("invalid /proc stat"))?
-        .1
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect())
-}
-
-fn stat_number(fields: &[String], index: usize, name: &'static str) -> Result<u64> {
-    fields
-        .get(index)
-        .ok_or_else(|| Error::invalid(name))?
-        .parse::<u64>()
-        .map_err(|error| Error::invalid(name).with_source(error))
-}
-
 pub fn inspect_process(pid: u32) -> Result<Option<ProcessIdentity>> {
-    let fields = stat_fields(pid)?;
-    if matches!(fields.first().map(String::as_str), Some("Z" | "X")) {
-        return Ok(None);
-    }
-
-    let start_ticks = stat_number(&fields, START_TICKS_FIELD, "invalid process start time")?;
-    Ok(Some(ProcessIdentity { pid, start_ticks }))
-}
-
-pub fn parent_pid(pid: u32) -> Result<u32> {
-    let parent = stat_number(&stat_fields(pid)?, PARENT_FIELD, "invalid parent process")?;
-    Ok(u32::try_from(parent)?)
+    let stat = procfs::stat(pid)?;
+    Ok((!stat.exited()).then_some(ProcessIdentity {
+        pid,
+        start_ticks: stat.start_ticks,
+    }))
 }
 
 pub fn process_is_live(identity: &ProcessIdentity) -> Result<bool> {

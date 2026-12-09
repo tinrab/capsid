@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateLayout;
@@ -127,7 +127,7 @@ impl DiskClaims {
             supervisor: capsid_host::process_identity(process::id())?,
         };
         let path = group_path(root, &owner);
-        capsid_host::private_directory(&root.disk_lease_owners())?;
+        files::private_directory(&root.disk_lease_owners())?;
         if let Some(previous) = capsid_host::read_json_optional::<GroupRecord>(&path)?
             && (previous.version != versions::STATE_RECORD
                 || previous.owner != owner

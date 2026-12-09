@@ -1,7 +1,7 @@
-use std::{fs, io, path::Path};
+use std::{fs, path::Path};
 
 use capsid_attempt::{ProcessState, Snapshot};
-use capsid_core::{ErrorReport, diagnostic, units::MIB};
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, units::MIB};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -115,15 +115,14 @@ impl Worker {
         disk::collect_attempt(&self.root, attempt.id)?;
         for parent in [self.root.attempts(), self.root.firecracker_jails()] {
             let path = parent.join(attempt.id.to_string());
-            match fs::remove_dir_all(&path) {
-                Ok(()) => capsid_host::sync_directory(&parent)?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::remove_dir_all(&path).ignore_not_found()? {
+                Some(()) => capsid_host::sync_directory(&parent)?,
+                None => {
                     // A prior deletion may have crashed before syncing its parent.
                     if parent.exists() {
                         capsid_host::sync_directory(&parent)?;
                     }
                 }
-                Err(error) => return Err(error.into()),
             }
         }
 
@@ -138,7 +137,7 @@ impl Worker {
 mod tests {
     use std::process::Command;
 
-    use capsid_core::testing::Result;
+    use capsid_core::{files, testing::Result};
     use capsid_model::{
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
         execution::HISTORY_CAPACITY,
@@ -154,7 +153,7 @@ mod tests {
     -> Result {
         let directory = tempfile::tempdir()?;
         let state = directory.path().join("state");
-        capsid_host::private_directory(&state)?;
+        files::private_directory(&state)?;
         let root = state.as_path();
         let mut store = open_store(&root.controller_db())?;
         let mut worker = Worker::open(WorkerConfig::new(Host::new(

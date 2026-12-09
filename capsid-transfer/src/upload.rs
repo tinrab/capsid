@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_model::checkpoint::Artifact;
 use serde::{Deserialize, Serialize};
@@ -95,7 +95,7 @@ pub fn receive_upload(
     match step {
         Step::Begin { manifest } => {
             Staging::create(staging.clone(), files(&manifest)?)?;
-            capsid_host::atomic_write(&staging.join(MANIFEST), |file| file.write_all(&manifest))?;
+            files::atomic_write(&staging.join(MANIFEST), |file| file.write_all(&manifest))?;
             Ok(None)
         }
         Step::Extent {

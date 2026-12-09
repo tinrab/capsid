@@ -1,6 +1,6 @@
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use capsid_core::testing::Result;
-use capsid_host::{StateLayout, private_directory};
+use capsid_core::{files::private_directory, testing::Result};
+use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, Runtime, RuntimeMode, time::UnixMillis,
 };

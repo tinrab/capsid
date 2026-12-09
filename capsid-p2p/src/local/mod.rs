@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, encoding};
+use capsid_core::{ErrorReport, IgnoreNotFound, encoding};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
@@ -448,18 +448,17 @@ impl Endpoint {
 
 impl Socket {
     fn bind(path: PathBuf, user: u32) -> io::Result<Self> {
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == user => {
+        match fs::symlink_metadata(&path).ignore_not_found()? {
+            Some(metadata) if metadata.file_type().is_socket() && metadata.uid() == user => {
                 fs::remove_file(&path)?
             }
-            Ok(_) => {
+            Some(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     Error::SocketNotOwned,
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            None => {}
         }
 
         let listener = UnixListener::bind(&path)?;
@@ -476,13 +475,9 @@ impl Socket {
     }
 
     fn remove(&mut self) -> io::Result<()> {
-        let metadata = match fs::symlink_metadata(&self.path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.removed = true;
-                return Ok(());
-            }
-            Err(error) => return Err(error),
+        let Some(metadata) = fs::symlink_metadata(&self.path).ignore_not_found()? else {
+            self.removed = true;
+            return Ok(());
         };
         if !metadata.file_type().is_socket()
             || metadata.dev() != self.device

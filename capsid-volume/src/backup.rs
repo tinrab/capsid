@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_core::{Category, IgnoreNotFound};
+use capsid_core::{Category, IgnoreNotFound, files};
 use capsid_disk::{Disk, DiskLease, Holder};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
@@ -125,8 +125,8 @@ fn expect_state(result: GuestResult) -> Result<()> {
 fn copy_data(root: &Path, volume: &Volume, backup: BackupId) -> Result<()> {
     let folder = staging(root, backup, Purpose::Capture);
     fs::remove_dir_all(&folder).ignore_not_found()?;
-    capsid_host::private_directory(&root.volume_backups())?;
-    capsid_host::private_directory(&folder)?;
+    files::private_directory(&root.volume_backups())?;
+    files::private_directory(&folder)?;
     let source = fs::File::open(root.volume(volume.id).join(DATA))?;
     let target = capsid_host::create_private(&folder.join(DATA))?;
     capsid_host::clone_file(&source, &target)?;

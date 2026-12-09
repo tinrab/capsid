@@ -11,7 +11,7 @@ use std::{
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint as checkpoint;
-use capsid_core::{ErrorReport, thread::JoinExt as _, units::mib};
+use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims};
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
@@ -445,7 +445,7 @@ impl Attempt<'_> {
         let files = boot_files(state, config)?;
         let root = firecracker::stage(state, &launch, &files)?;
         let private = state.instance(config.instance);
-        capsid_host::private_directory(&private)?;
+        files::private_directory(&private)?;
         if config.restore.is_some() {
             checkpoint::restore::prepare(state, config, &root)?;
         }

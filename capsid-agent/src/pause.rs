@@ -1,7 +1,7 @@
 use std::{fs, time::Duration};
 
-use capsid_core::poll_until;
-use capsid_guest::{Error, Result, process};
+use capsid_core::{IgnoreNotFound, poll_until, procfs};
+use capsid_guest::{Error, Result};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -40,7 +40,7 @@ impl Pause {
             else {
                 continue;
             };
-            let Some(task) = process::stat(pid)? else {
+            let Some(task) = procfs::stat(pid).ignore_not_found()? else {
                 continue;
             };
             if task.kernel_thread() || task.stopped() || task.exited() {
@@ -66,7 +66,10 @@ impl Pause {
 
     pub(crate) fn release(&self) -> Result<()> {
         for &(pid, ticks) in &self.stopped {
-            if process::stat(pid)?.is_some_and(|task| task.start_ticks == ticks && !task.exited()) {
+            if procfs::stat(pid)
+                .ignore_not_found()?
+                .is_some_and(|task| task.start_ticks == ticks && !task.exited())
+            {
                 match kill(Pid::from_raw(pid as i32), Signal::SIGCONT) {
                     Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
                     Err(failure) => return Err(failure.into()),

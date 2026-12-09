@@ -7,7 +7,7 @@ mod server;
 
 use std::{net::Ipv4Addr, num::NonZeroUsize, process::ExitCode, sync::Arc, thread};
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_model::script::CONTROL_PORT;
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
@@ -92,7 +92,7 @@ fn serve(port: u16, executors: Option<NonZeroUsize>, heap_mib: Option<u64>) -> R
         let catalog = Arc::new(Catalog::create(pool)?);
         let published = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
         let control = TcpListener::bind((Ipv4Addr::LOCALHOST, CONTROL_PORT.get())).await?;
-        eprintln!(
+        diagnostic::info!(
             "capsid-isolate: serving scripts on port {port} with {executors} executors and {heap_mib} MiB of isolate heap"
         );
         tokio::spawn(Arc::clone(&catalog).refresh());

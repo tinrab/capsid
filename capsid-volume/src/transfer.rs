@@ -1,6 +1,6 @@
 use std::{fs, future::Future, os::unix::fs::PermissionsExt, path::Path};
 
-use capsid_core::{IgnoreNotFound, units::mib};
+use capsid_core::{IgnoreNotFound, files, units::mib};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -162,7 +162,7 @@ where
         })?;
         pull(&staged, &mut request).await?;
         tokio::task::block_in_place(|| -> Result<()> {
-            capsid_host::private_directory(&folder)?;
+            files::private_directory(&folder)?;
             let imported = folder.join("import");
             fs::remove_dir_all(&imported).ignore_not_found()?;
             staged.publish(&imported, &[])?;

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs::OpenOptions, path::Path, process};
 
-use capsid_core::testing::Result;
+use capsid_core::{files, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, InstanceId, RevisionId, WorkloadId,
@@ -37,7 +37,7 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
 fn test_connection_samples_require_fresh_complete_current_route_accounting() -> Result {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
-    capsid_host::private_directory(&root.path().publisher(id))?;
+    files::private_directory(&root.path().publisher(id))?;
     desired_route(root.path(), id, vec![target()])?;
     let route = load_route(&root.path().publisher(id).route())?;
     let boot = BootTime {
@@ -85,7 +85,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
 fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> Result {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
-    capsid_host::private_directory(&root.path().publisher(id))?;
+    files::private_directory(&root.path().publisher(id))?;
     let path = root.path().publisher(id).lock();
     let lock = OpenOptions::new()
         .read(true)

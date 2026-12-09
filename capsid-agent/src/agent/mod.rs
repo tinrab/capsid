@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::diagnostic;
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     AttemptId, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
@@ -16,7 +17,7 @@ use capsid_protocol::{
     checkpoint::Status,
     identity::Delivery,
     lifecycle::Phase,
-    secrets,
+    reason, secrets,
     session::Options,
     workspace::RequiredMount,
 };
@@ -308,8 +309,10 @@ impl Agent {
             (status.last_result, context.settings.stop_grace_ms)
         };
         match failure {
-            Some(result) => eprintln!("liveness check failed: {result}; stopping the application"),
-            None => eprintln!("liveness check failed; stopping the application"),
+            Some(result) => {
+                diagnostic::warning!("liveness check failed: {result}; stopping the application")
+            }
+            None => diagnostic::warning!("liveness check failed; stopping the application"),
         }
 
         self.unhealthy = true;
@@ -329,10 +332,10 @@ impl Agent {
             MainProcess::Ready => GuestState::Ready,
             MainProcess::Starting { phase, .. } => GuestState::Starting { phase: *phase },
             MainProcess::Failed(message) => GuestState::LaunchFailed {
-                message: capsid_guest::bounded(message),
+                message: reason::truncate(message),
             },
             MainProcess::InitFailed(message) => GuestState::InitFailed {
-                message: capsid_guest::bounded(message),
+                message: reason::truncate(message),
             },
             MainProcess::Started { process, .. } => match process.state() {
                 // Sidecars that outlive the application during a stop keep
@@ -373,7 +376,7 @@ impl Agent {
     pub(crate) fn handle(&mut self, request: GuestRequest) -> GuestResult {
         self.dispatch(request)
             .unwrap_or_else(|error| GuestResult::Error {
-                message: capsid_guest::diagnostic(&error),
+                message: reason::of(&error),
             })
     }
 
@@ -660,7 +663,7 @@ impl Agent {
             match start_sidecars(root, logs, context, now) {
                 Ok(sidecars) => self.sidecars = sidecars,
                 Err(error) => {
-                    self.main = MainProcess::Failed(capsid_guest::diagnostic(&error));
+                    self.main = MainProcess::Failed(reason::of(&error));
                     let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
                     return;
                 }
@@ -681,7 +684,7 @@ impl Agent {
         };
         self.main = match self.start_main(&argv, *context) {
             Ok(main) => main,
-            Err(error) => MainProcess::Failed(capsid_guest::diagnostic(&error)),
+            Err(error) => MainProcess::Failed(reason::of(&error)),
         };
     }
 

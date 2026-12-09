@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{Category, units::mib};
+use capsid_core::{Category, files, units::mib};
 use capsid_disk::{Disk, DiskLease, allocated_bytes};
 use capsid_error::Result;
 use capsid_fault as fault;
@@ -114,7 +114,7 @@ pub struct Controller {
 
 impl Controller {
     pub fn open(root: &Path, mode: RuntimeMode, drivers: Drivers) -> Result<Self> {
-        capsid_host::private_directory(&root.volumes())?;
+        files::private_directory(&root.volumes())?;
         Ok(Self {
             root: root.to_owned(),
             drivers,
@@ -182,7 +182,7 @@ impl Controller {
         admit: &mut impl FnMut(&Volume, &[Volume]) -> Result<bool>,
     ) -> Result<()> {
         let path = self.root.volume(volume.id);
-        capsid_host::private_directory(&path)?;
+        files::private_directory(&path)?;
         if !path.join(CONFIG).try_exists()? {
             capsid_host::atomic_json(
                 &path.join(CONFIG),
@@ -311,7 +311,7 @@ mod tests {
     };
 
     use capsid_authority::Authority;
-    use capsid_core::{Category, testing::Result};
+    use capsid_core::{Category, files, testing::Result};
     use capsid_disk::{Disk, DiskClaims};
     use capsid_host::StateLayout;
     use capsid_model::{
@@ -390,7 +390,7 @@ mod tests {
             state: State::Creating,
         };
         let path = root.path().volume(volume.id);
-        capsid_host::private_directory(&path)?;
+        files::private_directory(&path)?;
         capsid_host::atomic_json(
             &path.join(WORKER),
             &WorkerStatus {

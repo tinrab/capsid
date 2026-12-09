@@ -8,6 +8,7 @@ use axum::{
     routing::{get, post},
 };
 use capsid_authority::MAX_READ_WAIT;
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -211,10 +212,8 @@ async fn result(State(context): State<Arc<Context>>, body: Body) -> Reply<Posted
         size_bytes: bytes.len(),
         digest: ContentDigest::of(&bytes),
     };
-    tokio::task::spawn_blocking(move || {
-        capsid_host::atomic_write(&path, |file| file.write_all(&bytes))
-    })
-    .await??;
+    tokio::task::spawn_blocking(move || files::atomic_write(&path, |file| file.write_all(&bytes)))
+        .await??;
     Ok(Json(posted))
 }
 

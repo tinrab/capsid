@@ -6,9 +6,10 @@ use std::{
     path::Path,
 };
 
+use capsid_core::files::private_directory;
 use rustix::fs::OFlags;
 
-use crate::{error::Result, files::private_directory, layout::StateLayout};
+use crate::{error::Result, layout::StateLayout};
 
 // Holds an advisory lock on a file until it drops. A concurrent fork can keep a
 // copy of the descriptor until exec, so drop unlocks explicitly instead of

@@ -8,8 +8,8 @@ use std::{path::Path, process::Command, slice, thread, time::Duration};
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_authority::Authority;
-use capsid_core::{Category, testing::Result};
-use capsid_host::{StateLayout, host_memory};
+use capsid_core::{Category, files, procfs::meminfo, testing::Result};
+use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId, NetworkId,
     ObservedState, OperationKind, OperationState, PendingReason, ProcessIdentity, RequestId,
@@ -79,7 +79,7 @@ fn uncreated_attempt(
         ))?
         .instance;
     let directory = root.attempt(instance.attempt);
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     fs::write(directory.launch_intent(), "supervisor was requested")?;
     let snapshot = Snapshot {
         schema_version: versions::STATE_RECORD,

@@ -7,7 +7,7 @@ use std::{
     process, thread,
 };
 
-use capsid_core::{Category, IgnoreNotFound, units::MINUTE_MS};
+use capsid_core::{Category, IgnoreNotFound, files, units::MINUTE_MS};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, IMAGE_MANIFEST, StateLayout};
 use capsid_model::{
@@ -194,8 +194,8 @@ impl ArtifactCache {
         let cache = Self {
             root: root.to_owned(),
         };
-        capsid_host::private_directory(&root.cache())?;
-        capsid_host::private_directory(&root.cache_leases())?;
+        files::private_directory(&root.cache())?;
+        files::private_directory(&root.cache_leases())?;
         let guard = cache.lock()?;
         let path = root.cache_config();
         let existing = capsid_host::read_json_optional::<Config>(&path)?;
@@ -369,7 +369,7 @@ impl CacheLock {
 
         let leases = self.cache.root.cache_leases();
         let directory = leases.join(Uuid::new_v4().to_string());
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         capsid_host::atomic_json(&directory.join(LEASE_RECORD), &lease)?;
         capsid_host::sync_directory(leases)?;
         Ok(Writer {

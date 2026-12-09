@@ -265,7 +265,7 @@ mod tests {
     use std::fs;
 
     use capsid_controller::testing;
-    use capsid_core::{Category, testing::Result};
+    use capsid_core::{Category, procfs, testing::Result};
     use capsid_host::StateLayout;
     use capsid_model::{
         RequestId, Valid,
@@ -318,7 +318,7 @@ mod tests {
             capsid_artifact::testing::manifest("unopened.ext4", &image_id('0'), 1, "/bin/true")?,
         )?;
         core.worker.reserve_auxiliary(Some(Reservations {
-            memory_mib: capsid_host::host_memory()?.total_mib,
+            memory_mib: procfs::meminfo()?.total_mib,
             disk_bytes: 0,
         }));
         let replica = job.replicas.first().ok_or("missing replica")?;

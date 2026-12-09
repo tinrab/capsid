@@ -2,6 +2,7 @@ use std::{fs, path::Path};
 
 use capsid_authority::Authority;
 use capsid_cluster_registry as registry;
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, present, try_lock_file};
 use capsid_identity::{ControlTransport, Identity, private_read};
@@ -32,7 +33,7 @@ pub(crate) fn initialize(
     }
 
     let directory = root.cluster();
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     let _lock = try_lock_file(&root.cluster_bootstrap_lock())?.ok_or_else(|| {
         Error::busy("cluster bootstrap is already in progress; retry its original endpoint")
     })?;

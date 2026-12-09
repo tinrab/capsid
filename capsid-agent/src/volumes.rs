@@ -9,8 +9,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::poll_until;
-use capsid_guest::{Error, Result, files};
+use capsid_core::{files, poll_until};
+use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::volume::{Mount, validate_mounts};
 use nix::{
     errno::Errno,
@@ -72,7 +72,7 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
                 flags |= MsFlags::MS_RDONLY;
             }
 
-            let pinned = files::fd_path(target);
+            let pinned = fd_path(target);
             mount(
                 Some(device.as_str()),
                 &pinned,
@@ -187,7 +187,7 @@ impl Mounted {
         }
 
         while let Some(root) = self.roots.pop() {
-            let target = fs::read_link(files::fd_path(&root))?;
+            let target = fs::read_link(fd_path(&root))?;
             drop(root);
             let unmounted = poll_until(UNMOUNT_TIMEOUT, UNMOUNT_RETRY, || {
                 match umount2(&target, MntFlags::empty()) {

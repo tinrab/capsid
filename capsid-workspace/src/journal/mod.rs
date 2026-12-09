@@ -1,12 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
+    io::Write as _,
     os::unix::fs::OpenOptionsExt as _,
     path::Path,
 };
 
-use capsid_core::IgnoreNotFound;
-use capsid_guest::{Error, Result, files::write_atomic};
+use capsid_core::{IgnoreNotFound, files};
+use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, WorkspaceGrantId, WorkspaceId, read_bounded,
     workspace::{
@@ -162,7 +163,10 @@ impl Journal {
             return Err(Error::Invalid("storage journal exceeds retention limit"));
         }
 
-        write_atomic(File::open(directory)?, JOURNAL_FILE, &bytes, 0o600)
+        Ok(files::atomic_write(
+            &directory.join(JOURNAL_FILE),
+            |file| file.write_all(&bytes),
+        )?)
     }
 
     fn allocation_exists(&self, id: WorkspaceId, uid: u32, quota: Quota) -> Result<bool> {

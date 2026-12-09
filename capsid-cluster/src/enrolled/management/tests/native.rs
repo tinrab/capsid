@@ -10,7 +10,7 @@ use std::{
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{files, testing::Result};
 use capsid_database::StoreError;
 use capsid_error::{self as error, Error};
 use capsid_host::{StateLayout, find_executable};
@@ -359,7 +359,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         success: false,
     };
     let worker_root = root.join("w");
-    capsid_host::private_directory(&worker_root)?;
+    files::private_directory(&worker_root)?;
     let assets = PathBuf::from(
         std::env::var_os("CAPSID_NATIVE_ASSETS").ok_or("CAPSID_NATIVE_ASSETS is required")?,
     );

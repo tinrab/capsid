@@ -251,7 +251,7 @@ pub fn withdrawn(
 mod tests {
     use std::{collections::BTreeMap, fs::OpenOptions, io};
 
-    use capsid_core::testing::Result;
+    use capsid_core::{files, testing::Result};
     use capsid_host::StateLayout;
     use capsid_model::{AttemptId, RevisionId, publication::Route, versions};
     use capsid_publication::{Snapshot, load_route};
@@ -287,7 +287,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let store = capsid_store::testing::store()?;
         let id = WorkloadId::new();
-        capsid_host::private_directory(&root.path().publisher(id))?;
+        files::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, vec![target(), target()])?;
         let route = load_route(&root.path().publisher(id).route())?;
         let snapshot = Snapshot {
@@ -339,7 +339,7 @@ mod tests {
         let store = capsid_store::testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
-        capsid_host::private_directory(&root.path().publisher(id))?;
+        files::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, Vec::new())?;
         let route = load_route(&root.path().publisher(id).route())?;
         let path = root.path().publisher(id).status();
@@ -376,7 +376,7 @@ mod tests {
         let store = capsid_store::testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
-        capsid_host::private_directory(&root.path().publisher(id))?;
+        files::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, vec![removed.clone()])?;
         assert!(withdrawn(&store, root.path(), id, &[removed.instance])?.is_none());
         desired_route(root.path(), id, Vec::new())?;

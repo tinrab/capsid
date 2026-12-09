@@ -7,6 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use capsid_core::IgnoreNotFound;
 use flate2::read::MultiGzDecoder;
 use tar::{Archive, EntryType};
 
@@ -85,10 +86,8 @@ pub fn apply_layer(layer: LayerFile, target: &Path) -> Result<()> {
 // Removes a root that `apply_layer` wrote. An image may hold directories its
 // owner cannot write, so each directory is opened up before it is emptied.
 pub fn remove_root(path: &Path) -> io::Result<()> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? else {
+        return Ok(());
     };
     if !metadata.is_dir() {
         return fs::remove_file(path);
@@ -127,19 +126,16 @@ fn relative(path: &Path) -> Result<PathBuf> {
 // An entry replaces whatever lower layers left at its path, except that a
 // directory merges with a directory.
 fn replace_conflict(destination: &Path, directory: bool) -> Result<()> {
-    match fs::symlink_metadata(destination) {
-        Ok(existing) if existing.is_dir() && directory => Ok(()),
-        Ok(_) => Ok(remove_root(destination)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+    match fs::symlink_metadata(destination).ignore_not_found()? {
+        Some(existing) if existing.is_dir() && directory => Ok(()),
+        Some(_) => Ok(remove_root(destination)?),
+        None => Ok(()),
     }
 }
 
 fn clear_directory(directory: &Path, relative: &Path, written: &HashSet<PathBuf>) -> Result<()> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
+    let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
+        return Ok(());
     };
     for entry in entries {
         let entry = entry?;

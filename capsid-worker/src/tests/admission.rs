@@ -1,3 +1,4 @@
+use capsid_core::files;
 use capsid_error::find;
 
 use super::*;
@@ -166,7 +167,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     let queued = [first.clone(), second.clone()];
     assert_eq!(worker.reservations(&queued, None)?, Reservations::default());
     worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: host_memory()?.total_mib,
+        memory_mib: meminfo()?.total_mib,
         disk_bytes: 0,
     }));
     for instance in &queued {
@@ -230,7 +231,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
     );
     assert_eq!(worker.reserved_cpus(slice::from_ref(&failed), None)?, 0);
     let directory = worker.root.attempt(failed.attempt);
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     fs::write(directory.launch_intent(), "uncertain process creation")?;
     assert_eq!(
         worker.reserved_cpus(slice::from_ref(&failed), None)?,
@@ -318,7 +319,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
     );
     worker.reserve_auxiliary(Some(Reservations::default()));
     let full = Reservations {
-        memory_mib: host_memory()?.total_mib + 1,
+        memory_mib: meminfo()?.total_mib + 1,
         disk_bytes: 0,
     };
     let error = worker
@@ -392,7 +393,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     let store = open_store(&worker.root.controller_db())?;
     let all = store.list_instances()?;
     let mut full = all.clone();
-    let total = host_memory()?.total_mib;
+    let total = meminfo()?.total_mib;
     full[0].spec.resources.memory_mib = u32::try_from(total.saturating_sub(640))?;
     let mut config = capsid_p2p::Config {
         network: "controller-memory".into(),
@@ -441,7 +442,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
 fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_reservation() -> Result
 {
     let (_root, mut worker, _spec, _path) = admission_fixture()?;
-    let total = host_memory()?.total_mib;
+    let total = meminfo()?.total_mib;
     let full = Reservations {
         memory_mib: total.saturating_sub(512),
         disk_bytes: 0,

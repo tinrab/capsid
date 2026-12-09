@@ -8,7 +8,7 @@ use capsid_artifact::{
     testing::{configure, publish_image},
 };
 use capsid_authority::Authority;
-use capsid_core::{Category, testing::Result, units::MIB};
+use capsid_core::{Category, files, testing::Result, units::MIB};
 use capsid_model::{
     InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId,
     image::{ConversionKey, ObjectSpec},
@@ -23,7 +23,7 @@ use crate::BuilderConcurrency;
 fn setup() -> Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;
     for directory in [root.path().attempts(), root.path().conversions()] {
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
     }
     let cache = configure(root.path(), Some(MIB))?;
     Ok((root, cache))
@@ -133,7 +133,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     // An independently owned attempt is also a root without a controller row.
     let attempt = AttemptId::new();
     let directory = root.path().attempt(attempt);
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     capsid_host::atomic_json(
         &directory.supervisor(),
         &SupervisorConfig {
@@ -172,7 +172,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     let (id, object) = image(root.path(), &cache)?;
     let key = ConversionKey::create(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
     let directory = root.path().conversion(&key);
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
         .write(true)

@@ -21,7 +21,7 @@ use std::{
 
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_checkpoint as checkpoint;
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic, files, procfs};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -198,7 +198,7 @@ impl Worker {
     }
 
     pub fn inspect_node(&self) -> Result<Report> {
-        let memory = capsid_host::host_memory()?;
+        let memory = procfs::meminfo()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(Report {
             restore: self.restore_compatibility(),
@@ -256,7 +256,7 @@ impl Worker {
             ));
         }
 
-        capsid_host::private_directory(&root)?;
+        files::private_directory(&root)?;
         let root = fs::canonicalize(root)?;
         for directory in [
             root.artifacts(),
@@ -266,7 +266,7 @@ impl Worker {
             root.instances(),
             root.jails(),
         ] {
-            capsid_host::private_directory(&directory)?;
+            files::private_directory(&directory)?;
         }
 
         if let Some(docker) = &mut drivers.docker {

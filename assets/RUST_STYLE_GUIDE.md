@@ -75,7 +75,9 @@ Where older code differs, change it to match when you touch it.
   The control actor and SQLite work stay synchronous.
   A process builds its Tokio runtime once, in its entry point.
   On the host, a long-running process waits for SIGTERM or SIGINT with `capsid_host::Shutdown`, and an await whose timeout is an error goes through `capsid_host::with_deadline`.
-- **Logging.** Host library crates report background failures through `capsid_host::diagnostic::{error, warning}` and never print; the CLI prints its output, and guest programs write to stderr, which is their console log.
+- **Logging.** Host crates and guest programs report background failures through `capsid_core::diagnostic::{error, warning, info}`, which write to stderr, a guest's console log.
+  Only a binary's entry point prints: its output, and the error it exits with.
+  Text a guest sends to the host is cut with `capsid_protocol::reason::of` or `reason::truncate`.
 - **Mutex poisoning.** Every crate continues with the guarded value after a holder panicked: the host crates lock through `capsid_host::sync::{lock, read, write}`, the guest programs through `capsid_guest::lock`, and `capsid-raft` and `capsid-p2p`, which sit below `capsid-host`, call `unwrap_or_else(PoisonError::into_inner)`.
   Tokio catches a task's panic and the process keeps serving, so an error on every later lock would fail each request until a restart; holders keep the guarded data consistent between statements instead.
 

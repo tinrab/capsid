@@ -7,6 +7,7 @@ use capsid_guest::Result;
 use capsid_protocol::{
     ExitOutcome,
     lifecycle::{InitStep, Sidecar, SidecarStatus},
+    reason,
 };
 use nix::{
     sys::signal::{Signal, killpg},
@@ -99,7 +100,7 @@ impl Init {
                 Err(error) => {
                     return Progress::Failed {
                         step: next.name,
-                        reason: format!("could not start: {}", capsid_guest::diagnostic(&error)),
+                        reason: format!("could not start: {}", reason::of(&error)),
                     };
                 }
             }
@@ -248,8 +249,7 @@ impl Sidecars {
                         }
                     }
                     Err(error) => {
-                        let reason =
-                            format!("could not start: {}", capsid_guest::diagnostic(&error));
+                        let reason = format!("could not start: {}", reason::of(&error));
                         restarts.push(member.delay(now, reason));
                     }
                 }

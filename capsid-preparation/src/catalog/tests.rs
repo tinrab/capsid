@@ -1,6 +1,6 @@
 use std::fs;
 
-use capsid_core::testing::Result;
+use capsid_core::{files, testing::Result};
 use capsid_model::{RequestId, image::PreparedRecord, project::queue_share};
 use capsid_protocol::image::ImageDefaults;
 use tempfile::TempDir;
@@ -11,8 +11,8 @@ use crate::testing::guest_assets;
 // A catalog root with its artifact directory, and the guest asset bundle.
 fn catalog_root(temporary: &TempDir) -> Result<(PathBuf, PathBuf)> {
     let root = temporary.path().join("owned");
-    capsid_host::private_directory(&root)?;
-    capsid_host::private_directory(&root.artifacts())?;
+    files::private_directory(&root)?;
+    files::private_directory(&root.artifacts())?;
     let assets = guest_assets(&root.join("bundle"))?;
     Ok((root, assets))
 }

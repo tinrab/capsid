@@ -7,7 +7,7 @@ use std::{
 use capsid_authority::Authority;
 use capsid_cluster_protocol::Enrollment;
 use capsid_cluster_registry::Registry;
-use capsid_core::testing::Result;
+use capsid_core::{files, testing::Result};
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{
     CERT_TTL, ControlTransport, Identity, Membership, SigningRequest, SubjectName, private_read,
@@ -42,7 +42,7 @@ async fn fixture_transport(
         Authority::isolated(&root.path().controller_db())?,
     );
     let worker = root.path().join("worker");
-    capsid_host::private_directory(&worker)?;
+    files::private_directory(&worker)?;
     if peer {
         configure_peers(root.path(), &worker)?;
     }

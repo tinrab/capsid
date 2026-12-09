@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_model::checkpoint::Artifact;
 
@@ -59,11 +59,11 @@ pub struct Staging {
 impl Staging {
     pub fn create(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
         if let Some(parent) = directory.parent() {
-            capsid_host::private_directory(parent)?;
+            files::private_directory(parent)?;
         }
 
         fs::remove_dir_all(&directory).ignore_not_found()?;
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         for (name, artifact) in &files {
             let file = OpenOptions::new()
                 .write(true)
@@ -116,7 +116,7 @@ impl Staging {
         }
 
         for (name, bytes) in extras {
-            capsid_host::atomic_write(&self.directory.join(name), |file| file.write_all(bytes))?;
+            files::atomic_write(&self.directory.join(name), |file| file.write_all(bytes))?;
         }
 
         capsid_host::sync_directory(&self.directory)?;

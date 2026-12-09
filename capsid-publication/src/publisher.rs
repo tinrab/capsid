@@ -7,6 +7,7 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{PublisherDir, StateLayout};
@@ -38,7 +39,7 @@ const PUBLISHER_REFRESH: Duration = Duration::from_secs(1);
 pub fn serve_publisher(root: &Path, id: WorkloadId, remotes: &dyn RemoteConnector) -> Result<()> {
     let root = fs::canonicalize(root)?;
     let dir = root.publisher(id);
-    capsid_host::private_directory(&dir)?;
+    files::private_directory(&dir)?;
     let Some(lock) = capsid_host::try_lock_file(&dir.lock())? else {
         return Ok(());
     };

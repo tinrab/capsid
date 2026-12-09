@@ -9,7 +9,7 @@ use std::{
 use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint::{compatibility, guest};
 use capsid_core::{
-    IgnoreNotFound, Scratch,
+    IgnoreNotFound, Scratch, files,
     units::{MIB, mib},
 };
 use capsid_error::{Error, Result};
@@ -272,7 +272,7 @@ pub(crate) fn capture(
     disk: &Path,
 ) -> std::result::Result<bool, Failure> {
     let snapshots = state.snapshots();
-    capsid_host::private_directory(&snapshots).map_err(|error| Failure::Skipped(error.into()))?;
+    files::private_directory(&snapshots).map_err(|error| Failure::Skipped(error.into()))?;
     let published = directory(state, &plan.key);
     let staging = snapshots.join(format!(".{}.capture", plan.key.hex()));
     match fs::create_dir(&staging) {
@@ -298,7 +298,7 @@ pub(crate) fn capture(
         let compatibility = compatibility(firecracker)?;
         let stage = vm.join(STAGE);
         fs::remove_dir_all(&stage).ignore_not_found()?;
-        capsid_host::private_directory(&stage).map_err(Error::from)?;
+        files::private_directory(&stage).map_err(Error::from)?;
         if config.mode == RuntimeMode::Jailed {
             capsid_host::chown_nobody(&stage)?;
         }

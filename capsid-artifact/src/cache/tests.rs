@@ -1,4 +1,4 @@
-use capsid_core::testing::Result;
+use capsid_core::{files, testing::Result};
 
 use super::*;
 use crate::testing::configure;
@@ -141,7 +141,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
     };
     capsid_host::atomic_json(&directory.join(LEASE_RECORD), &lease)?;
     let orphan = root.path().cache_leases().join(Uuid::new_v4().to_string());
-    capsid_host::private_directory(&orphan)?;
+    files::private_directory(&orphan)?;
     guard.reap()?;
     assert!(!directory.exists() && !orphan.exists());
     assert_eq!(guard.usage()?.leases, 0);
@@ -192,7 +192,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     assert_eq!(target.metadata()?.ino(), inode);
     second.finish()?;
     let linked = root.path().images().join("a".repeat(64));
-    capsid_host::private_directory(&linked)?;
+    files::private_directory(&linked)?;
     fs::hard_link(target, linked.join(object.digest.hex()))?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);
     cache.lock()?.consume(transfer)?;

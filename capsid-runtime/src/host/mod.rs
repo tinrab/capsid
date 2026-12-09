@@ -1,12 +1,12 @@
 use std::{
     convert::Infallible,
     fs::{self, File},
-    io,
     os::unix::{fs::symlink, process::CommandExt},
     path::{Component, Path, PathBuf},
     process::{Command, ExitStatus},
 };
 
+use capsid_core::{IgnoreNotFound, files};
 use capsid_host::StateLayout;
 pub use capsid_image::remove_root;
 use capsid_image::{ImageLimits, VerifiedImage, apply_layer, unpack_transport};
@@ -59,16 +59,13 @@ impl Host {
     // namespace the runtime needs, and why not.
     pub fn probe() -> Result<()> {
         for (path, wanted) in USER_NAMESPACE_SYSCTLS {
-            match fs::read_to_string(path) {
-                Ok(value) if value.trim() != wanted => {
-                    return Err(Error::unsupported(format!(
-                        "unprivileged user namespaces are off: {path} is {}",
-                        value.trim()
-                    )));
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+            if let Some(value) = fs::read_to_string(path).ignore_not_found()?
+                && value.trim() != wanted
+            {
+                return Err(Error::unsupported(format!(
+                    "unprivileged user namespaces are off: {path} is {}",
+                    value.trim()
+                )));
             }
         }
 
@@ -110,7 +107,7 @@ impl Sandbox {
 // Writes the agent's boot file. The root itself is unpacked beforehand.
 pub fn prepare(state: &Path, launch: &LaunchSpec<'_>) -> Result<()> {
     let channel = reset_channel(state, launch.instance)?;
-    capsid_host::private_directory(&state.instance(launch.instance).host_data())?;
+    files::private_directory(&state.instance(launch.instance).host_data())?;
     capsid_host::atomic_json(
         &channel.join(BOOT_FILE),
         &boot_config(launch, Platform::Host)?,
@@ -293,14 +290,13 @@ fn directory_in(root: &Path, relative: &str) -> Result<PathBuf> {
             continue;
         };
         path.push(part);
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => {
+        match fs::symlink_metadata(&path).ignore_not_found()? {
+            Some(metadata) if metadata.is_dir() => {}
+            Some(_) => {
                 fs::remove_file(&path)?;
                 fs::create_dir(&path)?;
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&path)?,
-            Err(error) => return Err(error.into()),
+            None => fs::create_dir(&path)?,
         }
     }
     Ok(path)
@@ -317,16 +313,15 @@ fn file_in(root: &Path, relative: &str) -> Result<PathBuf> {
         path.file_name()
             .ok_or_else(|| Error::internal("a mount point file has no name"))?,
     );
-    match fs::symlink_metadata(&file) {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => {
+    match fs::symlink_metadata(&file).ignore_not_found()? {
+        Some(metadata) if metadata.is_file() => {}
+        Some(_) => {
             remove_root(&file)?;
             File::create(&file)?;
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        None => {
             File::create(&file)?;
         }
-        Err(error) => return Err(error.into()),
     }
     Ok(file)
 }
@@ -336,11 +331,10 @@ fn file_in(root: &Path, relative: &str) -> Result<PathBuf> {
 fn write_resolver(contents: &[u8]) -> Result<()> {
     let path = Path::new(RESOLVER);
     fs::create_dir_all("/etc")?;
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path)?,
-        Ok(_) => fs::remove_file(path)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    match fs::symlink_metadata(path).ignore_not_found()? {
+        Some(metadata) if metadata.is_dir() => fs::remove_dir_all(path)?,
+        Some(_) => fs::remove_file(path)?,
+        None => {}
     }
 
     fs::write(path, contents)?;

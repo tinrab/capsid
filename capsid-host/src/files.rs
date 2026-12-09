@@ -1,16 +1,15 @@
 use std::{
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     str,
 };
 
-use capsid_core::{IgnoreNotFound, Scratch};
+use capsid_core::{IgnoreNotFound, files};
 use capsid_protocol::read_bounded;
 use serde::{Serialize, de::DeserializeOwned};
-use uuid::Uuid;
 
 use crate::error::{Error, Result};
 
@@ -162,33 +161,8 @@ pub fn rename_durable(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn atomic_write(
-    path: &Path,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<()> {
-    let parent = parent(path)?;
-    let temporary = Scratch::new(parent.join(format!(".{}.tmp", Uuid::new_v4())));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(temporary.path())?;
-    write(&mut file)?;
-    file.sync_all()?;
-    drop(file);
-    temporary.persist(path)?;
-    sync_directory(parent)
-}
-
-// Whether a directory entry is a temporary file `atomic_write` left behind.
-pub fn is_atomic_temporary(name: &str) -> bool {
-    name.strip_prefix('.')
-        .and_then(|name| name.strip_suffix(".tmp"))
-        .is_some_and(|id| id.parse::<Uuid>().is_ok())
-}
-
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    atomic_write(path, |file| {
+    files::atomic_write(path, |file| {
         serde_json::to_writer(&mut *file, value)?;
         file.write_all(b"\n")
     })
@@ -201,27 +175,6 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
 
 pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     read_json(path).ignore_not_found()
-}
-
-pub fn private_directory(path: &Path) -> Result<()> {
-    match fs::symlink_metadata(path).ignore_not_found()? {
-        Some(metadata) => {
-            if !metadata.is_dir()
-                || metadata.uid() != rustix::process::geteuid().as_raw()
-                || metadata.permissions().mode() & 0o077 != 0
-            {
-                return Err(Error::denied(format!(
-                    "{} must be an owned private directory; existing directories are never chmodded implicitly",
-                    path.display()
-                )));
-            }
-            Ok(())
-        }
-        None => Ok(fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path)?),
-    }
 }
 
 // The first executable regular file named `name` on PATH.
@@ -273,17 +226,6 @@ mod tests {
         assert!(target.metadata()?.blocks() * 512 < 16 * 1024 * 1024);
         fs::write(&target_path, b"changed")?;
         assert!(fs::read(&source_path)?.starts_with(b"head"));
-        Ok(())
-    }
-
-    #[test]
-    fn test_shared_directories_are_rejected_without_changing_their_permissions() -> Result {
-        let directory = tempfile::tempdir()?;
-        let shared = directory.path().join("shared");
-        fs::create_dir(&shared)?;
-        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755))?;
-        assert!(private_directory(&shared).is_err());
-        assert_eq!(fs::metadata(shared)?.permissions().mode() & 0o777, 0o755);
         Ok(())
     }
 }

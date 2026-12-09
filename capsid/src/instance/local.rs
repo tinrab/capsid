@@ -8,7 +8,7 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::Category;
+use capsid_core::{Category, files};
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Name, RequestId, Runtime,
@@ -69,7 +69,7 @@ pub(crate) async fn run(mut args: RunArgs, json: bool) -> Result<ExitCode> {
         )
     })?;
     let state = state_directory()?;
-    capsid_host::private_directory(&state)?;
+    files::private_directory(&state)?;
     // The daemon is in a process group of its own, so a Ctrl-C reaches only
     // this process; listening before it starts keeps one from ending this
     // process and leaving the daemon behind.

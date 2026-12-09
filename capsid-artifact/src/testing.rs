@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use capsid_core::testing::Result;
+use capsid_core::{files, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::ContentDigest;
@@ -32,7 +32,7 @@ pub fn manifest(
 // Creates the image and artifact directories, then configures the cache in them.
 pub fn configure(root: &Path, limit_bytes: Option<u64>) -> Result<ArtifactCache> {
     for directory in [root.artifacts(), root.images()] {
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
     }
     Ok(ArtifactCache::create(root, limit_bytes)?)
 }

@@ -8,9 +8,12 @@ use std::{
 };
 
 use capsid_attempt::ProcessState;
-use capsid_core::units::mib;
+use capsid_core::{
+    procfs::{self, Meminfo},
+    units::mib,
+};
 use capsid_error::{Error, Result};
-use capsid_host::{HostMemory, PreparationDir, StateLayout, systemd};
+use capsid_host::{PreparationDir, StateLayout, systemd};
 use capsid_model::{
     AttemptId, PreparationId, RuntimeMode,
     image::{Preparation, Stage, State},
@@ -348,10 +351,10 @@ fn admitted(
     builders: Reservations,
     config: &Config,
 ) -> Result<bool> {
-    let HostMemory {
+    let Meminfo {
         total_mib: total_memory,
         available_mib: available_memory,
-    } = capsid_host::host_memory()?;
+    } = procfs::meminfo()?;
     Ok(
         (shared + builders).fits_memory(total_memory, BUILDER_MEMORY_MIB)
             && builders.fits_memory(available_memory, BUILDER_MEMORY_MIB)

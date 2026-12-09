@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fs, future, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, Route, Traffic};
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, files, testing::Result};
 use capsid_error::{self as error, Error};
 use capsid_host::{StateLayout, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo};
@@ -55,8 +55,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
         let worker = temporary.path().join("worker");
-        capsid_host::private_directory(&controller)?;
-        capsid_host::private_directory(&worker)?;
+        files::private_directory(&controller)?;
+        files::private_directory(&worker)?;
         let worker_identity = Identity::create(&worker.peer())?;
         let worker_peer = worker_identity.peer_id();
         let peer_address = address()?;
@@ -305,7 +305,7 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
     let worker = root.path().join("worker");
-    capsid_host::private_directory(&worker)?;
+    files::private_directory(&worker)?;
     let mut permission = permission(controller, vec![]);
     permission.protocols.remove(DATA_PROTOCOL);
     install_peer_profile(&worker, &profile(address()?, vec![permission]))?;
@@ -326,7 +326,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
     let worker = root.path().join("worker");
-    capsid_host::private_directory(&worker)?;
+    files::private_directory(&worker)?;
     install_peer_profile(
         &worker,
         &profile(address()?, vec![permission(controller, vec![])]),
@@ -443,8 +443,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
         let node = temporary.path().join("node");
-        capsid_host::private_directory(&controller)?;
-        capsid_host::private_directory(&node)?;
+        files::private_directory(&controller)?;
+        files::private_directory(&node)?;
         let old = Identity::create(&node.peer())?.peer_id();
         let replacement = temporary.path().join("replacement");
         let new = Identity::create(&replacement)?.peer_id();
@@ -594,7 +594,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     let source = temporary.path().join("source");
     let destination = temporary.path().join("destination");
     for root in [&controller, &source, &destination] {
-        capsid_host::private_directory(root)?;
+        files::private_directory(root)?;
     }
     let source_peer = Identity::create(&source.peer())?.peer_id();
     let destination_peer = Identity::create(&destination.peer())?.peer_id();
@@ -755,8 +755,8 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let controller = temporary.path().join("controller");
     let node = temporary.path().join("worker");
     let replacement = temporary.path().join("replacement");
-    capsid_host::private_directory(&controller)?;
-    capsid_host::private_directory(&node)?;
+    files::private_directory(&controller)?;
+    files::private_directory(&node)?;
     let old = Identity::create(&node.peer())?.peer_id();
     let new = Identity::create(&replacement)?.peer_id();
     let listen = address()?;

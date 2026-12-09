@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{IgnoreNotFound, thread::JoinExt as _, units::MIB};
+use capsid_core::{IgnoreNotFound, files, thread::JoinExt as _, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_file::Snapshot;
 use capsid_host::StateLayout;
@@ -33,7 +33,7 @@ pub const MAX_STREAM_BYTES: u64 = 2 * MAX_BYTES;
 
 pub fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<Bundle> {
     let directory = root.bundles();
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     let path = root.bundle(id);
     // The content is checked even when the bundle is stored already: a push is
     // what grants a project the bundle, so knowing its digest is not enough.

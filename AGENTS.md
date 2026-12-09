@@ -77,7 +77,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Guest programs
 
-- `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, atomic files, and the guest error type.
+- `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, and the guest error type.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest; it runs a launch's init steps, then its sidecars, then the application, and on stop the pre-stop hook before the signal.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
@@ -85,7 +85,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Host primitives
 
-- `capsid-host`: durable and atomic files, file locks, the state layout, locks that survive poisoning in `sync`, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, host memory, output capture, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
+- `capsid-host`: durable files, file locks, the state layout, locks that survive poisoning in `sync`, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, output capture, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
   Its `Error` carries a `Category`, which `capsid-error` keeps when it converts or classifies one.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.

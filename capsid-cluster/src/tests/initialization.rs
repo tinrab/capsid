@@ -1,5 +1,6 @@
 use std::fs::File;
 
+use capsid_core::files;
 use capsid_protocol::ContentDigest;
 
 use super::*;
@@ -91,7 +92,7 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
 fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
     let root = tempfile::tempdir()?;
     let directory = root.path().cluster();
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     let initial = bootstrap(NodeId::new(), endpoint()?)?;
     capsid_host::atomic_json(&root.path().cluster_bootstrap(), &initial)?;
     File::create(directory.join("registry.db"))?;

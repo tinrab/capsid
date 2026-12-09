@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_host::{PublisherDir, StateLayout};
 use capsid_model::{
@@ -54,7 +54,7 @@ pub(crate) fn alive(snapshot: &Snapshot) -> Result<bool> {
 }
 
 pub fn create_root(root: &Path) -> Result<()> {
-    Ok(capsid_host::private_directory(&root.publishers())?)
+    Ok(files::private_directory(&root.publishers())?)
 }
 
 pub fn withdraw_all(root: &Path) -> Result<()> {
@@ -93,7 +93,7 @@ impl<'a> PublisherState<'a> {
     }
 
     pub fn create_directory(&self) -> Result<()> {
-        Ok(capsid_host::private_directory(&self.directory)?)
+        Ok(files::private_directory(&self.directory)?)
     }
 
     pub fn inspect(&self) -> Result<Publication> {

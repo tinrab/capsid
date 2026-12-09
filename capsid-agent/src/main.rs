@@ -19,6 +19,7 @@ mod workspaces;
 
 use std::process::ExitCode;
 
+use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::boot::{Network, Platform};
 use clap::{Parser, Subcommand};
@@ -98,7 +99,7 @@ fn report(context: &str, result: Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{context}: {}", capsid_guest::diagnostic(&error));
+            eprintln!("{context}: {}", error.report());
             ExitCode::FAILURE
         }
     }

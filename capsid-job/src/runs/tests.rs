@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use capsid_core::testing::Result;
+use capsid_core::{procfs, testing::Result};
 use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_image_catalog::ImageCatalog;
@@ -54,7 +54,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     transaction.put_name(ProjectId::DEFAULT, "cached", Runtime::Firecracker, id)?;
     transaction.commit()?;
     core.worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: capsid_host::host_memory()?.total_mib,
+        memory_mib: procfs::meminfo()?.total_mib,
         disk_bytes: 0,
     }));
     let request = RequestId::new();
@@ -183,7 +183,7 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
     )?;
     // Charge all host RAM to another accepted owner. No large VM is started.
     core.worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: capsid_host::host_memory()?.total_mib,
+        memory_mib: procfs::meminfo()?.total_mib,
         disk_bytes: 0,
     }));
     poll(&mut core.context()?)?;

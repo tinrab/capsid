@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::ContentDigest;
 pub(crate) use failure::LoadError;
@@ -128,7 +128,7 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
     let (runtime, clients) = match started {
         Ok(started) => started,
         Err(error) => {
-            eprintln!(
+            diagnostic::error!(
                 "capsid-isolate: executor {slot} failed to start: {}",
                 error.report()
             );

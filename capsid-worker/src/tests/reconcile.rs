@@ -306,7 +306,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
         let directory = worker.root.attempt(instance.attempt);
         fs::remove_file(directory.launch_intent())?;
         let private = worker.root.join("instances").join(instance.id.to_string());
-        capsid_host::private_directory(&private)?;
+        files::private_directory(&private)?;
         fs::write(private.join("private.ext4"), "retain execution data")?;
         worker.journal.put(&WorkerRecord {
             instance: instance.id,
@@ -401,13 +401,13 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     )?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     let directory = root.attempt(instance.attempt);
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     fs::write(
         directory.launch_intent(),
         "supervisor metadata was removed first",
     )?;
     let private = root.join("instances").join(instance.id.to_string());
-    capsid_host::private_directory(&private)?;
+    files::private_directory(&private)?;
     fs::write(private.join("private.ext4"), "retained data")?;
     let unrelated = root.join("instances/unrelated");
     fs::write(&unrelated, "preserve")?;

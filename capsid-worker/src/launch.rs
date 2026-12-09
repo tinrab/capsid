@@ -11,6 +11,7 @@ use capsid_attempt::{
     private_network::{self, GatewayKind},
 };
 use capsid_bundle as bundle;
+use capsid_core::files;
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -155,7 +156,7 @@ impl Worker {
         )?;
         drop(validation);
         let directory = self.root.attempt(instance.attempt);
-        capsid_host::private_directory(&directory)?;
+        files::private_directory(&directory)?;
         let private_context = self.private_context(instance)?;
         let config = SupervisorConfig {
             restricted_context: if instance.spec.egress.policy().is_some() {

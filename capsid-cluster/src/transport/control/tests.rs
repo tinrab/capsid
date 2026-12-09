@@ -6,7 +6,7 @@ use std::{
 use capsid_authority::Authority;
 use capsid_cluster_protocol::BindRequest;
 use capsid_cluster_registry::Registry;
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, files, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
@@ -26,7 +26,7 @@ use crate::{
 fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("controller");
-    capsid_host::private_directory(&directory)?;
+    files::private_directory(&directory)?;
     let identity = authority()?;
     let controller = Authority::isolated(&directory.controller_db())?;
     Registry::initialize(&controller, &identity)?;

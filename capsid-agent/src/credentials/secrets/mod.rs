@@ -6,9 +6,10 @@ use std::{
     thread,
 };
 
+use capsid_core::diagnostic;
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
-    Signal,
+    Signal, reason,
     secrets::{
         DIRECTORY, Delivery, OnChange, PATH, SecretBinding, SecretValues, SecretsRequest,
         validate_environment_value,
@@ -122,8 +123,8 @@ fn deliver(
                 }
             }
             Err(failure) => {
-                let message = format!("secrets: {}", capsid_guest::diagnostic(&failure));
-                eprintln!("{message}");
+                let message = format!("secrets: {}", reason::of(&failure));
+                diagnostic::warning!("{message}");
                 capsid_core::sync::lock(progress).error = Some(message);
                 thread::sleep(RETRY);
             }

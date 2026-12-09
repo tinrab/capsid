@@ -4,10 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_guest::{
-    Error, Result,
-    files::{ensure_directory_at, fd_path},
-};
+use capsid_core::files::ensure_directory_at;
+use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::{read_bounded, workspace};
 use nix::mount::MsFlags;
 use rustix::{
