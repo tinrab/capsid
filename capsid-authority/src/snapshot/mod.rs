@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_core::{frame, len_u64};
-use capsid_database::{AuthorityEpoch, Result, StoreError};
+use capsid_database::{AuthorityEpoch, Result, StoreError, records};
 use capsid_host::secret::{Context, MAX_SECRET_BYTES, SealingKey};
 use capsid_model::{
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
@@ -290,9 +290,9 @@ pub fn restore_snapshot(
     let member = header.member;
     {
         let registry = Connection::open(&registry)?;
-        registry.execute(OTHER_CONTROLLERS, [member])?;
-        registry.execute(RESTORE_ERA, [])?;
-        Connection::open(controller)?.execute(ADOPT_CHANNELS, [])?;
+        records::execute(&registry, OTHER_CONTROLLERS, [member])?;
+        records::execute(&registry, RESTORE_ERA, [])?;
+        records::execute(&Connection::open(controller)?, ADOPT_CHANNELS, [])?;
     }
 
     let log = log_path(controller);
