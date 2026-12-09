@@ -9,7 +9,7 @@ use capsid_model::{
     project::CreateRequest,
     time::UnixMillis,
 };
-use capsid_store::{ControllerStore, Scope};
+use capsid_store::{ControllerStore, Scope, testing::store};
 
 use super::{authenticate, creates, secret_digest};
 use crate::{
@@ -73,7 +73,7 @@ fn issue(
 
 #[test]
 fn test_the_socket_owner_is_root_in_the_default_project_unless_it_selects_another() -> Result {
-    let mut store = capsid_store::testing::store()?;
+    let mut store = store()?;
     let team = project(&mut store, "team-a")?;
     let root = authenticate(&mut store, None, None, NOW)?;
     assert_eq!(root, testing::root());
@@ -92,7 +92,7 @@ fn test_the_socket_owner_is_root_in_the_default_project_unless_it_selects_anothe
 
 #[test]
 fn test_a_token_selects_only_projects_it_holds_a_role_in() -> Result {
-    let mut store = capsid_store::testing::store()?;
+    let mut store = store()?;
     let team = project(&mut store, "team-a")?;
     project(&mut store, "team-b")?;
     let bearer = issue(&mut store, Some(team), MEMBER, 5_000)?;
@@ -118,7 +118,7 @@ fn test_a_token_selects_only_projects_it_holds_a_role_in() -> Result {
 
 #[test]
 fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
-    let mut store = capsid_store::testing::store()?;
+    let mut store = store()?;
     let bearer = issue(&mut store, None, CLUSTER_ADMIN, 5_000)?;
     let cluster = authenticate(&mut store, Some(&bearer), Some("*"), NOW)?;
     assert_eq!(cluster.acting(), None);
@@ -150,7 +150,7 @@ fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
 
 #[test]
 fn test_a_write_to_a_name_the_project_lacks_is_checked_as_a_create() -> Result {
-    let mut store = capsid_store::testing::store()?;
+    let mut store = store()?;
     let team = project(&mut store, "team-a")?;
     store.set_scope(Scope::Project(team));
     let check = |verb| Check {
@@ -172,7 +172,7 @@ fn test_a_write_to_a_name_the_project_lacks_is_checked_as_a_create() -> Result {
 
 #[test]
 fn test_a_token_names_projects_from_its_own_and_selects_its_subtree() -> Result {
-    let mut store = capsid_store::testing::store()?;
+    let mut store = store()?;
     project(&mut store, "x")?;
     let acme = project(&mut store, "x/acme")?;
     let shop = project(&mut store, "x/acme/shop")?;

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use capsid_error::{Error, Result};
 use capsid_host::ServiceTask;
-use tokio::sync::watch;
+use tokio::{sync::watch, time};
 use tokio_util::sync::CancellationToken;
 
 // One worker-side loop that polls the controller for the current session.
@@ -75,7 +75,7 @@ async fn run<S: Copy + Send + Sync, W: SessionWork<S>>(
         let wake = tokio::select! {
             () = stop.cancelled() => Wake::Stopped,
             _ = current.changed() => Wake::Changed,
-            () = tokio::time::sleep(interval) => Wake::Ready,
+            () = time::sleep(interval) => Wake::Ready,
         };
         match wake {
             Wake::Stopped => break,

@@ -5,6 +5,7 @@ use capsid_model::{
     DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
     placement::Blocked,
     restart::Phase,
+    run,
     time::UnixMillis,
     workload::{
         DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
@@ -240,9 +241,9 @@ pub(crate) fn retire(tx: &Connection, replica: &mut Replica, drain_timeout_ms: u
             }
         }
         if let Some(mut intent) = get_intent(tx, request)?
-            && matches!(intent.state, capsid_model::run::State::Pending { .. })
+            && matches!(intent.state, run::State::Pending { .. })
         {
-            intent.state = capsid_model::run::State::Cancelled;
+            intent.state = run::State::Cancelled;
             update_intent(tx, &intent)?;
         }
     }
@@ -308,7 +309,7 @@ fn free_ordinal(workload: &Workload) -> Result<u16> {
                 })
                 .all(|replica| replica.ordinal != *ordinal)
         })
-        .ok_or(StoreError::busy("replica ordinal capacity is full"))
+        .ok_or_else(|| StoreError::busy("replica ordinal capacity is full"))
 }
 
 // Adds a pending replica with `ordinal`, or with the lowest free one.

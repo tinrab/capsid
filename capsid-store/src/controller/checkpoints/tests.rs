@@ -241,7 +241,7 @@ fn test_a_fork_on_another_worker_requests_one_export_that_the_source_finishes() 
 
     store.create_instance(on(holder, "beside").fork(record.id))?;
     assert_eq!(store.find_checkpoint("parked")?.export, None);
-    assert!(exports(&store)?.is_empty());
+    assert_eq!(exports(&store)?, []);
 
     store.create_instance(on(other, "away").fork(record.id))?;
     store.create_instance(on(other, "again").fork(record.id))?;
@@ -253,7 +253,7 @@ fn test_a_fork_on_another_worker_requests_one_export_that_the_source_finishes() 
 
     store.finish_checkpoint_export(record.id)?;
     assert_eq!(store.find_checkpoint("parked")?.export, Some(Export::Ready));
-    assert!(exports(&store)?.is_empty());
+    assert_eq!(exports(&store)?, []);
     assert!(store.finish_checkpoint_export(record.id).is_err());
     assert_eq!(
         store.export_checkpoint("parked")?.export,

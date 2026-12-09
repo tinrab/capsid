@@ -139,7 +139,7 @@ mod tests {
         middleware::{self, Next},
         routing::post,
     };
-    use capsid_core::{Category, testing::Result};
+    use capsid_core::{Category, sync, testing::Result};
     use capsid_model::{activity::Entry, api::route};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -172,7 +172,7 @@ mod tests {
             .route_layer(middleware::from_fn(move |request: Request, next: Next| {
                 let recorded = Arc::clone(&recorded);
                 observe(request, next, move |entry| {
-                    capsid_core::sync::lock(&recorded).push(entry);
+                    sync::lock(&recorded).push(entry);
                 })
             }))
             .route_layer(middleware::from_fn(
@@ -202,12 +202,9 @@ mod tests {
         stream.read_to_string(&mut reply).await?;
         assert!(reply.contains("body-secret-value"), "{reply}");
 
-        let stored = serde_json::to_string(&*capsid_core::sync::lock(&entries))?;
-        assert_eq!(capsid_core::sync::lock(&entries).len(), 1);
-        assert_eq!(
-            capsid_core::sync::lock(&entries)[0].request_id,
-            Some(request_id)
-        );
+        let stored = serde_json::to_string(&*sync::lock(&entries))?;
+        assert_eq!(sync::lock(&entries).len(), 1);
+        assert_eq!(sync::lock(&entries)[0].request_id, Some(request_id));
         assert!(stored.contains(route::VOLUMES), "{stored}");
         assert!(!stored.contains("secret-value"), "{stored}");
         Ok(())

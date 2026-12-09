@@ -11,7 +11,10 @@ use capsid_error::{Error, Result};
 use capsid_host::net::{DRAIN_TIMEOUT, splice};
 use capsid_model::time::UnixMillis;
 use capsid_p2p::PeerId;
-use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
+use tokio::{
+    io::{self, AsyncRead, AsyncWrite, DuplexStream},
+    time,
+};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
@@ -43,7 +46,7 @@ impl Peer {
 
     async fn monitor(&self, connection: &Connection) -> Result<()> {
         loop {
-            tokio::time::sleep(AUTHORITY_INTERVAL).await;
+            time::sleep(AUTHORITY_INTERVAL).await;
             let Some(binding) = self.binding.get() else {
                 continue;
             };
@@ -97,7 +100,7 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
     F: Future<Output = Result<bool>>,
 {
-    let (socket, mut bridge) = tokio::io::duplex(BRIDGE_BUFFER_BYTES);
+    let (socket, mut bridge) = io::duplex(BRIDGE_BUFFER_BYTES);
     let finished = CancellationToken::new();
     let transfer = splice(&mut stream, &mut bridge, finished.clone());
     let serving = capsid_host::with_deadline(REQUEST_TIMEOUT, "management request", serve(socket));
@@ -110,7 +113,7 @@ where
                 let drained =
                     capsid_host::with_deadline(DRAIN_TIMEOUT, "management response drain", transfer)
                         .await?;
-                result.map(|_| ()).and(drained.map_err(Error::from))
+                result.map(|_| ()).and_then(|()| drained.map_err(Error::from))
             }
         },
         result = &mut transfer => Ok(result?),

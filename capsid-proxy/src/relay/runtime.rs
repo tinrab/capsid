@@ -3,6 +3,7 @@ use std::{
     future, io,
     num::NonZeroU64,
     pin::Pin,
+    result,
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -11,12 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_attachment::direct;
 use capsid_client::Stream;
 use capsid_cluster_protocol::{
     DATA_PROTOCOL, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, RelayConnectivity,
     relay::{MAX_RELAY_WORKERS, RelayAssignment, RelayPoll},
 };
-use capsid_core::{IgnoreNotFound, len_u64};
+use capsid_core::{IgnoreNotFound, len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
@@ -32,13 +34,14 @@ use capsid_p2p::Incoming;
 use capsid_placement::node::{Ingress, NodeAddress};
 use capsid_protocol::reason;
 use capsid_worker_journal::WorkerJournal;
+use rustls::server;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
     task::{JoinError, JoinSet},
-    time::MissedTickBehavior,
+    time::{self, MissedTickBehavior},
 };
 
 use crate::agent::{self, Agent};
@@ -53,11 +56,7 @@ const ROUTE_LEASE: Duration = Duration::from_secs(3);
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
-const WORKER_PROTOCOLS: [&[u8]; 3] = [
-    capsid_attachment::direct::ALPN,
-    PRIVATE_SERVICE_ALPN,
-    INGRESS_ALPN,
-];
+const WORKER_PROTOCOLS: [&[u8]; 3] = [direct::ALPN, PRIVATE_SERVICE_ALPN, INGRESS_ALPN];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RelayStatus {
@@ -188,7 +187,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
         HELLO_TIMEOUT,
         "relay TLS hello",
         tokio_rustls::LazyConfigAcceptor::new(
-            rustls::server::Acceptor::default(),
+            server::Acceptor::default(),
             Recording {
                 stream: socket,
                 bytes: Vec::new(),
@@ -212,7 +211,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
         let name = client
             .server_name()
             .ok_or_else(|| Error::denied("relay requires worker SNI"))?;
-        let routes = capsid_core::sync::read(&context.routes);
+        let routes = sync::read(&context.routes);
         let (deadline, routes) = routes
             .as_ref()
             .ok_or_else(|| Error::busy("relay has no controller authorization yet"))?;
@@ -276,7 +275,7 @@ pub async fn serve(root: &StateRoot, connectivity: RelayConnectivity) -> Result<
         data_limit: endpoint.data_limit,
     };
     let mut shutdown = capsid_host::Shutdown::listen()?;
-    let mut tick = tokio::time::interval(POLL_INTERVAL);
+    let mut tick = time::interval(POLL_INTERVAL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let serving = async {
         loop {
@@ -485,8 +484,7 @@ impl<'a> Relay<'a> {
         self.status.workers = snapshot.workers.len();
         self.status.connected = true;
         self.status.error = None;
-        *capsid_core::sync::write(&self.routes) =
-            Some((Instant::now() + ROUTE_LEASE, snapshot.workers));
+        *sync::write(&self.routes) = Some((Instant::now() + ROUTE_LEASE, snapshot.workers));
         self.sequence = self
             .sequence
             .checked_add(1)
@@ -574,7 +572,7 @@ impl RelayConnections {
 
 static CONNECTION_ERRORS: ErrorLog = ErrorLog::new("relay connection");
 
-fn report_connection(result: std::result::Result<Result<()>, JoinError>) {
+fn report_connection(result: result::Result<Result<()>, JoinError>) {
     if let Err(error) = result.map_err(Error::from).flatten() {
         CONNECTION_ERRORS.report(&error);
     }

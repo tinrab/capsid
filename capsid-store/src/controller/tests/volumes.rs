@@ -1,5 +1,6 @@
 use capsid_core::Category;
 use capsid_model::Valid;
+use capsid_protocol::copy;
 
 use crate::controller::tests::*;
 
@@ -134,14 +135,14 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
     let original = store
         .create_instance(NewInstance::new(RequestId::new(), spec("copy")))?
         .instance;
-    let action = capsid_protocol::copy::Action::Upload {
+    let action = copy::Action::Upload {
         path: b"/data".to_vec(),
         identity: capsid_protocol::ContentDigest::of(b"a"),
         durable: true,
     };
     let first = RequestId::new();
     store.bind_copy(first, original.id, &action)?;
-    for _ in 1..capsid_protocol::copy::MAX_HISTORY {
+    for _ in 1..copy::MAX_HISTORY {
         store.bind_copy(RequestId::new(), original.id, &action)?;
     }
     assert!(
@@ -150,7 +151,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
             .is_err()
     );
     store.bind_copy(first, original.id, &action)?;
-    let changed = capsid_protocol::copy::Action::Upload {
+    let changed = copy::Action::Upload {
         path: b"/another".to_vec(),
         identity: capsid_protocol::ContentDigest::of(b"a"),
         durable: true,

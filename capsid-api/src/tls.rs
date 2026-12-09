@@ -23,6 +23,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     task::{JoinHandle, JoinSet},
+    time,
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use tokio_util::sync::CancellationToken;
@@ -109,7 +110,7 @@ async fn accept(listener: TcpListener, acceptor: TlsAcceptor, sender: mpsc::Send
             Ok(accepted) => accepted,
             Err(error) => {
                 diagnostic::warning!("network API accept: {}", error.report());
-                tokio::time::sleep(ACCEPT_BACKOFF).await;
+                time::sleep(ACCEPT_BACKOFF).await;
                 continue;
             }
         };
@@ -120,8 +121,7 @@ async fn accept(listener: TcpListener, acceptor: TlsAcceptor, sender: mpsc::Send
         let acceptor = acceptor.clone();
         let sender = sender.clone();
         tokio::spawn(async move {
-            if let Ok(Ok(stream)) =
-                tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await
+            if let Ok(Ok(stream)) = time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await
             {
                 let connection = Connection {
                     stream,
@@ -186,6 +186,6 @@ pub(crate) async fn identity(root: &StateRoot) -> Identity {
             }
         }
 
-        tokio::time::sleep(IDENTITY_POLL).await;
+        time::sleep(IDENTITY_POLL).await;
     }
 }

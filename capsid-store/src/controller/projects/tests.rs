@@ -223,7 +223,7 @@ fn test_a_request_id_replayed_from_another_project_conflicts_without_detail() ->
     assert_eq!(foreign.category(), Category::Conflict);
     let foreign = foreign.to_string();
     assert_eq!(foreign, different);
-    assert!(store.list_volumes()?.is_empty());
+    assert_eq!(store.list_volumes()?, []);
     Ok(())
 }
 
@@ -277,7 +277,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
             Err(ref error) if error.is_not_found()
         ));
     }
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -455,7 +455,7 @@ fn test_a_receipt_written_without_a_scope_belongs_to_default() -> Result {
         store.create_ledger(reused, Valid::create(spec())?),
         Err(ref error) if error.category() == Category::Conflict
     ));
-    assert!(store.list_ledgers()?.is_empty());
+    assert_eq!(store.list_ledgers()?, []);
     Ok(())
 }
 
@@ -487,7 +487,7 @@ fn test_an_instance_creation_is_not_replayed_for_another_project() -> Result {
             .is_err()
     );
     assert!(store.get_creation(reused)?.is_none());
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -773,7 +773,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
 
     // The first pass asks the running instance to stop; the ledger and the
     // network go at once.
-    assert!(purge_pass(&mut store, 10)?.is_empty());
+    assert_eq!(purge_pass(&mut store, 10)?, []);
     let stopping = store.find_instance(app.id)?;
     assert_eq!(stopping.desired, DesiredState::Stopped);
     assert!(store.find_ledger(ledger.id).is_err());
@@ -783,15 +783,15 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
         ObservedState::Stopped { outcome: None },
     )?;
     // A second pass by a new leader repeats the same requests.
-    assert!(purge_pass(&mut store, 20)?.is_empty());
-    assert!(purge_pass(&mut store, 21)?.is_empty());
+    assert_eq!(purge_pass(&mut store, 20)?, []);
+    assert_eq!(purge_pass(&mut store, 21)?, []);
     assert_eq!(store.find_instance(app.id)?.desired, DesiredState::Absent);
     store.observe_instance(app.id, app.attempt, ObservedState::Removed)?;
     let removed = purge_pass(&mut store, 30)?;
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].id, team.id);
     assert!(store.find_project(team.id).is_err());
-    assert!(store.list_removing_projects()?.is_empty());
+    assert_eq!(store.list_removing_projects()?, []);
     Ok(())
 }
 

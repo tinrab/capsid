@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, diagnostic, units::MIB};
+use capsid_core::{ErrorReport, diagnostic, sync, units::MIB};
 use capsid_egress::grants::{Handle, Scope};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
@@ -191,7 +191,7 @@ impl Enrolled {
         {
             return Err(Error::internal("worker runtime stopped unexpectedly"));
         }
-        capsid_core::sync::lock(&self.report)
+        sync::lock(&self.report)
             .as_ref()
             .map(Clone::clone)
             .map_err(|error| {
@@ -228,7 +228,7 @@ impl Runtime {
                 break;
             }
 
-            *capsid_core::sync::lock(report) = self.reconcile().map_err(Arc::new);
+            *sync::lock(report) = self.reconcile().map_err(Arc::new);
             match commands.recv_timeout(COMMAND_POLL_INTERVAL) {
                 Ok(command) => {
                     self.management

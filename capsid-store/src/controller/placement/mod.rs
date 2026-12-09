@@ -438,7 +438,7 @@ pub(crate) fn preview(
             .as_ref()
             .ok()
             .copied()
-            .or(preemption.as_ref().map(|preemption| preemption.node));
+            .or_else(|| preemption.as_ref().map(|preemption| preemption.node));
         if let Some(worker) = worker {
             inputs.residents.push(Resident {
                 id: None,

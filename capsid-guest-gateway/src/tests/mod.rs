@@ -23,7 +23,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_store::ControllerStore;
-use tokio::time::Instant;
+use tokio::time::{self, Instant};
 
 use super::*;
 
@@ -81,9 +81,9 @@ async fn test_an_empty_read_waits_for_an_append_to_its_ledger() -> Result {
         let (commits, appended) = (Arc::clone(&commits), Arc::clone(&appended));
         tokio::spawn(async move {
             // An append to another ledger does not wake the reader.
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
             commits.committed(other);
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
             appended.store(true, Ordering::SeqCst);
             commits.committed(ledger);
         })

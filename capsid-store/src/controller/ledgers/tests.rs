@@ -116,7 +116,7 @@ fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
     assert_eq!(page.entries[0].data, json!({"task": 1}));
     assert_eq!((page.next, page.tail), (3, 3));
     let rest = store.read_ledger(ledger, Query { from: 3, limit: 10 })?;
-    assert!(rest.entries.is_empty());
+    assert_eq!(rest.entries, []);
     assert_eq!(rest.next, 3);
     Ok(())
 }

@@ -276,9 +276,7 @@ fn charge(usage: &mut Usage, limits: &Limits, bytes: u64) -> Result<()> {
         .bytes
         .checked_add(bytes)
         .filter(|total| *total <= limits.bytes)
-        .ok_or(StoreError::quota_exceeded(
-            "restricted byte budget exhausted",
-        ))?;
+        .ok_or_else(|| StoreError::quota_exceeded("restricted byte budget exhausted"))?;
     usage.bytes = total;
     Ok(())
 }

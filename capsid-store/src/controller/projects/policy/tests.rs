@@ -57,7 +57,6 @@ fn create(store: &mut ControllerStore, spec: InstanceSpec) -> capsid_database::R
 fn denied(result: capsid_database::Result<()>) -> Result<String> {
     match result {
         Err(error) if error.category() == Category::PermissionDenied => Ok(error.to_string()),
-        Err(error) if error.category() == Category::PermissionDenied => Ok(error.to_string()),
         Err(error) => Err(error.into()),
         Ok(()) => Err("the policy admitted what it does not allow".into()),
     }

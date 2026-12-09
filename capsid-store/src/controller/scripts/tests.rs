@@ -1,3 +1,5 @@
+use std::slice;
+
 use capsid_core::{testing::Result, units::HOUR_MS};
 use capsid_host::secret::Keyring;
 use capsid_model::{
@@ -53,7 +55,7 @@ fn test_a_deploy_waits_for_a_script_host_before_it_is_active() -> Result {
     let view = store.script_host_view()?.scripts;
     assert_eq!(view.len(), 1);
     assert_eq!(view[0].active, None);
-    assert_eq!(view[0].validating, std::slice::from_ref(&first.id));
+    assert_eq!(view[0].validating, slice::from_ref(&first.id));
 
     store.observe_script_version(first.id.clone(), None, UnixMillis::from_ms(10))?;
     let script = store.find_script("hello")?;

@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, slice,
+    fs, result, slice,
 };
 
 use capsid_authority::Authority;
@@ -11,7 +11,7 @@ use capsid_model::{
     RunSpec, Runtime, Valid, VolumeId,
     cluster::Labels,
     drain::DrainRequest,
-    job::Outcome,
+    job::{self, Outcome, group},
     placement::{Preference, Refusal, Rejection, Resource as Shortage, WorkerRejection},
     private_network::Attachment,
     run::RunSource,
@@ -54,7 +54,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
             ),
             Err(StoreError::Unplaced(_))
         ));
-        assert!(store.list_instances()?.is_empty());
+        assert_eq!(store.list_instances()?, []);
         drop(store);
         store = ControllerStore::open(&Authority::isolated(&path)?)?;
         let intent = store.get_run_intent(request)?.ok_or("lost queued target")?;
@@ -114,7 +114,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
         ),
         Err(ref error) if error.is_not_found()
     ));
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     Ok(())
 }
 
@@ -138,7 +138,7 @@ fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> R
         ),
         Err(StoreError::Unplaced(_))
     ));
-    assert!(store.list_instances()?.is_empty());
+    assert_eq!(store.list_instances()?, []);
     worker.report.peer_network = None;
     let (named, spec) = input("peer-budget")?;
     let created = store.create_instance(
@@ -159,7 +159,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let group = store.create_job_group(
         RequestId::new(),
-        Valid::create(capsid_model::job::group::Spec {
+        Valid::create(group::Spec {
             name: valid_name("batch"),
             concurrency: 1.try_into()?,
         })?,
@@ -228,7 +228,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     )?;
     let mut finished = run.clone();
     finished.attempts = 1;
-    finished.state = capsid_model::job::State::Finished {
+    finished.state = job::State::Finished {
         result: Outcome::Exited {
             attempt: creation.instance.attempt,
             outcome: capsid_protocol::ExitOutcome::Code(0),
@@ -978,7 +978,7 @@ fn place_with(
     name: &str,
     rules: &Rules,
     workers: &[Candidate],
-) -> Result<std::result::Result<NodeId, Refusal>> {
+) -> Result<result::Result<NodeId, Refusal>> {
     let (run, mut spec) = input(name)?;
     spec.placement = rules.clone();
     match store.create_instance(NewInstance::new(request, spec).run(run).scheduled(workers)) {

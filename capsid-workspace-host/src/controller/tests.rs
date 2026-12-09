@@ -9,7 +9,10 @@ use capsid_model::{
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
 use capsid_runtime::Channel;
-use capsid_store::{NewInstance, testing::valid_name};
+use capsid_store::{
+    NewInstance,
+    testing::{self, valid_name},
+};
 
 use super::*;
 
@@ -40,7 +43,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 runtime: Runtime::Firecracker,
                 workspaces: Vec::new(),
                 name: valid_name("storage"),
-                image: capsid_store::testing::image_id('0'),
+                image: testing::image_id('0'),
                 argv: vec!["/bin/capsid-workspace".into()],
                 environment: Default::default(),
                 process: Default::default(),

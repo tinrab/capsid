@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::{fs, net::SocketAddr};
 
 use capsid_authority::{Backup, ControllerStatus, ReplicatedConnection, snapshot_id};
 use capsid_cluster::controllers;
@@ -221,7 +221,7 @@ impl Request for Snapshot {
                 "a snapshot is of a cluster's controllers; run capsid cluster init first",
             )
         })?;
-        let bytes = std::fs::read(context.root.cluster().identity())?;
+        let bytes = fs::read(context.root.cluster().identity())?;
         let backup = context.store.authority().backup()?;
         let header = SnapshotHeader {
             format: SNAPSHOT_FORMAT,

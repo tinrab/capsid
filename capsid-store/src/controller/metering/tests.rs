@@ -115,7 +115,7 @@ fn test_exports_return_closed_hours_once_in_order() -> Result {
     assert_eq!(hours.first(), Some(&at(0)));
     assert_eq!(first.next, Some(at(HOUR_MS)));
     let second = store.export_usage(first.next)?;
-    assert!(second.buckets.is_empty());
+    assert_eq!(second.buckets, []);
     assert_eq!(second.next, first.next);
     Ok(())
 }

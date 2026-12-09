@@ -17,7 +17,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, net, secret::Keyring};
 use capsid_identity::{Identity, PeerDigest};
 use capsid_model::time::UnixMillis;
-use tokio::sync::Semaphore;
+use tokio::{sync::Semaphore, task};
 
 use crate::egress_authority;
 
@@ -46,7 +46,7 @@ impl Operations {
         operation: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let permit = net::admit(&self.general, "cluster control operation")?;
-        tokio::task::spawn_blocking(move || {
+        task::spawn_blocking(move || {
             let _permit = permit;
             operation()
         })

@@ -1,24 +1,23 @@
+use std::{fs, io};
+
+use capsid_artifact::testing::manifest;
+use capsid_controller::testing;
 use capsid_core::{procfs, testing::Result};
 use capsid_host::StateRoot;
 use capsid_image_catalog::ImageCatalog;
 use capsid_model::{InstanceSpec, PreparationId, ProjectId, Runtime};
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::ContentDigest;
-use capsid_store::testing::valid_name;
+use capsid_store::testing::{image_id, valid_name};
 use capsid_worker::reserved_memory_mib;
 
 use super::*;
 
-fn prepared_metadata(root: &StateRoot, id: &ContentDigest) -> std::io::Result<()> {
-    std::fs::create_dir_all(root.image(id))?;
-    std::fs::write(
+fn prepared_metadata(root: &StateRoot, id: &ContentDigest) -> io::Result<()> {
+    fs::create_dir_all(root.image(id))?;
+    fs::write(
         root.image(id).manifest(),
-        capsid_artifact::testing::manifest(
-            "unopened.ext4",
-            &capsid_store::testing::image_id('0'),
-            1,
-            "/app",
-        )?,
+        manifest("unopened.ext4", &image_id('0'), 1, "/app")?,
     )?;
     Ok(())
 }
@@ -29,8 +28,8 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let temporary = tempfile::tempdir()?;
     let state = temporary.path().join("node");
     let root = &StateRoot::new(state.as_path());
-    let mut core = capsid_controller::testing::core(root)?;
-    let image = capsid_store::testing::image_id('a');
+    let mut core = testing::core(root)?;
+    let image = image_id('a');
     prepared_metadata(root, &image)?;
     let id = PreparationId::new();
     let prepared = serde_json::json!({
@@ -89,7 +88,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let transaction = catalog.transaction()?;
     transaction.remove_names(id)?;
     transaction.commit()?;
-    capsid_controller::testing::reopen_store(&mut core)?;
+    testing::reopen_store(&mut core)?;
     assert!(matches!(
         start(&mut core.context()?, request, run, target)?,
         RunResponse::Pending(_)
@@ -136,7 +135,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
             .memory_mib,
         reserved_memory_mib(&created.instance.spec)?
     );
-    assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
+    assert_eq!(fs::read_dir(root.attempts())?.count(), 0);
     Ok(())
 }
 
@@ -164,7 +163,7 @@ fn test_queued_image_run_for_an_offline_target_stays_pending() -> Result {
 fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = StateRoot::new(temporary.path().join("node"));
-    let mut core = capsid_controller::testing::core(&root)?;
+    let mut core = testing::core(&root)?;
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"member", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/sh"], "environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -190,7 +189,7 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
         disk_bytes: 0,
     }));
     poll(&mut core.context()?)?;
-    capsid_controller::testing::reopen_store(&mut core)?;
+    testing::reopen_store(&mut core)?;
     poll(&mut core.context()?)?;
     let intent = core
         .store
@@ -209,7 +208,7 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
         core.store.list_instances()?,
         [] as [capsid_model::Instance; 0]
     );
-    assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
+    assert_eq!(fs::read_dir(root.attempts())?.count(), 0);
     let mut conflicting = run;
     conflicting.name = valid_name("other");
     assert!(matches!(

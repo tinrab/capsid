@@ -62,7 +62,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
         &testing::boot(),
     )?;
     store.finish_workload_removal(workload.id, UnixMillis::now())?;
-    assert!(store.list_workload_images()?.is_empty());
+    assert_eq!(store.list_workload_images()?, []);
     assert_eq!(store.find_revision_source(revision.id)?, selected);
     Ok(())
 }

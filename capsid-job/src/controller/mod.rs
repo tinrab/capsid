@@ -498,7 +498,7 @@ fn retry(
 }
 
 fn retry_blocker(
-    context: &mut Context<'_>,
+    context: &Context<'_>,
     step: &Step<'_>,
     workload: &Workload,
     plan: &RetryPlan,

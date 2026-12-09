@@ -383,7 +383,11 @@ impl ControllerStore {
                 .map_or(0, |index| index + 1),
             None => 0,
         };
-        Ok(path.get(below).or(path.last()).copied().unwrap_or(project))
+        Ok(path
+            .get(below)
+            .or_else(|| path.last())
+            .copied()
+            .unwrap_or(project))
     }
 
     // The projects the caller can name: its own project and everything below,

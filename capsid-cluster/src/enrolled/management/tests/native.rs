@@ -1,5 +1,5 @@
 use std::{
-    fs, io,
+    env, fs, io,
     num::NonZeroU64,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -23,10 +23,12 @@ use capsid_model::{
     worker::CleanupState,
 };
 use capsid_placement::node::Capability;
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::{Channel, Drivers, Firecracker};
 use capsid_store::{ControllerStore, NewInstance};
 use capsid_worker::{Host, WorkerConfig};
+use tokio::{io::duplex, runtime};
+use tokio_util::io::SyncIoBridge;
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
@@ -91,10 +93,10 @@ impl Drop for Owned {
         let removed = self.success && ended && fs::remove_dir_all(&self.root).is_ok();
         let report = serde_json::json!({"result":if self.success && removed {"pass"}else{"failed"},"checks":self.checks,
             "state_root":self.root.as_ref(),"state_removed":removed,"processes":self.processes,"all_owned_processes_ended":ended,
-            "capsid_sha256":std::env::var_os("CAPSID_NATIVE_CAPSID").and_then(|path|image::file_digest(Path::new(&path)).ok().map(|digest| digest.hex().to_owned())),
+            "capsid_sha256":env::var_os("CAPSID_NATIVE_CAPSID").and_then(|path|image::file_digest(Path::new(&path)).ok().map(|digest| digest.hex().to_owned())),
             "state_versions":{"controller":versions::STATE_RECORD,"worker":versions::STATE_RECORD},
             "scope":"one Linux kernel; actual worker runtime, management guests and staged transfer; no controller-worker HTTP copy endpoint"});
-        if let Some(path) = std::env::var_os("CAPSID_MANAGEMENT_NATIVE_REPORT") {
+        if let Some(path) = env::var_os("CAPSID_MANAGEMENT_NATIVE_REPORT") {
             let _ = capsid_host::atomic_json(Path::new(&path), &report);
         }
         if !removed {
@@ -212,7 +214,7 @@ fn begin(
     delivery: &mut Delivery,
     runtime: &Enrolled,
     image: &ContentDigest,
-    action: capsid_protocol::copy::Action,
+    action: copy::Action,
 ) -> Result<Intent> {
     let parent = source.find_instance("managed")?;
     let mut report = runtime.inspect()?;
@@ -225,7 +227,7 @@ fn begin(
         request: RequestId::new(),
         action,
         runtime_image: Some(image.clone()),
-        temporary_bytes: capsid_protocol::copy::MAX_BYTES + 160 * 1024 * 1024,
+        temporary_bytes: copy::MAX_BYTES + 160 * 1024 * 1024,
         now: UnixMillis::now(),
     };
     let lease = source.begin_management(&request, &report)?;
@@ -241,7 +243,7 @@ fn running(journal: &WorkerJournal, id: InstanceId) -> bool {
 
 fn native_drivers() -> Result<Drivers> {
     let capsid = PathBuf::from(
-        std::env::var_os("CAPSID_NATIVE_CAPSID").ok_or("CAPSID_NATIVE_CAPSID is required")?,
+        env::var_os("CAPSID_NATIVE_CAPSID").ok_or("CAPSID_NATIVE_CAPSID is required")?,
     );
     let find = |name: &str| find_executable(name).ok_or("missing Firecracker binary on PATH");
     Ok(Drivers {
@@ -329,11 +331,11 @@ fn download(
     image: &ContentDigest,
     cancel: CancellationToken,
 ) -> Result<(Intent, Session)> {
-    let action = capsid_protocol::copy::Action::Download {
+    let action = copy::Action::Download {
         path: b"/tmp/copied".to_vec(),
     };
     let intent = begin(source, journal, delivery, runtime, image, action.clone())?;
-    let request = capsid_protocol::copy::Request {
+    let request = copy::Request {
         version: 1,
         attempt_id: intent.id,
         request_id: intent.request,
@@ -360,7 +362,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let worker_root = StateRoot::new(root.join("w"));
     files::private_directory(&worker_root)?;
     let assets = PathBuf::from(
-        std::env::var_os("CAPSID_NATIVE_ASSETS").ok_or("CAPSID_NATIVE_ASSETS is required")?,
+        env::var_os("CAPSID_NATIVE_ASSETS").ok_or("CAPSID_NATIVE_ASSETS is required")?,
     );
     let drivers = native_drivers()?;
     drop(Worker::open(WorkerConfig::new(Host::new(
@@ -442,7 +444,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     fs::write(root.join("payload"), b"worker management payload\0\xff")?;
     let input =
         capsid_file::Snapshot::capture(&capsid_file::Root::open(&root)?, b"/payload", &root)?;
-    let action = capsid_protocol::copy::Action::Upload {
+    let action = copy::Action::Upload {
         path: b"/tmp/copied".to_vec(),
         identity: input.tree().identity()?,
         durable: true,
@@ -455,7 +457,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         &management_image,
         action.clone(),
     )?;
-    let request = capsid_protocol::copy::Request {
+    let request = copy::Request {
         version: 1,
         attempt_id: intent.id,
         request_id: intent.request,
@@ -480,31 +482,28 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     ));
     owned
         .checked("authorized_worker_helper_boots_with_current_assets_and_rejects_application_exec");
-    let async_runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let async_runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
     let _cancel_on_abort = cancel.clone().drop_guard();
-    let (wire, client) = tokio::io::duplex(8192);
+    let (wire, client) = duplex(8192);
     let staging = worker_root.join("management").join(intent.id.to_string());
     let transferring = async_runtime.spawn_blocking(move || {
         management::transfer::run(wire, staging, request, &session, cancel)
     });
-    let receiving =
-        async_runtime.spawn_blocking(move || -> error::Result<capsid_protocol::copy::Receipt> {
-            let mut client = tokio_util::io::SyncIoBridge::new(client);
-            input.send(&mut client)?;
-            let reply: capsid_protocol::copy::Response = capsid_protocol::read_frame(&mut client)?;
-            let capsid_protocol::copy::Response::Complete { receipt } = reply else {
-                return Err(Error::internal(format!("copy failed: {reply:?}")));
-            };
-            capsid_protocol::write_frame(
-                &mut client,
-                &capsid_protocol::copy::Ack {
-                    request_id: receipt.request_id,
-                },
-            )?;
-            Ok(receipt)
-        });
+    let receiving = async_runtime.spawn_blocking(move || -> error::Result<copy::Receipt> {
+        let mut client = SyncIoBridge::new(client);
+        input.send(&mut client)?;
+        let reply: copy::Response = capsid_protocol::read_frame(&mut client)?;
+        let copy::Response::Complete { receipt } = reply else {
+            return Err(Error::internal(format!("copy failed: {reply:?}")));
+        };
+        capsid_protocol::write_frame(
+            &mut client,
+            &copy::Ack {
+                request_id: receipt.request_id,
+            },
+        )?;
+        Ok(receipt)
+    });
     wait(|| Coordinator::fact(&journal, &intent).is_ok_and(|fact| fact.terminated()))?;
     assert!(
         !receiving.is_finished(),
@@ -518,8 +517,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     sync(&mut source, &mut journal, &mut delivery)?;
     let receipt = async_runtime.block_on(receiving)??;
     async_runtime.block_on(transferring)??;
-    let capsid_protocol::copy::Action::Upload { identity, .. } =
-        source.find_management_lease(intent.id)?.action
+    let copy::Action::Upload { identity, .. } = source.find_management_lease(intent.id)?.action
     else {
         return Err("upload grant lost its action".into());
     };

@@ -393,7 +393,7 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
             )
             .is_err()
     );
-    assert!(store.list_workloads()?.is_empty());
+    assert_eq!(store.list_workloads()?, []);
     let existing = store.put_egress(
         RequestId::new(),
         "valid",

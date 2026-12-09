@@ -6,6 +6,10 @@ use capsid_model::{
         Intent, MountState, State, Workspace,
     },
 };
+use capsid_protocol::{
+    path,
+    workspace::{MAX_MOUNTS, validate_target},
+};
 use rusqlite::Connection;
 
 use crate::{
@@ -64,7 +68,7 @@ impl ControllerStore {
                 mode: DetachMode::Graceful,
                 ..
             } if input.mode == DetachMode::Revoke => {}
-            _ => {
+            Intent::Detached { .. } => {
                 return Err(StoreError::conflict(
                     "attachment cleanup was already accepted; reuse its receipt",
                 ));
@@ -122,7 +126,7 @@ pub(crate) fn attach(
     target: &Target<WorkspaceId>,
     input: AttachRequest,
 ) -> Result<Attachment> {
-    capsid_protocol::workspace::validate_target(&input.target)?;
+    validate_target(&input.target)?;
     let replayed = receipts::replay(
         connection,
         scope,
@@ -215,10 +219,10 @@ fn check_target(connection: &Connection, client: &Instance, target: &str) -> Res
         .iter()
         .filter(|value| value.protects_files())
         .collect();
-    if protected.len() >= capsid_protocol::workspace::MAX_MOUNTS
+    if protected.len() >= MAX_MOUNTS
         || protected
             .iter()
-            .any(|value| capsid_protocol::path::overlap(&value.target, target))
+            .any(|value| path::overlap(&value.target, target))
     {
         return Err(StoreError::conflict(
             "workspace target overlaps an existing attachment or the guest mount limit is reached",
@@ -229,7 +233,7 @@ fn check_target(connection: &Connection, client: &Instance, target: &str) -> Res
         .spec
         .mounts
         .iter()
-        .any(|mount| capsid_protocol::path::overlap(&mount.target, target))
+        .any(|mount| path::overlap(&mount.target, target))
     {
         return Err(StoreError::conflict(
             "workspace target overlaps a boot-time block volume",

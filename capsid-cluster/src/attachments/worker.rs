@@ -23,13 +23,18 @@ use capsid_model::{
     management as remote,
     time::UnixMillis,
 };
-use capsid_protocol::{GuestResult, copy, forwarding, reason};
+use capsid_protocol::{GuestResult, copy, forwarding, ports, reason, session};
 use capsid_runtime::{Channel, DeadlineStream};
 use capsid_worker::management::transfer;
 use capsid_worker_journal::WorkerJournal;
 use capsid_workspace_host::{data, storage};
 use serde::Serialize;
-use tokio::{io::AsyncWriteExt, task::JoinSet};
+use tokio::{
+    io::{self, AsyncWriteExt},
+    net::UnixStream as TokioUnixStream,
+    task::{self, JoinSet},
+    time,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -324,9 +329,7 @@ impl Running<'_> {
             Operation::Tcp { port } => self.tcp(*port),
             Operation::Copy { request_id, action } => {
                 action.validate()?;
-                let mut wire = self
-                    .socket
-                    .connect(capsid_protocol::ports::COPY, GUEST_CONNECT_TIMEOUT)?;
+                let mut wire = self.socket.connect(ports::COPY, GUEST_CONNECT_TIMEOUT)?;
                 capsid_protocol::write_frame(
                     &mut wire,
                     &copy::Request {
@@ -353,12 +356,10 @@ impl Running<'_> {
                 framed(&self.socket.request(attempt, request_id, action.clone())?)
             }
             Operation::Attach { exec_id, offset } => {
-                let mut wire = self
-                    .socket
-                    .connect(capsid_protocol::ports::SESSION, GUEST_CONNECT_TIMEOUT)?;
+                let mut wire = self.socket.connect(ports::SESSION, GUEST_CONNECT_TIMEOUT)?;
                 capsid_protocol::write_frame(
                     &mut wire,
-                    &capsid_protocol::session::Attach {
+                    &session::Attach {
                         version: capsid_protocol::VERSION,
                         attempt_id: attempt,
                         exec_id: exec_id.clone(),
@@ -397,10 +398,9 @@ impl Running<'_> {
             ));
         }
 
-        let mut wire = self.socket.connect(
-            capsid_protocol::ports::FORWARDING,
-            forwarding::CONNECT_TIMEOUT,
-        )?;
+        let mut wire = self
+            .socket
+            .connect(ports::FORWARDING, forwarding::CONNECT_TIMEOUT)?;
         capsid_protocol::write_frame(&mut wire, &forwarding::Request::new(attempt, port))?;
         let response: forwarding::Response = capsid_protocol::read_frame(&mut wire)?;
         response.verify(attempt)?;
@@ -442,7 +442,7 @@ async fn serve(
     answer(root, session, ticket, channel, management).await
 }
 
-pub async fn answer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
+pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     root: &StateRoot,
     session: WorkerSession,
     ticket: Ticket,
@@ -450,8 +450,7 @@ pub async fn answer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Se
     management: ManagementHandle,
 ) -> Result<()> {
     let directory = root.to_owned();
-    let prepared =
-        tokio::task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
+    let prepared = task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
     let failure = prepared.as_ref().err().map(|error| Failure {
         category: error.category(),
         message: reason::of(&error),
@@ -466,13 +465,13 @@ pub async fn answer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Se
         Ok(prepared) => transfer(root, prepared, channel, management).await,
         Err(error) => {
             // Dropping a peer tunnel can discard its buffered final frame.
-            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
+            let _ = time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
             Err(error)
         }
     }
 }
 
-async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
+async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     root: &StateRoot,
     prepared: Prepared,
     mut channel: T,
@@ -480,11 +479,11 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
 ) -> Result<()> {
     match prepared {
         Prepared::WorkspaceData(socket) => {
-            let mut guest = tokio::net::UnixStream::from_std(socket)?;
+            let mut guest = TokioUnixStream::from_std(socket)?;
             net::relay_until_eof(&mut channel, &mut guest).await?;
         }
         Prepared::Tcp(socket) => {
-            let mut guest = tokio::net::UnixStream::from_std(socket)?;
+            let mut guest = TokioUnixStream::from_std(socket)?;
             net::relay_framed(&mut channel, &mut guest).await?;
         }
         Prepared::Managed {
@@ -497,7 +496,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
             channel.shutdown().await?;
         }
         Prepared::Stream(socket) => {
-            let mut guest = tokio::net::UnixStream::from_std(socket)?;
+            let mut guest = TokioUnixStream::from_std(socket)?;
             net::copy(&mut channel, &mut guest).await?;
         }
     }
@@ -513,13 +512,13 @@ async fn managed<T>(
     management: ManagementHandle,
 ) -> Result<()>
 where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static,
 {
     let cancel = CancellationToken::new();
     let _cancel_on_drop = cancel.clone().drop_guard();
     let acquiring = {
         let (root, request, cancel) = (root.to_owned(), request.clone(), cancel.clone());
-        tokio::task::spawn_blocking(move || {
+        task::spawn_blocking(move || {
             wait_management_image(&root, id, &cancel)?;
             management.acquire(id, request, cancel)
         })
@@ -538,7 +537,7 @@ where
     // Claim the transport before bootstrap; the public client may stage input
     // while the bounded helper is starting.
     write_frame(&mut channel, &copy::Response::Ready).await?;
-    let (mut channel, result) = tokio::task::spawn_blocking(move || {
+    let (mut channel, result) = task::spawn_blocking(move || {
         let result = transfer::run(&mut channel, staging, request, &owner, cancel);
         (channel, result)
     })

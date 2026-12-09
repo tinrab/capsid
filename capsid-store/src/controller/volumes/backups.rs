@@ -6,10 +6,11 @@ use capsid_model::{
     project::Usage,
     time::UnixMillis,
     volume::{
-        Export, Moving, Owner, Source, State, Volume,
+        self, Export, Moving, Owner, Source, State, Volume,
         backup::{self, Backup, MAX_PER_VOLUME, Policy},
     },
 };
+use capsid_protocol::reason;
 use rusqlite::{Connection, params};
 
 use crate::{
@@ -355,7 +356,7 @@ impl ControllerStore {
         }
 
         backup.state = backup::State::Failed {
-            reason: capsid_protocol::reason::truncate(reason),
+            reason: reason::truncate(reason),
         };
         update_backup(&tx, &backup)?;
         let mut volume = volumes::find(&tx, backup.volume)?;
@@ -480,7 +481,7 @@ impl ControllerStore {
     pub fn create_volume_with(
         &mut self,
         request: RequestId,
-        spec: Valid<capsid_model::volume::Spec>,
+        spec: Valid<volume::Spec>,
         worker: Option<NodeId>,
         backup: Option<BackupId>,
         policy: Option<Valid<Policy>>,
@@ -491,7 +492,7 @@ impl ControllerStore {
     pub(crate) fn create_owned_volume(
         &mut self,
         request: RequestId,
-        spec: Valid<capsid_model::volume::Spec>,
+        spec: Valid<volume::Spec>,
         worker: Option<NodeId>,
         backup: Option<BackupId>,
         policy: Option<Valid<Policy>>,
@@ -704,8 +705,8 @@ fn restore_from(
         Some(Source::Backup { id: backup.id }),
         old.created_by.clone(),
     )?;
-    new.backups = old.backups.clone();
-    new.owner = old.owner.clone();
+    new.backups.clone_from(&old.backups);
+    new.owner.clone_from(&old.owner);
     update_volume(tx, &new)?;
     old.moving = Some(Moving {
         to: new.id,

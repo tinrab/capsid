@@ -11,15 +11,19 @@ use capsid_model::{
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_runtime::Drivers;
-use capsid_store::NewInstance;
+use capsid_protocol::copy;
+use capsid_runtime::{Drivers, testing};
+use capsid_store::{
+    NewInstance,
+    testing::{enrolled_journal, small_spec, store},
+};
 use capsid_worker::{Host, WorkerConfig};
 
 use super::*;
 use crate::enrolled::Enrolled;
 
 fn drivers() -> Drivers {
-    capsid_runtime::testing::drivers()
+    testing::drivers()
 }
 
 fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {
@@ -28,12 +32,12 @@ fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal,
         RuntimeMode::DiagnosticUnjailed,
         drivers,
     )))?;
-    let (mut journal, session) = capsid_store::testing::enrolled_journal(&root.worker_db())?;
+    let (mut journal, session) = enrolled_journal(&root.worker_db())?;
     let node = session.node;
-    let mut source = capsid_store::testing::store()?;
+    let mut source = store()?;
     let spec = InstanceSpec {
         argv: vec!["/bin/false".to_owned()],
-        ..capsid_store::testing::small_spec("managed")
+        ..small_spec("managed")
     };
     let parent = source
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
@@ -62,7 +66,7 @@ fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal,
 
 fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent> {
     let now = UnixMillis::now();
-    let action = capsid_protocol::copy::Action::Download {
+    let action = copy::Action::Download {
         path: b"/tmp/result".to_vec(),
     };
     let intent = Intent {
@@ -72,9 +76,9 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
         request: RequestId::new(),
         action_digest: protocol::action_digest(&action)?,
         created_at: now,
-        expires_at: now.after(300000),
+        expires_at: now.after(300_000),
         runtime_image: None,
-        temporary_bytes: capsid_protocol::copy::MAX_BYTES,
+        temporary_bytes: copy::MAX_BYTES,
         desired: Desired::Open,
     };
     delivery.command.sequence =
@@ -84,12 +88,12 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
     Ok(intent)
 }
 
-fn request(intent: &Intent) -> capsid_protocol::copy::Request {
-    capsid_protocol::copy::Request {
+fn request(intent: &Intent) -> copy::Request {
+    copy::Request {
         version: capsid_protocol::VERSION,
         attempt_id: intent.id,
         request_id: intent.request,
-        action: capsid_protocol::copy::Action::Download {
+        action: copy::Action::Download {
             path: b"/tmp/result".to_vec(),
         },
     }

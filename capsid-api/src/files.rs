@@ -3,9 +3,12 @@ use std::{path::PathBuf, time::Duration};
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_model::{AttemptId, api::CopyRequest};
+use capsid_protocol::copy;
 use capsid_runtime::Channel;
 use capsid_worker::management;
+use hyper::upgrade;
 use hyper_util::rt::TokioIo;
+use tokio::{runtime, task};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -32,21 +35,21 @@ pub(crate) async fn relay(
     id: AttemptId,
     staging: PathBuf,
     request: CopyRequest,
-    stream: hyper::upgrade::Upgraded,
+    stream: upgrade::Upgraded,
 ) -> Result<()> {
     let context = state.clone();
     let cancel = CancellationToken::new();
     let _cancel_on_drop = cancel.clone().drop_guard();
-    let result = tokio::task::spawn_blocking(move || {
+    let result = task::spawn_blocking(move || {
         let control = Local {
             state: context,
             id,
-            handle: tokio::runtime::Handle::current(),
+            handle: runtime::Handle::current(),
         };
         management::transfer::run(
             TokioIo::new(stream),
             staging,
-            capsid_protocol::copy::Request {
+            copy::Request {
                 version: capsid_protocol::VERSION,
                 attempt_id: id,
                 request_id: request.request_id,
@@ -66,7 +69,7 @@ pub(crate) async fn relay(
 struct Local {
     state: ApiState,
     id: AttemptId,
-    handle: tokio::runtime::Handle,
+    handle: runtime::Handle,
 }
 
 impl management::transfer::Control for Local {
@@ -74,7 +77,7 @@ impl management::transfer::Control for Local {
         self.handle.block_on(wait_ready(&self.state, self.id))
     }
 
-    fn finish(&self, _receipt: Option<&capsid_protocol::copy::Receipt>) -> Result<()> {
+    fn finish(&self, _receipt: Option<&copy::Receipt>) -> Result<()> {
         self.handle.block_on(close_and_wait(&self.state, self.id))
     }
 }

@@ -18,6 +18,7 @@ use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Retention};
 use capsid_volume::backup as volume_backup;
 use serde::{Deserialize, Serialize};
+use tokio::{task, time};
 
 use crate::{
     artifacts::{self, read_object_chunk},
@@ -95,7 +96,7 @@ pub async fn run(root: StateRoot, authority: Authority, connections: Arc<Control
         }
 
         last = error;
-        tokio::time::sleep(INTERVAL).await;
+        time::sleep(INTERVAL).await;
     }
 }
 
@@ -106,7 +107,7 @@ async fn replicate(
 ) -> Result<()> {
     let (missing, bundles, exported, backups, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
-        tokio::task::spawn_blocking(move || -> Result<_> {
+        task::spawn_blocking(move || -> Result<_> {
             let store = ControllerStore::open(&authority)?;
             let missing: Vec<_> = store
                 .referenced_images()?
@@ -170,7 +171,7 @@ async fn replicate(
                 error.category(),
                 format!("image {image} is unavailable from every peer ({reports})"),
             )
-            .with_source(error));
+            .with_source(*error));
         }
     }
 
@@ -245,7 +246,7 @@ async fn replicate(
 struct Unavailable {
     reports: String,
 
-    error: Error,
+    error: Box<Error>,
 }
 
 // Tries each peer in turn until one succeeds.
@@ -267,7 +268,7 @@ where
     }
     Err(Unavailable {
         reports: reports.join("; "),
-        error: last.unwrap_or_else(|| Error::not_found("no controller peer is known")),
+        error: Box::new(last.unwrap_or_else(|| Error::not_found("no controller peer is known"))),
     })
 }
 

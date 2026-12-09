@@ -1,6 +1,6 @@
 use std::{
     convert::Infallible,
-    future,
+    future, io,
     net::SocketAddr,
     num::NonZeroU64,
     sync::{
@@ -24,12 +24,13 @@ use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
 use capsid_network::protection;
 use capsid_p2p::Incoming;
-use hyper::{http::StatusCode, service::service_fn};
+use hyper::{http::StatusCode, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
     task::JoinSet,
+    time,
 };
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
@@ -202,7 +203,7 @@ impl Accepting {
                 }
                 // A new leader fences the previous leader's worker sessions;
                 // a failed attempt is retried while this controller leads.
-                () = tokio::time::sleep(LEADERSHIP_RETRY), if wanted && !leading => {
+                () = time::sleep(LEADERSHIP_RETRY), if wanted && !leading => {
                     self.lead().await;
                 }
                 accepted = accept_tcp(tcp.as_ref()) => {
@@ -292,7 +293,7 @@ async fn client<T: Stream + 'static>(
     let _ = control::serve(stream, acceptor, connection).await;
 }
 
-async fn accept_tcp(listener: Option<&TcpListener>) -> std::io::Result<(TcpStream, SocketAddr)> {
+async fn accept_tcp(listener: Option<&TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
     match listener {
         Some(listener) => listener.accept().await,
         None => future::pending().await,
@@ -319,7 +320,7 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
         leaf.is_some_and(|value| controllers::authorize(&connection.identity, value).is_ok());
     let upgraded = Arc::new(AtomicBool::new(false));
     let switched = Arc::clone(&upgraded);
-    hyper::server::conn::http1::Builder::new()
+    http1::Builder::new()
         .keep_alive(controller)
         .timer(TokioTimer::new())
         .header_read_timeout(CONTROLLER_IDLE)

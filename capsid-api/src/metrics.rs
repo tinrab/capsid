@@ -5,6 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use capsid_core::sync;
 use capsid_error::Result;
 use capsid_model::{access::ObjectKind, api::route};
 
@@ -20,12 +21,12 @@ pub(crate) struct Requests(Mutex<BTreeMap<(String, u16), u64>>);
 
 impl Requests {
     pub(crate) fn count(&self, route: &str, status: u16) {
-        let mut counts = capsid_core::sync::lock(&self.0);
+        let mut counts = sync::lock(&self.0);
         *counts.entry((route.to_owned(), status)).or_default() += 1;
     }
 
     fn snapshot(&self) -> BTreeMap<(String, u16), u64> {
-        capsid_core::sync::lock(&self.0).clone()
+        sync::lock(&self.0).clone()
     }
 }
 

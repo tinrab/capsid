@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, future, time::Duration};
+use std::{collections::BTreeSet, fs, future, net::TcpListener, sync, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
@@ -8,12 +8,16 @@ use capsid_core::{Category, files, testing::Result};
 use capsid_error::{self as error, Error};
 use capsid_host::{StateRoot, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo};
-use capsid_membership::p2p::{PeerTraffic, install_peer_profile};
+use capsid_membership::{
+    p2p::{self, PeerTraffic, install_peer_profile},
+    peers,
+};
 use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis, versions};
 use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 use capsid_placement::node::{Ingress, NodeAddress};
+use tokio::{net::TcpStream, time};
 
-use crate::{Service, ingress_server};
+use crate::{Service, ingress_server, testing};
 
 fn address() -> Result<Multiaddr> {
     Ok(format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port()).parse()?)
@@ -89,7 +93,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         // Holding the endpoint shows that a libp2p controller never binds it,
         // without trusting a freed port to stay free.
         let held = (control == ControlTransport::Libp2p)
-            .then(|| std::net::TcpListener::bind(endpoint))
+            .then(|| TcpListener::bind(endpoint))
             .transpose()?;
         let info = service
             .initialize(NodeId::new(), endpoint.try_into()?, control)
@@ -115,7 +119,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             destination
         );
         if held.is_none() {
-            assert!(tokio::net::TcpStream::connect(endpoint).await.is_ok());
+            assert!(TcpStream::connect(endpoint).await.is_ok());
         }
 
         let retained = controller.cluster().identity();
@@ -162,9 +166,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         assert_eq!(bindings[0].generation, 2);
         assert_eq!(Identity::load(&worker.peer())?.peer_id(), worker_peer);
         let member = capsid_membership::load_membership(&worker, Role::Worker)?;
-        let mut network =
-            capsid_membership::p2p::Network::start(&worker, &member.cluster, PeerTraffic::Control)?
-                .ok_or("missing worker peer runtime")?;
+        let mut network = p2p::Network::start(&worker, &member.cluster, PeerTraffic::Control)?
+            .ok_or("missing worker peer runtime")?;
         network.require_data()?;
         if control == ControlTransport::Tcp {
             let mut unavailable = member.cluster.clone();
@@ -210,7 +213,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             assert_eq!(incoming.peer, controller_peer);
             assert_eq!(incoming.protocol, DATA_PROTOCOL);
             let forwarded = net::serve_bridged(incoming.stream, |socket| async {
-                let mut stream = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server))
+                let mut stream = tokio_rustls::TlsAcceptor::from(sync::Arc::new(server))
                     .accept(socket)
                     .await?;
                 let mut bytes = [0; 8];
@@ -222,15 +225,12 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 drop(stream);
                 result
             });
-            capsid_membership::p2p::with_authority(&worker, Role::Worker, incoming.peer, |_| {
-                forwarded
-            })
-            .await
+            p2p::with_authority(&worker, Role::Worker, incoming.peer, |_| forwarded).await
         };
         let requesting = async {
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-            let socket = capsid_membership::p2p::connect_data(&controller, route).await?;
-            let mut stream = tokio_rustls::TlsConnector::from(std::sync::Arc::new(client))
+            let socket = p2p::connect_data(&controller, route).await?;
+            let mut stream = tokio_rustls::TlsConnector::from(sync::Arc::new(client))
                 .connect(name, socket)
                 .await?;
             assert_eq!(stream.get_ref().1.alpn_protocol(), Some(alpn.as_slice()));
@@ -243,7 +243,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             assert!(stream.read_u8().await.is_err());
             Ok::<_, Error>(())
         };
-        let (served, requested) = tokio::time::timeout(Duration::from_secs(15), async {
+        let (served, requested) = time::timeout(Duration::from_secs(15), async {
             tokio::join!(serving, requesting)
         })
         .await?;
@@ -270,7 +270,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
 fn test_unknown_management_protocol_fails_before_creating_identity_or_profile() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
-    let mut config = capsid_membership::p2p::normalize_peer_profile(&profile(address()?, vec![]))?;
+    let mut config = p2p::normalize_peer_profile(&profile(address()?, vec![]))?;
     config
         .management
         .as_mut()
@@ -313,10 +313,10 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     let mut permission = permission(controller, vec![]);
     permission.protocols.remove(DATA_PROTOCOL);
     install_peer_profile(&worker, &profile(address()?, vec![permission]))?;
-    let mut identity = crate::testing::authority()?;
+    let mut identity = testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
-        capsid_membership::p2p::Network::start(&worker, &identity.info, PeerTraffic::Data)
+        p2p::Network::start(&worker, &identity.info, PeerTraffic::Data)
             .err()
             .map(|error| error.category()),
         Some(Category::InvalidInput)
@@ -344,10 +344,10 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
         .priority_protocols
         .clear();
     capsid_host::atomic_json(&path, &config)?;
-    let mut identity = crate::testing::authority()?;
+    let mut identity = testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
-        capsid_membership::p2p::Network::start(&worker, &identity.info, PeerTraffic::Control)
+        p2p::Network::start(&worker, &identity.info, PeerTraffic::Control)
             .err()
             .map(|error| error.category()),
         Some(Category::InvalidInput)
@@ -363,7 +363,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let node = StateRoot::new(temporary.path().join("worker"));
     let controller = Identity::create(&temporary.path().join("controller-peer"))?.peer_id();
     let endpoint = free_address()?.try_into()?;
-    let mut authority = crate::testing::bootstrap(NodeId::new(), endpoint)?;
+    let mut authority = testing::bootstrap(NodeId::new(), endpoint)?;
     authority.info.libp2p = Some(controller);
     let grant = capsid_cluster_protocol::Grant {
         cluster: authority.info,
@@ -403,7 +403,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
             .await
             .is_err()
     );
-    let expected = capsid_membership::p2p::normalize_peer_profile(&corrected)?;
+    let expected = p2p::normalize_peer_profile(&corrected)?;
     let actual: Config = capsid_identity::private_read(&node.peer().config())?;
     assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
@@ -416,7 +416,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
     let temporary = tempfile::tempdir()?;
     let node = StateRoot::new(temporary.path().join("worker"));
     let controller = Identity::create(&temporary.path().join("controller-peer"))?.peer_id();
-    let mut authority = crate::testing::authority()?;
+    let mut authority = testing::authority()?;
     authority.info.libp2p = Some(controller);
     let grant = capsid_cluster_protocol::Grant {
         cluster: authority.info,
@@ -507,12 +507,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         }
         {
             let member = capsid_membership::load_membership(&node, role)?;
-            let network = capsid_membership::p2p::Network::start(
-                &node,
-                &member.cluster,
-                PeerTraffic::Control,
-            )?
-            .ok_or("missing runtime")?;
+            let network = p2p::Network::start(&node, &member.cluster, PeerTraffic::Control)?
+                .ok_or("missing runtime")?;
             assert!(peers::activate(&node, old, &replacement, role).is_err());
             assert!(peers::configure_profile(&node, &original).is_err());
             assert!(!node.join("peer-activation.json").exists());
@@ -521,10 +517,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let mut updated = original.clone();
         updated.limits.connections += 1;
         let reservation = peers::configure_profile(&node, &updated)?;
-        assert_eq!(
-            capsid_membership::p2p::peer_memory_reservation(&node)?,
-            Some(reservation)
-        );
+        assert_eq!(p2p::peer_memory_reservation(&node)?, Some(reservation));
         let valid = fs::read(node.peer().config())?;
         updated.peers[0].protocols.remove(CONTROL_PROTOCOL);
         assert!(peers::configure_profile(&node, &updated).is_err());
@@ -541,10 +534,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         };
         capsid_host::atomic_json(&node.join("peer-activation.json"), &intent)?;
         let member = capsid_membership::load_membership(&node, role)?;
-        assert!(
-            capsid_membership::p2p::Network::start(&node, &member.cluster, PeerTraffic::Control)
-                .is_err()
-        );
+        assert!(p2p::Network::start(&node, &member.cluster, PeerTraffic::Control).is_err());
         assert!(!node.join("peer/peer.sock").exists());
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
@@ -672,13 +662,10 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     }
     let source_member = capsid_membership::load_membership(&source, Role::Worker)?;
     let destination_member = capsid_membership::load_membership(&destination, Role::Worker)?;
-    let source_network = capsid_membership::p2p::Network::start(
-        &source,
-        &source_member.cluster,
-        PeerTraffic::Control,
-    )?
-    .ok_or("missing source runtime")?;
-    let mut destination_network = capsid_membership::p2p::Network::start(
+    let source_network =
+        p2p::Network::start(&source, &source_member.cluster, PeerTraffic::Control)?
+            .ok_or("missing source runtime")?;
+    let mut destination_network = p2p::Network::start(
         &destination,
         &destination_member.cluster,
         PeerTraffic::Control,
@@ -705,27 +692,22 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                 .ok_or_else(|| Error::internal("destination runtime closed"))?;
             assert_eq!(incoming.peer, source_peer);
             assert_eq!(incoming.protocol, DATA_PROTOCOL);
-            capsid_membership::p2p::with_authority(
-                &destination,
-                Role::Worker,
-                incoming.peer,
-                |origin| {
-                    net::serve_bridged(incoming.stream, |socket| {
-                        ingress_server::serve(destination.clone(), socket, None, true, Some(origin))
-                    })
-                },
-            )
+            p2p::with_authority(&destination, Role::Worker, incoming.peer, |origin| {
+                net::serve_bridged(incoming.stream, |socket| {
+                    ingress_server::serve(destination.clone(), socket, None, true, Some(origin))
+                })
+            })
             .await
         };
         let requesting = async {
-            let socket = capsid_membership::p2p::connect_data(&source, route).await?;
+            let socket = p2p::connect_data(&source, route).await?;
             let mut stream = tokio_rustls::TlsConnector::from(Arc::new(client))
                 .connect(name, socket)
                 .await?;
             assert!(stream.read_u8().await.is_err());
             Ok::<_, Error>(())
         };
-        let (served, requested) = tokio::time::timeout(Duration::from_secs(15), async {
+        let (served, requested) = time::timeout(Duration::from_secs(15), async {
             tokio::join!(serving, requesting)
         })
         .await?;
@@ -798,7 +780,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let file = temporary.path().join("grant.json");
     capsid_host::atomic_json(&file, &grant)?;
     let enrolled = capsid_membership::join(&node, &file, None, Role::Worker).await?;
-    let proof = capsid_membership::peers::replacement_proof(&node, &replacement, Role::Worker)?;
+    let proof = peers::replacement_proof(&node, &replacement, Role::Worker)?;
     service.replace_peer(old, proof).await?;
     let member = capsid_membership::load_membership(&node, Role::Worker)?;
     // Peer replacement retires peer authority. The independently selected TCP

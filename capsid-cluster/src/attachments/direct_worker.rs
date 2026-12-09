@@ -14,12 +14,13 @@ use capsid_host::{
     net::{self, read_frame},
 };
 use capsid_identity::{PeerDigest, grant_live};
-use capsid_membership::load_membership;
+use capsid_membership::{load_membership, p2p};
 use capsid_model::{
     cluster::{Role, WorkerSession},
     time::UnixMillis,
 };
-use tokio::sync::watch;
+use tokio::{sync::watch, time};
+use tokio_rustls::server;
 
 use crate::{attachments::worker::answer, enrolled::ManagementHandle};
 
@@ -58,9 +59,9 @@ struct Admitted {
 // ticket it signs.
 async fn admit<T: Stream>(
     root: &StateRoot,
-    stream: &mut tokio_rustls::server::TlsStream<T>,
+    stream: &mut server::TlsStream<T>,
     context: &mut Context,
-    origin: Option<&capsid_membership::p2p::Origin>,
+    origin: Option<&p2p::Origin>,
 ) -> Result<Admitted> {
     let session = (*context.current.borrow_and_update())
         .ok_or_else(|| Error::busy("worker attachment session is not connected"))?;
@@ -110,7 +111,7 @@ async fn claim(root: &StateRoot, request: &DirectRequest) -> Result<()> {
                 return Ok::<(), Error>(());
             }
 
-            tokio::time::sleep(CLAIM_INTERVAL).await;
+            time::sleep(CLAIM_INTERVAL).await;
         }
     };
     capsid_host::with_deadline(CLAIM_TIMEOUT, "attachment claim", claiming).await?
@@ -123,9 +124,9 @@ async fn caller_left(socket: &impl AsFd) -> Result<()> {
 
 pub async fn serve<T>(
     root: StateRoot,
-    mut stream: tokio_rustls::server::TlsStream<T>,
+    mut stream: server::TlsStream<T>,
     mut context: Context,
-    origin: Option<capsid_membership::p2p::Origin>,
+    origin: Option<p2p::Origin>,
 ) -> Result<()>
 where
     T: Stream + AsFd + 'static,
@@ -164,7 +165,7 @@ where
     };
     let monitor = async {
         loop {
-            tokio::time::sleep(CHECK_INTERVAL).await;
+            time::sleep(CHECK_INTERVAL).await;
             control(&root, &request).await?;
         }
     };

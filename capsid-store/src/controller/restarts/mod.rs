@@ -114,12 +114,13 @@ pub(crate) fn start_again(
     request: RequestId,
     origin: Origin<'_>,
 ) -> Result<()> {
-    let mut moved = None;
-    if let Some(node) = instance.worker {
+    let moved = if let Some(node) = instance.worker {
         let target = placement::admit_restart(tx, instance, candidates)?;
         placement::admit_node(tx, target)?;
-        moved = (target != node).then_some(target);
-    }
+        (target != node).then_some(target)
+    } else {
+        None
+    };
 
     request_in_transaction(tx, None, instance.id, request, OperationKind::Start, origin)?;
     if let Some(target) = moved {

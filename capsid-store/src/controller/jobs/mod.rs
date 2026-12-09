@@ -3,7 +3,7 @@ use capsid_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind, RequestId,
     WorkloadId,
     job::{
-        Outcome, RetryPlan, RetryRequest, Run, State,
+        self, Outcome, RetryPlan, RetryRequest, Run, State,
         schedule::{self, Concurrency},
     },
     restart::Origin,
@@ -166,7 +166,7 @@ fn settle_removal(
                 started,
             };
         } else if !matches!(run.state, State::Stopping { .. } | State::Retrying { .. })
-            && let Some(result) = capsid_model::job::known(&instance)
+            && let Some(result) = job::known(&instance)
         {
             run.attempts = run.attempts.max(1);
             run.state = State::Finished { result };
@@ -446,7 +446,7 @@ impl ControllerStore {
         };
 
         let before = workload.schedule.clone();
-        let mut state = before.clone().unwrap_or(schedule::State {
+        let mut state = before.clone().unwrap_or_else(|| schedule::State {
             last_slot: wall,
             ..Default::default()
         });

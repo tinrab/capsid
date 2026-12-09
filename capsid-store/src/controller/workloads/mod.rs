@@ -15,7 +15,7 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
     WorkloadId,
-    autoscale::Action,
+    autoscale::{Action, queue},
     publication::Http,
     restart::Origin,
     time::UnixMillis,
@@ -130,8 +130,8 @@ pub(crate) enum Request {
     Queue {
         target: String,
         workload: WorkloadId,
-        operation: Box<capsid_model::autoscale::queue::Operation>,
-        result: Box<capsid_model::autoscale::queue::State>,
+        operation: Box<queue::Operation>,
+        result: Box<queue::State>,
     },
     Deploy {
         spec: Box<Spec>,

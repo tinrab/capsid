@@ -7,6 +7,7 @@ use capsid_identity::{Certificate, SigningRequest};
 use capsid_membership::{join, probe, renew};
 use capsid_model::time::UnixMillis;
 use capsid_protocol::ContentDigest;
+use serde_json::value;
 
 use super::*;
 
@@ -42,7 +43,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
             "grant": grant,
             "node": node,
             "key": key.key,
-            "csr": encoding::serialize(&csr, serde_json::value::Serializer)?,
+            "csr": encoding::serialize(&csr, value::Serializer)?,
         }),
     )?;
     let request = Enrollment {

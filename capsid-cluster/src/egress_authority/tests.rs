@@ -1,5 +1,5 @@
 use capsid_cluster_protocol::sessions;
-use capsid_cluster_registry::{Moment, Worker};
+use capsid_cluster_registry::{Moment, Worker, placement};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::access;
 use capsid_error as error;
@@ -126,11 +126,9 @@ impl Fixture {
     }
 
     fn another_worker(&mut self) -> Result {
-        let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(
-            &StateRoot::new(self.cluster.path()),
-            &self.store,
-        )?
-        .ok_or("missing inventory")?;
+        let (_, nodes) =
+            placement::worker_inventory(&StateRoot::new(self.cluster.path()), &self.store)?
+                .ok_or("missing inventory")?;
         let report = nodes
             .into_iter()
             .find(|node| node.id == self.session.node)
@@ -424,11 +422,9 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let previous = fixture.epoch;
-    let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(
-        &StateRoot::new(fixture.cluster.path()),
-        &fixture.store,
-    )?
-    .ok_or("missing inventory")?;
+    let (_, nodes) =
+        placement::worker_inventory(&StateRoot::new(fixture.cluster.path()), &fixture.store)?
+            .ok_or("missing inventory")?;
     let report = nodes
         .into_iter()
         .find(|node| node.id == fixture.session.node)

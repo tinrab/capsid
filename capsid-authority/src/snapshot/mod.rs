@@ -1,4 +1,5 @@
 use std::{
+    fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
@@ -55,7 +56,7 @@ pub struct Backup {
 
     pub index: u64,
 
-    pub file: std::fs::File,
+    pub file: fs::File,
 }
 
 impl Authority {

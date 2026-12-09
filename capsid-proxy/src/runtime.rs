@@ -19,6 +19,7 @@ use capsid_publication::{
 };
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
+use tokio::time;
 
 use crate::{
     agent::{self, Agent},
@@ -279,7 +280,7 @@ impl<'a> ServiceProxy<'a> {
                     return Ok(());
                 }
 
-                tokio::time::sleep(POLL_INTERVAL).await;
+                time::sleep(POLL_INTERVAL).await;
             }
         };
         let result = tokio::select! {

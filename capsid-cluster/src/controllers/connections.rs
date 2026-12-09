@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    io,
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::Duration,
@@ -8,6 +9,7 @@ use std::{
 use capsid_cluster_protocol::{
     CLUSTER_HOST, CONTROLLER_BODY_LIMIT, HttpError, Route, Traffic, connect_tls,
 };
+use capsid_core::sync;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::{Identity, SigningRequest};
@@ -48,7 +50,7 @@ impl capsid_raft::Transport for RaftPeers {
         _target: MemberId,
         node: &BasicNode,
         request: RaftRequest,
-    ) -> std::io::Result<RaftResponse> {
+    ) -> io::Result<RaftResponse> {
         self.0
             .raft(&node.addr, request)
             .await
@@ -82,7 +84,7 @@ impl ControllerConnections {
 
     #[cfg(test)]
     pub fn idle(&self) -> usize {
-        capsid_core::sync::lock(&self.idle).len()
+        sync::lock(&self.idle).len()
     }
 
     pub async fn request(
@@ -97,7 +99,7 @@ impl ControllerConnections {
             return Err(Error::invalid("controller request exceeds its size limit"));
         }
 
-        let idle = capsid_core::sync::lock(&self.idle).remove(&address);
+        let idle = sync::lock(&self.idle).remove(&address);
         if let Some(sender) = idle
             && let Ok(result) = exchange(sender, route, body.clone()).await
         {
@@ -119,7 +121,7 @@ impl ControllerConnections {
         address: SocketAddr,
         (sender, status, bytes): (Sender, StatusCode, Bytes),
     ) -> Result<Vec<u8>> {
-        capsid_core::sync::lock(&self.idle).insert(address, sender);
+        sync::lock(&self.idle).insert(address, sender);
         if status != StatusCode::OK {
             return Err(Error::response(status, &bytes));
         }
@@ -147,7 +149,7 @@ impl ControllerConnections {
 
     fn credentials(&self, identity: &Identity) -> Result<capsid_identity::Issued> {
         let current = UnixMillis::now();
-        let mut cached = capsid_core::sync::lock(&self.credentials);
+        let mut cached = sync::lock(&self.credentials);
         if let Some(cached) = cached.as_ref()
             && cached.expires_at > current + CREDENTIAL_REFRESH
         {

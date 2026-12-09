@@ -72,7 +72,7 @@ fn test_a_system_workload_runs_one_replica_on_each_covered_worker() -> Result {
         serde_json::json!({"mode": "cluster", "labels": {"zone": "a"}}),
     )?;
     assert!(workload.system);
-    assert!(workload.replicas.is_empty());
+    assert_eq!(workload.replicas, []);
 
     let gpu = labels(&[("gpu", "yes")])?;
     let workers = [

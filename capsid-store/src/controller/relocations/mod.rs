@@ -200,7 +200,9 @@ impl ControllerStore {
                     && let Some(allowance) = budget::allowance(&self.connection, &workload)?
                     && budget::instance_ready(&self.connection, &instance)?
                 {
-                    let spare = spare.entry(workload.id).or_insert(allowance.spare());
+                    let spare = spare
+                        .entry(workload.id)
+                        .or_insert_with(|| allowance.spare());
                     if *spare == 0 {
                         continue;
                     }

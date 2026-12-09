@@ -7,11 +7,12 @@ use capsid_model::{
     api::Creation,
     execution::HISTORY_CAPACITY,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
-    restart::{Origin, Phase, Policy},
-    run::RunIntent,
+    restart::{self, Origin, Phase, Policy},
+    run::{self, RunIntent},
     time::UnixMillis,
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
+use capsid_protocol::copy;
 use rusqlite::{Connection, params};
 
 use crate::{
@@ -316,8 +317,7 @@ pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Resu
         return Ok(());
     }
 
-    let name = matches!(intent.state, capsid_model::run::State::Pending { .. })
-        .then_some(&intent.run.name);
+    let name = matches!(intent.state, run::State::Pending { .. }).then_some(&intent.run.name);
     records::update(
         connection,
         UPDATE_INTENT,
@@ -333,7 +333,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         instance: InstanceId,
-        action: &capsid_protocol::copy::Action,
+        action: &copy::Action,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         bind_copy_in(&tx, request, instance, action)?;
@@ -904,9 +904,7 @@ fn begin_attempt(
     let unknown_recovery = matches!(origin, Origin::Policy { .. })
         && instance.spec.restart == Policy::UnlessStopped
         && matches!(instance.observed, ObservedState::Unknown { .. });
-    if (!stopped && !unknown_recovery)
-        || (instance.desired != DesiredState::Stopped && !unknown_recovery)
-    {
+    if !unknown_recovery && (!stopped || instance.desired != DesiredState::Stopped) {
         return Err(StoreError::conflict(
             "start requires a stopped or failed instance; stop and confirm termination first",
         ));
@@ -932,7 +930,7 @@ fn begin_attempt(
         INSERT_ATTEMPT_HISTORY,
         params![previous.id, id, records::encode(&previous)?],
     )?;
-    if !capsid_model::restart::unallocated_admission(instance) {
+    if !restart::unallocated_admission(instance) {
         instance.previous_attempt = Some(instance.attempt);
     }
 
@@ -990,7 +988,7 @@ pub(crate) fn bind_copy_in(
     connection: &Connection,
     request: RequestId,
     instance: InstanceId,
-    action: &capsid_protocol::copy::Action,
+    action: &copy::Action,
 ) -> Result<()> {
     let old: Option<(InstanceId, String)> =
         records::row(connection, COPY_REQUEST_BY_REQUEST, [request], |row| {
@@ -1003,7 +1001,7 @@ pub(crate) fn bind_copy_in(
             ));
         }
 
-        let original: capsid_protocol::copy::Action = records::decode(&original)?;
+        let original: copy::Action = records::decode(&original)?;
         if original != *action {
             return Err(StoreError::conflict(
                 "copy request ID was already bound to different contents or destination",
@@ -1016,7 +1014,7 @@ pub(crate) fn bind_copy_in(
         connection,
         COUNT_COPY_REQUESTS_BY_INSTANCE,
         [instance],
-        len_u64(capsid_protocol::copy::MAX_HISTORY),
+        len_u64(copy::MAX_HISTORY),
         || {
             StoreError::quota_exceeded(
                 "copy request history limit reached for this instance; existing receipts remain available",

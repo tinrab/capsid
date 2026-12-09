@@ -1,3 +1,4 @@
+use capsid_cluster_registry::placement;
 use capsid_controller::{Context, Request};
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
@@ -56,17 +57,16 @@ impl Request for Create {
         }
 
         if let Some(node) = request.worker {
-            let candidate = capsid_cluster_registry::placement::placement_candidates(
-                context.root,
-                context.store,
-            )?
-            .into_iter()
-            .find(|candidate| {
-                candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
-            })
-            .ok_or_else(|| {
-                Error::busy("volume creation requires the owning worker online with volume support")
-            })?;
+            let candidate = placement::placement_candidates(context.root, context.store)?
+                .into_iter()
+                .find(|candidate| {
+                    candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
+                })
+                .ok_or_else(|| {
+                    Error::busy(
+                        "volume creation requires the owning worker online with volume support",
+                    )
+                })?;
             context
                 .store
                 .admit_remote_volume(node, &candidate.report, spec.size_mib)?;
@@ -188,17 +188,14 @@ impl Request for Move {
         let volume = context.store.find_volume(&self.target)?;
         let node = match self.request.node {
             Some(node) => {
-                let candidate = capsid_cluster_registry::placement::placement_candidates(
-                    context.root,
-                    context.store,
-                )?
-                .into_iter()
-                .find(|candidate| {
-                    candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
-                })
-                .ok_or_else(|| {
-                    Error::busy("a volume moves only to an online worker with volume support")
-                })?;
+                let candidate = placement::placement_candidates(context.root, context.store)?
+                    .into_iter()
+                    .find(|candidate| {
+                        candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
+                    })
+                    .ok_or_else(|| {
+                        Error::busy("a volume moves only to an online worker with volume support")
+                    })?;
                 if volume.moving.is_none() {
                     context.store.admit_remote_volume(
                         node,
@@ -328,12 +325,13 @@ impl Request for Restore {
 
         let old = context.store.find_volume(&self.target)?;
         let node = match (self.request.node, old.worker) {
-            (Some(node), _) => Some(admit_on(&context, node, old.spec.size_mib)?),
             (None, Some(_)) if old.state == State::Lost => Some(
                 relocation::volume_target(context.root, context.store, &old)?
                     .ok_or_else(|| Error::busy("no online worker has room for the volume"))?,
             ),
-            (None, Some(node)) => Some(admit_on(&context, node, old.spec.size_mib)?),
+            (Some(node), _) | (None, Some(node)) => {
+                Some(admit_on(&context, node, old.spec.size_mib)?)
+            }
             (None, None) => {
                 volume::check_backend(context.root)?;
                 context
@@ -349,13 +347,10 @@ impl Request for Restore {
 }
 
 fn admit_on(context: &Context<'_>, node: NodeId, size_mib: u64) -> Result<NodeId> {
-    let candidate =
-        capsid_cluster_registry::placement::placement_candidates(context.root, context.store)?
-            .into_iter()
-            .find(|candidate| {
-                candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
-            })
-            .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
+    let candidate = placement::placement_candidates(context.root, context.store)?
+        .into_iter()
+        .find(|candidate| candidate.node == node && candidate.report.has(Capability::RemoteVolumes))
+        .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
     context
         .store
         .admit_remote_volume(node, &candidate.report, size_mib)?;

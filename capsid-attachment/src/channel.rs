@@ -6,6 +6,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use capsid_core::sync;
 use capsid_error::Result;
 use capsid_host::net::read_frame;
 use capsid_model::{AttemptId, TicketId};
@@ -94,7 +95,8 @@ pub(crate) struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Some(entry) = capsid_core::sync::lock(&self.broker.entries).remove(&self.id) {
+        let removed = sync::lock(&self.broker.entries).remove(&self.id);
+        if let Some(entry) = removed {
             entry.cancel.cancel();
         }
     }

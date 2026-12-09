@@ -12,6 +12,7 @@ use capsid_model::{
         Intent, State, Workspace,
     },
 };
+use capsid_protocol::workspace::RequiredMount;
 pub use observations::GrantReport;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -179,11 +180,11 @@ pub(crate) fn protects_instance(connection: &Connection, id: InstanceId) -> Resu
 pub(crate) fn startup_mounts(
     connection: &Connection,
     id: InstanceId,
-) -> Result<Vec<capsid_protocol::workspace::RequiredMount>> {
+) -> Result<Vec<RequiredMount>> {
     Ok(attachments(connection, None, Some(id))?
         .into_iter()
         .filter(|value| value.intent == Intent::Attached)
-        .map(|value| capsid_protocol::workspace::RequiredMount {
+        .map(|value| RequiredMount {
             attachment: value.id,
             target: value.target,
             access: value.access,

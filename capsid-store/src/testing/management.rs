@@ -11,6 +11,7 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::node::{Capability, Capacity, Report, Scheduling};
+use capsid_protocol::copy;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
@@ -115,13 +116,13 @@ impl Fixture {
             instance: self.delivery.command.instance.id,
             expected_attempt: self.delivery.command.instance.attempt,
             request: RequestId::new(),
-            action: capsid_protocol::copy::Action::Upload {
+            action: copy::Action::Upload {
                 path: "/data/result".into(),
                 identity: capsid_protocol::ContentDigest::of(b"b"),
                 durable: true,
             },
             runtime_image: Some(image_id('d')),
-            temporary_bytes: capsid_protocol::copy::MAX_BYTES,
+            temporary_bytes: copy::MAX_BYTES,
             now: UnixMillis::from_ms(1000),
         }
     }

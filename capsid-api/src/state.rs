@@ -1,13 +1,16 @@
 use std::{
     collections::HashSet,
+    net::SocketAddr,
     os::fd::{AsFd, OwnedFd},
     sync::{Arc, Mutex},
 };
 
 use axum::{
     Json,
+    extract::connect_info::Connected,
     http::{HeaderMap, header},
     response::{IntoResponse, Response},
+    serve,
 };
 use capsid_artifact::ArtifactCache;
 use capsid_authority::Commits;
@@ -17,7 +20,9 @@ use capsid_controller::{self as controller, Request};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, net, secret::Keyring};
 use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
-use tokio::sync::Semaphore;
+use hyper::upgrade;
+use hyper_util::rt;
+use tokio::{net::UnixListener, sync::Semaphore};
 
 use crate::{activity, delegations, metrics, rates, sessions, tokens::Caller, transfers};
 
@@ -36,12 +41,8 @@ impl PeerSocket {
     }
 }
 
-impl
-    axum::extract::connect_info::Connected<
-        axum::serve::IncomingStream<'_, tokio::net::UnixListener>,
-    > for PeerSocket
-{
-    fn connect_info(stream: axum::serve::IncomingStream<'_, tokio::net::UnixListener>) -> Self {
+impl Connected<serve::IncomingStream<'_, UnixListener>> for PeerSocket {
+    fn connect_info(stream: serve::IncomingStream<'_, UnixListener>) -> Self {
         Self::of(stream.io())
     }
 }
@@ -62,7 +63,7 @@ pub(crate) struct ApiState {
 
     pub(crate) commits: Arc<Commits>,
 
-    pub(crate) api_listen: Option<std::net::SocketAddr>,
+    pub(crate) api_listen: Option<SocketAddr>,
 
     pub(crate) open_sessions: Arc<sessions::Sessions>,
 
@@ -119,11 +120,11 @@ pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> 
 }
 
 pub(crate) async fn proxy_session(
-    upgraded: hyper::upgrade::Upgraded,
+    upgraded: upgrade::Upgraded,
     mut guest: impl Stream,
     descriptor: Arc<OwnedFd>,
 ) -> Result<()> {
-    let mut client = hyper_util::rt::TokioIo::new(upgraded);
+    let mut client = rt::TokioIo::new(upgraded);
     let relay = async { net::copy(&mut client, &mut guest).await.map(|_| ()) };
     tokio::select! {
         result = relay => Ok(result?),

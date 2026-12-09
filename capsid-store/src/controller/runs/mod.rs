@@ -6,7 +6,7 @@ use capsid_model::{
     api::Creation,
     execution::ACTIVE_CAPACITY,
     restart::Control,
-    run::{RunIntent, RunSource, RunStage},
+    run::{self, RunIntent, RunSource, RunStage},
     time::UnixMillis,
 };
 use capsid_placement::Candidate;
@@ -290,7 +290,7 @@ impl ControllerStore {
             project,
             run,
             source,
-            state: capsid_model::run::State::Pending {
+            state: run::State::Pending {
                 stage: RunStage::Queued,
                 blocked: None,
             },
@@ -309,15 +309,11 @@ impl ControllerStore {
         records::list(&self.connection, LIST_RUN_INTENTS, [self.scope.glob()])
     }
 
-    pub fn advance_run(
-        &mut self,
-        request: RequestId,
-        state: capsid_model::run::State,
-    ) -> Result<RunIntent> {
+    pub fn advance_run(&mut self, request: RequestId, state: run::State) -> Result<RunIntent> {
         let tx = self.connection.write()?;
         let mut intent = get_intent(&tx, request)?
             .ok_or_else(|| StoreError::missing(Resource::Run, request.to_string()))?;
-        if !matches!(intent.state, capsid_model::run::State::Pending { .. }) {
+        if !matches!(intent.state, run::State::Pending { .. }) {
             return Ok(intent);
         }
 
@@ -335,16 +331,12 @@ impl ControllerStore {
             .get_run_intent(request)?
             .ok_or_else(|| StoreError::missing(Resource::Run, request.to_string()))?;
         match intent.state {
-            capsid_model::run::State::Pending { .. } => {
-                self.advance_run(request, capsid_model::run::State::Cancelled)
-            }
-            capsid_model::run::State::Cancelled => Ok(intent),
-            capsid_model::run::State::Created { instance } => Err(StoreError::conflict(format!(
+            run::State::Pending { .. } => self.advance_run(request, run::State::Cancelled),
+            run::State::Cancelled => Ok(intent),
+            run::State::Created { instance } => Err(StoreError::conflict(format!(
                 "run request already created instance {instance}; use stop on that instance"
             ))),
-            capsid_model::run::State::Failed { .. } => {
-                Err(StoreError::conflict("run request already failed"))
-            }
+            run::State::Failed { .. } => Err(StoreError::conflict("run request already failed")),
         }
     }
 
@@ -559,7 +551,7 @@ fn record_creation(
     }
 
     if let Some(mut intent) = intent {
-        intent.state = capsid_model::run::State::Created {
+        intent.state = run::State::Created {
             instance: instance.id,
         };
         update_intent(tx, &intent)?;
@@ -661,7 +653,7 @@ fn admit_creation(
 
     if intent
         .as_ref()
-        .is_some_and(|intent| !matches!(intent.state, capsid_model::run::State::Pending { .. }))
+        .is_some_and(|intent| !matches!(intent.state, run::State::Pending { .. }))
     {
         return Err(StoreError::conflict("run request is already terminal"));
     }
@@ -718,7 +710,9 @@ fn launch_project(
         ));
     }
 
-    Ok(derived.or(scope.project()).unwrap_or(ProjectId::DEFAULT))
+    Ok(derived
+        .or_else(|| scope.project())
+        .unwrap_or(ProjectId::DEFAULT))
 }
 
 #[cfg(test)]

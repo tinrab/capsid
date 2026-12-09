@@ -1,3 +1,5 @@
+use std::result;
+
 use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateRoot,
@@ -134,7 +136,7 @@ impl Streams {
     }
 }
 
-fn report_stream(result: std::result::Result<Result<()>, JoinError>) {
+fn report_stream(result: result::Result<Result<()>, JoinError>) {
     if let Err(error) = result.map_err(Error::from).flatten() {
         STREAM_ERRORS.report(&error);
     }

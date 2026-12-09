@@ -5,6 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{AttemptId, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId};
 use serde::Serialize;
+use tokio::task;
 
 const ENABLED: bool = cfg!(feature = "fault-injection");
 const HOLD_INTERVAL: Duration = Duration::from_millis(10);
@@ -217,7 +218,7 @@ pub async fn delay_reply(
 
 async fn hold_reply(root: &StateRoot, name: &str, binding: String) -> Result<bool> {
     let (root, name) = (root.to_owned(), name.to_owned());
-    tokio::task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         let Some(fault) = Fault::selected(&root, &name, &binding)? else {
             return Ok(false);
         };
@@ -236,7 +237,7 @@ pub async fn reject_egress_launch(root: &StateRoot, attempt: AttemptId) -> Resul
     }
 
     let root = root.to_owned();
-    tokio::task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         let Some(fault) = Fault::armed(&root, "egress_launch_rejected")? else {
             return Ok(());
         };

@@ -17,14 +17,15 @@ use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
 use capsid_cluster::{Service, egress_authority};
 use capsid_controller::Channel;
-use capsid_core::{ErrorReport, diagnostic, files};
+use capsid_core::{ErrorReport, diagnostic, files, sync};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net::bind_unserved_socket, secret::Keyring};
 use capsid_model::{
     NodeId, RuntimeMode,
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
 };
-use tokio::{net::UnixListener, sync::Semaphore};
+use capsid_protocol::{copy, session};
+use tokio::{net::UnixListener, sync::Semaphore, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -77,8 +78,8 @@ pub async fn serve(
         root: Arc::new(config.root),
         controller: config.controller,
         uploads: config.uploads,
-        sessions: Arc::new(Semaphore::new(capsid_protocol::session::MAX_ACTIVE)),
-        copies: Arc::new(Semaphore::new(capsid_protocol::copy::MAX_ACTIVE)),
+        sessions: Arc::new(Semaphore::new(session::MAX_ACTIVE)),
+        copies: Arc::new(Semaphore::new(copy::MAX_ACTIVE)),
         egress_calls: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
         management_attachments: Arc::new(Mutex::new(HashSet::new())),
         mode: config.mode,
@@ -158,7 +159,7 @@ async fn stored_api(state: &ApiState, node: NodeId) -> SocketAddr {
             Err(error) => diagnostic::warning!("network API address: {}", error.report()),
         }
 
-        tokio::time::sleep(API_ADDRESS_POLL).await;
+        time::sleep(API_ADDRESS_POLL).await;
     }
 }
 
@@ -251,7 +252,7 @@ struct Leaders(Mutex<HashMap<u64, NodeId>>);
 
 impl Leaders {
     async fn node(&self, state: &ApiState, member: u64) -> Option<NodeId> {
-        if let Some(node) = capsid_core::sync::lock(&self.0).get(&member) {
+        if let Some(node) = sync::lock(&self.0).get(&member) {
             return Some(*node);
         }
 
@@ -261,7 +262,7 @@ impl Leaders {
             .await
             .ok()
             .flatten()?;
-        capsid_core::sync::lock(&self.0).insert(member, node);
+        sync::lock(&self.0).insert(member, node);
         Some(node)
     }
 }

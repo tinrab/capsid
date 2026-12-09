@@ -14,6 +14,7 @@ use capsid_model::{
     bundle::{Bundle, MAX_BYTES},
 };
 use capsid_protocol::ContentDigest;
+use tokio::task;
 
 use crate::{
     ApiState,
@@ -38,7 +39,7 @@ async fn push(state: ApiState, Path(id): Path<ContentDigest>, body: Body) -> Res
         .map_err(|_| Error::quota_exceeded("a bundle upload exceeds 64 MiB"))?;
         let root = Arc::clone(&state.root);
         let bundle =
-            tokio::task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))
+            task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))
                 .await??;
         state.reply(control::Record { bundle }).await
     })
@@ -55,7 +56,7 @@ async fn remove(state: ApiState, Path(id): Path<ContentDigest>) -> Result<Json<C
     if !held {
         let root = Arc::clone(&state.root);
         let removed = id.clone();
-        tokio::task::spawn_blocking(move || bundle::remove(&root, &removed)).await??;
+        task::spawn_blocking(move || bundle::remove(&root, &removed)).await??;
     }
     Ok(Json(id))
 }

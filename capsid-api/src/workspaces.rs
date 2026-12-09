@@ -17,6 +17,7 @@ use capsid_model::{
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
 use capsid_workspace_host::data;
+use hyper::upgrade;
 
 use crate::{
     ApiState,
@@ -76,7 +77,7 @@ async fn remove(
 
 async fn data(state: ApiState, mut request: Request) -> Result<Response> {
     data::require_upgrade(request.headers())?;
-    let upgrade = hyper::upgrade::on(&mut request);
+    let upgrade = upgrade::on(&mut request);
     let body = to_bytes(request.into_body(), MAX_SOURCE_BYTES)
         .await
         .map_err(|error| Error::invalid("workspace data source is too large").with_source(error))?;

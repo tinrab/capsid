@@ -14,7 +14,7 @@ use capsid_model::{
     management::{self as protocol, Intent, Observation, State},
     time::UnixMillis,
 };
-use capsid_protocol::{ContentDigest, reason};
+use capsid_protocol::{ContentDigest, copy, reason};
 use capsid_runtime::{Channel, ManagementRuntime};
 use capsid_worker::{
     Worker,
@@ -37,12 +37,12 @@ pub struct Message {
 
 enum Operation {
     Begin {
-        request: capsid_protocol::copy::Request,
+        request: copy::Request,
         owner: Owner,
     },
     Status,
     Close {
-        receipt: Option<capsid_protocol::copy::Receipt>,
+        receipt: Option<copy::Receipt>,
     },
 }
 
@@ -105,7 +105,7 @@ impl Handle {
     pub fn acquire(
         &self,
         id: AttemptId,
-        request: capsid_protocol::copy::Request,
+        request: copy::Request,
         cancel: CancellationToken,
     ) -> Result<Session> {
         let lifetime = Arc::new(());
@@ -140,7 +140,7 @@ impl management::transfer::Control for Session {
         Self::ready(self)
     }
 
-    fn finish(&self, receipt: Option<&capsid_protocol::copy::Receipt>) -> Result<()> {
+    fn finish(&self, receipt: Option<&copy::Receipt>) -> Result<()> {
         Self::finish(self, receipt)
     }
 }
@@ -165,7 +165,7 @@ impl Session {
         .ok_or_else(|| Error::timed_out("worker management startup timed out"))
     }
 
-    pub fn finish(&self, receipt: Option<&capsid_protocol::copy::Receipt>) -> Result<()> {
+    pub fn finish(&self, receipt: Option<&copy::Receipt>) -> Result<()> {
         self.handle.call(
             self.id,
             Operation::Close {
@@ -433,7 +433,7 @@ impl Coordinator {
         Ok(())
     }
 
-    fn observe(&mut self, intent: &Intent, journal: &mut WorkerJournal) -> Result<()> {
+    fn observe(&self, intent: &Intent, journal: &mut WorkerJournal) -> Result<()> {
         let fact = Self::fact(journal, intent)?;
         if self.jobs.ids().contains(&intent.id) {
             let next = match self.jobs.state(intent.id)? {

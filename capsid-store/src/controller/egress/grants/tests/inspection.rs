@@ -1,3 +1,5 @@
+use std::result;
+
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_egress::{
@@ -98,7 +100,7 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
     drop(store);
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let closed = store.inspect_egress_grant(grant.id, UnixMillis::from_ms(2200))?;
-    assert!(closed.open_operations.is_empty());
+    assert_eq!(closed.open_operations, []);
     assert_eq!(
         closed.remaining,
         Allowance {
@@ -230,7 +232,7 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
             .query_map(params![grant.id, None::<RequestId>], |row| {
                 row.get::<_, String>(3)
             })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
+            .collect::<result::Result<Vec<_>, _>>()?
             .join("\n");
         assert!(
             plan.contains("SEARCH egress_operations"),

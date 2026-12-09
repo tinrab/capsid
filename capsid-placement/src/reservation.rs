@@ -1,6 +1,7 @@
 use std::ops::{Add, AddAssign};
 
 use capsid_core::units::mib;
+use capsid_egress::gateway;
 use capsid_model::{EgressPolicy, Isolation, Resources, Runtime, volume};
 use capsid_runtime::docker;
 
@@ -117,7 +118,7 @@ impl Footprint<'_> {
                 },
             )
             .saturating_add(if self.egress.policy().is_some() {
-                capsid_egress::gateway::MEMORY_MIB
+                gateway::MEMORY_MIB
             } else {
                 0
             })

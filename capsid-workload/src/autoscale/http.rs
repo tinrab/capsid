@@ -122,10 +122,14 @@ fn settled(needed: u64, policy: &Policy) -> Progress {
 
 #[cfg(test)]
 mod tests {
+    use std::process;
+
     use capsid_authority::Authority;
     use capsid_core::{files, testing::Result};
     use capsid_host::StateRoot;
-    use capsid_model::{RequestId, Valid, WorkloadId, time::UnixMillis, versions, workload::Spec};
+    use capsid_model::{
+        RequestId, Valid, WorkloadId, publication::Http, time::UnixMillis, versions, workload::Spec,
+    };
 
     use super::*;
     use crate::autoscale::Controller;
@@ -154,9 +158,9 @@ mod tests {
             &serde_json::json!({"version":versions::STATE_RECORD,"generation":1,"targets":[]}),
         )?;
         let mut snapshot = serde_json::json!({"version":versions::STATE_RECORD,"workload":workload.id,"host_boot_id":boot.boot_id,
-            "process":capsid_host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
+            "process":capsid_host::process_identity(process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
             "metrics":{"version":versions::STATE_RECORD,"collected_at":boot},
-            "http":{"limits":capsid_model::publication::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
+            "http":{"limits":Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
         runtime.scale(&state, &mut store, policy.clone(), UnixMillis::now(), &boot)?;
         assert_eq!(store.find_workload("api")?.desired_replicas, 0);

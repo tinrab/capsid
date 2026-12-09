@@ -12,10 +12,13 @@ use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
     http::{Request, Response, StatusCode},
-    upgrade::{OnUpgrade, Upgraded},
+    upgrade::{self, OnUpgrade, Upgraded},
 };
 use hyper_util::rt::TokioIo;
-use tokio::io::DuplexStream;
+use tokio::{
+    io::{self, DuplexStream},
+    time,
+};
 
 use crate::{
     dispatch::AttachmentCheck,
@@ -32,7 +35,7 @@ pub(crate) async fn serve(
     connection: Connection,
 ) -> Result<Response<Full<Bytes>>> {
     let peer = connection.admit(route, peer).await?;
-    let upgrade = hyper::upgrade::on(&mut request);
+    let upgrade = upgrade::on(&mut request);
     let upgrading = hop::requests_upgrade(request.headers(), ATTACHMENT_PROTOCOL);
     let bytes = body(request, route).await?;
     let (session, claim) = if route == Route::Attachments {
@@ -89,7 +92,7 @@ impl Attachment {
             response,
             cancel,
         } = claimed;
-        let Ok(Ok(upgraded)) = tokio::time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
+        let Ok(Ok(upgraded)) = time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
             let _ = response.send(Err(Error::busy(
                 "worker attachment upgrade failed; the operation was not started",
             )));
@@ -129,7 +132,7 @@ impl Attachment {
             return;
         }
 
-        let (channel, mut relay) = tokio::io::duplex(net::RELAY_BUFFER_BYTES);
+        let (channel, mut relay) = io::duplex(net::RELAY_BUFFER_BYTES);
         if response.send(Ok(channel)).is_err() {
             return;
         }
@@ -171,7 +174,7 @@ impl Attachment {
                     access,
                 })
                 .await?;
-            tokio::time::sleep(CHECK_INTERVAL).await;
+            time::sleep(CHECK_INTERVAL).await;
         }
     }
 }

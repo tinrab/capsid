@@ -57,8 +57,8 @@ fn pin(
         .spec
         .run(revision.id)
         .resolve(&image.id, &image.defaults)?;
-    resolved.mounts = revision.mounts.clone();
-    resolved.workspaces = revision.workspaces.clone();
+    resolved.mounts.clone_from(&revision.mounts);
+    resolved.workspaces.clone_from(&revision.workspaces);
     store.observe_revision_source(
         source,
         AcquisitionState::Ready {
@@ -263,6 +263,7 @@ fn create_volumes(
 mod tests {
     use std::fs;
 
+    use capsid_artifact::testing::manifest;
     use capsid_controller::testing;
     use capsid_core::{procfs, testing::Result};
     use capsid_host::StateRoot;
@@ -314,7 +315,7 @@ mod tests {
         fs::create_dir_all(root.image(&resolved.image))?;
         fs::write(
             root.image(&resolved.image).manifest(),
-            capsid_artifact::testing::manifest("unopened.ext4", &image_id('0'), 1, "/bin/true")?,
+            manifest("unopened.ext4", &image_id('0'), 1, "/bin/true")?,
         )?;
         core.worker.reserve_auxiliary(Some(Reservations {
             memory_mib: procfs::meminfo()?.total_mib,

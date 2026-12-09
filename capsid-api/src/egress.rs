@@ -24,7 +24,7 @@ use capsid_model::{
     api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
 };
 use serde::{Deserialize, de::DeserializeOwned};
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::{sync::OwnedSemaphorePermit, time};
 
 use crate::{
     ApiState, OCTET_STREAM,
@@ -41,7 +41,7 @@ async fn input<T: DeserializeOwned + Send>(
     request: HttpRequest,
 ) -> Result<(OwnedSemaphorePermit, T)> {
     let slot = net::admit(&state.egress_calls, "gateway authority")?;
-    let Json(value) = tokio::time::timeout(
+    let Json(value) = time::timeout(
         REQUEST_BODY_TIMEOUT,
         Json::<T>::from_request(request, state),
     )

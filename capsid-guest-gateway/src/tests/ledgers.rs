@@ -1,3 +1,5 @@
+use std::result;
+
 use capsid_host::StateRoot;
 
 use capsid_core::{Categorized, Category, testing::Result};
@@ -5,20 +7,20 @@ use capsid_error::Error;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, LedgerId, NodeId, OperationKind, RequestId, Runtime, Valid,
     ledger::{
-        Access, AppendRequest, Appended, Binding, LeaseRequest, LedgerOperation, LedgerReply,
+        self, Access, AppendRequest, Appended, Binding, LeaseRequest, LedgerOperation, LedgerReply,
         Limits, Query, Spec, Writer,
     },
     time::UnixMillis,
 };
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{store, valid_name},
+    testing::{self, store, valid_name},
 };
 use serde_json::{Value, json};
 
 use super::*;
 
-fn conflicted<E: Categorized>(result: std::result::Result<LedgerReply, E>) -> bool {
+fn conflicted<E: Categorized>(result: result::Result<LedgerReply, E>) -> bool {
     result.is_err_and(|error| error.category() == Category::Conflict)
 }
 
@@ -58,7 +60,7 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         script_host: false,
         events: Default::default(),
         name: valid_name(name),
-        image: capsid_store::testing::image_id('0'),
+        image: testing::image_id('0'),
         argv: vec!["/app/hello".to_owned()],
         environment: Default::default(),
         process: Default::default(),
@@ -239,7 +241,7 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
     )));
     assert_eq!(
         store.read_ledger(ledger, Query::default())?.entries,
-        [] as [capsid_model::ledger::Entry; 0]
+        [] as [ledger::Entry; 0]
     );
     Ok(())
 }

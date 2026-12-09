@@ -50,7 +50,7 @@ fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_sus
     store.observe_worker_availability(3, &time("c", 0), slice::from_ref(&offline))?;
     assert_eq!(store.worker_unavailable(id)?, Some(unavailable));
     store.observe_worker_availability(3, &time("c", 1), &[worker(id, true)])?;
-    assert!(store.list_worker_losses()?.is_empty());
+    assert_eq!(store.list_worker_losses()?, []);
     Ok(())
 }
 
@@ -538,7 +538,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     }
     let (stateful, replica) = services.remove(0);
     let (web, _) = services.remove(0);
-    assert!(store.recovery_moves()?.is_empty());
+    assert_eq!(store.recovery_moves()?, []);
 
     store.forget_worker(lost, RequestId::new(), UnixMillis::from_ms(3))?;
     // A stateless replica is replaced right away; the stateful one waits for
@@ -573,7 +573,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     assert_eq!(record.workload, Some(stateful.id));
     assert_eq!(record.name, "stateful");
     assert_eq!(record.state, relocation::State::Stopping);
-    assert!(store.recovery_moves()?.is_empty());
+    assert_eq!(store.recovery_moves()?, []);
 
     let restored = store.restore_volume(
         data.id.to_string(),

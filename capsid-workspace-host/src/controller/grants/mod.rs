@@ -394,7 +394,7 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Res
             )?;
         }
         StorageGrantState::Active if matches!(work.action, Action::Inspect) => {}
-        _ => {
+        StorageGrantState::Active => {
             return Err(Error::internal(
                 "storage has not confirmed grant revocation",
             ));

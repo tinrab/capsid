@@ -3,12 +3,12 @@ use capsid_error::Result;
 use capsid_guest_gateway::{self as guest, GuestCall, GuestReply};
 use capsid_model::{
     RequestId, Valid,
-    ledger::{AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
+    ledger::{self, AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
 };
 
 pub(crate) struct Create {
     pub request_id: RequestId,
-    pub spec: capsid_model::ledger::Spec,
+    pub spec: ledger::Spec,
 }
 
 impl Request for Create {
@@ -107,13 +107,13 @@ pub(crate) struct Snapshot {
 }
 
 impl Request for Snapshot {
-    type Reply = capsid_model::ledger::Snapshot;
+    type Reply = ledger::Snapshot;
 
     fn request_id(&self) -> Option<RequestId> {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<capsid_model::ledger::Snapshot> {
+    fn run(self, context: Context<'_>) -> Result<ledger::Snapshot> {
         let ledger = context.store.find_ledger(&self.target)?.id;
         Ok(context
             .store

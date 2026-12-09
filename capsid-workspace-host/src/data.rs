@@ -21,13 +21,18 @@ use capsid_protocol::{
 use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
 use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::{body::Bytes, http::Request, upgrade::OnUpgrade};
+use hyper::{
+    body::Bytes,
+    client::conn::http1,
+    http::{self, Request},
+    upgrade::OnUpgrade,
+};
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::UnixStream as AsyncUnixStream,
-    task,
+    task, time,
 };
 
 use crate::{controller::grants::spec, storage};
@@ -152,13 +157,13 @@ pub fn relay<C, F>(
     let stopping = Arc::clone(broker);
     broker.tasks.spawn(async move {
         let _permit = permit;
-        let Ok(Ok(upgraded)) = tokio::time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
+        let Ok(Ok(upgraded)) = time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
             return;
         };
         let mut wire = TokioIo::new(upgraded);
         let monitor = async {
             while check().await.is_ok() {
-                tokio::time::sleep(CHECK_INTERVAL).await;
+                time::sleep(CHECK_INTERVAL).await;
             }
         };
         tokio::select! {
@@ -186,7 +191,7 @@ where
         return Err(Error::invalid("workspace source request exceeds bound"));
     }
 
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|error| Error::internal("workspace data handshake failed").with_source(error))?;
     let _handshake = Handshake(task::spawn(async move {
@@ -217,7 +222,7 @@ where
     }
 }
 
-pub fn require_upgrade(headers: &hyper::http::HeaderMap) -> Result<()> {
+pub fn require_upgrade(headers: &http::HeaderMap) -> Result<()> {
     if !hop::requests_upgrade(headers, PROTOCOL) {
         return Err(Error::invalid(
             "workspace data requires its HTTP upgrade protocol",

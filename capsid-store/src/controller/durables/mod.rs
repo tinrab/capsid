@@ -699,8 +699,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let mut node = class.spec.node;
-        if let Some(spec) = &class.spec.volume {
+        let node = if let Some(spec) = &class.spec.volume {
             let volume = if let Some(volume) = durable.volume {
                 self.find_volume(volume)?
             } else {
@@ -721,8 +720,10 @@ impl ControllerStore {
             }
 
             // A drain may have moved the volume off the class's node.
-            node = volume.worker;
-        }
+            volume.worker
+        } else {
+            class.spec.node
+        };
 
         let run = class
             .spec

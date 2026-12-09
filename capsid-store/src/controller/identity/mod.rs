@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{str, time::Duration};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Context, SealingKey, Value};
@@ -103,7 +103,7 @@ fn published(connection: &Connection, kind: KeyKind) -> Result<Vec<(Uuid, Vec<u8
 
 // A workload CA certificate, which is published as PEM text.
 fn pem(public: &[u8]) -> Result<&str> {
-    std::str::from_utf8(public)
+    str::from_utf8(public)
         .map_err(|_| StoreError::corrupt("stored workload CA certificate is corrupt"))
 }
 

@@ -2,11 +2,11 @@ use axum::{
     Json,
     body::Bytes,
     extract::Path,
-    http::HeaderMap,
+    http::{HeaderMap, header},
     routing::{get, post},
 };
 use capsid_error::{Error, Result};
-use capsid_host::net;
+use capsid_host::{net, secret};
 use capsid_model::{
     access::ObjectKind,
     api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretInspection, SecretMetadata, route},
@@ -25,7 +25,7 @@ async fn put(
     body: Bytes,
 ) -> Result<Json<SecretMetadata>> {
     if headers
-        .get(axum::http::header::CONTENT_TYPE)
+        .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         != Some(OCTET_STREAM)
     {
@@ -41,7 +41,7 @@ async fn put(
         SECRET_EXPECTED_HEADER,
         "expected secret reference",
     )?;
-    let value = capsid_host::secret::Value::read_from(body.as_ref())?;
+    let value = secret::Value::read_from(body.as_ref())?;
     state
         .reply(control::Put {
             name,

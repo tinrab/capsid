@@ -15,7 +15,7 @@ use capsid_model::{
     publication::{Publication, PublicationTarget},
     workload::{Lifecycle, Placement, Replica, Revision, State, UpdateStatus, Workload},
 };
-use capsid_proxy::routes;
+use capsid_proxy::{ingress, routes};
 use capsid_publication::{self as publication, PublisherState};
 use capsid_store::ControllerStore;
 use capsid_task::{Invocation, Task};
@@ -78,7 +78,7 @@ impl Publishers {
         state.create_directory()?;
         if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
             state.request_stop()?;
-            capsid_proxy::ingress::retain(&self.root, workload.id, &[])?;
+            ingress::retain(&self.root, workload.id, &[])?;
             return Ok(());
         }
 
@@ -104,7 +104,7 @@ impl Publishers {
             .and_then(UpdateStatus::split);
         let route = store.publish_route(workload.id, ready.clone(), split)?;
         PublisherState::new(&self.root, workload.id).mirror(&route)?;
-        capsid_proxy::ingress::retain(&self.root, workload.id, &ready)?;
+        ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
 
@@ -137,7 +137,7 @@ impl Publishers {
                 else {
                     continue;
                 };
-                capsid_proxy::ingress::prepare(
+                ingress::prepare(
                     &self.root,
                     workload.id,
                     &target,
@@ -250,12 +250,13 @@ pub fn withdrawn(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs::OpenOptions, io};
+    use std::{collections::BTreeMap, fs::OpenOptions, io, process};
 
     use capsid_core::{files, testing::Result};
     use capsid_host::StateRoot;
     use capsid_model::{AttemptId, RevisionId, publication::Route, versions};
     use capsid_publication::{Snapshot, load_route};
+    use capsid_store::testing;
 
     use super::*;
 
@@ -291,7 +292,7 @@ mod tests {
     {
         let root = tempfile::tempdir()?;
         let state = StateRoot::new(root.path());
-        let store = capsid_store::testing::store()?;
+        let store = testing::store()?;
         let id = WorkloadId::new();
         files::private_directory(&state.publisher(id))?;
         desired_route(&state, id, vec![target(), target()])?;
@@ -302,7 +303,7 @@ mod tests {
             schema_version: versions::STATE_RECORD,
             workload: id,
             host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
             generation: route.generation,
             bound: true,
             targets: route.targets.clone(),
@@ -343,7 +344,7 @@ mod tests {
     fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> Result {
         let root = tempfile::tempdir()?;
         let state = StateRoot::new(root.path());
-        let store = capsid_store::testing::store()?;
+        let store = testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
         files::private_directory(&state.publisher(id))?;
@@ -356,7 +357,7 @@ mod tests {
             schema_version: versions::STATE_RECORD,
             workload: id,
             host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
             generation: route.generation,
             bound: false,
             targets: Vec::new(),
@@ -381,7 +382,7 @@ mod tests {
     fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() -> Result {
         let root = tempfile::tempdir()?;
         let state = StateRoot::new(root.path());
-        let store = capsid_store::testing::store()?;
+        let store = testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
         files::private_directory(&state.publisher(id))?;

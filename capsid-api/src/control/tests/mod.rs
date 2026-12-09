@@ -17,7 +17,7 @@ use std::{collections::BTreeSet, fs, num::NonZeroU16};
 
 use axum::http::Method;
 use capsid_attachment::selection::Purpose;
-use capsid_controller::{Core, Request, execute};
+use capsid_controller::{Core, Request, execute, testing};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::access::{
     Definition, Destination, Entry as EgressEntry, Limits, Operation,
@@ -79,7 +79,8 @@ use crate::{
         instances, issuers, ledgers, networks, pools, profiles, projects, registry_logins,
         relocations, scripts, secrets, tokens, usage, volumes, workloads, workspaces,
     },
-    server, testing,
+    server,
+    testing::{caller, root},
     tokens::Caller,
 };
 
@@ -265,11 +266,11 @@ struct World {
 impl World {
     fn create() -> Result<Self> {
         let temporary = tempfile::tempdir()?;
-        let root = StateRoot::new(temporary.path().join("node"));
-        let mut core = capsid_controller::testing::core(&root)?;
+        let state_root = StateRoot::new(temporary.path().join("node"));
+        let mut core = testing::core(&state_root)?;
         let assets = guest_assets(&temporary.path().join("assets"))?;
         core.images = preparation::Controller::open(
-            &root,
+            &state_root,
             RuntimeMode::DiagnosticUnjailed,
             drivers(),
             Some(&assets),
@@ -475,7 +476,7 @@ impl World {
         };
         core.store.record_bundle(&bundle)?;
         let archive = ContentDigest::read(&b"opaque archive"[..])?;
-        fs::write(root.artifact(&archive), b"opaque archive")?;
+        fs::write(state_root.artifact(&archive), b"opaque archive")?;
         let import = ImportRequest {
             request_id: RequestId::new(),
             archive,
@@ -500,7 +501,7 @@ impl World {
         )?;
         let token = dispatch(
             tokens::Create {
-                caller: testing::root(),
+                caller: root(),
                 request: CreateTokenRequest {
                     request_id: RequestId::new(),
                     name: "deploy".into(),
@@ -519,7 +520,7 @@ impl World {
         let before = core.store.find_instance("app")?;
 
         // Project B's admin.
-        let caller = testing::caller(&mut core.store, "intruder", b.id, ADMIN)?;
+        let caller = caller(&mut core.store, "intruder", b.id, ADMIN)?;
         core.store.act_for(caller.requester());
 
         Ok(Self {

@@ -9,6 +9,7 @@ use capsid_model::{
     access::ObjectKind,
     api::route,
     job::group::{CreateRequest, Group, Inspection, SubmitRequest},
+    workload,
 };
 
 use crate::{
@@ -38,7 +39,7 @@ async fn submit(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<SubmitRequest>,
-) -> Result<Json<capsid_model::workload::Inspection>> {
+) -> Result<Json<workload::Inspection>> {
     state
         .reply(control::Submit {
             target,

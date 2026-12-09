@@ -4,15 +4,15 @@ pub mod schema;
 pub mod sql;
 pub mod target;
 
-use std::{borrow::Cow, fmt, io};
+use std::{borrow::Cow, fmt, io, result};
 
-use capsid_core::{Categorized, Category, Failure, io_category, named_enum};
+use capsid_core::{Categorized, Category, Failure, io_category, named_enum, range};
 use capsid_model::{api::NOT_LEADER, placement::Refusal};
 use serde::{Deserialize, Serialize};
 
 pub use epoch::AuthorityEpoch;
 
-pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+pub type Result<T, E = StoreError> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -145,7 +145,14 @@ impl StoreError {
     pub fn category(&self) -> Category {
         match self {
             Self::Failure(failure) => failure.category(),
-            Self::Unplaced(_) | Self::NotLeader => Category::Busy,
+            Self::Unplaced(_)
+            | Self::NotLeader
+            | Self::Raft(
+                capsid_raft::Error::NotLeader { .. }
+                | capsid_raft::Error::NoLeader
+                | capsid_raft::Error::NoQuorum
+                | capsid_raft::Error::Io(_),
+            ) => Category::Busy,
             Self::Io(error) => io_category(error),
             Self::Sqlite(error)
                 if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
@@ -156,12 +163,6 @@ impl StoreError {
             // store binds beyond its own counters comes from the caller. A
             // stored value that does not fit fails on read and stays internal.
             Self::Sqlite(rusqlite::Error::ToSqlConversionFailure(_)) => Category::InvalidInput,
-            Self::Raft(
-                capsid_raft::Error::NotLeader { .. }
-                | capsid_raft::Error::NoLeader
-                | capsid_raft::Error::NoQuorum
-                | capsid_raft::Error::Io(_),
-            ) => Category::Busy,
             Self::Model(error) => error.category(),
             Self::Protocol(error) => error.category(),
             Self::Host(error) => error.category(),
@@ -224,8 +225,8 @@ impl From<capsid_core::UnknownName> for StoreError {
     }
 }
 
-impl From<capsid_core::range::OutOfRange> for StoreError {
-    fn from(error: capsid_core::range::OutOfRange) -> Self {
+impl From<range::OutOfRange> for StoreError {
+    fn from(error: range::OutOfRange) -> Self {
         Self::invalid(error.to_string())
     }
 }

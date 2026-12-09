@@ -7,6 +7,7 @@ use capsid_model::{
     },
     placement::Blocked,
     restart::Origin,
+    run,
     time::UnixMillis,
     workload::{Lifecycle, Replica, State as ReplicaState},
 };
@@ -226,9 +227,9 @@ impl ControllerStore {
                 )?;
             } else {
                 if let Some(mut intent) = get_intent(&tx, replica.run_request)?
-                    && matches!(intent.state, capsid_model::run::State::Pending { .. })
+                    && matches!(intent.state, run::State::Pending { .. })
                 {
-                    intent.state = capsid_model::run::State::Cancelled;
+                    intent.state = run::State::Cancelled;
                     update_intent(&tx, &intent)?;
                 }
 

@@ -256,8 +256,8 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State
 
     let _guard = ArtifactCache::open(context.root).try_lock()?;
     let mut spec = intent.run.resolve(&image.id, &image.defaults)?;
-    spec.mounts = intent.mounts.clone();
-    spec.workspaces = intent.workspaces.clone();
+    spec.mounts.clone_from(&intent.mounts);
+    spec.workspaces.clone_from(&intent.workspaces);
     let input = NamedCreation {
         run: intent.run.clone(),
         manifest: image.manifest,

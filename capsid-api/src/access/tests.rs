@@ -15,20 +15,20 @@ fn rule(method: &Method, pattern: &str) -> Option<Rule> {
     RULES.rule(method, pattern)
 }
 
-fn act(kind: ObjectKind, verb: Verb, object: Option<Param>) -> Option<Rule> {
-    Some(Rule::Act(Check {
+fn act(kind: ObjectKind, verb: Verb, object: Option<Param>) -> Rule {
+    Rule::Act(Check {
         action: Action::new(kind, verb),
         cluster: false,
         object,
-    }))
+    })
 }
 
-fn on_cluster(kind: ObjectKind, verb: Verb) -> Option<Rule> {
-    Some(Rule::Act(Check {
+fn on_cluster(kind: ObjectKind, verb: Verb) -> Rule {
+    Rule::Act(Check {
         action: Action::new(kind, verb),
         cluster: true,
         object: None,
-    }))
+    })
 }
 
 #[test]
@@ -36,11 +36,11 @@ fn test_routes_need_the_action_their_method_implies() {
     let instance = Some(Param::Record(ObjectKind::Instance));
     assert_eq!(
         rule(&Method::GET, route::INSTANCE),
-        act(ObjectKind::Instance, Verb::Read, instance)
+        Some(act(ObjectKind::Instance, Verb::Read, instance))
     );
     assert_eq!(
         rule(&Method::POST, route::INSTANCES),
-        act(ObjectKind::Instance, Verb::Write, None)
+        Some(act(ObjectKind::Instance, Verb::Write, None))
     );
     assert_eq!(
         rule(&Method::GET, route::PROJECTS),
@@ -53,11 +53,11 @@ fn test_routes_need_the_action_their_method_implies() {
     );
     assert_eq!(
         rule(&Method::GET, route::CLUSTER_NODES),
-        on_cluster(ObjectKind::Cluster, Verb::Read)
+        Some(on_cluster(ObjectKind::Cluster, Verb::Read))
     );
     assert_eq!(
         rule(&Method::POST, route::CLAIM_RELEASE),
-        act(ObjectKind::Pool, Verb::Write, Some(Param::Claim))
+        Some(act(ObjectKind::Pool, Verb::Write, Some(Param::Claim)))
     );
     assert_eq!(rule(&Method::POST, route::GUEST), Some(Rule::Internal));
     assert_eq!(rule(&Method::GET, route::HEALTH), Some(Rule::Open));
@@ -68,7 +68,7 @@ fn test_routes_need_the_action_their_method_implies() {
     );
     assert_eq!(
         rule(&Method::POST, route::IDENTITY_ROTATE),
-        on_cluster(ObjectKind::Cluster, Verb::Write)
+        Some(on_cluster(ObjectKind::Cluster, Verb::Write))
     );
     assert_eq!(rule(&Method::GET, "/v1/unlisted"), None);
 }
@@ -84,22 +84,22 @@ fn test_application_output_and_guest_streams_need_their_own_verbs() {
     ] {
         assert_eq!(
             rule(&Method::GET, pattern),
-            act(ObjectKind::Instance, Verb::Output, instance)
+            Some(act(ObjectKind::Instance, Verb::Output, instance))
         );
     }
     for pattern in [route::INSTANCE_TCP, route::INSTANCE_EXEC_SESSION_ATTACH] {
         assert_eq!(
             rule(&Method::GET, pattern),
-            act(ObjectKind::Instance, Verb::Exec, instance)
+            Some(act(ObjectKind::Instance, Verb::Exec, instance))
         );
     }
     assert_eq!(
         rule(&Method::GET, route::LEDGER_ENTRIES),
-        act(
+        Some(act(
             ObjectKind::Ledger,
             Verb::Read,
             Some(Param::Record(ObjectKind::Ledger))
-        )
+        ))
     );
     // A workload's declared actions, and their output, need `act` on the
     // workload rather than exec on its instances.
@@ -110,7 +110,7 @@ fn test_application_output_and_guest_streams_need_their_own_verbs() {
     ] {
         assert_eq!(
             rule(&method, pattern),
-            act(ObjectKind::Workload, Verb::Act, workload)
+            Some(act(ObjectKind::Workload, Verb::Act, workload))
         );
     }
 }

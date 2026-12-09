@@ -10,6 +10,7 @@ use capsid_host::{
 };
 use capsid_identity::Identity;
 use capsid_store::ControllerStore;
+use tokio::{task, time};
 use zeroize::Zeroizing;
 
 use crate::controllers::{ControllerConnections, controller_address};
@@ -44,7 +45,7 @@ pub async fn run(
             last = error;
         }
 
-        tokio::time::sleep(INTERVAL).await;
+        time::sleep(INTERVAL).await;
     }
 }
 
@@ -56,7 +57,7 @@ async fn unseal(
 ) -> Result<()> {
     let (initialized, peers) = {
         let authority = authority.clone();
-        tokio::task::spawn_blocking(move || -> Result<_> {
+        task::spawn_blocking(move || -> Result<_> {
             let store = ControllerStore::open(&authority)?;
             Ok((store.keyring_initialized()?, store.peer_addresses()))
         })
@@ -102,7 +103,7 @@ async fn fetch(
     );
     let candidate = SealingKey::from_bytes(&bytes)?;
     let authority = authority.clone();
-    tokio::task::spawn_blocking(move || -> Result<SealingKey> {
+    task::spawn_blocking(move || -> Result<SealingKey> {
         ControllerStore::open(&authority)?.verify_root(&candidate)?;
         Ok(candidate)
     })

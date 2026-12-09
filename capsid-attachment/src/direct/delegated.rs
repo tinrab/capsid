@@ -119,11 +119,10 @@ async fn tcp(
 
 async fn copy(client: &Client, bytes: &[u8], expected: &CopyRequest) -> Result<DelegatedCopy> {
     let delegation: Delegation = serde_json::from_slice(bytes)?;
-    let (request_id, action) = match &delegation.ticket.operation {
-        Operation::Copy { request_id, action } | Operation::ManagedCopy { request_id, action } => {
-            (request_id, action)
-        }
-        _ => return Err(incompatible("copy")),
+    let (Operation::Copy { request_id, action } | Operation::ManagedCopy { request_id, action }) =
+        &delegation.ticket.operation
+    else {
+        return Err(incompatible("copy"));
     };
     if *request_id != expected.request_id || *action != expected.action {
         return Err(Error::denied(
@@ -174,7 +173,9 @@ async fn connect(client: &Client, delegation: &Delegation) -> Result<TlsStream<A
     delegation.validate()?;
     let socket = match delegation.destination {
         NodeAddress::Libp2p { peer } => client.peer_data(delegation.proxy, peer).await?,
-        destination => connect_destination(None, destination, DATA_PROTOCOL).await?,
+        destination @ NodeAddress::Tcp { .. } => {
+            connect_destination(None, destination, DATA_PROTOCOL).await?
+        }
     };
     direct::connect(delegation, socket).await
 }

@@ -1,6 +1,6 @@
 use std::{
     fs::{self, OpenOptions},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{PermissionsExt, symlink},
     process,
 };
 
@@ -13,7 +13,10 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::{ControllerStore, NewInstance, testing::management::Fixture};
+use capsid_store::{
+    ControllerStore, NewInstance,
+    testing::{self, management::Fixture},
+};
 use rusqlite::Connection;
 
 use super::*;
@@ -46,7 +49,7 @@ fn test_every_existing_fence_blocks_without_parsing_it() -> Result {
 fn test_dangling_fence_cannot_bypass_recovery() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
-    std::os::unix::fs::symlink("missing", state.recovery_marker())?;
+    symlink("missing", state.recovery_marker())?;
     assert!(check(&state).is_err());
     Ok(())
 }
@@ -156,7 +159,7 @@ fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> Result {
     assert!(inspect(&state).is_err());
     images.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
     fs::create_dir(root.path().join("disk-leases"))?;
-    std::os::unix::fs::symlink("missing", root.path().join("disk-leases/fake.json"))?;
+    symlink("missing", root.path().join("disk-leases/fake.json"))?;
     assert!(inspect(&state).is_err());
     Ok(())
 }
@@ -167,7 +170,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
     let state = StateRoot::new(root.path());
     let mut controller = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let spec: capsid_model::InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"example","image":capsid_store::testing::image_id('0'),"argv":["/app"],"environment":{},
+        "name":"example","image":testing::image_id('0'),"argv":["/app"],"environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let instance = controller

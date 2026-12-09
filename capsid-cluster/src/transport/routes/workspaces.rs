@@ -9,6 +9,7 @@ use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
     http::{Request, Response},
+    upgrade,
 };
 
 use crate::{
@@ -28,7 +29,7 @@ pub(crate) async fn open(
     let route = Route::WorkspaceData;
     let peer = connection.admit(route, peer).await?;
     data::require_upgrade(request.headers())?;
-    let upgrade = hyper::upgrade::on(&mut request);
+    let upgrade = upgrade::on(&mut request);
     let input: WorkspaceDataRequest = parse(
         &body(request, route).await?,
         "invalid workspace data request",

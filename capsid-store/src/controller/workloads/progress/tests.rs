@@ -82,8 +82,7 @@ fn state(workload: &Workload) -> UpdateState {
     workload
         .update_status
         .as_ref()
-        .map(|status| status.state.clone())
-        .unwrap_or(UpdateState::Progressing)
+        .map_or(UpdateState::Progressing, |status| status.state.clone())
 }
 
 fn rolling(workload: &Workload) -> Vec<usize> {
@@ -184,7 +183,7 @@ fn test_canaries_pause_the_update_until_it_is_promoted() -> Result {
     store.reconcile_workload(first.id, UnixMillis::now())?;
     let paused = store.find_workload("web")?;
     assert_eq!(state(&paused), UpdateState::Paused);
-    assert!(rolling(&paused).is_empty());
+    assert_eq!(rolling(&paused), [] as [usize; 0]);
     assert_eq!(
         paused.update_status.as_ref().map(|status| status.updated),
         Some(1)

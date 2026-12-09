@@ -1,10 +1,11 @@
 use std::{
     collections::{BTreeSet, HashMap},
+    future,
     sync::Arc,
 };
 
 use axum::{
-    Router,
+    Router, body,
     extract::{FromRequestParts, MatchedPath, RawPathParams, Request},
     http::{HeaderMap, Method, header, request::Parts},
     middleware::Next,
@@ -403,7 +404,7 @@ async fn only_visible(response: Response, visible: &BTreeSet<String>) -> Result<
     }
 
     let (parts, body) = response.into_parts();
-    let bytes = axum::body::to_bytes(body, MAX_FILTERED_BYTES)
+    let bytes = body::to_bytes(body, MAX_FILTERED_BYTES)
         .await
         .map_err(|_| Error::busy("the list is too large to filter"))?;
     let items: Vec<serde_json::Value> = serde_json::from_slice(&bytes).map_err(|_| {
@@ -420,7 +421,7 @@ async fn only_visible(response: Response, visible: &BTreeSet<String>) -> Result<
         })
         .collect();
     let body = serde_json::to_vec(&kept).map_err(|_| Error::internal("a list did not encode"))?;
-    let mut response = Response::from_parts(parts, axum::body::Body::from(body));
+    let mut response = Response::from_parts(parts, body::Body::from(body));
     response.headers_mut().remove(header::CONTENT_LENGTH);
     Ok(response)
 }
@@ -430,11 +431,14 @@ impl FromRequestParts<Self> for ApiState {
 
     // Open routes have no caller; a handler that needs one gets an error
     // from `ApiState::caller`.
-    async fn from_request_parts(parts: &mut Parts, state: &Self) -> Result<Self> {
-        Ok(Self {
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &Self,
+    ) -> impl Future<Output = Result<Self>> + Send {
+        future::ready(Ok(Self {
             caller: parts.extensions.get::<Arc<Caller>>().cloned(),
             ..state.clone()
-        })
+        }))
     }
 }
 

@@ -13,9 +13,9 @@ use capsid_model::{
     },
     publication::PublicationTarget,
     time::{BootTime, UnixMillis},
-    workload::{Spec, State},
+    workload::{self, Spec, State},
 };
-use capsid_store::{ControllerStore, NewInstance};
+use capsid_store::{ControllerStore, NewInstance, testing};
 
 use crate::{autoscale::Controller, controller::queue_lifecycle};
 
@@ -173,7 +173,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(replica.run_request.as_uuid());
-    let resolved: InstanceSpec = capsid_store::testing::small_spec(run.name.as_str());
+    let resolved: InstanceSpec = testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(
             NewInstance::new(replica.run_request, resolved).run(NamedCreation {
@@ -394,7 +394,7 @@ fn test_empty_replica_set_cannot_hide_an_owned_historical_vmm() -> Result {
     }
     assert_eq!(
         store.find_workload("workers")?.replicas,
-        [] as [capsid_model::workload::Replica; 0]
+        [] as [workload::Replica; 0]
     );
     assert_eq!(store.find_workload("workers")?.desired_replicas, 0);
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Retiring);

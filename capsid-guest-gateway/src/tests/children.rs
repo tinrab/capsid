@@ -1,7 +1,7 @@
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, RequestId, Valid, time::UnixMillis};
+use capsid_model::{AttemptId, RequestId, Valid, ledger, time::UnixMillis};
 use capsid_store::{
     ChildDefinition, ControllerStore,
     testing::{
@@ -19,7 +19,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
         })?,

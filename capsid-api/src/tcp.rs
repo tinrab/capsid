@@ -8,7 +8,9 @@ use capsid_attachment::{Operation, direct::Held};
 use capsid_error::{Error, Result};
 use capsid_host::net::{self, hop};
 use capsid_model::api::TCP_PROTOCOL;
+use hyper::upgrade;
 use hyper_util::rt::TokioIo;
+use tokio::time;
 
 use crate::{
     ApiState, attachments,
@@ -49,11 +51,10 @@ pub(crate) async fn attach(
         .channel
         .connect_forwarding(endpoint.attempt, port)
         .await?;
-    let upgrade = hyper::upgrade::on(&mut request);
+    let upgrade = upgrade::on(&mut request);
     tokio::spawn(async move {
         let _permit = permit;
-        if let Ok(Ok(upgraded)) = tokio::time::timeout(attachments::UPGRADE_TIMEOUT, upgrade).await
-        {
+        if let Ok(Ok(upgraded)) = time::timeout(attachments::UPGRADE_TIMEOUT, upgrade).await {
             // The guest's transport is framed, including FIN and completion
             // receipts. Keep HTTP attachment bytes on the raw side of the codec.
             let mut stream = TokioIo::new(upgraded);
