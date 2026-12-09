@@ -420,6 +420,13 @@ pub(crate) const CONTROLLER: &str = "
         envelope BLOB NOT NULL,
         PRIMARY KEY(secret, revision)
     );
+    CREATE TABLE IF NOT EXISTS admission_hooks (
+        id TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        name TEXT NOT NULL,
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
+    );
     CREATE TABLE IF NOT EXISTS issuers (
         id TEXT PRIMARY KEY,
         project TEXT NOT NULL,

@@ -10,6 +10,7 @@ use capsid_controller::reject_internal;
 use capsid_error::Result;
 use capsid_model::{
     JobRunId, Name, RequestId,
+    admission::Operation,
     api::route,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
@@ -21,20 +22,44 @@ use capsid_model::{
 };
 use capsid_protocol::GuestAction;
 
-use crate::{ApiState, control::workloads as control, instances::exec_outcome};
+use crate::{ApiState, admission, control::workloads as control, instances::exec_outcome};
 
 pub(crate) async fn deploy(
     state: ApiState,
-    Json(request): Json<DeployRequest>,
+    Json(mut request): Json<DeployRequest>,
 ) -> Result<Json<Inspection>> {
+    let name = request.spec.template.name.clone();
+    request.spec = admission::admit(
+        &state,
+        Operation::Deploy,
+        request.request_id,
+        Some(name),
+        request.spec,
+        true,
+    )
+    .await?
+    .spec;
     state.call(control::Deploy { request }).await.map(Json)
 }
 
+// A plan meets the hooks a deploy would, and records nothing.
 pub(crate) async fn plan(
     state: ApiState,
-    Json(request): Json<PlanRequest>,
+    Json(mut request): Json<PlanRequest>,
 ) -> Result<Json<DeployPlan>> {
-    state.call(control::Plan { request }).await.map(Json)
+    let admitted = admission::admit(
+        &state,
+        Operation::Deploy,
+        RequestId::new(),
+        None,
+        request.spec,
+        false,
+    )
+    .await?;
+    request.spec = admitted.spec;
+    let mut plan = state.call(control::Plan { request }).await?;
+    plan.admission = admitted.outcomes;
+    Ok(Json(plan))
 }
 
 pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Workload>>> {

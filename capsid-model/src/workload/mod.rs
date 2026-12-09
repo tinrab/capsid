@@ -30,7 +30,7 @@ pub use self::{
     inspection::{
         Acquisition, AcquisitionState, Inspection, ReplicaInspection, RevisionInspection,
     },
-    plan::{Action, Change, DeployPlan, Expectation, PlanRequest, PlannedReplica},
+    plan::{Action, Change, DeployPlan, Expectation, PlanRequest, PlannedReplica, changed_paths},
     rollout::{
         Migration, PromoteRequest, Revert, RollbackRequest, Rollout, Selection, TrafficRequest,
         UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, UpdateStrategy,

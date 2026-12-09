@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, InstanceId, NodeId, ProjectId, ReplicaId, RevisionId,
+    admission::Outcome,
     error::{Error, Result},
     run::RunStage,
     time::UnixMillis,
@@ -38,10 +39,14 @@ pub enum Kind {
     Durable,
 
     JobGroup,
+
+    // A request that admission hooks refused or changed, or that met a hook
+    // that could not answer.
+    Admission,
 }
 
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Instance,
         Self::Workload,
         Self::JobRun,
@@ -49,6 +54,7 @@ impl Kind {
         Self::Volume,
         Self::Durable,
         Self::JobGroup,
+        Self::Admission,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -60,6 +66,7 @@ impl Kind {
             Self::Volume => "volume",
             Self::Durable => "durable",
             Self::JobGroup => "job_group",
+            Self::Admission => "admission",
         }
     }
 }
@@ -254,6 +261,11 @@ pub enum Detail {
         stage: RunStage,
     },
 
+    // What one admission hook did to the request.
+    Admission {
+        outcome: Outcome,
+    },
+
     Attempts {
         attempts: u16,
     },
@@ -331,6 +343,7 @@ impl Display for Detail {
                 }
             }
             Self::Stage { stage } => write!(formatter, "stage={stage}"),
+            Self::Admission { outcome } => write!(formatter, "{outcome}"),
             Self::Attempts { attempts } => write!(formatter, "attempts={attempts}"),
             Self::Reason { reason } => write!(formatter, "reason: {reason}"),
         }

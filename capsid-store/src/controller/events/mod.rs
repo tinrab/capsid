@@ -3,7 +3,7 @@ use capsid_database::{
     records::{self, decode, encode},
 };
 use capsid_model::{
-    Instance, InstanceId, NodeId, ObservedState, ProjectId, RevisionId,
+    Instance, InstanceId, NodeId, ObservedState, ProjectId, RequestId, RevisionId,
     durable::Durable,
     event::{Change, Detail, Event, Kind, MAX_EVENTS, Page, Phase, RETENTION_MS},
     issuer::Credential,
@@ -222,6 +222,32 @@ pub(crate) fn action(
             name: Some(workload.name.clone()),
             state,
             details: vec![detail],
+        },
+        at,
+    )
+}
+
+// Records what admission hooks did to one request, which wrote no record of
+// its own when they refused it.
+pub(crate) fn admission(
+    connection: &Connection,
+    project: ProjectId,
+    request: RequestId,
+    name: Option<String>,
+    state: &str,
+    details: Vec<Detail>,
+    at: UnixMillis,
+) -> Result<()> {
+    append(
+        connection,
+        None,
+        Draft {
+            project,
+            kind: Kind::Admission,
+            object: request.to_string(),
+            name,
+            state: state.to_owned(),
+            details,
         },
         at,
     )

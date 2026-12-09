@@ -182,6 +182,11 @@ test-rollouts *args:
 test-traffic-split *args:
     {{ python }} scripts/test_traffic_split.py "$@"
 
+# Admission hooks: script hooks that refuse or change a deploy, along a project path.
+[positional-arguments]
+test-admission *args:
+    {{ python }} scripts/test_admission.py "$@"
+
 # Init steps, sidecars, the pre-stop hook, and the stop grace.
 [positional-arguments]
 test-lifecycle *args:

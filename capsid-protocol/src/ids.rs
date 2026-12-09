@@ -106,6 +106,7 @@ identity!(
     ObserverId,
     IssuerId,
     CredentialId,
+    HookId,
 );
 
 impl ProjectId {

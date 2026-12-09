@@ -33,6 +33,8 @@ named_enum! {
         Pool = "pool",
         Durable = "durable",
         Script = "script",
+        // A project's admission hooks, and the events they record.
+        Hook = "hook",
         Volume = "volume",
         Backup = "backup",
         Checkpoint = "checkpoint",
@@ -58,7 +60,7 @@ named_enum! {
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Cluster,
         Self::Project,
         Self::Instance,
@@ -67,6 +69,7 @@ impl ObjectKind {
         Self::Pool,
         Self::Durable,
         Self::Script,
+        Self::Hook,
         Self::Volume,
         Self::Backup,
         Self::Checkpoint,
@@ -328,6 +331,7 @@ impl Role {
             ObjectKind::Project,
             ObjectKind::Usage,
             ObjectKind::Restriction,
+            ObjectKind::Hook,
         ]
         .into_iter()
         .map(|kind| ActionPattern::exact(kind, Verb::Read));
@@ -349,6 +353,7 @@ impl Role {
                 ActionPattern::of(ObjectKind::Token),
                 ActionPattern::of(ObjectKind::Access),
                 ActionPattern::of(ObjectKind::Restriction),
+                ActionPattern::of(ObjectKind::Hook),
                 ActionPattern::exact(ObjectKind::Activity, Verb::Read),
                 // The projects below, and the profiles and roles they use.
                 ActionPattern::of(ObjectKind::Project),
@@ -366,6 +371,7 @@ impl Role {
             ActionPattern::exact(ObjectKind::Role, Verb::Read),
             ActionPattern::of(ObjectKind::Profile),
             ActionPattern::exact(ObjectKind::Restriction, Verb::Read),
+            ActionPattern::of(ObjectKind::Hook),
         ];
         let everything = vec![ActionPattern::ANY];
         [

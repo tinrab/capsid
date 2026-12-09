@@ -1,0 +1,318 @@
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+use capsid_error::{Error, Result};
+use capsid_host::net;
+use capsid_model::{
+    HookId, RequestId,
+    admission::{
+        Admitted, Decision, Failure, HookAnswer, HookRequest, MAX_ANSWER_BYTES, Mode, Operation,
+        Outcome, Target, bounded_reason, validate_url,
+    },
+    script::{CONTROL_PORT, SCRIPT_HEADER},
+    workload::changed_paths,
+};
+use capsid_protocol::ContentDigest;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    Request, StatusCode,
+    body::Bytes,
+    header::{CONTENT_TYPE, HOST},
+};
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::ServerName;
+use serde::{Serialize, de::DeserializeOwned};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+};
+use tokio_rustls::TlsConnector;
+
+use crate::{
+    ApiState, GuestEndpoint,
+    control::hooks::{Planned, Prepare, Prepared, Record},
+};
+
+const DUPLEX_BYTES: usize = 64 * 1024;
+
+// What admission hooks decided for one request.
+pub(crate) struct Admission<T> {
+    pub spec: T,
+
+    pub outcomes: Vec<Outcome>,
+}
+
+// Runs the hooks a request meets and returns the spec they admitted, or the
+// refusal of the first that refused. A request whose ID the hooks admitted
+// before takes that spec without calling them again. With `record` unset,
+// as for a plan, nothing is stored.
+pub(crate) async fn admit<T: Serialize + DeserializeOwned>(
+    state: &ApiState,
+    operation: Operation,
+    request_id: RequestId,
+    name: Option<String>,
+    spec: T,
+    record: bool,
+) -> Result<Admission<T>> {
+    let Prepared {
+        prior,
+        project,
+        hooks,
+    } = state
+        .call(Prepare {
+            operation,
+            request_id: record.then_some(request_id),
+        })
+        .await?;
+    let submitted = serde_json::to_value(&spec)?;
+    let digest = ContentDigest::of(&serde_json::to_vec(&submitted)?);
+    if let Some(prior) = prior {
+        if prior.operation != operation || prior.submitted != digest {
+            return Err(Error::conflict(
+                "request ID was already used for a different admitted request",
+            ));
+        }
+
+        return Ok(Admission {
+            spec: serde_json::from_value(prior.spec)?,
+            outcomes: Vec::new(),
+        });
+    }
+
+    if hooks.is_empty() {
+        return Ok(Admission {
+            spec,
+            outcomes: Vec::new(),
+        });
+    }
+
+    let principal = state.caller()?.principal.to_string();
+    let mut current = submitted;
+    let mut outcomes: Vec<(HookId, Outcome)> = Vec::with_capacity(hooks.len());
+    let mut refusal = None;
+    for Planned { entry, host } in hooks {
+        let hook = &entry.hook;
+        let request = HookRequest {
+            operation,
+            project: project.clone(),
+            principal: principal.clone(),
+            request_id,
+            spec: current.clone(),
+        };
+        let answer = tokio::time::timeout(
+            Duration::from_millis(u64::from(hook.spec.timeout_ms)),
+            call(&hook.spec.target, host, &request),
+        )
+        .await
+        .map_err(|_| Error::timed_out("the hook did not answer within its timeout"))
+        .and_then(|answer| answer);
+        let decision = match answer {
+            Ok(HookAnswer {
+                allow: false,
+                reason,
+                ..
+            }) => Decision::Refused {
+                reason: bounded_reason(reason.as_deref().unwrap_or("refused")),
+            },
+            Ok(HookAnswer {
+                spec: Some(changed),
+                ..
+            }) if hook.spec.mode == Mode::Mutate => {
+                let paths = changed_paths(&current, &changed);
+                if paths.is_empty() {
+                    Decision::Allowed
+                } else if let Err(error) = serde_json::from_value::<T>(changed.clone()) {
+                    failed(
+                        hook.spec.failure,
+                        &format!("the hook answered an invalid spec: {error}"),
+                    )
+                } else {
+                    current = changed;
+                    Decision::Changed { paths }
+                }
+            }
+            Ok(_) => Decision::Allowed,
+            Err(error) => failed(hook.spec.failure, &error.to_string()),
+        };
+        let stop = matches!(
+            decision,
+            Decision::Refused { .. } | Decision::Failed { allowed: false, .. }
+        );
+        let outcome = Outcome {
+            hook: hook.name.clone(),
+            project: entry.project.clone(),
+            decision,
+        };
+        if stop {
+            refusal = Some(outcome.clone());
+        }
+
+        outcomes.push((hook.id, outcome));
+        if stop {
+            break;
+        }
+    }
+
+    if record {
+        let admitted = refusal.is_none().then(|| Admitted {
+            operation,
+            submitted: digest,
+            spec: current.clone(),
+        });
+        state
+            .call(Record {
+                request_id,
+                name,
+                admitted,
+                outcomes: outcomes.clone(),
+            })
+            .await?;
+    }
+
+    if let Some(refusal) = refusal {
+        let reason = match refusal.decision {
+            Decision::Refused { reason } | Decision::Failed { reason, .. } => reason,
+            Decision::Allowed | Decision::Changed { .. } => String::new(),
+        };
+        return Err(Error::denied(format!(
+            "admission hook {} of project {} refused the request: {reason}",
+            refusal.hook, refusal.project
+        )));
+    }
+
+    Ok(Admission {
+        spec: serde_json::from_value(current)?,
+        outcomes: outcomes.into_iter().map(|(_, outcome)| outcome).collect(),
+    })
+}
+
+fn failed(policy: Failure, reason: &str) -> Decision {
+    Decision::Failed {
+        reason: bounded_reason(reason),
+        allowed: policy == Failure::Allow,
+    }
+}
+
+async fn call(
+    target: &Target,
+    host: Option<GuestEndpoint>,
+    request: &HookRequest,
+) -> Result<HookAnswer> {
+    let body = serde_json::to_vec(request)?;
+    let answer = match target {
+        Target::Script { script } => {
+            let host = host.ok_or_else(|| {
+                Error::busy("no ready script host of the hook's project runs on this host")
+            })?;
+            let mut guest = host
+                .channel
+                .connect_forwarding(host.attempt, CONTROL_PORT)
+                .await?;
+            // The guest's transport is framed; HTTP runs on the raw side.
+            let (local, mut remote) = tokio::io::duplex(DUPLEX_BYTES);
+            tokio::spawn(async move {
+                let _ = net::relay_framed(&mut remote, &mut guest).await;
+            });
+            exchange(local, script, "/", Some(script), body).await?
+        }
+        Target::Url { url } => {
+            let url = validate_url(url)?;
+            let host = url
+                .host_str()
+                .ok_or_else(|| Error::invalid("a hook URL names a host"))?
+                .to_owned();
+            let port = url.port_or_known_default().unwrap_or(443);
+            let address = public_address(&host, port).await?;
+            let stream = TcpStream::connect(address).await?;
+            let name = ServerName::try_from(host.clone())
+                .map_err(|error| Error::invalid("invalid hook host").with_source(error))?;
+            let stream = connector()?.connect(name, stream).await?;
+            let path = match url.query() {
+                Some(query) => format!("{}?{query}", url.path()),
+                None => url.path().to_owned(),
+            };
+            exchange(stream, &host, &path, None, body).await?
+        }
+    };
+    serde_json::from_slice(&answer).map_err(|error| {
+        Error::invalid("the hook answered with unreadable JSON").with_source(error)
+    })
+}
+
+// The first address of `host` outside the cluster's blocked ranges.
+async fn public_address(host: &str, port: u16) -> Result<SocketAddr> {
+    let blocked = capsid_attempt::network::blocked_networks()?;
+    tokio::net::lookup_host((host, port))
+        .await?
+        .find(|address| match address.ip() {
+            IpAddr::V4(ip) => !blocked.iter().any(|network| network.contains(&ip)),
+            IpAddr::V6(_) => false,
+        })
+        .ok_or_else(|| Error::denied("the hook's host resolves only to blocked addresses"))
+}
+
+fn connector() -> Result<TlsConnector> {
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in rustls_native_certs::load_native_certs().certs {
+        roots
+            .add(certificate)
+            .map_err(|error| Error::internal("invalid hook TLS trust roots").with_source(error))?;
+    }
+
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|error| Error::internal("hook TLS configuration failed").with_source(error))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+// One POST of `body`; a status other than 200, including a redirect, is a
+// failure.
+async fn exchange<S>(
+    stream: S,
+    host: &str,
+    path: &str,
+    script: Option<&str>,
+    body: Vec<u8>,
+) -> Result<Vec<u8>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let unanswered = |error| Error::busy("the hook's connection failed").with_source(error);
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(unanswered)?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let mut request = Request::post(path)
+        .header(HOST, host)
+        .header(CONTENT_TYPE, "application/json");
+    if let Some(script) = script {
+        request = request.header(SCRIPT_HEADER, script);
+    }
+
+    let request = request
+        .body(Full::new(Bytes::from(body)))
+        .map_err(|error| Error::invalid("invalid hook request").with_source(error))?;
+    let response = sender.send_request(request).await.map_err(unanswered)?;
+    if response.status() != StatusCode::OK {
+        return Err(Error::conflict(format!(
+            "the hook answered HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+
+    let body = Limited::new(response.into_body(), MAX_ANSWER_BYTES)
+        .collect()
+        .await
+        .map_err(|_| Error::invalid("the hook's answer is larger than 1 MiB"))?;
+    Ok(body.to_bytes().to_vec())
+}

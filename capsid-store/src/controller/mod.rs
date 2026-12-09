@@ -1,5 +1,6 @@
 mod access;
 mod activity;
+mod admission;
 mod autoscale;
 mod autoscale_queue;
 mod bundles;
@@ -50,6 +51,7 @@ use capsid_model::{ProjectId, access::Principal};
 
 pub use access::{Reach, Resolved};
 pub use activity::Filter;
+pub use admission::PathHook;
 pub use children::{Child, ChildDefinition};
 pub use dispatch::RecoveryOwnership;
 pub use durables::ClassSource;

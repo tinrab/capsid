@@ -136,8 +136,9 @@ const CONTENTS: [(&str, &str); 18] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 5] = [
+const LEFTOVERS: [&str; 6] = [
     "DELETE FROM registry_logins WHERE project = ?1",
+    "DELETE FROM admission_hooks WHERE project = ?1",
     "DELETE FROM credentials WHERE project = ?1",
     "DELETE FROM bundles WHERE project = ?1",
     "DELETE FROM prepared_images WHERE project = ?1",
