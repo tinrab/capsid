@@ -5,10 +5,14 @@ use std::{
     path::Path,
 };
 
+use capsid_core::len_u64;
 use rustix::fs::{Mode, OFlags, open, openat};
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result};
+use crate::{
+    conversion::to_usize,
+    error::{Error, Result},
+};
 
 const DENIED: &str = "a private file must be an owned bounded regular file with one link and no group or other access";
 
@@ -52,11 +56,11 @@ fn read_checked(file: File, max_bytes: u64) -> Result<Zeroizing<Vec<u8>>> {
     }
 
     // Sized up front so the buffer never reallocates and leaves an unzeroed copy.
-    let capacity = usize::try_from(metadata.len())?.saturating_add(1);
+    let capacity = to_usize(metadata.len(), "private file length")?.saturating_add(1);
     let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
+    if len_u64(bytes.len()) > max_bytes {
         return Err(Error::denied(DENIED));
     }
     Ok(bytes)

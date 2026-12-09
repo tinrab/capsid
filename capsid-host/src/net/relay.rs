@@ -11,7 +11,7 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{timed_out, with_deadline};
+use crate::{Error, timed_out, with_deadline};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -161,7 +161,7 @@ where
 // Copies each direction and half-closes its destination at EOF. Once one
 // direction ends, the other has `drain` to finish, so a peer that keeps its
 // write half open cannot hold the stream.
-pub async fn relay_with_drain<A, B>(left: A, right: B, drain: Duration) -> io::Result<()>
+pub async fn relay_with_drain<A, B>(left: A, right: B, drain: Duration) -> Result<(), Error>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
@@ -180,11 +180,11 @@ where
     tokio::select! {
         result = &mut outbound => {
             result?;
-            with_deadline(drain, "relay drain", &mut inbound).await?
+            Ok(with_deadline(drain, "relay drain", &mut inbound).await??)
         }
         result = &mut inbound => {
             result?;
-            with_deadline(drain, "relay drain", &mut outbound).await?
+            Ok(with_deadline(drain, "relay drain", &mut outbound).await??)
         }
     }
 }
@@ -264,7 +264,7 @@ mod tests {
         let error = result
             .err()
             .ok_or("unbounded half-close reported complete")?;
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.category(), capsid_core::Category::TimedOut);
         Ok(())
     }
 }

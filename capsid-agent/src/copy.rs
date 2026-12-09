@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, files, len_u64};
 use capsid_file::{Durability, Owner, Root, Snapshot, send_failure};
 use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
@@ -157,7 +157,7 @@ impl Disk {
             return Err(Error::corrupt("invalid copy journal record"));
         }
 
-        let bytes = read_bounded(File::from(fd), MAX_FRAME_BYTES as u64)?;
+        let bytes = read_bounded(File::from(fd), len_u64(MAX_FRAME_BYTES))?;
         let record: Record = serde_json::from_slice(&bytes)?;
         if record.version != capsid_protocol::VERSION {
             return Err(Error::corrupt("unsupported copy journal version"));

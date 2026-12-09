@@ -10,6 +10,7 @@ use std::{
     path::Path,
 };
 
+use capsid_core::len_u64;
 use capsid_guest::{Error, Result};
 use rustix::{
     fs::{lgetxattr, llistxattr},
@@ -17,12 +18,14 @@ use rustix::{
 };
 use tar::{EntryType, Header};
 
+use crate::conversion::to_usize;
+
 // The overlay's upper directory: what the application changed on top of its
 // image. `guest/init` mounts the overlay without redirects or metacopy, so
 // every changed file's data is here.
 pub(crate) const UPPER: &str = "/run/data/upper";
 
-const BLOCK: u64 = 512;
+const BLOCK: usize = 512;
 
 const NAME_BYTES: usize = 100;
 
@@ -65,7 +68,7 @@ pub(crate) fn write(upper: &Path, out: impl Write, limit: u64) -> Result<usize> 
     };
     layer.directory(upper, &[], 0)?;
     // Two zero blocks end the archive.
-    layer.emit(&[0; 2 * BLOCK as usize])?;
+    layer.emit(&[0; 2 * BLOCK])?;
     layer.out.flush()?;
     Ok(layer.entries)
 }
@@ -198,7 +201,8 @@ impl<W: Write> Layer<W> {
                 metadata.mode() & 0o7777,
                 u64::from(metadata.uid()),
                 u64::from(metadata.gid()),
-                u64::try_from(metadata.mtime()).unwrap_or(0),
+                // ustar has no times before 1970; earlier ones become the epoch.
+                metadata.mtime().max(0).unsigned_abs(),
             )
         });
         header.set_mode(mode);
@@ -277,7 +281,7 @@ impl<W: Write> Layer<W> {
 
         let mut header = Header::new_ustar();
         header.set_entry_type(EntryType::XHeader);
-        header.set_size(body.len() as u64);
+        header.set_size(len_u64(body.len()));
         header.set_mode(0o644);
         let ustar = header
             .as_ustar_mut()
@@ -292,7 +296,7 @@ impl<W: Write> Layer<W> {
     fn emit(&mut self, bytes: &[u8]) -> Result<()> {
         self.written = self
             .written
-            .checked_add(bytes.len() as u64)
+            .checked_add(len_u64(bytes.len()))
             .filter(|written| *written <= self.limit)
             .ok_or(Error::invalid(
                 "the sandbox's changes exceed the largest layer",
@@ -303,8 +307,8 @@ impl<W: Write> Layer<W> {
 
     // Pads with zeros to the next block.
     fn pad(&mut self) -> Result<()> {
-        let padding = (BLOCK - self.written % BLOCK) % BLOCK;
-        self.emit(&vec![0; padding as usize])
+        let used = to_usize(self.written % len_u64(BLOCK), "layer block offset")?;
+        self.emit(&vec![0; (BLOCK - used) % BLOCK])
     }
 }
 

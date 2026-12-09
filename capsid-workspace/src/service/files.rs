@@ -16,7 +16,7 @@ use nix::{
     unistd::{Gid, Uid, chown},
 };
 
-use crate::service::Service;
+use crate::{conversion::to_i32, service::Service};
 
 pub(crate) fn directory(path: &Path, mode: u32) -> Result<()> {
     match fs::create_dir(path) {
@@ -81,7 +81,7 @@ impl Service {
         quota::quotactl_set(
             QuotaType::USRQUOTA,
             &self.device,
-            i32::try_from(item.uid).map_err(|_| Error::invalid("invalid storage UID"))?,
+            to_i32(item.uid, "storage UID")?,
             &limit,
             QuotaValidFlags::QIF_LIMITS,
         )?;

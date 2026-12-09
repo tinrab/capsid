@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 
+use capsid_core::millis;
 use capsid_model::{script::LoadedVersion, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
@@ -171,8 +172,8 @@ impl<'a> Record<'a> {
             event: invocation.event,
             outcome,
             status: invocation.status,
-            cpu_ms: u64::try_from(invocation.cpu.as_millis()).unwrap_or(u64::MAX),
-            wall_ms: u64::try_from(invocation.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            cpu_ms: millis(invocation.cpu),
+            wall_ms: millis(invocation.started.elapsed()),
             subrequests: invocation.subrequests,
             logs: &invocation.logs,
             truncated: invocation.truncated,

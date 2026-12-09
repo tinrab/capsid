@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{CERT_TTL, Certificate, ControlTransport, Identity, Info, MemberInfo},
+    conversion::{to_i64, to_u64},
     digest::PeerDigest,
     error::{Error, Result},
     names::{member_uri, server_name},
@@ -104,7 +105,7 @@ pub fn sign(
     let current = certificate_time(current)?;
     params.not_before = current - CLOCK_SKEW;
     params.not_after = current + CERT_TTL;
-    let expires_at = unix_millis(params.not_after);
+    let expires_at = unix_millis(params.not_after)?;
     request.params = params;
     let certificate = request.signed_by(&issuer(identity)?)?;
     Ok(Certificate {
@@ -166,12 +167,15 @@ pub fn whole_seconds(at: UnixMillis) -> UnixMillis {
 }
 
 pub(crate) fn certificate_time(at: UnixMillis) -> Result<time::OffsetDateTime> {
-    let seconds = i64::try_from(at.as_secs()).unwrap_or(i64::MAX);
+    let seconds = to_i64(at.as_secs(), "certificate time")?;
     Ok(time::OffsetDateTime::from_unix_timestamp(seconds)?)
 }
 
-pub(crate) fn unix_millis(at: time::OffsetDateTime) -> UnixMillis {
-    UnixMillis::from_secs(u64::try_from(at.unix_timestamp()).unwrap_or(0))
+pub(crate) fn unix_millis(at: time::OffsetDateTime) -> Result<UnixMillis> {
+    Ok(UnixMillis::from_secs(to_u64(
+        at.unix_timestamp(),
+        "certificate time",
+    )?))
 }
 
 #[cfg(test)]

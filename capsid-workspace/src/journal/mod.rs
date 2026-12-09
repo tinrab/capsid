@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, files, len_u64};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, WorkspaceGrantId, WorkspaceId, read_bounded,
@@ -83,7 +83,7 @@ impl Journal {
     pub(crate) fn load(directory: &Path, boot: Uuid) -> Result<Self> {
         let Some(file) = OpenOptions::new()
             .read(true)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
             .open(directory.join(JOURNAL_FILE))
             .ignore_not_found()?
         else {
@@ -147,7 +147,7 @@ impl Journal {
                 .get(id)
                 .is_some_and(|grant| grant.state != StorageGrantState::Revoked)
                 || session.pid <= 1
-                || session.pid > i32::MAX as u32
+                || session.pid > i32::MAX.unsigned_abs()
                 || session.start_ticks == 0
             {
                 return Err(Error::corrupt("invalid persisted session ownership"));
@@ -159,7 +159,7 @@ impl Journal {
     pub(crate) fn save(&self, directory: &Path) -> Result<()> {
         self.validate()?;
         let bytes = serde_json::to_vec(self)?;
-        if bytes.len() as u64 > MAX_BYTES {
+        if len_u64(bytes.len()) > MAX_BYTES {
             return Err(Error::invalid("storage journal exceeds retention limit"));
         }
 

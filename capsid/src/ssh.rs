@@ -3,8 +3,9 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use capsid_client::{DEFAULT_SOCKET, Framed, ssh::Endpoint};
+use capsid_client::{DEFAULT_SOCKET, ssh::Endpoint};
 use capsid_error::{Error, Result};
+use capsid_host::net::Framed;
 use capsid_model::api;
 use clap::Args;
 

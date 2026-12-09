@@ -1,18 +1,19 @@
 use std::{env, ptr, time::Instant};
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, units::mib};
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::network::BROKER_URL;
 
-use crate::executor::{
-    failure::{FetchError, LoadError},
-    limits, modules, ops,
-    state::{Settled, State},
+use crate::{
+    conversion::to_usize,
+    executor::{
+        failure::{FetchError, LoadError},
+        limits, modules, ops,
+        state::{Settled, State},
+    },
 };
 
 const RUNTIME: &str = include_str!("../../js/runtime.js");
-
-const MIB: usize = 1024 * 1024;
 
 // One version of a script in its own isolate, with the runtime layer and the
 // script's modules evaluated.
@@ -43,9 +44,11 @@ pub(crate) fn create(
     version: &LoadedVersion,
     state: State,
 ) -> Result<v8::SharedIsolate, LoadError> {
-    let memory = usize::try_from(version.limits.memory_mib)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(MIB);
+    let memory = to_usize(
+        mib(u64::from(version.limits.memory_mib)),
+        "isolate memory limit",
+    )
+    .map_err(|error| LoadError::Runtime(error.to_string()))?;
     let mut isolate = v8::Isolate::new(v8::CreateParams::default().heap_limits(0, memory));
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.add_near_heap_limit_callback(limits::near_heap_limit, ptr::null_mut());

@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic, len_u64};
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::ContentDigest;
 pub(crate) use failure::LoadError;
@@ -29,6 +29,7 @@ use tokio::{
 };
 
 use crate::{
+    conversion::to_usize,
     error::{Error, Result},
     executor::{
         clients::Clients,
@@ -105,7 +106,10 @@ impl Pool {
     pub(crate) fn submit(&self, version: &ContentDigest, job: Job) -> Result<()> {
         let mut hasher = DefaultHasher::new();
         version.hash(&mut hasher);
-        let slot = usize::try_from(hasher.finish()).unwrap_or_default() % self.senders.len();
+        let slot = to_usize(
+            hasher.finish() % len_u64(self.senders.len()),
+            "executor slot",
+        )?;
         self.senders[slot].send(job).map_err(|_| stopped())
     }
 }

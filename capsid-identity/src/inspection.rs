@@ -53,7 +53,7 @@ pub fn inspect(der: &[u8]) -> Result<Inspection> {
         client_auth: usage.as_ref().is_some_and(|usage| usage.value.client_auth),
         server_auth: usage.as_ref().is_some_and(|usage| usage.value.server_auth),
         names,
-        expires_at: unix_millis(certificate.validity().not_after.to_datetime()),
+        expires_at: unix_millis(certificate.validity().not_after.to_datetime())?,
     })
 }
 

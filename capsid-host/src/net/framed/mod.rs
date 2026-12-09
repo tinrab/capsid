@@ -4,20 +4,26 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use capsid_protocol::forwarding::{DATA_HEADER_BYTES, MAX_DATA_BYTES, data_header, data_length};
+use capsid_protocol::forwarding::{
+    DATA_HEADER_BYTES, MAX_DATA_BYTES, RECEIPT, data_header, data_length, verify_receipt,
+};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf},
     net::{
         UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
 };
 
-use crate::error::Error;
+use crate::{
+    error::{Error, Result},
+    net::{Activity, Tracked, copy},
+};
 
-// A byte stream carried as length-prefixed frames of at most `MAX_DATA_BYTES`,
-// with a zero-length frame marking end of stream in each direction. Shutting
-// down sends that frame and flushes, without closing the underlying writer.
+// A byte stream carried as the guest forwarding protocol's data frames: each
+// at most `MAX_DATA_BYTES`, with a zero-length frame marking end of stream in
+// each direction. Shutting down sends that frame and flushes, without closing
+// the underlying writer.
 pub struct Framed<R, W> {
     reader: R,
     writer: W,
@@ -43,6 +49,12 @@ impl<R, W> Framed<R, W> {
             written: 0,
             write_closed: false,
         }
+    }
+
+    // The underlying reader and writer; bytes written but not yet flushed are
+    // dropped.
+    pub fn into_inner(self) -> (R, W) {
+        (self.reader, self.writer)
     }
 }
 
@@ -171,58 +183,28 @@ impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for Framed<R, W> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    use super::*;
-
-    #[tokio::test]
-    async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data()
-    -> capsid_core::testing::Result {
-        let (left, right) = tokio::io::duplex(37);
-        let (reader, writer) = tokio::io::split(left);
-        let mut left = Framed::new(reader, writer);
-        let (reader, writer) = tokio::io::split(right);
-        let mut right = Framed::new(reader, writer);
-        let payload = vec![0x81; 256 * 1024];
-        tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::try_join!(
-                async {
-                    left.write_all(b"request").await?;
-                    left.shutdown().await?;
-                    let mut response = Vec::new();
-                    left.read_to_end(&mut response).await?;
-                    assert_eq!(response, payload);
-                    Ok::<_, io::Error>(())
-                },
-                async {
-                    let mut request = Vec::new();
-                    right.read_to_end(&mut request).await?;
-                    assert_eq!(request, b"request");
-                    right.write_all(&payload).await?;
-                    right.shutdown().await
-                }
-            )?;
-            Ok::<_, io::Error>(())
-        })
-        .await??;
+// Relays a raw byte stream over the guest forwarding protocol's data frames,
+// then exchanges the completion receipts once both directions have ended.
+pub async fn relay_framed<A, B>(raw: &mut A, framed: &mut B) -> Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let activity = Activity::new();
+    let transfer = async {
+        let (incoming, outgoing) = tokio::io::split(framed);
+        let mut stream = Framed::new(incoming, outgoing);
+        copy(&mut Tracked::new(raw, activity.clone()), &mut stream).await?;
+        let (mut incoming, mut outgoing) = stream.into_inner();
+        outgoing.write_all(RECEIPT).await?;
+        outgoing.flush().await?;
+        let mut receipt = [0; RECEIPT.len()];
+        incoming.read_exact(&mut receipt).await?;
+        verify_receipt(receipt)?;
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_physical_disconnect_and_oversized_frames_are_errors()
-    -> capsid_core::testing::Result {
-        for bytes in [vec![], vec![0, 0, 0, 5, 1], vec![0xff; 4]] {
-            let (mut source, stream) = tokio::io::duplex(32);
-            source.write_all(&bytes).await?;
-            drop(source);
-            let (reader, writer) = tokio::io::split(stream);
-            let mut framed = Framed::new(reader, writer);
-            assert!(framed.read_to_end(&mut Vec::new()).await.is_err());
-        }
-        Ok(())
-    }
+    };
+    activity.bound(transfer).await
 }
+
+#[cfg(test)]
+mod tests;

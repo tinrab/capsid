@@ -24,7 +24,7 @@ use capsid_protocol::{
 use nix::{
     errno::Errno,
     sys::{
-        signal::{Signal, kill, killpg},
+        signal::{Signal, killpg},
         wait::{WaitPidFlag, WaitStatus, waitpid},
     },
     unistd::Pid,
@@ -36,7 +36,9 @@ use crate::{
     credentials::{Issued, Renewal, Secrets},
     identity::ApplicationRoot,
     lifecycle::{Init, Progress, Restart, Sidecars},
-    process::{LaunchContext, LogBuffer, Process, Sink, spawn, validate_command},
+    process::{
+        LaunchContext, LogBuffer, Process, Sink, kill_all, spawn, to_signal, validate_command,
+    },
     sessions, volumes, workspaces,
 };
 
@@ -346,7 +348,7 @@ impl Agent {
                 _ => {
                     let readiness = self.readiness_status();
                     GuestState::Running {
-                        pid: process.pid.as_raw() as u32,
+                        pid: process.pid.as_raw().unsigned_abs(),
                         application_ready: readiness.as_ref().is_some_and(|status| status.ready),
                         readiness,
                         sidecars: self
@@ -450,7 +452,7 @@ impl Agent {
             } => self.exec_session(id, argv, overrides, options, initial_size),
             GuestAction::Exec { argv, overrides } => self.exec(id, argv, overrides),
             GuestAction::ExecStatus { exec_id } => self.exec_status(&exec_id),
-            GuestAction::Logs { offset } => Ok(capsid_core::sync::lock(&self.logs).read(offset)),
+            GuestAction::Logs { offset } => capsid_core::sync::lock(&self.logs).read(offset),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::AckExit => self.acknowledge_exit(),
         }
@@ -476,9 +478,7 @@ impl Agent {
         }
 
         if self.stop_deadline.is_some_and(|deadline| now >= deadline) {
-            // PID 1 and the caller are excluded by kill(-1). The PID-1 guard in
-            // main prevents this operation from ever being used on the host.
-            let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+            kill_all();
         }
 
         if matches!(self.exit, Exit::Pending) && self.is_terminal() {
@@ -556,7 +556,7 @@ impl Agent {
                     self.sidecars.stop(Signal::SIGTERM);
                 } else {
                     self.sidecars.stop(Signal::SIGKILL);
-                    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+                    kill_all();
                 }
                 return;
             }
@@ -653,7 +653,7 @@ impl Agent {
             Progress::Failed { step, reason } => {
                 Sink::named(logs, &step).note(&reason);
                 self.main = MainProcess::InitFailed(format!("init step {step} {reason}"));
-                let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+                kill_all();
                 return;
             }
             Progress::Done => {}
@@ -665,7 +665,7 @@ impl Agent {
                 Ok(sidecars) => self.sidecars = sidecars,
                 Err(error) => {
                     self.main = MainProcess::Failed(reason::of(&error));
-                    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+                    kill_all();
                     return;
                 }
             }
@@ -705,7 +705,7 @@ impl Agent {
         if let MainProcess::Started { process, context } = &self.main
             && process.is_running()
         {
-            let signal = Signal::try_from(context.settings.stop_signal.number())?;
+            let signal = to_signal(context.settings.stop_signal.number())?;
             let _ = killpg(process.pid, signal);
         }
         Ok(())

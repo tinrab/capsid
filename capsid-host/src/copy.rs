@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::len_u64;
 use rustix::fs::OFlags;
 
 use crate::error::{Error, Result};
@@ -19,7 +20,7 @@ pub fn create_private(path: &Path) -> io::Result<File> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)
 }
 
@@ -48,7 +49,7 @@ pub fn copy_exact(
             break;
         }
 
-        copied = copied.saturating_add(count as u64);
+        copied = copied.saturating_add(len_u64(count));
         if copied > size {
             return Err(Error::invalid(format!("{what} grew during the copy")));
         }

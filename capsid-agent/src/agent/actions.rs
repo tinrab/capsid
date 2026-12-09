@@ -197,30 +197,8 @@ impl Agent {
     }
 
     pub(crate) fn launch(&mut self, request_id: String, launch: Launch) -> Result<GuestResult> {
-        if let Some(failure) = &self.mount_failure {
-            return Err(mount_failure(failure));
-        }
-
-        if self.boot.is_management() {
-            return Err(Error::invalid(
-                "application launch is forbidden in a file-management boot",
-            ));
-        }
-
-        if let Some(accepted) = self.boot.launch() {
-            return if accepted.request_id == request_id && accepted.launch == launch {
-                Ok(self.state_result())
-            } else {
-                Err(Error::conflict(
-                    "main application has already received a different launch request",
-                ))
-            };
-        }
-
-        if self.stop_deadline.is_some() {
-            return Err(Error::conflict(
-                "application launch is forbidden after stop",
-            ));
+        if let Some(answer) = self.check_launch(&request_id, &launch)? {
+            return Ok(answer);
         }
 
         validate_command(&launch.argv, &launch.env)?;
@@ -238,36 +216,7 @@ impl Agent {
 
         // The application starts with its credentials and secrets already in
         // place.
-        let renews = !launch.identity.is_empty() && self.credentials.is_none();
-        let delivers = launch.secrets.bindings().next().is_some() && self.secrets.is_none();
-        let issues = !launch.secrets.credentials.is_empty() && self.issued.is_none();
-        if renews || delivers || issues {
-            let owner = self.root.resolve(&launch.settings.user)?;
-            if renews {
-                self.credentials = Some(Renewal::start(
-                    self.transport.clone(),
-                    launch.identity.clone(),
-                    &owner,
-                )?);
-            }
-
-            if delivers {
-                self.secrets = Some(Secrets::start(
-                    self.transport.clone(),
-                    launch.secrets.clone(),
-                    &owner,
-                )?);
-            }
-
-            if issues {
-                self.issued = Some(Issued::start(
-                    self.transport.clone(),
-                    launch.secrets.credentials.clone(),
-                    &owner,
-                )?);
-            }
-        }
-
+        self.start_deliveries(&launch)?;
         if let Some(message) = self
             .credentials
             .as_ref()
@@ -290,6 +239,74 @@ impl Agent {
         };
         self.advance_startup(Instant::now());
         Ok(self.state_result())
+    }
+
+    // Refuses a launch this boot cannot take, and answers a repeat of the
+    // launch it already accepted with the current state.
+    fn check_launch(&self, request_id: &str, launch: &Launch) -> Result<Option<GuestResult>> {
+        if let Some(failure) = &self.mount_failure {
+            return Err(mount_failure(failure));
+        }
+
+        if self.boot.is_management() {
+            return Err(Error::invalid(
+                "application launch is forbidden in a file-management boot",
+            ));
+        }
+
+        if let Some(accepted) = self.boot.launch() {
+            return if accepted.request_id == request_id && accepted.launch == *launch {
+                Ok(Some(self.state_result()))
+            } else {
+                Err(Error::conflict(
+                    "main application has already received a different launch request",
+                ))
+            };
+        }
+
+        if self.stop_deadline.is_some() {
+            return Err(Error::conflict(
+                "application launch is forbidden after stop",
+            ));
+        }
+        Ok(None)
+    }
+
+    // Starts the credential renewal, secret delivery, and credential issuing
+    // that the launch asks for and that are not running yet.
+    fn start_deliveries(&mut self, launch: &Launch) -> Result<()> {
+        let renews = !launch.identity.is_empty() && self.credentials.is_none();
+        let delivers = launch.secrets.bindings().next().is_some() && self.secrets.is_none();
+        let issues = !launch.secrets.credentials.is_empty() && self.issued.is_none();
+        if !(renews || delivers || issues) {
+            return Ok(());
+        }
+
+        let owner = self.root.resolve(&launch.settings.user)?;
+        if renews {
+            self.credentials = Some(Renewal::start(
+                self.transport.clone(),
+                launch.identity.clone(),
+                &owner,
+            )?);
+        }
+
+        if delivers {
+            self.secrets = Some(Secrets::start(
+                self.transport.clone(),
+                launch.secrets.clone(),
+                &owner,
+            )?);
+        }
+
+        if issues {
+            self.issued = Some(Issued::start(
+                self.transport.clone(),
+                launch.secrets.credentials.clone(),
+                &owner,
+            )?);
+        }
+        Ok(())
     }
 
     // The application's context, with its credentials and secrets, before

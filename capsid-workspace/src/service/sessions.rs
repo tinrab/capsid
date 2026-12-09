@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::{
     Role, SESSION_GATE,
+    conversion::to_i32,
     journal::{Journal, Session},
     service::Service,
 };
@@ -44,7 +45,8 @@ pub(crate) fn recover(journal: &Journal, boot: Uuid) -> Result<()> {
             continue;
         }
 
-        let pid = Pid::from_raw(session.pid as i32).ok_or(Error::invalid("invalid session PID"))?;
+        let pid = Pid::from_raw(to_i32(session.pid, "session PID")?)
+            .ok_or(Error::invalid("invalid session PID"))?;
         let handle = match pidfd_open(pid, PidfdFlags::empty()) {
             Ok(handle) => handle,
             Err(rustix::io::Errno::SRCH) => continue,

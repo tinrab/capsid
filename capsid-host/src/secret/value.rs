@@ -1,5 +1,6 @@
 use std::{fmt, io::Read};
 
+use capsid_core::len_u64;
 use capsid_protocol::secrets::MAX_SECRET_BYTES;
 use zeroize::Zeroizing;
 
@@ -15,7 +16,7 @@ impl Value {
     pub fn read_from(reader: impl Read) -> Result<Self> {
         let mut bytes = Zeroizing::new(Vec::new());
         reader
-            .take(MAX_SECRET_BYTES as u64 + 1)
+            .take(len_u64(MAX_SECRET_BYTES) + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_SECRET_BYTES {
             return Err(Error::invalid("secret exceeds 64 KiB"));

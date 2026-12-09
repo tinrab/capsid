@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, len_u64};
 use capsid_guest::{Error, Result, Server, files::nonblocking, transport::Transport};
 use capsid_protocol::{
     AttemptId, ExitOutcome, FrameDecoder, ports, read_frame,
@@ -19,7 +19,7 @@ use capsid_protocol::{
 use capsid_relay::{Handshake, StopFlag};
 use nix::{
     sys::signal::{Signal, killpg},
-    unistd::{Pid, setsid},
+    unistd::Pid,
 };
 use rustix::{
     fs::{Mode, OFlags},
@@ -28,7 +28,10 @@ use rustix::{
     termios::{self, Winsize},
 };
 
-use crate::process::{Confinement, LaunchContext, child_pid, command};
+use crate::{
+    conversion::to_usize,
+    process::{Confinement, LaunchContext, child_pid, command, to_signal},
+};
 
 const INITIAL_ATTACHMENT: Duration = Duration::from_secs(30);
 
@@ -130,7 +133,7 @@ impl State {
             Input::Eof if !self.options.tty => self.eof = true,
             Input::Signal { signal } if forwarded(signal) => {
                 if self.outcome.is_none() {
-                    self.signals.push_back(Signal::try_from(signal)?);
+                    self.signals.push_back(to_signal(signal)?);
                 }
             }
             _ => return Err(Error::invalid("invalid input for this command")),
@@ -147,7 +150,7 @@ impl State {
                 .initial_attachment_deadline
                 .is_some_and(|deadline| Instant::now() < deadline);
             if (self.attached || preserving_initial)
-                && first.offset + first.bytes.len() as u64 > self.sent
+                && first.offset + len_u64(first.bytes.len()) > self.sent
             {
                 return false;
             }
@@ -162,7 +165,7 @@ impl State {
         let offset = self.next;
         self.next = self
             .next
-            .checked_add(bytes.len() as u64)
+            .checked_add(len_u64(bytes.len()))
             .ok_or(Error::conflict("session output offset exhausted"))?;
         self.output.push_back(Chunk {
             offset,
@@ -179,31 +182,32 @@ impl State {
         Ok(())
     }
 
-    fn event(&self, offset: u64) -> Option<Event> {
+    fn event(&self, offset: u64) -> Result<Option<Event>> {
         let first = self.output.front().map_or(self.next, |chunk| chunk.offset);
         if offset < first {
-            return Some(Event::Gap { offset: first });
+            return Ok(Some(Event::Gap { offset: first }));
         }
 
         for chunk in &self.output {
-            if offset < chunk.offset + chunk.bytes.len() as u64 {
-                let start = (offset - chunk.offset) as usize;
-                return Some(Event::Data {
+            if offset < chunk.offset + len_u64(chunk.bytes.len()) {
+                let start = to_usize(offset - chunk.offset, "session output offset")?;
+                return Ok(Some(Event::Data {
                     offset,
                     stderr: chunk.stderr,
                     bytes: chunk.bytes[start..].to_vec(),
-                });
+                }));
             }
         }
 
         if let Some(message) = &self.failure {
-            return Some(Event::Error {
+            return Ok(Some(Event::Error {
                 message: message.clone(),
-            });
+            }));
         }
-        self.outcome
+        Ok(self
+            .outcome
             .filter(|_| self.drained)
-            .map(|outcome| Event::Exit { outcome })
+            .map(|outcome| Event::Exit { outcome }))
     }
 }
 
@@ -351,7 +355,7 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Err
 }
 
 fn forwarded(signal: i32) -> bool {
-    Signal::try_from(signal).is_ok_and(|signal| FORWARDED_SIGNALS.contains(&signal))
+    to_signal(signal).is_ok_and(|signal| FORWARDED_SIGNALS.contains(&signal))
 }
 
 fn winsize(size: Size) -> Winsize {
@@ -399,7 +403,7 @@ pub(crate) fn spawn(
     // locking, or guest-controlled path resolution happens in the parent root.
     unsafe {
         command.pre_exec(move || {
-            setsid()?;
+            rustix::process::setsid()?;
             if options.tty {
                 rustix::process::ioctl_tiocsctty(&stdin)?;
             }
@@ -539,7 +543,7 @@ fn attach(
         }
 
         let event = if pending.is_none() && !terminal_sent {
-            capsid_core::sync::lock(&state).event(offset)
+            capsid_core::sync::lock(&state).event(offset)?
         } else {
             None
         };
@@ -625,7 +629,7 @@ fn hung_up(socket: &impl AsFd) -> Result<bool> {
 impl Pending {
     fn create(event: &Event, offset: u64) -> Result<Self> {
         let next = match event {
-            Event::Data { offset, bytes, .. } => *offset + bytes.len() as u64,
+            Event::Data { offset, bytes, .. } => *offset + len_u64(bytes.len()),
             Event::Gap { offset } => *offset,
             _ => offset,
         };
@@ -685,7 +689,7 @@ mod tests {
         }
         assert_eq!((state.output.len(), state.retained), (64, 64));
         assert!(matches!(
-            state.event(0),
+            state.event(0)?,
             Some(Event::Gap { offset: 99_936 })
         ));
         state.attached = true;
@@ -696,7 +700,7 @@ mod tests {
         assert!(state.capture_available());
         assert_eq!(state.retained, 63);
         assert!(
-            matches!(state.event(99_937), Some(Event::Data { offset: 99_937, bytes, .. }) if bytes == b"x")
+            matches!(state.event(99_937)?, Some(Event::Data { offset: 99_937, bytes, .. }) if bytes == b"x")
         );
         Ok(())
     }

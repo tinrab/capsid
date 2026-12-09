@@ -7,6 +7,8 @@ use nix::{
     unistd::Pid,
 };
 
+use crate::conversion::to_i32;
+
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const PAUSE_POLL: Duration = Duration::from_millis(5);
@@ -51,7 +53,7 @@ impl Pause {
             if self.stopped.len() >= MAX_STOPPED {
                 return Err(Error::conflict("too many guest processes to pause"));
             }
-            match kill(Pid::from_raw(pid as i32), Signal::SIGSTOP) {
+            match kill(Pid::from_raw(to_i32(pid, "guest PID")?), Signal::SIGSTOP) {
                 Ok(()) => {
                     if !self.stopped.contains(&(pid, task.start_ticks)) {
                         self.stopped.push((pid, task.start_ticks));
@@ -70,7 +72,7 @@ impl Pause {
                 .ignore_not_found()?
                 .is_some_and(|task| task.start_ticks == ticks && !task.exited())
             {
-                match kill(Pid::from_raw(pid as i32), Signal::SIGCONT) {
+                match kill(Pid::from_raw(to_i32(pid, "guest PID")?), Signal::SIGCONT) {
                     Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
                     Err(failure) => return Err(failure.into()),
                 }

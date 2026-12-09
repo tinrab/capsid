@@ -99,7 +99,7 @@ impl Request for Unseal {
             return status(&context);
         }
 
-        let share = Share::parse(&self.share)?;
+        let share: Share = self.share.parse()?;
         let threshold = context
             .store
             .shamir_threshold()?

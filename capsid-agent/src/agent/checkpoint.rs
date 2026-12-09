@@ -1,8 +1,11 @@
+use std::time::Duration;
+
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
     checkpoint::{Action, Phase, Status},
 };
+use rustix::time::Timespec;
 
 use crate::{
     agent::{Agent, MainProcess},
@@ -169,13 +172,8 @@ impl Agent {
 }
 
 fn set_realtime(realtime_ns: u64) -> Result<()> {
-    const NANOS: u64 = 1_000_000_000;
-    let time = rustix::time::Timespec {
-        tv_sec: i64::try_from(realtime_ns / NANOS)
-            .map_err(|_| Error::invalid("restore clock is out of range"))?,
-        tv_nsec: i64::try_from(realtime_ns % NANOS)
-            .map_err(|_| Error::invalid("restore clock is out of range"))?,
-    };
+    let time = Timespec::try_from(Duration::from_nanos(realtime_ns))
+        .map_err(|_| Error::invalid("restore clock is out of range"))?;
     rustix::time::clock_settime(rustix::time::ClockId::Realtime, time)?;
     Ok(())
 }

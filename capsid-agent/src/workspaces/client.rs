@@ -80,7 +80,9 @@ pub(crate) struct ClientArguments {
 
 pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
     let boot = capsid_guest::boot::load()?;
-    if nix::unistd::getppid().as_raw() != 1 || boot.attempt != arguments.attempt {
+    if rustix::process::getppid().is_none_or(|parent| !parent.is_init())
+        || boot.attempt != arguments.attempt
+    {
         return Err(Error::invalid(
             "workspace client requires its owning guest init",
         ));

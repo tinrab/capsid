@@ -8,19 +8,35 @@ use std::{
     thread,
 };
 
+use capsid_core::len_u64;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecState, ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK,
     ProcessSettings, boot::Platform, validate_process_input,
 };
-use nix::unistd::{Pid, chdir, chroot, setgid, setgroups, setuid};
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::{Pid, chdir, chroot, setgid, setgroups, setuid},
+};
 
-use crate::{identity::Identity, platform};
+use crate::{
+    conversion::{to_i32, to_usize},
+    identity::Identity,
+    platform,
+};
+
+// Kills every process but PID 1 and the caller, which kill(-1) excludes. The
+// PID-1 guard in main keeps this from ever running on a host.
+pub(crate) fn kill_all() {
+    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+}
+
+pub(crate) fn to_signal(number: i32) -> Result<Signal> {
+    Signal::try_from(number).map_err(|_| Error::invalid(format!("unknown signal {number}")))
+}
 
 pub(crate) fn child_pid(child: &Child) -> Result<Pid> {
-    i32::try_from(child.id())
-        .map(Pid::from_raw)
-        .map_err(|_| Error::corrupt("child PID out of range"))
+    Ok(Pid::from_raw(to_i32(child.id(), "child PID")?))
 }
 
 const CAPTURE_BUFFER_BYTES: usize = 4096;
@@ -169,25 +185,25 @@ impl LogBuffer {
             self.bytes.push_back(byte);
         }
 
-        self.end += bytes.len() as u64;
+        self.end += len_u64(bytes.len());
     }
 
-    pub(crate) fn read(&self, requested: u64) -> GuestResult {
-        let start = self.end - self.bytes.len() as u64;
+    pub(crate) fn read(&self, requested: u64) -> Result<GuestResult> {
+        let start = self.end - len_u64(self.bytes.len());
         let offset = requested.clamp(start, self.end);
         let bytes: Vec<_> = self
             .bytes
             .iter()
-            .skip((offset - start) as usize)
+            .skip(to_usize(offset - start, "log offset")?)
             .take(MAX_LOG_CHUNK)
             .copied()
             .collect();
-        GuestResult::Logs {
+        Ok(GuestResult::Logs {
             offset,
-            next_offset: offset + bytes.len() as u64,
+            next_offset: offset + len_u64(bytes.len()),
             truncated: requested < start,
             bytes,
-        }
+        })
     }
 }
 

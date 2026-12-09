@@ -1,3 +1,4 @@
+mod conversion;
 mod journal;
 mod service;
 
@@ -88,7 +89,7 @@ fn guest_attempt() -> Result<AttemptId> {
 
 fn check_parent(parent: u32, message: &'static str) -> Result<()> {
     set_parent_process_death_signal(Some(Signal::KILL))?;
-    if unistd::getppid().as_raw() as u32 != parent {
+    if unistd::getppid().as_raw().unsigned_abs() != parent {
         return Err(Error::conflict(message));
     }
     Ok(())

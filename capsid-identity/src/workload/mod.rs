@@ -252,7 +252,7 @@ pub fn issue_certificate(
     let start = certificate_time(now)?;
     params.not_before = start - CLOCK_SKEW;
     params.not_after = start + time::Duration::seconds(i64::from(lifetime_seconds));
-    let expires_at = unix_millis(params.not_after);
+    let expires_at = unix_millis(params.not_after)?;
     let certificate = params.signed_by(&key, &issuer)?;
     Ok(WorkloadCertificate {
         certificate: certificate.pem(),

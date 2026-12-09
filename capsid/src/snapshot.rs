@@ -210,7 +210,7 @@ fn read_shares() -> Result<SealingKey> {
     for line in io::stdin().lock().lines() {
         let line = line?;
         if !line.trim().is_empty() {
-            shares.push(Share::parse(line.trim())?);
+            shares.push(line.trim().parse::<Share>()?);
         }
     }
     Ok(SealingKey::from_bytes(&secret::combine(&shares)?)?)

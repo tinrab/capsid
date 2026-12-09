@@ -8,7 +8,7 @@ use capsid_error::{Error, Result};
 use capsid_identity::Connectivity;
 use capsid_model::{Isolation, RuntimeMode, cluster::Labels};
 use capsid_preparation as preparation;
-use capsid_runtime::{Docker, Drivers, Host as HostRuntime};
+use capsid_runtime::{Drivers, Host as HostRuntime, docker::Docker};
 use capsid_worker::Host;
 
 // The instance runtimes a host offers, as its command line chose them.

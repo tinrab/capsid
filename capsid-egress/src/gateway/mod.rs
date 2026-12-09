@@ -79,8 +79,8 @@ impl Authorized {
     pub fn deadline(&self, deadline_ms: i64) -> Result<Instant> {
         let remaining = deadline_ms
             .checked_sub(self.response.now_ms)
-            .and_then(|value| u64::try_from(value).ok())
-            .map(Duration::from_millis)
+            .filter(|value| *value >= 0)
+            .map(|value| Duration::from_millis(value.unsigned_abs()))
             .filter(|remaining| *remaining <= MAX_AUTHORITY_WINDOW)
             .ok_or_else(|| Error::denied("invalid or expired gateway authority"))?;
         let deadline = self

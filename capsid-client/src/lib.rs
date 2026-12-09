@@ -4,7 +4,6 @@ mod credential;
 mod error;
 mod exchange;
 mod files;
-mod framed;
 mod https;
 mod peer_data;
 pub mod ssh;
@@ -18,7 +17,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub use crate::{
     client::{Client, LeaderNotice},
     error::{Error, Result},
-    framed::Framed,
     https::{Credentials, Server},
 };
 
