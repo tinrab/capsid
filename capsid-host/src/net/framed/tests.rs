@@ -3,6 +3,7 @@ use std::{io, time::Duration};
 use capsid_core::{Category, testing::Result};
 
 use super::*;
+use crate::conversion::to_usize;
 
 #[tokio::test]
 async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data()
@@ -65,7 +66,7 @@ async fn test_half_close_preserves_return_data_and_completion_receipts() -> Resu
     let backend = async {
         let mut request = Vec::new();
         loop {
-            let size = usize::try_from(guest.read_u32().await?)?;
+            let size = to_usize(guest.read_u32().await?, "frame length")?;
             if size == 0 {
                 break;
             }

@@ -33,7 +33,10 @@ use nix::sys::{
 };
 use rustix::fs::OFlags;
 
-use crate::journal::{BYTES_PER_INODE, Journal};
+use crate::{
+    conversion::to_i32,
+    journal::{BYTES_PER_INODE, Journal},
+};
 
 const SECTOR_BYTES: u64 = 512;
 
@@ -128,7 +131,7 @@ impl Service {
         let usage = quota::quotactl_get(
             QuotaType::USRQUOTA,
             &self.device,
-            i32::try_from(item.uid).map_err(|_| Error::invalid("invalid storage UID"))?,
+            to_i32(item.uid, "storage UID")?,
         )?;
         Ok(StorageResult::Workspace {
             workspace: id,
