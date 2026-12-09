@@ -326,9 +326,8 @@ mod tests {
     #[test]
     fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths() -> Result {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&Authority::isolated(
-            &StateRoot::new(root.path()).controller_db(),
-        )?)?;
+        let state = StateRoot::new(root.path());
+        let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
         let volume = store.create_volume_on(
             RequestId::new(),
             Valid::create(Spec {
@@ -342,10 +341,10 @@ mod tests {
             Some(NodeId::new()),
         )?;
         // A conflicting local path must be ignored, rather than inspected or removed.
-        let path = StateRoot::new(root.path()).volume(volume.id);
+        let path = state.volume(volume.id);
         fs::create_dir_all(&path)?;
         fs::create_dir(path.staging())?;
-        let reserved = reservations(&StateRoot::new(root.path()), &store)?;
+        let reserved = reservations(&state, &store)?;
         assert_eq!(reserved.memory_mib, 0);
         assert_eq!(reserved.disk_bytes, 0);
         assert!(store.volumes()?.is_empty());
@@ -365,6 +364,7 @@ mod tests {
     #[test]
     fn test_failed_and_deleting_jobs_reserve_resources_until_the_formatter_terminates() -> Result {
         let root = tempfile::tempdir()?;
+        let state_root = StateRoot::new(root.path());
         let mut volume = Volume {
             created_by: None,
             project: ProjectId::DEFAULT,
@@ -388,7 +388,7 @@ mod tests {
             },
             state: State::Creating,
         };
-        let path = StateRoot::new(root.path()).volume(volume.id);
+        let path = state_root.volume(volume.id);
         files::private_directory(&path)?;
         capsid_host::atomic_json(
             &path.worker(),
@@ -404,15 +404,12 @@ mod tests {
                 },
             },
         )?;
-        let mut claims = DiskClaims::acquire(
-            &StateRoot::new(root.path()),
-            vec![Disk::Volume(volume.id)],
-            volume.attempt,
-        )?;
+        let mut claims =
+            DiskClaims::acquire(&state_root, vec![Disk::Volume(volume.id)], volume.attempt)?;
         let mut command = Command::new("sleep");
         command.arg("60");
         let mut formatter = ChildGuard(claims.spawn(&mut command)?);
-        assert!(provision::dead(&StateRoot::new(root.path()), &volume)?);
+        assert!(provision::dead(&state_root, &volume)?);
         for state in [
             State::Deleting,
             State::Failed {
@@ -420,14 +417,14 @@ mod tests {
             },
         ] {
             volume.state = state;
-            assert!(reserves_resources(&StateRoot::new(root.path()), &volume)?);
+            assert!(reserves_resources(&state_root, &volume)?);
         }
         formatter.0.kill()?;
         formatter.0.wait()?;
         claims.release()?;
-        assert!(!reserves_resources(&StateRoot::new(root.path()), &volume)?);
+        assert!(!reserves_resources(&state_root, &volume)?);
         volume.state = State::Deleting;
-        assert!(!reserves_resources(&StateRoot::new(root.path()), &volume)?);
+        assert!(!reserves_resources(&state_root, &volume)?);
         Ok(())
     }
 

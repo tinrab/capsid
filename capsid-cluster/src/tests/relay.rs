@@ -324,16 +324,13 @@ fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_work
 async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_preparation()
 -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let endpoint = free_address()?.try_into()?;
-    let service = crate::Service::new(
-        StateRoot::new(root.path()),
-        Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
-    );
+    let service = crate::Service::new(state.clone(), Authority::isolated(&state.controller_db())?);
     let info = service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
-    let identity: Identity =
-        capsid_identity::private_read(&StateRoot::new(root.path()).cluster().identity())?;
+    let identity: Identity = capsid_identity::private_read(&state.cluster().identity())?;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
     let token = registry.token(Role::Proxy, 900, UnixMillis::now())?;
     let node = NodeId::new();
@@ -359,7 +356,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         workers: BTreeMap::new(),
     };
     let snapshot: RelayAssignment = capsid_cluster_protocol::call(
-        &StateRoot::new(root.path()),
+        &state,
         &info,
         Some(Credentials {
             certificate: &cert.certificate,

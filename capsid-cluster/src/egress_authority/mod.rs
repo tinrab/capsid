@@ -4,8 +4,10 @@ use capsid_cluster_registry::{Worker, placement::require_online_worker};
 use capsid_egress::grants::{self, Handle, Scope};
 use capsid_egress_authority::{Action, AuthorityRequest, AuthorityRoute, Termination};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_host::secret::{Keyring, Value};
+use capsid_host::{
+    StateRoot,
+    secret::{Keyring, Value},
+};
 use capsid_model::{
     AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, time::UnixMillis, versions,
     worker::CleanupState,

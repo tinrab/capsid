@@ -9,8 +9,10 @@ use capsid_attachment::{
 };
 use capsid_client::Stream;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_host::net::{self, read_frame};
+use capsid_host::{
+    StateRoot,
+    net::{self, read_frame},
+};
 use capsid_identity::{PeerDigest, grant_live};
 use capsid_membership::load_membership;
 use capsid_model::{

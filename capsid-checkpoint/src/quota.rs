@@ -100,15 +100,14 @@ mod tests {
     #[test]
     fn test_sparse_checkpoint_is_charged_by_logical_size_before_admission() -> Result {
         let root = tempfile::tempdir()?;
-        let directory = StateRoot::new(root.path()).checkpoint(CheckpointId::new());
+        let state = StateRoot::new(root.path());
+        let directory = state.checkpoint(CheckpointId::new());
         files::private_directory(&directory)?;
         let file = File::create(directory.join(SNAPSHOT_MEMORY))?;
         file.set_len(STORAGE_BUDGET)?;
-        assert_eq!(used(&StateRoot::new(root.path()))?, STORAGE_BUDGET);
+        assert_eq!(used(&state)?, STORAGE_BUDGET);
         assert_eq!(
-            reserve(&StateRoot::new(root.path()), 1)
-                .err()
-                .map(|error| error.category()),
+            reserve(&state, 1).err().map(|error| error.category()),
             Some(Category::StorageFull)
         );
         Ok(())

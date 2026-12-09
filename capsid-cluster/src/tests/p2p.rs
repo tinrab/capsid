@@ -269,6 +269,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
 #[test]
 fn test_unknown_management_protocol_fails_before_creating_identity_or_profile() -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let mut config = capsid_membership::p2p::normalize_peer_profile(&profile(address()?, vec![]))?;
     config
         .management
@@ -276,14 +277,15 @@ fn test_unknown_management_protocol_fails_before_creating_identity_or_profile() 
         .ok_or("missing management")?
         .protocols
         .insert("unknown-management-v1".into());
-    assert!(install_peer_profile(&StateRoot::new(root.path()), &config).is_err());
-    assert!(!StateRoot::new(root.path()).peer().exists());
+    assert!(install_peer_profile(&state, &config).is_err());
+    assert!(!state.peer().exists());
     Ok(())
 }
 
 #[test]
 fn test_oversized_peer_profile_fails_before_identity_creation() -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let mut config = profile(address()?, vec![]);
     config.protocols = (0..16)
         .map(|index| format!("protocol-{index}-{}", "x".repeat(48)))
@@ -297,8 +299,8 @@ fn test_oversized_peer_profile_fails_before_identity_creation() -> Result {
         })
         .collect();
     config.validate()?;
-    assert!(install_peer_profile(&StateRoot::new(root.path()), &config).is_err());
-    assert!(!StateRoot::new(root.path()).peer().exists());
+    assert!(install_peer_profile(&state, &config).is_err());
+    assert!(!state.peer().exists());
     Ok(())
 }
 

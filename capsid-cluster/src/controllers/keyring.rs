@@ -4,8 +4,10 @@ use capsid_authority::Authority;
 use capsid_cluster_protocol::Route;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_host::secret::{Keyring, SealingKey};
+use capsid_host::{
+    StateRoot,
+    secret::{Keyring, SealingKey},
+};
 use capsid_identity::Identity;
 use capsid_store::ControllerStore;
 use zeroize::Zeroizing;

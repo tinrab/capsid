@@ -166,26 +166,21 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_an_upload_that_skips_its_beginning_or_differs_from_the_record_is_refused() -> Result {
     let (worker, controller) = (tempfile::tempdir()?, tempfile::tempdir()?);
-    let manifest = captured(&StateRoot::new(worker.path()))?;
-    assert!(receive(&StateRoot::new(controller.path()), &manifest, Step::Finish).is_err());
+    let state_root = StateRoot::new(controller.path());
+    let state = StateRoot::new(worker.path());
+    let manifest = captured(&state)?;
+    assert!(receive(&state_root, &manifest, Step::Finish).is_err());
     let mut other = manifest.clone();
     other.private_disk = artifact(b"another filesystem");
     let bytes = serde_json::to_vec(&manifest)?;
-    assert!(
-        receive(
-            &StateRoot::new(controller.path()),
-            &other,
-            Step::Begin { manifest: bytes }
-        )
-        .is_err()
-    );
+    assert!(receive(&state_root, &other, Step::Begin { manifest: bytes }).is_err());
     // A copy whose files differ from the record's manifest is not published.
-    let failed = upload(&StateRoot::new(worker.path()), manifest.id, |step| {
-        let result = receive(&StateRoot::new(controller.path()), &other, step);
+    let failed = upload(&state, manifest.id, |step| {
+        let result = receive(&state_root, &other, step);
         async move { result }
     })
     .await;
     assert!(failed.is_err());
-    assert!(!present(&StateRoot::new(controller.path()), manifest.id));
+    assert!(!present(&state_root, manifest.id));
     Ok(())
 }

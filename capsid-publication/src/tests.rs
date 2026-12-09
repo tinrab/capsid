@@ -36,10 +36,11 @@ fn desired_route(root: &StateRoot, id: WorkloadId, targets: Vec<PublicationTarge
 #[test]
 fn test_connection_samples_require_fresh_complete_current_route_accounting() -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let id = WorkloadId::new();
-    files::private_directory(&StateRoot::new(root.path()).publisher(id))?;
-    desired_route(&StateRoot::new(root.path()), id, vec![target()])?;
-    let route = load_route(&StateRoot::new(root.path()).publisher(id).route())?;
+    files::private_directory(&state.publisher(id))?;
+    desired_route(&state, id, vec![target()])?;
+    let route = load_route(&state.publisher(id).route())?;
     let boot = BootTime {
         boot_id: capsid_host::boot_id()?,
         ms: 1_000,
@@ -60,48 +61,41 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
         connections: BTreeMap::new(),
         error: None,
     };
-    let path = StateRoot::new(root.path()).publisher(id).status();
+    let path = state.publisher(id).status();
     capsid_host::atomic_json(&path, &snapshot)?;
     assert!(
-        connection_sample(&StateRoot::new(root.path()), id, &boot, &boot)?
+        connection_sample(&state, id, &boot, &boot)?
             .connections
             .is_empty()
     );
-    assert!(
-        connection_sample(
-            &StateRoot::new(root.path()),
-            id,
-            &boot,
-            &boot.after(SAMPLE_MAX_AGE_MS + 1)
-        )
-        .is_err()
-    );
+    assert!(connection_sample(&state, id, &boot, &boot.after(SAMPLE_MAX_AGE_MS + 1)).is_err());
     snapshot.metrics = None;
     capsid_host::atomic_json(&path, &snapshot)?;
-    assert!(connection_sample(&StateRoot::new(root.path()), id, &boot, &boot).is_err());
+    assert!(connection_sample(&state, id, &boot, &boot).is_err());
     snapshot.metrics = Some(ConnectionMetrics {
         schema_version: versions::STATE_RECORD,
         collected_at: boot.clone(),
     });
     capsid_host::atomic_json(&path, &snapshot)?;
-    desired_route(&StateRoot::new(root.path()), id, Vec::new())?;
-    assert!(connection_sample(&StateRoot::new(root.path()), id, &boot, &boot).is_err());
+    desired_route(&state, id, Vec::new())?;
+    assert!(connection_sample(&state, id, &boot, &boot).is_err());
     Ok(())
 }
 
 #[test]
 fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> Result {
     let root = tempfile::tempdir()?;
+    let state_root = StateRoot::new(root.path());
     let id = WorkloadId::new();
-    files::private_directory(&StateRoot::new(root.path()).publisher(id))?;
-    let path = StateRoot::new(root.path()).publisher(id).lock();
+    files::private_directory(&state_root.publisher(id))?;
+    let path = state_root.publisher(id).lock();
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
         .open(path)?;
     lock.lock()?;
-    let root = StateRoot::new(root.path());
+    let root = state_root.clone();
     let state = PublisherState::new(&root, id);
     assert!(!state.stopped()?);
     drop(lock);

@@ -26,9 +26,10 @@ fn endpoint() -> Result<Endpoint> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -> Result {
     let root = tempfile::tempdir()?;
+    let state_root = StateRoot::new(root.path());
     let service = Service::new(
-        StateRoot::new(root.path()),
-        Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+        state_root.clone(),
+        Authority::isolated(&state_root.controller_db())?,
     );
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
@@ -78,7 +79,7 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
         ]
     );
     let denied = capsid_cluster_protocol::call(
-        &StateRoot::new(root.path()),
+        &state_root,
         &info,
         Some(before.credentials()),
         &AsNode {
@@ -112,9 +113,10 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
 async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_receipts()
 -> Result {
     let root = tempfile::tempdir()?;
+    let state_root = StateRoot::new(root.path());
     let service = Service::new(
-        StateRoot::new(root.path()),
-        Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+        state_root.clone(),
+        Authority::isolated(&state_root.controller_db())?,
     );
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
@@ -151,8 +153,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         csr,
     };
     let accepted: Certificate =
-        capsid_cluster_protocol::call(&StateRoot::new(root.path()), &info, None, &enrollment)
-            .await?;
+        capsid_cluster_protocol::call(&state_root, &info, None, &enrollment).await?;
     assert!(!state.membership().exists());
     assert_eq!(
         capsid_membership::join(&state, &file, None, Role::Proxy)
@@ -170,7 +171,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         &serde_json::json!({"request":renewal,"key":new_key.key}),
     )?;
     let accepted: Certificate = capsid_cluster_protocol::call(
-        &StateRoot::new(root.path()),
+        &state_root,
         &info,
         Some(Credentials {
             certificate: &accepted.certificate,
@@ -200,9 +201,10 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
 async fn test_proxy_role_survives_missing_and_forged_membership_without_consuming_worker_credentials()
 -> Result {
     let root = tempfile::tempdir()?;
+    let state_root = StateRoot::new(root.path());
     let service = Service::new(
-        StateRoot::new(root.path()),
-        Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+        state_root.clone(),
+        Authority::isolated(&state_root.controller_db())?,
     );
     service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
@@ -249,7 +251,7 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     .await?;
     assert_ne!(worker_member.node, first.node);
     assert_eq!(worker_member.role, Role::Worker);
-    let identity = Identity::load(&StateRoot::new(root.path()))?;
+    let identity = Identity::load(&state_root)?;
     assert_eq!(
         Registry::open(service.authority(), identity.clone())?
             .authorize(

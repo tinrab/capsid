@@ -1,7 +1,4 @@
-use std::{
-    io::{self, Read},
-    path::PathBuf,
-};
+use std::io::{self, Read};
 
 use capsid_authority::Authority;
 use capsid_host::StateRoot;
@@ -51,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [root, action] = args.as_slice() else {
         return Err("use ROOT version|source|step|apply|observations|ack|guest".into());
     };
-    let root = StateRoot::new(PathBuf::from(root));
+    let root = StateRoot::new(root);
     let mut input = Vec::new();
     io::stdin()
         .take((capsid_model::execution::MAX_COMMAND_BYTES + 4096) as u64)

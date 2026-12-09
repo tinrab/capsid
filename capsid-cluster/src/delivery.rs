@@ -668,14 +668,15 @@ mod tests {
     async fn test_cached_image_verification_allows_heartbeats_on_a_single_executor_worker() -> Result
     {
         let root = tempfile::tempdir()?;
+        let state = StateRoot::new(root.path());
         let image = tokio::task::block_in_place(|| -> Result<Image> {
-            ArtifactCache::create(&StateRoot::new(root.path()), None)?;
-            std::fs::create_dir_all(StateRoot::new(root.path()).artifacts())?;
-            std::fs::create_dir_all(StateRoot::new(root.path()).images())?;
+            ArtifactCache::create(&state, None)?;
+            std::fs::create_dir_all(state.artifacts())?;
+            std::fs::create_dir_all(state.images())?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
             temporary.as_file().set_len(16 * 1024 * 1024)?;
             let digest = image::file_digest(temporary.path())?;
-            let artifact = StateRoot::new(root.path()).artifact(&digest);
+            let artifact = state.artifact(&digest);
             std::fs::rename(temporary.path(), &artifact)?;
             let manifest = capsid_artifact::testing::manifest(
                 digest.hex(),
@@ -684,7 +685,7 @@ mod tests {
                 "/bin/true",
             )?;
             let id = ContentDigest::of(&manifest);
-            let directory = StateRoot::new(root.path()).image(&id);
+            let directory = state.image(&id);
             std::fs::create_dir(&directory)?;
             std::fs::hard_link(artifact, directory.join(digest.hex()))?;
             std::fs::write(directory.manifest(), &manifest)?;
@@ -703,7 +704,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         });
-        let directory = StateRoot::new(root.path().to_owned());
+        let directory = StateRoot::new(root.path());
         let installation = tokio::spawn(async move {
             let before = ticks.load(Ordering::Relaxed);
             install(

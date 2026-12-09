@@ -303,10 +303,9 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
 #[test]
 fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers() -> Result {
     let root = tempfile::tempdir()?;
-    let _store = ControllerStore::open(&Authority::isolated(
-        &StateRoot::new(root.path()).controller_db(),
-    )?)?;
-    let connection = Connection::open(StateRoot::new(root.path()).controller_db())?;
+    let state = StateRoot::new(root.path());
+    let _store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    let connection = Connection::open(state.controller_db())?;
     let (_, mut spec) = input("private-capability")?;
     spec.private_network = Some(Attachment {
         network: NetworkId::new(),
@@ -520,10 +519,9 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
 #[test]
 fn test_published_services_require_an_active_data_route_with_the_supported_protocol() -> Result {
     let root = tempfile::tempdir()?;
-    let _store = ControllerStore::open(&Authority::isolated(
-        &StateRoot::new(root.path()).controller_db(),
-    )?)?;
-    let connection = Connection::open(StateRoot::new(root.path()).controller_db())?;
+    let state = StateRoot::new(root.path());
+    let _store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    let connection = Connection::open(state.controller_db())?;
     let (_, mut spec) = input("published")?;
     spec.published_ports = vec!["127.0.0.1:18080:8080".parse()?];
     let mut worker = candidate(2);

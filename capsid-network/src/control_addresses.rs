@@ -56,7 +56,8 @@ mod tests {
     #[test]
     fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials() -> Result {
         let root = tempfile::tempdir()?;
-        fs::create_dir(StateRoot::new(root.path()).peer())?;
+        let state = StateRoot::new(root.path());
+        fs::create_dir(state.peer())?;
         let remote = capsid_p2p::Identity::generate().peer_id();
         let config: PeerConfig = serde_json::from_value(json!({
             "network":"test", "listen":["/ip4/1.2.3.4/tcp/1234"],
@@ -64,14 +65,11 @@ mod tests {
             "peers":[{"id":remote,"addresses":[format!("/ip4/9.10.11.12/tcp/1234/p2p/{remote}")],"protocols":[],"gossip":false}],
             "protocols":[],"topics":[],"relays":[],"relay_server":null,"limits":{}
         }))?;
-        atomic_json(&StateRoot::new(root.path()).peer().config(), &config)?;
+        atomic_json(&state.peer().config(), &config)?;
         let connectivity = Connectivity::Direct("192.168.1.1:1234".parse()?);
-        atomic_json(
-            &StateRoot::new(root.path()).worker_connectivity(),
-            &connectivity,
-        )?;
+        atomic_json(&state.worker_connectivity(), &connectivity)?;
         assert_eq!(
-            control_addresses(&StateRoot::new(root.path()))?,
+            control_addresses(&state)?,
             BTreeSet::from([
                 Ipv4Addr::new(1, 2, 3, 4),
                 Ipv4Addr::new(5, 6, 7, 8),
@@ -79,11 +77,8 @@ mod tests {
                 Ipv4Addr::new(192, 168, 1, 1),
             ])
         );
-        atomic_json(
-            &StateRoot::new(root.path()).peer().config(),
-            &json!({"invalid":true}),
-        )?;
-        assert!(control_addresses(&StateRoot::new(root.path())).is_err());
+        atomic_json(&state.peer().config(), &json!({"invalid":true}))?;
+        assert!(control_addresses(&state).is_err());
         Ok(())
     }
 }

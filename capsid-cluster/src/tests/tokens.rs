@@ -10,15 +10,16 @@ use super::*;
 #[test]
 fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificate() -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let identity = initialize(
-        &StateRoot::new(root.path()),
-        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+        &state,
+        &Authority::isolated(&state.controller_db())?,
         NodeId::new(),
         endpoint()?,
         ControlTransport::Tcp,
     )?;
     let mut registry = Registry::open(
-        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+        &Authority::isolated(&state.controller_db())?,
         identity.clone(),
     )?;
     let current = UnixMillis::now();
@@ -74,14 +75,15 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
 #[test]
 fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_ownership() -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let identity = initialize(
-        &StateRoot::new(root.path()),
-        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+        &state,
+        &Authority::isolated(&state.controller_db())?,
         NodeId::new(),
         endpoint()?,
         ControlTransport::Tcp,
     )?;
-    let directory = StateRoot::new(root.path().to_owned());
+    let directory = StateRoot::new(root.path());
     let mut registry = Registry::open(
         &Authority::isolated(&directory.controller_db())?,
         identity.clone(),
@@ -118,15 +120,16 @@ fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_owners
 #[test]
 fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generations() -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let identity = initialize(
-        &StateRoot::new(root.path()),
-        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+        &state,
+        &Authority::isolated(&state.controller_db())?,
         NodeId::new(),
         endpoint()?,
         ControlTransport::Tcp,
     )?;
     let mut registry = Registry::open(
-        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+        &Authority::isolated(&state.controller_db())?,
         identity.clone(),
     )?;
     let current = UnixMillis::now();
@@ -203,9 +206,10 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
 #[test]
 fn test_controllers_keep_their_network_api_addresses_with_their_membership() -> Result {
     let root = tempfile::tempdir()?;
-    let authority = Authority::isolated(&StateRoot::new(root.path()).controller_db())?;
+    let state = StateRoot::new(root.path());
+    let authority = Authority::isolated(&state.controller_db())?;
     let identity = initialize(
-        &StateRoot::new(root.path()),
+        &state,
         &authority,
         NodeId::new(),
         endpoint()?,

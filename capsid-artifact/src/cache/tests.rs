@@ -100,7 +100,8 @@ fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result
 fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_builders() -> Result
 {
     let root = tempfile::tempdir()?;
-    let cache = configure(&StateRoot::new(root.path()), Some(8192))?;
+    let state_root = StateRoot::new(root.path());
+    let cache = configure(&state_root, Some(8192))?;
     let object = ObjectSpec {
         digest: ContentDigest::read(b"one".as_slice())?,
         bytes: 3,
@@ -141,10 +142,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
         expires_at: UnixMillis::from_ms(0),
     };
     capsid_host::atomic_json(&directory.join(LEASE_RECORD), &lease)?;
-    let orphan = StateRoot::new(root.path())
-        .cache()
-        .leases()
-        .join(Uuid::new_v4().to_string());
+    let orphan = state_root.cache().leases().join(Uuid::new_v4().to_string());
     files::private_directory(&orphan)?;
     guard.reap()?;
     assert!(!directory.exists() && !orphan.exists());
@@ -157,7 +155,8 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
 fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing_inodes() -> Result
 {
     let root = tempfile::tempdir()?;
-    let cache = configure(&StateRoot::new(root.path()), Some(16 * 1024))?;
+    let state = StateRoot::new(root.path());
+    let cache = configure(&state, Some(16 * 1024))?;
     let transfer = TransferId::new();
     let object = ObjectSpec {
         digest: ContentDigest::read(b"one".as_slice())?,
@@ -181,7 +180,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     let source = root.path().join("source");
     fs::write(&source, b"one")?;
     first.publish(&object, &source)?;
-    let target = StateRoot::new(root.path()).artifact(&object.digest);
+    let target = state.artifact(&object.digest);
     let inode = target.metadata()?.ino();
     first.finish()?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);
@@ -195,7 +194,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     second.publish(&object, &source)?;
     assert_eq!(target.metadata()?.ino(), inode);
     second.finish()?;
-    let linked = StateRoot::new(root.path()).images().join("a".repeat(64));
+    let linked = state.images().join("a".repeat(64));
     files::private_directory(&linked)?;
     fs::hard_link(target, linked.join(object.digest.hex()))?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);

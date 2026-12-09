@@ -12,8 +12,9 @@ use crate::run;
 #[test]
 fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
     let temporary = tempfile::tempdir()?;
+    let state = StateRoot::new(temporary.path());
     let attempt = AttemptId::new();
-    let directory = StateRoot::new(temporary.path()).attempt(attempt);
+    let directory = state.attempt(attempt);
     private_directory(&directory)?;
     let config = SupervisorConfig {
         restricted_context: None,
@@ -69,13 +70,13 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             grace_ms: 0,
         },
     )?;
-    run(&StateRoot::new(temporary.path()), attempt)?;
+    run(&state, attempt)?;
     let snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
     assert!(matches!(
         snapshot.runtime,
         ProcessState::Exited { code: None }
     ));
     assert_eq!(snapshot.observed, ObservedState::Stopped { outcome: None });
-    assert!(run(&StateRoot::new(temporary.path()), attempt).is_err());
+    assert!(run(&state, attempt).is_err());
     Ok(())
 }

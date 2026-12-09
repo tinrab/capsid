@@ -165,9 +165,8 @@ fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
 #[test]
 fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(
-        &StateRoot::new(root.path()).controller_db(),
-    )?)?;
+    let state = StateRoot::new(root.path());
+    let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let key = testing::keyring(&mut store)?;
     let Definition::Policy(policy) = policy("api.example.com:443")? else {
         unreachable!()
@@ -221,9 +220,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
         UnixMillis::now(),
     )?;
     drop(store);
-    let store = ControllerStore::open(&Authority::isolated(
-        &StateRoot::new(root.path()).controller_db(),
-    )?)?;
+    let store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     assert_eq!(store.find_egress_revision(published.reference)?, published);
     let json = serde_json::to_string(&published)?;
     assert!(!json.contains("first-value") && !json.contains("second-value"));

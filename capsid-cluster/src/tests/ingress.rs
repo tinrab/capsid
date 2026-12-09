@@ -20,8 +20,9 @@ use crate::bootstrap::initialize;
 fn test_withdrawn_targets_release_private_credentials_while_current_routes_remain_usable() -> Result
 {
     let (root, config) = fixture()?;
+    let state = StateRoot::new(root.path());
     let mut next = config.target.clone();
-    let abandoned = StateRoot::new(root.path())
+    let abandoned = state
         .publisher(config.workload)
         .ingress_route(config.target.attempt)
         .parent()
@@ -31,34 +32,27 @@ fn test_withdrawn_targets_release_private_credentials_while_current_routes_remai
     next.attempt = AttemptId::new();
     next.instance = InstanceId::new();
     prepare(
-        &StateRoot::new(root.path()),
+        &state,
         config.workload,
         &next,
         config.node,
         config.ingress,
         &["127.0.0.1:18080:8080".parse()?],
     )?;
-    retain(
-        &StateRoot::new(root.path()),
-        config.workload,
-        slice::from_ref(&next),
-    )?;
+    retain(&state, config.workload, slice::from_ref(&next))?;
     assert!(!abandoned.exists());
     assert!(
-        !StateRoot::new(root.path())
+        !state
             .publisher(config.workload)
             .ingress_route(config.target.attempt)
             .exists()
     );
-    let current: Configuration = private_read(
-        &StateRoot::new(root.path())
-            .publisher(config.workload)
-            .ingress_route(next.attempt),
-    )?;
+    let current: Configuration =
+        private_read(&state.publisher(config.workload).ingress_route(next.attempt))?;
     current.validate()?;
-    retain(&StateRoot::new(root.path()), config.workload, &[])?;
+    retain(&state, config.workload, &[])?;
     assert!(
-        !StateRoot::new(root.path())
+        !state
             .publisher(config.workload)
             .ingress_route(next.attempt)
             .exists()
@@ -68,11 +62,12 @@ fn test_withdrawn_targets_release_private_credentials_while_current_routes_remai
 
 fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint: Endpoint = listener.local_addr()?.try_into()?;
     let identity = initialize(
-        &StateRoot::new(root.path()),
-        &Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+        &state,
+        &Authority::isolated(&state.controller_db())?,
         NodeId::new(),
         endpoint,
         ControlTransport::Tcp,
@@ -85,7 +80,7 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
     };
     let ports = vec!["127.0.0.1:18080:8080".parse()?];
     prepare(
-        &StateRoot::new(root.path()),
+        &state,
         workload,
         &target,
         NodeId::new(),
@@ -95,11 +90,8 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
         },
         &ports,
     )?;
-    let config: Configuration = private_read(
-        &StateRoot::new(root.path())
-            .publisher(workload)
-            .ingress_route(target.attempt),
-    )?;
+    let config: Configuration =
+        private_read(&state.publisher(workload).ingress_route(target.attempt))?;
     assert_eq!(config.cluster.id, identity.info.id);
     Ok((root, config))
 }
@@ -109,14 +101,15 @@ fn test_prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_
 -> Result {
     use std::os::unix::fs::PermissionsExt;
     let (root, config) = fixture()?;
+    let state = StateRoot::new(root.path());
     config.validate()?;
-    let file = StateRoot::new(root.path())
+    let file = state
         .publisher(config.workload)
         .ingress_route(config.target.attempt);
     let bytes = fs::read(&file)?;
     assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
     prepare(
-        &StateRoot::new(root.path()),
+        &state,
         config.workload,
         &config.target,
         config.node,

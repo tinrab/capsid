@@ -14,7 +14,7 @@ use crate::testing::{authority, enroll};
 #[test]
 fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> Result {
     let temporary = tempfile::tempdir()?;
-    let directory = StateRoot::new(temporary.path().to_owned());
+    let directory = StateRoot::new(temporary.path());
     let authority = authority()?;
     let controller = Authority::isolated(&directory.controller_db())?;
     Registry::initialize(&controller, &authority)?;
@@ -76,7 +76,7 @@ fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> R
 #[test]
 fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocation() -> Result {
     let temporary = tempfile::tempdir()?;
-    let directory = StateRoot::new(temporary.path().to_owned());
+    let directory = StateRoot::new(temporary.path());
     let authority = authority()?;
     let controller = Authority::isolated(&directory.controller_db())?;
     Registry::initialize(&controller, &authority)?;
@@ -144,7 +144,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
 #[test]
 fn test_peer_key_replacement_requires_explicit_expected_identity_and_retires_old_key() -> Result {
     let temporary = tempfile::tempdir()?;
-    let directory = StateRoot::new(temporary.path().to_owned());
+    let directory = StateRoot::new(temporary.path());
     let authority = authority()?;
     let controller = Authority::isolated(&directory.controller_db())?;
     Registry::initialize(&controller, &authority)?;

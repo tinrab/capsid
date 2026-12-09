@@ -29,10 +29,9 @@ pub struct Fixture {
 impl Fixture {
     pub fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut source = ControllerStore::open(&Authority::isolated(
-            &StateRoot::new(root.path()).controller_db(),
-        )?)?;
-        let (mut worker, session) = enrolled_journal(&StateRoot::new(root.path()).worker_db())?;
+        let state = StateRoot::new(root.path());
+        let mut source = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+        let (mut worker, session) = enrolled_journal(&state.worker_db())?;
         let node = session.node;
         let spec = InstanceSpec {
             argv: vec!["/bin/application".to_owned()],

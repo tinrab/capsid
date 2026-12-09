@@ -33,10 +33,9 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut source = ControllerStore::open(&Authority::isolated(
-            &StateRoot::new(root.path()).controller_db(),
-        )?)?;
-        let (worker, session) = enrolled_journal(&StateRoot::new(root.path()).worker_db())?;
+        let state = StateRoot::new(root.path());
+        let mut source = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+        let (worker, session) = enrolled_journal(&state.worker_db())?;
         let cluster = session.cluster;
         let volume = source.create_volume_on(
             RequestId::new(),

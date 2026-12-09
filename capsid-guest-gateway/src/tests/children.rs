@@ -15,9 +15,8 @@ use super::*;
 #[test]
 fn test_commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(
-        &StateRoot::new(root.path()).controller_db(),
-    )?)?;
+    let state = StateRoot::new(root.path());
+    let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
         Valid::create(capsid_model::ledger::Spec {
@@ -43,7 +42,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         }),
     };
     let refusal = |store: &mut ControllerStore, call: &GuestCall| match execute(
-        &StateRoot::new(root.path()),
+        &state,
         store,
         &Keyring::default(),
         None,

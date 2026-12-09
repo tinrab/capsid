@@ -290,11 +290,12 @@ mod tests {
     fn test_acknowledgement_requires_current_generation_complete_membership_and_no_error() -> Result
     {
         let root = tempfile::tempdir()?;
+        let state = StateRoot::new(root.path());
         let store = capsid_store::testing::store()?;
         let id = WorkloadId::new();
-        files::private_directory(&StateRoot::new(root.path()).publisher(id))?;
-        desired_route(&StateRoot::new(root.path()), id, vec![target(), target()])?;
-        let route = load_route(&StateRoot::new(root.path()).publisher(id).route())?;
+        files::private_directory(&state.publisher(id))?;
+        desired_route(&state, id, vec![target(), target()])?;
+        let route = load_route(&state.publisher(id).route())?;
         let snapshot = Snapshot {
             http: None,
             metrics: None,
@@ -308,9 +309,9 @@ mod tests {
             connections: BTreeMap::new(),
             error: None,
         };
-        let path = StateRoot::new(root.path()).publisher(id).status();
+        let path = state.publisher(id).status();
         capsid_host::atomic_json(&path, &snapshot)?;
-        assert!(acknowledged(&StateRoot::new(root.path()), &store, id)?.is_some());
+        assert!(acknowledged(&state, &store, id)?.is_some());
         capsid_host::atomic_json(
             &path,
             &Snapshot {
@@ -318,7 +319,7 @@ mod tests {
                 ..snapshot.clone()
             },
         )?;
-        assert!(acknowledged(&StateRoot::new(root.path()), &store, id)?.is_none());
+        assert!(acknowledged(&state, &store, id)?.is_none());
         capsid_host::atomic_json(
             &path,
             &Snapshot {
@@ -326,7 +327,7 @@ mod tests {
                 ..snapshot.clone()
             },
         )?;
-        assert!(acknowledged(&StateRoot::new(root.path()), &store, id)?.is_none());
+        assert!(acknowledged(&state, &store, id)?.is_none());
         capsid_host::atomic_json(
             &path,
             &Snapshot {
@@ -334,20 +335,21 @@ mod tests {
                 ..snapshot
             },
         )?;
-        assert!(acknowledged(&StateRoot::new(root.path()), &store, id)?.is_none());
+        assert!(acknowledged(&state, &store, id)?.is_none());
         Ok(())
     }
 
     #[test]
     fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> Result {
         let root = tempfile::tempdir()?;
+        let state = StateRoot::new(root.path());
         let store = capsid_store::testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
-        files::private_directory(&StateRoot::new(root.path()).publisher(id))?;
-        desired_route(&StateRoot::new(root.path()), id, Vec::new())?;
-        let route = load_route(&StateRoot::new(root.path()).publisher(id).route())?;
-        let path = StateRoot::new(root.path()).publisher(id).status();
+        files::private_directory(&state.publisher(id))?;
+        desired_route(&state, id, Vec::new())?;
+        let route = load_route(&state.publisher(id).route())?;
+        let path = state.publisher(id).status();
         let snapshot = Snapshot {
             http: None,
             metrics: None,
@@ -363,74 +365,38 @@ mod tests {
         };
         capsid_host::atomic_json(&path, &snapshot)?;
         assert_eq!(
-            withdrawn(
-                &StateRoot::new(root.path()),
-                &store,
-                id,
-                &[removed.instance]
-            )?
-            .ok_or_else(|| io::Error::other("missing withdrawal"))?
-            .connections
-            .get(&removed.attempt),
+            withdrawn(&state, &store, id, &[removed.instance])?
+                .ok_or_else(|| io::Error::other("missing withdrawal"))?
+                .connections
+                .get(&removed.attempt),
             Some(&2)
         );
-        assert!(acknowledged(&StateRoot::new(root.path()), &store, id)?.is_none());
-        desired_route(&StateRoot::new(root.path()), id, vec![removed.clone()])?;
-        assert!(
-            withdrawn(
-                &StateRoot::new(root.path()),
-                &store,
-                id,
-                &[removed.instance]
-            )?
-            .is_none()
-        );
+        assert!(acknowledged(&state, &store, id)?.is_none());
+        desired_route(&state, id, vec![removed.clone()])?;
+        assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_none());
         Ok(())
     }
 
     #[test]
     fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() -> Result {
         let root = tempfile::tempdir()?;
+        let state = StateRoot::new(root.path());
         let store = capsid_store::testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
-        files::private_directory(&StateRoot::new(root.path()).publisher(id))?;
-        desired_route(&StateRoot::new(root.path()), id, vec![removed.clone()])?;
-        assert!(
-            withdrawn(
-                &StateRoot::new(root.path()),
-                &store,
-                id,
-                &[removed.instance]
-            )?
-            .is_none()
-        );
-        desired_route(&StateRoot::new(root.path()), id, Vec::new())?;
+        files::private_directory(&state.publisher(id))?;
+        desired_route(&state, id, vec![removed.clone()])?;
+        assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_none());
+        desired_route(&state, id, Vec::new())?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
-            .open(StateRoot::new(root.path()).publisher(id).lock())?;
+            .open(state.publisher(id).lock())?;
         lock.lock()?;
-        assert!(
-            withdrawn(
-                &StateRoot::new(root.path()),
-                &store,
-                id,
-                &[removed.instance]
-            )?
-            .is_none()
-        );
+        assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_none());
         drop(lock);
-        assert!(
-            withdrawn(
-                &StateRoot::new(root.path()),
-                &store,
-                id,
-                &[removed.instance]
-            )?
-            .is_some()
-        );
+        assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_some());
         Ok(())
     }
 }

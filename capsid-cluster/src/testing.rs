@@ -80,9 +80,10 @@ impl Cluster {
 
     pub(crate) fn at(endpoint: Endpoint) -> Result<Self, Error> {
         let root = tempfile::tempdir()?;
-        let authority = Authority::isolated(&StateRoot::new(root.path()).controller_db())?;
+        let state = StateRoot::new(root.path());
+        let authority = Authority::isolated(&state.controller_db())?;
         let identity = initialize(
-            &StateRoot::new(root.path()),
+            &state,
             &authority,
             NodeId::new(),
             endpoint,

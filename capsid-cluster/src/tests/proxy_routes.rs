@@ -33,6 +33,7 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let cluster = Cluster::at(free_address()?.try_into()?)?;
+        let state = StateRoot::new(cluster.path());
         let epoch = cluster.registry()?.next_controller_epoch()?;
         let proxy = cluster.proxy()?;
         let mut store = cluster.store()?;
@@ -49,11 +50,8 @@ impl Fixture {
             targets: Vec::new(),
             split: None,
         };
-        files::private_directory(&StateRoot::new(cluster.path()).publisher(workload))?;
-        save_route(
-            &StateRoot::new(cluster.path()).publisher(workload).route(),
-            &route,
-        )?;
+        files::private_directory(&state.publisher(workload))?;
+        save_route(&state.publisher(workload).route(), &route)?;
         Ok(Self {
             cluster,
             store,

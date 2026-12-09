@@ -32,15 +32,13 @@ async fn fixture_transport(
     peer: bool,
 ) -> Result<(tempfile::TempDir, Service, StateRoot)> {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let endpoint = free_address()?.try_into()?;
-    let service = Service::new(
-        StateRoot::new(root.path()),
-        Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
-    );
+    let service = Service::new(state.clone(), Authority::isolated(&state.controller_db())?);
     let worker = StateRoot::new(root.path().join("worker"));
     files::private_directory(&worker)?;
     if peer {
-        configure_peers(&StateRoot::new(root.path()), &worker)?;
+        configure_peers(&state, &worker)?;
     }
     let info = service
         .initialize(
@@ -53,7 +51,7 @@ async fn fixture_transport(
             },
         )
         .await?;
-    let identity = Identity::load(&StateRoot::new(root.path()))?;
+    let identity = Identity::load(&state)?;
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(
         info.id,

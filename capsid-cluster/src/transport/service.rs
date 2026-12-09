@@ -395,15 +395,16 @@ mod tests {
     async fn test_shutdown_drains_a_cancelled_request_before_releasing_metadata_ownership() -> Result
     {
         let root = tempfile::tempdir()?;
+        let state = StateRoot::new(root.path());
         let endpoint = Endpoint::try_from(free_address()?)?;
         let service = Arc::new(Service::new(
-            StateRoot::new(root.path()),
-            Authority::isolated(&StateRoot::new(root.path()).controller_db())?,
+            state.clone(),
+            Authority::isolated(&state.controller_db())?,
         ));
         service
             .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
             .await?;
-        let path = registry_path(&StateRoot::new(root.path()).controller_db());
+        let path = registry_path(&state.controller_db());
         let connection = rusqlite::Connection::open(&path)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;
         let issuing = Arc::clone(&service);

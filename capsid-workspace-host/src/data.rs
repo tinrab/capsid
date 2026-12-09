@@ -7,8 +7,10 @@ use capsid_attachment::{
 use capsid_client::Attachment;
 use capsid_cluster_registry::placement::require_online_worker;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_host::net::{self, Upgrade, hop, relay_until_eof};
+use capsid_host::{
+    StateRoot,
+    net::{self, Upgrade, hop, relay_until_eof},
+};
 use capsid_model::NodeId;
 use capsid_placement::node::Capability;
 use capsid_protocol::{

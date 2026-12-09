@@ -446,7 +446,8 @@ mod tests {
     #[test]
     fn test_import_names_the_cached_artifact_it_could_not_link() -> Result {
         let root = tempfile::tempdir()?;
-        let cache = testing::configure(&StateRoot::new(root.path()), None)?;
+        let state = StateRoot::new(root.path());
+        let cache = testing::configure(&state, None)?;
         let content = b"never written to the cache";
         let digest = ContentDigest::of(content);
         let bytes = testing::manifest(digest.hex(), &digest, len_u64(content.len()), "/app")?;
@@ -458,14 +459,14 @@ mod tests {
             Some(metadata),
             WriterKind::Transfer,
         )?;
-        let error = import_manifest(&StateRoot::new(root.path()), &id, &bytes, &writer)
+        let error = import_manifest(&state, &id, &bytes, &writer)
             .err()
             .ok_or("import succeeded without its artifact")?;
         assert!(
             matches!(
                 &error,
                 capsid_error::Error::Image(ImageError::Io { path, .. })
-                    if *path == StateRoot::new(root.path()).artifact(&digest)
+                    if *path == state.artifact(&digest)
             ),
             "{error:?}"
         );
@@ -501,12 +502,13 @@ mod tests {
         assert_eq!(objects[0].digest.hex(), "b".repeat(64));
         assert_eq!(objects[0].bytes, 42);
         let root = tempfile::tempdir()?;
-        let directory = StateRoot::new(root.path()).image(&id);
+        let state = StateRoot::new(root.path());
+        let directory = state.image(&id);
         fs::create_dir_all(&directory)?;
         fs::write(directory.manifest(), &bytes)?;
-        check_prepared(&StateRoot::new(root.path()), &id, Runtime::Docker)?;
-        assert!(check_prepared(&StateRoot::new(root.path()), &id, Runtime::Firecracker).is_err());
-        assert!(check_prepared(&StateRoot::new(root.path()), &id, Runtime::Host).is_err());
+        check_prepared(&state, &id, Runtime::Docker)?;
+        assert!(check_prepared(&state, &id, Runtime::Firecracker).is_err());
+        assert!(check_prepared(&state, &id, Runtime::Host).is_err());
         let host = container_manifest(
             Runtime::Host,
             &manifest,

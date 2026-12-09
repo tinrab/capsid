@@ -13,40 +13,36 @@ use crate::Uplink;
 #[test]
 fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> Result {
     let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
     let first = Ipv4Addr::new(1, 2, 3, 4);
     let second = Ipv4Addr::new(5, 6, 7, 8);
-    publish(&StateRoot::new(root.path()), [first], None)?;
-    publish(&StateRoot::new(root.path()), [second], None)?;
-    assert_eq!(
-        read(&StateRoot::new(root.path()))?,
-        BTreeSet::from([first, second])
-    );
-    assert!(publish(&StateRoot::new(root.path()), [], Some(first)).is_err());
-    assert_eq!(
-        read(&StateRoot::new(root.path()))?,
-        BTreeSet::from([first, second])
-    );
+    publish(&state, [first], None)?;
+    publish(&state, [second], None)?;
+    assert_eq!(read(&state)?, BTreeSet::from([first, second]));
+    assert!(publish(&state, [], Some(first)).is_err());
+    assert_eq!(read(&state)?, BTreeSet::from([first, second]));
     Ok(())
 }
 
 #[test]
 fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files() -> Result {
     let root = tempfile::tempdir()?;
-    let path = StateRoot::new(root.path()).network_protection();
-    assert!(read(&StateRoot::new(root.path())).is_err());
+    let state = StateRoot::new(root.path());
+    let path = state.network_protection();
+    assert!(read(&state).is_err());
     write(&path, versions::STATE_RECORD + 1, BTreeSet::new())?;
-    assert!(read(&StateRoot::new(root.path())).is_err());
+    assert!(read(&state).is_err());
     let addresses = (0..=MAX_ADDRESSES as u32).map(Ipv4Addr::from).collect();
     write(&path, versions::STATE_RECORD, addresses)?;
-    assert!(read(&StateRoot::new(root.path())).is_err());
+    assert!(read(&state).is_err());
     write(&path, versions::STATE_RECORD, BTreeSet::new())?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-    assert!(read(&StateRoot::new(root.path())).is_err());
+    assert!(read(&state).is_err());
     fs::remove_file(&path)?;
     let target = root.path().join("other.json");
     write(&target, versions::STATE_RECORD, BTreeSet::new())?;
     symlink(target, &path)?;
-    assert!(read(&StateRoot::new(root.path())).is_err());
+    assert!(read(&state).is_err());
     Ok(())
 }
 
