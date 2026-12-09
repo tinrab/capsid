@@ -1,0 +1,70 @@
+---
+title: The script host
+description: How Capsid runs many small JavaScript handlers in one VM with V8 isolates, limits each one, and replaces versions without a restart.
+---
+
+Starting a VM for a handler that runs for two milliseconds is a waste.
+[Scripts](/docs/guides/run-javascript-handlers) share one instead.
+
+A script host is an ordinary Capsid service that runs `capsid-isolate`, a program built on V8, the JavaScript engine in Chrome.
+Each script gets an **isolate** in it: its own JavaScript world, with its own memory, that can't see the others.
+Creating one is far cheaper than booting a VM.
+
+## Two walls
+
+An isolate is a good wall, but V8 is a large program, and people do find holes in it.
+So Capsid doesn't rely on it between customers.
+
+Each project has its own script hosts, and each host is in its own VM or container.
+Scripts of the same project are separated by isolates.
+Scripts of different projects are separated by whatever [runtime](/docs/architecture/runtimes) the hosts use.
+
+## From deploy to running
+
+1. `capsid script deploy` stores the new version on the controller.
+2. Every script host of the project asks for changes once a second, through the [guest API](/docs/architecture/guest-agent#the-guest-api).
+   A host sees the new version and tries to load it.
+3. If it loads, the host says so, and the version becomes the active one.
+   If it has a syntax error or takes more than a second of CPU to start, the deploy fails and the old version stays.
+4. The next request gets the new version.
+   Requests that are already running finish on the old one.
+
+No process restarts for any of this.
+
+## Inside the host
+
+The host has one thread for each CPU.
+A version always runs on the same thread, because an isolate can't be moved to another.
+
+Within an isolate, requests take turns.
+While one waits for a `fetch`, another can run, as in Node.js or a browser.
+Requests to the same version share its global variables, so don't keep one user's data there.
+
+An isolate stays loaded for the next request.
+When memory is short, the host drops the idle one that hasn't been used for the longest time.
+
+## Keeping a script in bounds
+
+| Limit          | Default | When a script goes over it                                      |
+| -------------- | ------- | --------------------------------------------------------------- |
+| CPU time       | 30 s    | It's interrupted, even in an endless loop                       |
+| Memory         | 128 MiB | The isolate is thrown away, and the next request gets a new one |
+| Time to answer | 60 s    | The caller gets an error                                        |
+| `fetch` calls  | 1,000   | Further calls fail                                              |
+
+CPU time counts only while the script is running.
+Waiting for a slow API is free.
+
+To catch endless loops, a second thread checks every 10 milliseconds how much CPU time the running script has used.
+
+## Cron
+
+Every host knows the schedules, and at the right time each of them tries to claim the run.
+The controller lets one win.
+So a schedule fires once, however many hosts you have.
+
+## Where the code is
+
+`capsid-isolate` is the host.
+Its Web APIs, such as `Request`, `fetch`, and `crypto`, are in `js/runtime.js`, with native parts in Rust.
+The controller's records are in `capsid-store`.

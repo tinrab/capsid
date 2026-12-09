@@ -16,7 +16,15 @@
     "egress-gateway",
     "storage",
     "checkpoints",
+    "scripts",
     "---On many hosts---",
-    "replication"
+    "replication",
+    "cluster-network",
+    "scheduling",
+    "private-services",
+    "---Across Capsid---",
+    "failures",
+    "security",
+    "code-map"
   ]
 }

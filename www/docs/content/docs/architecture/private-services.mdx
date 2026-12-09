@@ -1,0 +1,64 @@
+---
+title: Private services
+description: How one Capsid instance calls another by name across hosts, why that works while the controllers are down, and where HTTP rules are checked.
+---
+
+On a private network, an instance calls another by name, such as `http://db:5432`, and Capsid finds a ready replica on whichever host it's on.
+There's no shared network behind this.
+The two guests never exchange a packet.
+
+## Following one call
+
+```mermaid
+flowchart LR
+  a["Caller"] -->|"198.19.x.x"| ga["Gateway in the<br/>caller's network"]
+  ga --> wa["Caller's worker"]
+  wa -->|"mutual TLS"| wb["Backend's worker"]
+  wb -->|"vsock"| b["Backend"]
+```
+
+1. The caller looks up `db`.
+   The DNS server in its network namespace answers with an address from `198.19.0.0/16`, which stands for the service and belongs to no machine.
+   A service the caller may not use has no name here at all.
+2. The caller connects to that address.
+   A firewall rule sends the connection to a gateway process in the same namespace.
+3. The gateway passes it to the worker, with the original address and the caller's identity.
+   The identity comes from the namespace the connection was made in, so the caller can't pretend to be someone else.
+4. The worker picks a ready backend at random and connects to its worker.
+   If that one doesn't answer within 750 milliseconds, it tries the next.
+5. The backend's worker checks for itself that this caller may call this service, and passes the connection into the guest.
+
+## No controller in the path
+
+The controller isn't asked about any of this.
+It works out ahead of time who may call whom and where the ready replicas are, and sends each worker the part it needs.
+Workers keep that table on disk and decide from it.
+
+So calls between services go on while the controllers are down, or while a new leader is being elected.
+The table just stops changing until they're back.
+
+A change reaches the workers within moments, not instantly.
+Because both ends check, taking away access works as soon as either worker knows about it.
+
+## Rules for HTTP
+
+A service can allow a caller only certain requests, such as `GET /orders/*`.
+Then the backend's worker reads the HTTP requests and checks each one.
+
+It's the backend's worker, and not the caller's, so that a compromised worker can't skip the rules for services that run elsewhere.
+
+On such a port, the worker also tells the backend who's calling, in a `capsid-caller` header.
+It replaces any header of that name that the caller sent.
+
+## On one host
+
+With a single daemon, the gateway asks the daemon directly, and there's no second worker.
+A new connection then needs the daemon to be up.
+
+## Where the code is
+
+| Crate            | What it holds                                                    |
+| ---------------- | ---------------------------------------------------------------- |
+| `capsid-cluster` | The table and both workers' halves, in `src/private_services.rs` |
+| `capsid-daemon`  | The gateway process in the namespace                             |
+| `capsid-host`    | Checking HTTP rules, in `src/net/`                               |

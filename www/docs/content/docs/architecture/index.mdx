@@ -107,7 +107,28 @@ A crashed VM, a restarted daemon, and a brand new deploy all go through the same
 Start with [the life of a run](/docs/architecture/life-of-a-run), which follows one `capsid run` through all of these parts.
 Then pick what you're curious about:
 
+On one host:
+
 - [The control plane](/docs/architecture/control-plane): how decisions are made.
 - [Workers and supervisors](/docs/architecture/workers): how instances are started and looked after.
 - [Images](/docs/architecture/images): how an image becomes a disk.
+- [The guest agent](/docs/architecture/guest-agent): what runs inside each instance.
+- [Runtimes and isolation](/docs/architecture/runtimes): what separates an instance from the host.
+- [Networking](/docs/architecture/networking): how traffic gets out, and in.
+- [The egress gateway](/docs/architecture/egress-gateway): allowlists, and API keys that stay outside.
+- [Storage](/docs/architecture/storage): disks, volumes, and backups.
+- [Checkpoints](/docs/architecture/checkpoints): saving a running VM.
+- [The script host](/docs/architecture/scripts): JavaScript handlers in V8.
+
+On many hosts:
+
 - [Replication](/docs/architecture/replication): how several controllers agree.
+- [How hosts talk to each other](/docs/architecture/cluster-network): joining, certificates, and relays.
+- [Scheduling](/docs/architecture/scheduling): which worker runs what.
+- [Private services](/docs/architecture/private-services): calls between instances.
+
+And across all of it:
+
+- [When things fail](/docs/architecture/failures): what you lose, and what to do.
+- [The security model](/docs/architecture/security): who trusts whom.
+- [Find your way around the code](/docs/architecture/code-map): for contributors.

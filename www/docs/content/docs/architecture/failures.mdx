@@ -1,0 +1,114 @@
+---
+title: When things fail
+description: What happens when a program, a supervisor, the daemon, a worker, or a controller dies, what you lose each time, and what you have to do.
+---
+
+Everything fails at some point.
+This page goes through the parts from small to large.
+
+| What dies                | What happens                                       | What you do                            |
+| ------------------------ | -------------------------------------------------- | -------------------------------------- |
+| Your program             | It restarts, if its policy says so                 | Nothing                                |
+| A supervisor             | Its VM is stopped, then the policy applies         | Nothing                                |
+| The daemon               | Instances keep running                             | Start it again; systemd can do that    |
+| A worker's host          | Services can be replaced elsewhere; the rest waits | Bring it back, or forget it            |
+| One of three controllers | Another one leads within seconds                   | Replace it when convenient             |
+| Most controllers         | Nothing can change, and instances keep running     | Bring them back, or restore a snapshot |
+
+## Your program, or its supervisor
+
+The [restart policy](/docs/architecture/workers#when-capsid-doesnt-know) decides.
+The instance keeps its files and starts as a new attempt, after a delay that grows with each failure.
+
+The memory is gone, and so is anything the program hadn't written to disk yet.
+
+## The daemon
+
+Nothing happens to your instances, because their supervisors are separate processes.
+Their network rules stay, and so do the ports you published with `capsid run -p`.
+
+The ports of a service are different.
+The process that holds them is part of the daemon's systemd service, so they close until the daemon is back.
+In a cluster, a [proxy](/docs/architecture/cluster-network#proxies-and-relays) on another host avoids that.
+
+You can't run commands until the daemon is back.
+Then it reads its records, finds its supervisors, and continues.
+
+## A host restarts
+
+All its VMs are gone.
+When the daemon or worker comes back, it sees that the machine has restarted since, so it knows that none of the old attempts can still be running.
+It cleans up and applies the restart policies.
+
+## A worker disappears
+
+This is the hard one, because "broken" and "can't be reached" look the same from the outside.
+The host may have burned down, or someone may have unplugged a switch while its VMs run on happily.
+
+After 10 seconds without a report, the worker is offline.
+After another 30, Capsid calls it unavailable.
+What happens then depends on what was running there:
+
+| On the worker            | What Capsid does by itself                                                             |
+| ------------------------ | -------------------------------------------------------------------------------------- |
+| Services without volumes | Waits, or starts a replacement if the manifest says `failover = "replace_unreachable"` |
+| Anything with a volume   | Waits                                                                                  |
+| Jobs and sandboxes       | Waits                                                                                  |
+
+Waiting is the default because starting a second copy isn't always safe.
+With `replace_unreachable`, you may have more replicas than you asked for until the worker is back and removes its own.
+For a web server that's fine.
+For something that must run only once, it isn't.
+
+If the worker returns, it carries on, and nothing was lost.
+
+### When it isn't coming back
+
+Tell Capsid, with `capsid cluster forget NODE`.
+
+**Make sure the host is really off first.**
+Capsid takes your word for it.
+The command can't stop VMs on a machine it can't reach, so if that machine is still running, you'll have two copies of everything.
+
+After that:
+
+- services get new replicas on other workers;
+- jobs run again, if their retry policy allows it;
+- sandboxes with a restart policy start again elsewhere;
+- volumes are restored from their newest backup.
+
+You lose what was written to a volume after its last backup, and the writable disks of the instances that were there.
+A volume without a backup is lost.
+
+If the old host does turn up again, it's refused.
+Wipe its state directory and join it as a new one.
+
+## A controller dies
+
+With three controllers, the other two elect a leader in a second or two.
+Work that was in progress, such as an update or a drain, continues there.
+
+With one controller, you're in the situation of the next section.
+
+## Most controllers are gone
+
+Instances keep running, and proxies and calls between private services keep working.
+But nobody can make decisions: no deploys, no restarts on other workers, no scaling.
+Programs behind an egress policy can't open new connections either, because each one needs the controller's permission.
+
+Don't leave it like this for a day.
+Workers and proxies need a controller to renew their certificates, and stop working without a valid one.
+Their VMs go on, but you then have to recover each host by hand.
+
+If enough controllers come back in time, everything continues by itself.
+If they don't, restore a [snapshot](/docs/concepts#backups) into a new controller.
+The workers connect to it, and it learns from them what's really running.
+
+Take snapshots regularly, and keep the seal file somewhere else.
+Without it, the secrets in a snapshot can't be opened.
+
+## How this is tested
+
+Capsid has test suites that do these things to real clusters.
+They kill leaders in the middle of updates, switch off workers with volumes, and stop processes between two steps of a change.
+In the repository, look at `scripts/test_ha.py` and `scripts/test_worker_loss.py`.

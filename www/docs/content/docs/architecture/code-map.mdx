@@ -1,0 +1,83 @@
+---
+title: Find your way around the code
+description: Where the code for each part of Capsid lives, which crate may depend on which, and how to build, test, and change it.
+---
+
+Capsid is one Rust workspace with a lot of crates, and you only need a few of them for any one change.
+
+## Layers
+
+The crates are in layers.
+A crate may use the ones in its own layer and below, and never one above.
+
+```mermaid
+flowchart TB
+  bin["Binaries<br/>capsid, capsid-daemon"]
+  ctl["Controllers<br/>capsid-controller, capsid-workload, capsid-job, capsid-api, …"]
+  wrk["Worker<br/>capsid-worker"]
+  clu["Cluster<br/>capsid-membership, capsid-proxy, …"]
+  node["Node runtime<br/>capsid-supervisor, capsid-network, capsid-disk, …"]
+  sto["Storage and errors<br/>capsid-store, capsid-authority, capsid-error, …"]
+  host["Host primitives<br/>capsid-host, capsid-runtime, capsid-identity, …"]
+  guest["Guest programs<br/>capsid-agent, capsid-builder, capsid-isolate, …"]
+  shared["Shared definitions<br/>capsid-core, capsid-protocol, capsid-model, …"]
+  bin --> ctl --> wrk --> clu --> node --> sto --> host --> shared
+  guest --> shared
+```
+
+`AGENTS.md`, at the top of the repository, has a short description of every crate.
+
+## Where to start
+
+| You want to change                 | Start in                                                   |
+| ---------------------------------- | ---------------------------------------------------------- |
+| A command or its output            | `capsid/src/`                                              |
+| A field in a manifest              | `capsid-model`                                             |
+| An API route                       | `capsid-model` for the route, `capsid-api` for the handler |
+| What the controller remembers      | `capsid-store`                                             |
+| How services are updated or scaled | `capsid-workload`                                          |
+| Which worker gets a replica        | `capsid-placement`                                         |
+| How a VM is started                | `capsid-supervisor` and `capsid-runtime`                   |
+| What happens inside the guest      | `capsid-agent`                                             |
+| Firewall rules                     | `capsid-network/rules/`                                    |
+| These pages                        | `www/docs/content/docs/`                                   |
+
+The architecture pages each end with the crates they're about.
+
+## Build and test
+
+The tools come from Nix, through `flake.nix`.
+With direnv, they're loaded when you enter the directory.
+
+```sh
+just build     # the binaries
+just check     # type-check everything
+just lint      # formatting, links, repository rules, Clippy
+just test      # the tests that need no VM, root, or network
+```
+
+Tests that start real VMs are Python programs in `scripts/`, and need KVM and some prebuilt images:
+
+```sh
+just fixtures
+just test-cli --report-dir /path/to/reports
+```
+
+Some tests need root.
+They run in a VM made for that, never on your own machine:
+
+```sh
+just vm-build
+just vm up
+just vm run test-all /results/all --root
+```
+
+`just --list` shows everything else.
+
+## Rules worth knowing
+
+- There's no backwards compatibility yet.
+  When a format changes, all its users change with it, and the old form is deleted.
+- `cargo xtask no-slop` checks rules that Clippy doesn't have.
+  `AGENTS.md` lists them.
+- `assets/RUST_STYLE_GUIDE.md` describes how the code should look.

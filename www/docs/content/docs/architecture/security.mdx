@@ -1,0 +1,98 @@
+---
+title: The security model
+description: Who trusts whom in Capsid, what a hostile guest, customer, or worker could get, and what Capsid doesn't protect you from today.
+---
+
+Capsid is made to run code you don't trust.
+This page says what stands in that code's way, and where the limits are.
+
+## Who trusts whom
+
+| Part               | Trusted with                                                              |
+| ------------------ | ------------------------------------------------------------------------- |
+| Controllers        | All records, the keys to all secrets, the cluster's certificate authority |
+| Workers            | The disks, memory, and secrets of the instances they run                  |
+| Proxies and relays | Passing on connections                                                    |
+| Guests             | Only what you gave them                                                   |
+
+## A hostile guest
+
+Assume the program in a sandbox is root and does its worst.
+
+To reach the host, it has to break out of the [runtime](/docs/architecture/runtimes).
+In a Firecracker VM, that takes a bug in KVM or Firecracker, and then a way out of the jail.
+In a plain container, a bug in the host's kernel can be enough.
+In the host runtime, nothing stops it.
+
+It can't reach your internal network by default.
+It starts with no network at all, and with `--egress public`, private ranges, the host's addresses, and the cloud metadata service are [blocked](/docs/architecture/networking).
+The host runtime is the exception again, since it uses the host's network.
+
+It can use everything you gave it.
+A secret you pass in can be sent anywhere the sandbox can connect to.
+Use an [egress policy](/docs/architecture/egress-gateway) to limit where that is, and a broker route for keys that should never be inside.
+
+## A hostile customer
+
+If you give other people API tokens, each token belongs to a project, and sees only that project and the ones below it.
+Roles narrow that further, and [profiles](/docs/guides/build-a-platform) limit how much a project can use and which runtimes it can ask for.
+
+Customers share hosts, so the wall between two customers is the runtime again.
+Allow only Firecracker or gVisor for them.
+
+Programs on the same CPU can sometimes learn about each other from timing.
+If that matters to you, give a customer workers of their own, with labels and taints.
+
+## A hostile worker
+
+Suppose someone takes over one worker host.
+
+They get everything on it: the instances, their disks, and their secrets.
+They can also act as those instances, for example with their identity tokens.
+
+They don't get the rest of the cluster.
+A worker can ask the controller only about instances that were assigned to it, and other workers check private calls for themselves.
+
+Cut the host off with `capsid cluster revoke`, then change the secrets that its instances had.
+
+## Someone with a controller
+
+That's the whole cluster.
+Don't run untrusted instances on the controllers' hosts.
+
+The daemon's Unix socket has no login, and whoever can open it is an administrator.
+Capsid puts it in a directory that only the daemon's user can enter.
+The network API needs a token.
+
+## Secrets on disk
+
+The database holds secrets only in encrypted form.
+There's a chain of keys: each project's key encrypts its secrets, the cluster's keyring encrypts the project keys, and a root key encrypts the keyring.
+
+The root key is locked too.
+Either a **seal file** on the controllers opens it, or it's split into shares that different people hold, and enough of them have to come together.
+
+So nobody can read secrets from a copy of the database without the seal.
+Don't store the seal file next to your snapshots.
+
+## What Capsid doesn't do
+
+- **Encrypt disks.**
+  Private disks, volumes, volume backups, and checkpoints are plain files.
+  A checkpoint also contains memory, with any secrets that were in it.
+  Use disk encryption on the hosts.
+- **Check image signatures.**
+  Capsid checks that an image's contents match its digest, not who built it.
+- **Map container users.**
+  Root in a Docker container is root to the host's kernel, with Docker's reduced privileges.
+- **Look inside allowed HTTPS connections.**
+  If a policy allows `github.com`, a program can send data to any repository there.
+
+## Where the code is
+
+| Crate             | What it holds                               |
+| ----------------- | ------------------------------------------- |
+| `capsid-host`     | Encryption and key shares, in `src/secret/` |
+| `capsid-identity` | Certificates and workload identity          |
+| `capsid-api`      | Tokens, roles, and what each route requires |
+| `capsid-runtime`  | The jail and the containers                 |

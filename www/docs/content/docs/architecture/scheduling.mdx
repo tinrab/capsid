@@ -1,0 +1,88 @@
+---
+title: Scheduling
+description: How Capsid picks a worker for each replica, and how updates, autoscaling, preemption, and drains build on that choice.
+---
+
+When you deploy a workload to a cluster, the leader decides which worker runs each replica.
+A plain `capsid run` isn't scheduled: it runs on the controller's own host, or on the worker you name with `--node`.
+
+## Picking a worker
+
+First, Capsid crosses out the workers that can't take the replica:
+
+- no room for its CPU, memory, disk, or GPUs;
+- a missing feature, such as the runtime, gVisor, or private networks;
+- a label the workload requires and the worker doesn't have;
+- a taint on the worker that the workload doesn't tolerate;
+- a rule of the workload, such as a maximum number of replicas on one worker, or another workload to stay away from;
+- the worker is offline or draining, or the replica's volume is on another one.
+
+Then it ranks what's left, in this order:
+
+1. the most of your preferences met;
+2. the fewest replicas of this workload in the same group, if you spread by a label such as `zone`;
+3. the fewest replicas of this workload on the worker;
+4. the least CPU already promised to others.
+
+There are no weights to tune, and the same situation always gives the same answer.
+
+If no worker is left, the replica waits, and `capsid workload inspect` tells you why each worker was crossed out.
+
+The controller decides from what the workers last reported, so it can be wrong by a moment.
+The worker checks for room again before it starts anything, and has the last word.
+
+## Updates
+
+A new version of a service replaces its replicas one at a time, unless you allow more at once.
+
+For each replica, Capsid starts the new one, waits until it's ready, sends traffic to it, lets the old one finish its connections, and removes it.
+If the new one doesn't get ready, the update stops there, and the old replica never left.
+With `auto_revert`, Capsid also takes back the replicas it had already replaced.
+
+Workloads with volumes do it the other way around.
+A volume has one writer, so the old replica has to stop before the new one starts, and there's a short gap.
+
+A canary update stops after the first few replicas and waits for `capsid workload promote`.
+
+## Autoscaling
+
+Once a second, the leader looks at how busy a service is: its open connections, its HTTP requests in progress, or a queue length that you report.
+From that it works out how many replicas the service should have.
+
+It adds replicas after about 5 seconds of high load, and removes them after a minute of low load.
+Being slow to remove is on purpose, because a quiet moment in a busy hour isn't worth a round of stopping and starting.
+
+Autoscaling only changes a number.
+The new replicas are then scheduled like any others.
+
+## Preemption
+
+When the cluster is full, an important replica can take the place of a less important one.
+Both sides have to agree: the one that's stopped must be marked `preemptible`, and must have a lower priority.
+
+Capsid looks for the worker where it has to stop the fewest instances, and keeps the room free until the new one is there.
+
+## Drains
+
+`capsid cluster drain` empties a worker, so that you can update or remove it.
+The worker gets nothing new, and what it has moves away:
+
+- Service replicas are replaced elsewhere first, then stopped.
+- Sandboxes move with a checkpoint if they can.
+- Volumes are copied to another worker, with their instance stopped while they move.
+- Jobs get to finish.
+
+What can't move is listed as a blocker, and waits for you.
+A drain never kills anything to meet its deadline.
+
+A workload can have a **disruption budget**, such as "keep at least two replicas running".
+Drains and preemption both respect it.
+
+## Where the code is
+
+| Crate               | What it holds                                                                     |
+| ------------------- | --------------------------------------------------------------------------------- |
+| `capsid-placement`  | The choice itself, as functions without a database, which makes them easy to test |
+| `capsid-store`      | What the choice is based on, and the records of drains                            |
+| `capsid-workload`   | Updates and autoscaling                                                           |
+| `capsid-relocation` | Moves                                                                             |

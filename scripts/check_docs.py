@@ -78,12 +78,18 @@ def main():
             targets += HREF.findall(text)
         for target in targets:
             parts = urlsplit(target)
-            if source.suffix == ".mdx" and not parts.netloc and parts.path.startswith("/"):
+            if (
+                source.suffix == ".mdx"
+                and not parts.netloc
+                and parts.path.startswith("/")
+            ):
                 page = pages.get(parts.path.rstrip("/"))
                 if page is None:
                     errors.append(f"{source.relative_to(REPO)}: missing page {target}")
                 elif parts.fragment and unquote(parts.fragment) not in headings(page):
-                    errors.append(f"{source.relative_to(REPO)}: missing heading {target}")
+                    errors.append(
+                        f"{source.relative_to(REPO)}: missing heading {target}"
+                    )
                 continue
             if parts.scheme or parts.netloc or parts.path.startswith("/"):
                 continue

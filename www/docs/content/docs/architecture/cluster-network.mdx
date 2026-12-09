@@ -1,0 +1,90 @@
+---
+title: How hosts talk to each other
+description: How a host joins a Capsid cluster and proves who it is, why workers call the controllers, and when you need libp2p, relays, or proxies.
+---
+
+A cluster is a group of hosts that trust the same certificate authority.
+`capsid cluster init` creates that authority on the first controller, and every connection between hosts uses certificates it signed, in both directions.
+
+## Joining
+
+1. On a controller, `capsid cluster token` writes an enrollment file.
+   It holds the cluster's certificate, the controllers' addresses, and a secret that works once, within 15 minutes.
+2. You copy the file to the new host and run `capsid node join`.
+3. The host makes its own private key, and sends the secret with a request for a certificate.
+4. The controller checks the secret and signs a certificate for this host and its role: worker, proxy, or controller.
+
+The private key never leaves the host.
+Because the enrollment file holds the cluster's certificate, the new host also knows that it's talking to the right controller, and not just the other way around.
+
+If the reply gets lost, the host can send the same request again and gets the same certificate.
+Anyone else who tries to use the secret after that is refused.
+
+## Certificates that expire in a day
+
+A host's certificate is valid for 24 hours, and the host renews it during the last one.
+So a stolen certificate is soon worthless, and nobody has to remember a yearly renewal.
+
+The price is that a host that's been off for more than a day has an expired certificate and can't renew it.
+It keeps its identity, and you bring it back with `capsid node recovery-request` and `capsid cluster recover`.
+
+You can also cut a host off at once with `capsid cluster revoke`.
+
+## Workers call the controllers
+
+A worker opens the connection, reports how it's doing every two seconds, and asks what it should be running.
+The controllers never have to connect to a worker.
+So a worker can be behind a firewall or NAT, as long as it can reach the controllers.
+
+A worker that hasn't reported for 10 seconds is shown as offline.
+
+Each worker has a session with the current leader.
+When another controller becomes the leader, the old sessions end and the workers start new ones.
+A late message from an old session is then easy to recognize, and is refused.
+
+## Connections to a worker
+
+Some traffic should go straight to the worker, such as a terminal, a file copy, or a call between two private services.
+For that, others have to be able to reach it.
+You choose how when you start the worker:
+
+| Option                       | How others reach the worker                           |
+| ---------------------------- | ----------------------------------------------------- |
+| `--ingress-endpoint IP:PORT` | Directly over TCP, at an address you give             |
+| `--libp2p-ingress`           | Over libp2p, through a relay if there's no direct way |
+| `--control-only`             | Not at all                                            |
+
+A worker with `--control-only` still runs instances, but can't take part in private networks.
+
+Being able to reach a worker isn't permission to use it.
+For each `exec`, copy, or forwarded port, the controller hands out a short-lived certificate for that one operation, and the worker checks it.
+
+## libp2p
+
+[libp2p](https://libp2p.io/) is a library for connecting machines that can't easily reach each other.
+Capsid can use it under its own connections, for hosts in different networks.
+TLS with the cluster's certificates runs inside it, so a relay in the middle passes on bytes it can't read.
+
+If your hosts can reach each other over plain TCP, you don't need it.
+
+## Proxies and relays
+
+Two more kinds of hosts can join a cluster, and neither runs instances.
+
+A **proxy** publishes a service's ports, for example on a host with a public address.
+It gets the list of ready replicas from the controller and forwards connections to their workers.
+If the controllers are away, it goes on with the list it has.
+
+A **relay** passes on `exec`, copy, and port-forward connections to workers your laptop can't reach.
+
+## Where the code is
+
+| Crate                     | What it holds                                         |
+| ------------------------- | ----------------------------------------------------- |
+| `capsid-identity`         | The certificate authority and TLS settings            |
+| `capsid-membership`       | Joining, renewing, and recovering, on the host's side |
+| `capsid-cluster-registry` | The same, on the controller's side, and the sessions  |
+| `capsid-cluster-protocol` | The messages                                          |
+| `capsid-cluster`          | The controller's server and the worker's agent        |
+| `capsid-p2p`              | libp2p                                                |
+| `capsid-proxy`            | Proxies and relays                                    |
