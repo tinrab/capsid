@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 
+#[cfg(feature = "image")]
+use time::format_description::well_known::Rfc3339;
+
 #[cfg(any(feature = "image", feature = "distribution"))]
 use crate::Extensions;
 use crate::{Validate, ValidationError};
@@ -26,7 +29,7 @@ pub(crate) fn extensions(value: &Extensions, known: &[&str]) -> Result<(), Valid
 
 #[cfg(feature = "image")]
 pub(crate) fn timestamp(value: &str) -> Result<(), ValidationError> {
-    time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+    time::OffsetDateTime::parse(value, &Rfc3339)
         .map_err(|_| ValidationError::invalid("expected an RFC 3339 timestamp"))?;
     Ok(())
 }

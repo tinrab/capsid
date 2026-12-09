@@ -96,7 +96,7 @@ impl FromStr for TokenFile {
     fn from_str(value: &str) -> Result<Self> {
         let (name, audience) = value
             .split_once('=')
-            .ok_or(Error::invalid("a token file is NAME=AUDIENCE"))?;
+            .ok_or_else(|| Error::invalid("a token file is NAME=AUDIENCE"))?;
         let file = Self {
             name: name.to_owned(),
             audience: audience.to_owned(),

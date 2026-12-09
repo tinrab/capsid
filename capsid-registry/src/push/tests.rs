@@ -1,5 +1,7 @@
 use std::{
     collections::HashSet,
+    fmt::Write as _,
+    fs,
     sync::{Arc, Mutex},
 };
 
@@ -99,7 +101,7 @@ async fn serve(listener: TcpListener, registry: Arc<Mutex<Registry>>) -> Result 
             body.len()
         );
         for (name, value) in headers {
-            reply.push_str(&format!("{name}: {value}\r\n"));
+            write!(reply, "{name}: {value}\r\n")?;
         }
         reply.push_str("\r\n");
         reply.push_str(&body);
@@ -163,7 +165,7 @@ async fn test_a_push_skips_present_blobs_and_asks_for_a_push_token() -> Result {
     let mut session = client.push_session(reference, None)?;
     for blob in [&present, &missing] {
         let path = directory.path().join(ContentDigest::of(blob).hex());
-        std::fs::write(&path, blob)?;
+        fs::write(&path, blob)?;
         session
             .push_blob(&ContentDigest::of(blob), &path, len_u64(blob.len()))
             .await?;

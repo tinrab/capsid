@@ -1,10 +1,15 @@
-use std::{fs, io::Cursor, path::Path};
+use std::{
+    fs,
+    io::{self, Cursor},
+    path::Path,
+};
 
 use capsid_image::{ImageLimits, Layer, Process, VerifiedImage, extend, unpack_transport};
 use capsid_protocol::ContentDigest;
 use serde_json::{Value, json};
 
 use capsid_core::{len_u64, testing::Result};
+use flate2::write::GzEncoder;
 
 fn blob(root: &Path, bytes: &[u8], media: &str) -> Result<Value> {
     let digest = ContentDigest::read(bytes)?;
@@ -184,7 +189,7 @@ fn test_transport_links_cannot_write_outside_its_owned_layout() -> Result {
     header.set_size(0);
     header.set_link_name(&outside)?;
     header.set_cksum();
-    archive.append_data(&mut header, "index.json", std::io::empty())?;
+    archive.append_data(&mut header, "index.json", io::empty())?;
     let bytes = archive.into_inner()?;
     assert!(
         unpack_transport(
@@ -265,7 +270,7 @@ fn test_docker_schema_two_adapts_only_private_metadata_for_umoci() -> Result {
             .join("blobs/sha256")
             .join(layer_digest.trim_start_matches("sha256:")),
     )?;
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut encoder = GzEncoder::new(Vec::new(), flate2::Compression::default());
     encoder.write_all(&layer)?;
     let gzip = encoder.finish()?;
     let layer = blob(

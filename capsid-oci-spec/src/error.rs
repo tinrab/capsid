@@ -1,3 +1,5 @@
+use std::result;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidationKind {
     Missing,
@@ -72,4 +74,4 @@ pub enum Error {
     Encode(#[source] serde_json::Error),
 }
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;

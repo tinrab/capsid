@@ -8,15 +8,14 @@ use std::{
     time::Duration,
 };
 
-use libp2p::{
-    Multiaddr, PeerId, StreamProtocol, Swarm, core::transport::ListenerId, swarm::ConnectionId,
-};
+use libp2p::core::transport::ListenerId;
+use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm, gossipsub::MessageId, swarm::ConnectionId};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncWriteExt,
     sync::{broadcast, mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
-    time::Instant,
+    time::{self, Instant},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -280,7 +279,7 @@ impl Handle {
             StreamClass::Application => queue(&self.commands, command)?,
             StreamClass::Bulk | StreamClass::Priority => queue(&self.priority, command)?,
         }
-        tokio::time::timeout_at(deadline, response)
+        time::timeout_at(deadline, response)
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::Closed)?
@@ -450,7 +449,7 @@ impl Runtime {
     pub fn take_incoming(&mut self) -> Result<mpsc::Receiver<Incoming>> {
         self.incoming
             .take()
-            .ok_or(Error::conflict("incoming handler already taken"))
+            .ok_or_else(|| Error::conflict("incoming handler already taken"))
     }
 
     pub async fn shutdown(mut self) -> Result<()> {
@@ -543,7 +542,7 @@ struct RelayListener {
 
 struct Validation {
     message: GossipMessage,
-    id: libp2p::gossipsub::MessageId,
+    id: MessageId,
     via: PeerId,
     accepted: bool,
 }

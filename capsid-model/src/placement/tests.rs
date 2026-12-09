@@ -56,5 +56,8 @@ fn test_a_blocked_record_keeps_a_bounded_list_of_workers() {
     let blocked = Blocked::new(&refusal.to_string(), Some(&refusal));
     assert_eq!(blocked.workers.len(), MAX_LISTED_WORKERS);
     assert_eq!(blocked.reason, refusal.to_string());
-    assert!(Blocked::new("quota", None).workers.is_empty());
+    assert_eq!(
+        Blocked::new("quota", None).workers,
+        [] as [WorkerRejection; 0]
+    );
 }

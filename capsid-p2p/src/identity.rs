@@ -5,8 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use libp2p::{PeerId, identity::Keypair};
-use rustix::fs::{Mode, OFlags};
+use libp2p::{
+    PeerId,
+    identity::{Keypair, PublicKey},
+};
+use rustix::{
+    fs::{FlockOperation, Mode, OFlags, flock, open},
+    process,
+};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -24,7 +30,7 @@ pub struct IdentityStore {
 impl IdentityStore {
     pub fn open(directory: &Path) -> Result<Self> {
         check_directory(directory)?;
-        let descriptor = rustix::fs::open(
+        let descriptor = open(
             directory.join("peer.lock"),
             OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(0o600),
@@ -32,7 +38,7 @@ impl IdentityStore {
         let lock = File::from(descriptor);
         let metadata = lock.metadata()?;
         if !metadata.is_file()
-            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.uid() != process::geteuid().as_raw()
             || metadata.mode() & 0o7777 != 0o600
             || metadata.nlink() != 1
         {
@@ -41,7 +47,7 @@ impl IdentityStore {
             ));
         }
 
-        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+        flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
         Ok(Self {
             directory: directory.to_owned(),
             lock,
@@ -86,7 +92,7 @@ impl Drop for IdentityStore {
     fn drop(&mut self) {
         // Release the lock even if a fork temporarily retains the description.
         // Closing the descriptor releases it too, so a failed unlock changes nothing.
-        let _ = rustix::fs::flock(&self.lock, rustix::fs::FlockOperation::Unlock);
+        let _ = flock(&self.lock, FlockOperation::Unlock);
     }
 }
 
@@ -145,7 +151,7 @@ impl Identity {
 
     pub fn load(directory: &Path) -> Result<Self> {
         check_directory(directory)?;
-        let fd = rustix::fs::open(
+        let fd = open(
             directory.join("identity.json"),
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
             Mode::empty(),
@@ -154,7 +160,7 @@ impl Identity {
         let metadata = file.metadata()?;
         if !metadata.is_file()
             || metadata.permissions().mode() & 0o7777 != 0o600
-            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.uid() != process::geteuid().as_raw()
             || metadata.nlink() != 1
             || metadata.len() > 8192
         {
@@ -193,7 +199,7 @@ impl Identity {
             return Err(Error::invalid("peer proof exceeds limit"));
         }
 
-        let key = libp2p::identity::PublicKey::try_decode_protobuf(public_key)
+        let key = PublicKey::try_decode_protobuf(public_key)
             .map_err(|_| Error::invalid("invalid public peer key"))?;
         if key.to_peer_id() != peer || !key.verify(bytes, signature) {
             return Err(Error::unauthenticated(
@@ -208,7 +214,7 @@ fn check_directory(directory: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(directory)?;
     if !metadata.is_dir()
         || metadata.permissions().mode() & 0o077 != 0
-        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.uid() != process::geteuid().as_raw()
     {
         return Err(Error::denied(
             "peer identity directory must be private and owned by this user",

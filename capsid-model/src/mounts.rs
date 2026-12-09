@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, slice, str::FromStr};
 
 pub(crate) use capsid_protocol::workspace::Access;
 use capsid_protocol::{
-    path,
+    path, volume,
     workspace::{MAX_MOUNTS, validate_target},
 };
 use serde::{Deserialize, Serialize};
@@ -76,9 +76,7 @@ impl WorkspaceMount {
 
 impl VolumeMountRequest {
     pub fn validate_all(mounts: &[Self]) -> Result<()> {
-        capsid_protocol::volume::validate_targets(
-            mounts.iter().map(|mount| mount.target.as_str()),
-        )?;
+        volume::validate_targets(mounts.iter().map(|mount| mount.target.as_str()))?;
         let mut volumes = BTreeSet::new();
         for mount in mounts {
             SELECTOR.validate(&mount.volume)?;
@@ -92,9 +90,7 @@ impl VolumeMountRequest {
 
 impl VolumeMount {
     pub fn validate_all(mounts: &[Self]) -> Result<()> {
-        capsid_protocol::volume::validate_targets(
-            mounts.iter().map(|mount| mount.target.as_str()),
-        )?;
+        volume::validate_targets(mounts.iter().map(|mount| mount.target.as_str()))?;
         Ok(())
     }
 }

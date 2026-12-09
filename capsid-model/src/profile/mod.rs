@@ -642,7 +642,7 @@ impl Terms {
     // Ceilings that levels set are validated against the compiled bound, so
     // one that is set is never above it.
     pub fn ceiling_from(&self, ceiling: Ceiling) -> Bound {
-        self.set_ceiling(ceiling).unwrap_or(Bound {
+        self.set_ceiling(ceiling).unwrap_or_else(|| Bound {
             value: ceiling.maximum(),
             layer: Layer::BuiltIn,
             level: None,

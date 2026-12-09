@@ -10,7 +10,7 @@ use std::{
 
 use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, StateRoot};
+use capsid_host::{AttemptDir, StateRoot, output};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use capsid_protocol::network;
 use capsid_task::{Invocation, Task};
@@ -107,11 +107,7 @@ impl Daemon {
         let log_path = kind.log(directory);
         Ok(Self {
             kind,
-            log: Some(capsid_host::output::capture(
-                stdout,
-                stderr,
-                log_path.clone(),
-            )),
+            log: Some(output::capture(stdout, stderr, log_path.clone())),
             child,
             log_path,
             identity,

@@ -1,7 +1,9 @@
-use capsid_core::{Categorized, Category, Failure};
+use std::result;
+
+use capsid_core::{Categorized, Category, Failure, range::OutOfRange};
 use capsid_protocol::{DigestError, Error as ProtocolError};
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -52,8 +54,8 @@ impl From<capsid_core::UnknownName> for Error {
     }
 }
 
-impl From<capsid_core::range::OutOfRange> for Error {
-    fn from(error: capsid_core::range::OutOfRange) -> Self {
+impl From<OutOfRange> for Error {
+    fn from(error: OutOfRange) -> Self {
         Self::invalid(error.to_string())
     }
 }

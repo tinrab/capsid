@@ -1,4 +1,4 @@
-use std::{fmt, str::FromStr};
+use std::{fmt, net::Ipv6Addr, str::FromStr};
 
 use capsid_core::string_newtype;
 use serde::{Deserialize, Serialize};
@@ -147,7 +147,7 @@ fn registry_valid(value: &str) -> Result<(), ValidationError> {
             .find(']')
             .ok_or_else(|| ValidationError::invalid("invalid bracketed registry address"))?;
         value[1..end]
-            .parse::<std::net::Ipv6Addr>()
+            .parse::<Ipv6Addr>()
             .map_err(|_| ValidationError::invalid("invalid IPv6 registry address"))?;
         let suffix = &value[end + 1..];
         (

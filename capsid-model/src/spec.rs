@@ -258,8 +258,8 @@ impl Launch {
     // The process settings of `defaults` with what the launch sets itself.
     pub fn process(&self, defaults: ProcessSettings) -> ProcessSettings {
         let mut process = defaults;
-        process.readiness = self.readiness.clone();
-        process.liveness = self.liveness.clone();
+        process.readiness.clone_from(&self.readiness);
+        process.liveness.clone_from(&self.liveness);
         if let Some(value) = &self.user {
             process.user.clone_from(value);
         }

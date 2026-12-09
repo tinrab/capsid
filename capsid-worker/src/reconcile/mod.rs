@@ -259,19 +259,20 @@ impl Worker {
             fault::point(&self.root, "worker_adopting", instance.attempt)?;
         }
 
-        let mut observed = snapshot.observed.clone();
-        if !matches!(snapshot.runtime, ProcessState::Exited { .. })
+        let observed = if !matches!(snapshot.runtime, ProcessState::Exited { .. })
             && !matches!(
                 snapshot.observed,
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
             )
             && (!capsid_host::process_is_live(&snapshot.supervisor)? || !owned_service)
         {
-            observed = ObservedState::Unknown {
+            ObservedState::Unknown {
                 reason: "supervisor or service ownership could not be established before confirming VMM termination"
                     .to_owned(),
-            };
-        }
+            }
+        } else {
+            snapshot.observed.clone()
+        };
 
         self.journal.put(&WorkerRecord {
             instance: instance.id,

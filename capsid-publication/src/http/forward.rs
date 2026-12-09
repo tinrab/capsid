@@ -18,11 +18,12 @@ use hyper::{
     body::{Body, Bytes, Frame, Incoming, SizeHint},
     client::conn::http1,
     header::{self, HeaderValue},
+    http::HeaderName,
 };
 use hyper_util::rt::TokioIo;
 use tokio::{
     net::UnixStream,
-    time::{Instant, Sleep},
+    time::{self, Instant, Sleep},
 };
 
 use crate::{
@@ -50,7 +51,7 @@ impl Upload {
         };
         let names = trailers
             .keys()
-            .map(hyper::http::HeaderName::as_str)
+            .map(HeaderName::as_str)
             .collect::<Vec<_>>()
             .join(", ");
         headers.insert(
@@ -200,7 +201,7 @@ async fn handle(
         );
 
     lease.clock = Some(clock);
-    let upload = tokio::time::timeout(
+    let upload = time::timeout(
         limits.body_timeout(),
         collect(
             request.body_mut(),
@@ -220,7 +221,7 @@ async fn handle(
         .into_body(&mut parts.headers)
         .map_err(|status| (status, Failure::RequestTrailers))?;
     let request = Request::from_parts(parts, body);
-    tokio::time::timeout(
+    time::timeout(
         limits.upstream_timeout(),
         forward(endpoint, port, request, lease),
     )
@@ -389,7 +390,7 @@ async fn forward(
         ResponseBody::Stream(Box::new(Streaming {
             incoming,
             driver: if finished { None } else { Some(driver) },
-            deadline: Box::pin(tokio::time::sleep(duration)),
+            deadline: Box::pin(time::sleep(duration)),
             admission: lease,
             ended: false,
         })),

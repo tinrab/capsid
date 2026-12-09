@@ -1,6 +1,6 @@
 use std::{sync::Mutex, time::Duration};
 
-use capsid_core::{len_u64, units::SECOND_MS};
+use capsid_core::{len_u64, sync, units::SECOND_MS};
 use tokio::time::Instant;
 
 // A rate refills its allowance this many times a second, a `QUANTUM` apart.
@@ -44,7 +44,7 @@ impl Traffic {
     }
 
     pub(crate) fn take(&self, maximum: usize) -> (usize, Instant) {
-        let mut state = capsid_core::sync::lock(&self.state);
+        let mut state = sync::lock(&self.state);
         let now = Instant::now();
         if now >= state.next {
             state.bytes = self.capacity;
@@ -57,7 +57,7 @@ impl Traffic {
     }
 
     pub(crate) fn refund(&self, bytes: usize) {
-        let mut state = capsid_core::sync::lock(&self.state);
+        let mut state = sync::lock(&self.state);
         state.bytes = state
             .bytes
             .saturating_add(len_u64(bytes))

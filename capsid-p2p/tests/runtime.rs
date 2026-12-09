@@ -18,8 +18,9 @@ use capsid_p2p::{
 };
 use libp2p::multiaddr::Protocol;
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     sync::{broadcast, mpsc::error::TryRecvError},
+    time,
 };
 
 use crate::testing::{Result, TOPIC, config, listening, peer};
@@ -42,13 +43,10 @@ async fn test_binary_request_half_close_and_owned_shutdown() -> Result {
             .stream;
         let bytes = stream.read_frame().await?;
         let mut tail = [0_u8; 1];
-        assert_eq!(
-            tokio::io::AsyncReadExt::read(&mut stream, &mut tail).await?,
-            0
-        );
+        assert_eq!(AsyncReadExt::read(&mut stream, &mut tail).await?, 0);
         stream.write_frame(&bytes).await?;
         // A framed response completes without waiting for peer EOF.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        time::sleep(Duration::from_millis(100)).await;
         stream.shutdown().await
     });
     let bytes = b"\0binary\xff\nrequest";
@@ -95,7 +93,7 @@ async fn test_network_domain_mismatch_never_reaches_application() -> Result {
             .all(|connection| !connection.network_verified)
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), incoming.recv())
+        time::timeout(Duration::from_millis(100), incoming.recv())
             .await
             .is_err()
     );
@@ -165,7 +163,7 @@ async fn test_bounded_muxer_interoperates_with_upstream_yamux_over_noise_tcp() -
         .build();
     let upstream_id = *upstream.local_peer_id();
     upstream.listen_on("/ip4/127.0.0.1/tcp/0".parse()?)?;
-    let address = tokio::time::timeout(Duration::from_secs(5), async {
+    let address = time::timeout(Duration::from_secs(5), async {
         loop {
             if let SwarmEvent::NewListenAddr { address, .. } = upstream.select_next_some().await {
                 break address;
@@ -182,7 +180,7 @@ async fn test_bounded_muxer_interoperates_with_upstream_yamux_over_noise_tcp() -
     );
     let reservation = config.memory_reservation()?;
     let capsid = Runtime::start(capsid, config, None)?;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    time::timeout(Duration::from_secs(5), async {
         loop {
             if let SwarmEvent::Behaviour(event) = upstream.select_next_some().await
                 && event.peer == capsid_id
@@ -232,15 +230,15 @@ async fn test_explicit_relay_carries_binary_stream_without_direct_peer_address()
     );
     b_config.relays = vec![address.clone()];
     let mut b = Runtime::start(b, b_config, None)?;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    time::timeout(Duration::from_secs(10), async {
         while !b.handle().status().reservations.contains(&relay_id) {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await?;
     // Open the first circuit after the original reservation expires. Success
     // requires the client to renew rather than rely on an existing circuit.
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    time::sleep(Duration::from_secs(12)).await;
     assert!(b.handle().status().reservations.contains(&relay_id));
     let relayed_address = address
         .clone()
@@ -279,9 +277,9 @@ async fn test_explicit_relay_carries_binary_stream_without_direct_peer_address()
     );
     server.await??;
     relay.shutdown().await?;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    time::timeout(Duration::from_secs(5), async {
         while b.handle().status().reservations.contains(&relay_id) {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await?;
@@ -307,7 +305,7 @@ fn test_relay_server_requires_an_advertised_reservation_address() -> Result {
 }
 
 async fn next_gossip(events: &mut broadcast::Receiver<Event>) -> Result<GossipMessage> {
-    let message = tokio::time::timeout(Duration::from_secs(10), async {
+    let message = time::timeout(Duration::from_secs(10), async {
         loop {
             if let Event::Gossip(message) = events.recv().await? {
                 break Ok::<_, broadcast::error::RecvError>(message);
@@ -336,14 +334,14 @@ async fn test_validated_gossip_reaches_subscribers_with_fresh_ids_for_repeats() 
     let mut events = a.handle().events();
     a.handle().subscribe(TOPIC).await?;
     b.handle().subscribe(TOPIC).await?;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    time::timeout(Duration::from_secs(10), async {
         while b
             .handle()
             .publish(TOPIC, b"accepted".to_vec())
             .await
             .is_err()
         {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await?;
@@ -401,13 +399,13 @@ async fn test_dispatched_request_is_uncertain_and_never_replayed_after_reconnect
     restart_config.listen = vec![listener];
     let mut restarted = Runtime::start(Identity::load(&b_directory)?, restart_config, None)?;
     let mut after_restart = restarted.take_incoming()?;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    time::timeout(Duration::from_secs(10), async {
         while restarted.handle().status().connections.is_empty() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await?;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    time::sleep(Duration::from_millis(300)).await;
     assert!(matches!(after_restart.try_recv(), Err(TryRecvError::Empty)));
     assert_eq!(mutations.load(Ordering::SeqCst), 1);
     a.shutdown().await?;

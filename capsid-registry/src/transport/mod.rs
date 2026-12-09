@@ -8,7 +8,10 @@ use capsid_oci_spec::image::MediaType;
 use futures_util::StreamExt;
 use reqwest::{Body, Client, Method, Response, StatusCode, Url, header, redirect};
 use serde::Deserialize;
-use tokio::time::Instant;
+use tokio::{
+    fs::File,
+    time::{self, Instant},
+};
 use tokio_util::io::ReaderStream;
 use zeroize::Zeroizing;
 
@@ -177,7 +180,7 @@ impl Payload<'_> {
                 (*media).to_owned(),
             ),
             Self::File(path, size) => {
-                let file = tokio::fs::File::open(path).await?;
+                let file = File::open(path).await?;
                 (
                     Body::wrap_stream(ReaderStream::new(file)),
                     *size,
@@ -406,7 +409,7 @@ impl RegistrySession {
                 None => request.header(header::CONTENT_LENGTH, 0),
             };
 
-            let result = tokio::time::timeout_at(self.deadline, request.send())
+            let result = time::timeout_at(self.deadline, request.send())
                 .await
                 .map_err(|_| Error::deadline())?;
             let backoff = RETRY_BACKOFF * (attempt + 1);
@@ -464,8 +467,8 @@ impl RegistrySession {
         let token = token
             .token
             .filter(|value| !value.is_empty())
-            .or(token.access_token.filter(|value| !value.is_empty()))
-            .ok_or(Error::invalid("token response has no token"))?;
+            .or_else(|| token.access_token.filter(|value| !value.is_empty()))
+            .ok_or_else(|| Error::invalid("token response has no token"))?;
         if token.len() > MAX_TOKEN_BYTES {
             return Err(Error::Limit(Limit::TokenBytes));
         }
@@ -518,7 +521,7 @@ impl RegistrySession {
                 request = request.header(header::AUTHORIZATION, credential.clone());
             }
 
-            let result = tokio::time::timeout_at(self.deadline, request.send())
+            let result = time::timeout_at(self.deadline, request.send())
                 .await
                 .map_err(|_| Error::deadline())?;
             let backoff = RETRY_BACKOFF * (attempt + 1);
@@ -545,7 +548,7 @@ impl RegistrySession {
     }
 
     async fn pause(&self, duration: Duration) -> Result<()> {
-        tokio::time::timeout_at(self.deadline, tokio::time::sleep(duration))
+        time::timeout_at(self.deadline, time::sleep(duration))
             .await
             .map_err(|_| Error::deadline())
     }
@@ -554,7 +557,7 @@ impl RegistrySession {
         &self,
         stream: &mut (impl futures_util::Stream<Item = reqwest::Result<T>> + Unpin),
     ) -> Result<Option<T>> {
-        let chunk = tokio::time::timeout_at(self.deadline, stream.next())
+        let chunk = time::timeout_at(self.deadline, stream.next())
             .await
             .map_err(|_| Error::deadline())?;
         Ok(chunk.transpose()?)
@@ -610,7 +613,7 @@ fn redirect(url: &Url, response: &Response) -> Result<Url> {
     let location = response
         .headers()
         .get(header::LOCATION)
-        .ok_or(Error::invalid("redirect has no location"))?
+        .ok_or_else(|| Error::invalid("redirect has no location"))?
         .to_str()?;
     if location.len() > MAX_REDIRECT_LOCATION_BYTES {
         return Err(Error::Limit(Limit::RedirectLocationBytes));
@@ -671,7 +674,7 @@ fn challenge(headers: &header::HeaderMap) -> Result<(String, Option<String>)> {
                 }
             }
             return Ok((
-                realm.ok_or(Error::invalid("bearer challenge has no realm"))?,
+                realm.ok_or_else(|| Error::invalid("bearer challenge has no realm"))?,
                 service,
             ));
         }

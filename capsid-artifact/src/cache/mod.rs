@@ -266,7 +266,7 @@ impl ArtifactCache {
     // hashes its whole body even when the content is cached, so holding the
     // objects proves the caller has their bytes.
     pub fn transfer_holds(&self, transfer: TransferId, objects: &[ObjectSpec]) -> Result<bool> {
-        let mut guard = self.lock()?;
+        let guard = self.lock()?;
         guard.reap()?;
         let uploaded: Vec<CacheLease> = guard
             .leases()?
@@ -282,7 +282,7 @@ impl ArtifactCache {
     }
 
     pub fn reuse(&self, transfer: TransferId, object: &ObjectSpec) -> Result<Option<Writer>> {
-        let mut guard = self.lock()?;
+        let guard = self.lock()?;
         let path = self.root.artifact(&object.digest);
         match fs::symlink_metadata(&path).ignore_not_found()? {
             Some(metadata) if metadata.is_file() && metadata.len() == object.bytes => {}
@@ -302,7 +302,7 @@ impl ArtifactCache {
 
 impl CacheLock {
     fn reserve_writer(
-        &mut self,
+        &self,
         transfer: TransferId,
         mut objects: Vec<ObjectSpec>,
         manifest: Option<ManifestSpec>,
@@ -340,7 +340,7 @@ impl CacheLock {
             },
         };
         let usage = self.usage()?;
-        let added = self.remaining(&lease)?;
+        let added = self.remaining(&lease);
         if (added.bytes > 0
             && usage
                 .used_bytes
@@ -410,7 +410,7 @@ impl CacheLock {
         Ok(leases)
     }
 
-    fn reap(&mut self) -> Result<()> {
+    fn reap(&self) -> Result<()> {
         let boot = capsid_host::boot_id()?;
         let now = UnixMillis::now();
         for (directory, lease) in self.leases()? {
@@ -421,9 +421,9 @@ impl CacheLock {
         Ok(())
     }
 
-    fn remaining(&self, lease: &CacheLease) -> Result<Reservation> {
+    fn remaining(&self, lease: &CacheLease) -> Reservation {
         if !matches!(lease.state, LeaseState::Writing { .. }) {
-            return Ok(Reservation::default());
+            return Reservation::default();
         }
 
         let mut bytes = 0u64;
@@ -441,7 +441,7 @@ impl CacheLock {
             bytes = bytes.saturating_add(charged(manifest.bytes));
             objects += 1;
         }
-        Ok(Reservation { bytes, objects })
+        Reservation { bytes, objects }
     }
 
     pub fn usage(&self) -> Result<Usage> {
@@ -492,12 +492,13 @@ impl CacheLock {
             .collect::<Vec<_>>();
         let reserved = leases
             .iter()
-            .try_fold(Reservation::default(), |total, (_, lease)| {
-                self.remaining(lease).map(|item| Reservation {
+            .fold(Reservation::default(), |total, (_, lease)| {
+                let item = self.remaining(lease);
+                Reservation {
                     bytes: total.bytes.saturating_add(item.bytes),
                     objects: total.objects.saturating_add(item.objects),
-                })
-            })?;
+                }
+            });
         Ok(Usage {
             limit_bytes: config.limit_bytes,
             used_bytes: used,

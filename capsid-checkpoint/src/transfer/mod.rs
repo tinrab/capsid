@@ -11,6 +11,7 @@ use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMOR
 use capsid_transfer::{
     Part, Retention, StagingPurpose, Step, read_extent, read_manifest, staging_path, sweep_fetched,
 };
+use tokio::task;
 
 // The manifest carries the instance spec, whose environment and arguments
 // are bounded by the API's request limits.
@@ -93,7 +94,7 @@ where
     F: FnMut(Step) -> Fut,
     Fut: Future<Output = Result<bool>>,
 {
-    let bytes = tokio::task::block_in_place(|| read(root, id, &Part::Manifest, 0))?;
+    let bytes = task::block_in_place(|| read(root, id, &Part::Manifest, 0))?;
     let manifest = accept(id, &bytes, None)?;
     capsid_transfer::upload(&root.checkpoint(id), bytes, &manifest, send).await
 }

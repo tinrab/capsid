@@ -21,7 +21,7 @@ use capsid_placement::reservation::Reservations;
 use capsid_protocol::image::{FailureCategory, ImageFailure};
 use capsid_registry::{Credentials, RegistryClient, RegistryOptions};
 use capsid_store::ControllerStore;
-use tokio::sync::oneshot;
+use tokio::{runtime::Builder, sync::oneshot};
 
 use crate::{
     Controller,
@@ -200,7 +200,7 @@ impl Puller {
 
     fn observe_preparation(
         &self,
-        images: &mut Controller,
+        images: &Controller,
         mut job: PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
@@ -250,7 +250,7 @@ impl Puller {
 
     fn publish(
         &self,
-        images: &mut Controller,
+        images: &Controller,
         job: &PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
@@ -488,9 +488,7 @@ fn acquire_until_cancelled(
     cancelled: oneshot::Receiver<()>,
 ) -> Result<()> {
     // no-slop-allow: no-runtime-builder -- a pull runs on its own thread and blocks on synchronous channels inside its async acquisition
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
         tokio::select! {
             result = acquire(root, client, job, credentials.as_ref(), events) => result,

@@ -79,7 +79,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         None,
         Some(ProcessState::Starting),
         Some(ProcessState::Running {
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
         }),
         Some(ProcessState::Exited { code: None }),
     ] {
@@ -93,7 +93,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         let directory = worker.root.attempt(instance.attempt);
         if let Some(vmm) = vmm {
             if matches!(vmm, ProcessState::Running { .. }) {
-                snapshot.supervisor = capsid_host::process_identity(std::process::id())?;
+                snapshot.supervisor = capsid_host::process_identity(process::id())?;
             }
             snapshot.runtime = vmm;
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
@@ -383,7 +383,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 script_host: false,
                 events: Default::default(),
                 name: valid_name("cleanup"),
-                image: capsid_store::testing::image_id('0'),
+                image: image_id('0'),
                 argv: vec!["/app/hello".to_owned()],
                 environment: Default::default(),
                 process: Default::default(),

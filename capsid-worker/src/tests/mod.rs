@@ -3,7 +3,12 @@ mod reconcile;
 mod remote_history;
 mod retention;
 
-use std::{path::Path, process::Command, slice, thread, time::Duration};
+use std::{
+    path::Path,
+    process::{self, Command},
+    slice, thread,
+    time::Duration,
+};
 
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
@@ -20,7 +25,10 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::reservation::Reservations;
-use capsid_store::{NewInstance, testing::valid_name};
+use capsid_store::{
+    NewInstance,
+    testing::{image_id, valid_name},
+};
 
 use super::*;
 
@@ -66,7 +74,7 @@ fn uncreated_attempt(
                 script_host: false,
                 events: Default::default(),
                 name: valid_name("pre-spawn"),
-                image: capsid_store::testing::image_id('0'),
+                image: image_id('0'),
                 argv: vec!["/app".into()],
                 environment: Default::default(),
                 process: Default::default(),
@@ -86,7 +94,7 @@ fn uncreated_attempt(
         attempt: instance.attempt,
         host_boot_id: worker.boot.clone(),
         supervisor: ProcessIdentity {
-            pid: std::process::id(),
+            pid: process::id(),
             start_ticks: 0,
         },
         runtime: ProcessState::NotStarted,

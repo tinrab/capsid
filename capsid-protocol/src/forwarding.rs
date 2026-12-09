@@ -102,10 +102,12 @@ impl Response {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing;
+
     use super::*;
 
     #[test]
-    fn test_data_headers_round_trip_and_bound_the_frame() -> capsid_core::testing::Result {
+    fn test_data_headers_round_trip_and_bound_the_frame() -> testing::Result {
         assert_eq!(data_length(data_header(0)?)?, None);
         assert_eq!(
             data_length(data_header(MAX_DATA_BYTES)?)?,

@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::BTreeSet,
     io::{self, Read},
+    str,
 };
 
 use crate::{Error, conversion::to_usize};
@@ -155,7 +156,7 @@ fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool, Er
         match source.read(&mut bytes[..1]) {
             Ok(0) => return Ok(false),
             Ok(_) => break,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(Error::input(error)),
         }
     }
@@ -173,8 +174,8 @@ fn drain(source: &mut impl Read, size: u64) -> Result<(), Error> {
 }
 
 pub(crate) fn decimal(value: &[u8]) -> Result<u64, Error> {
-    let value = std::str::from_utf8(value)
-        .map_err(|_| Error::invalid("invalid numeric OCI PAX metadata"))?;
+    let value =
+        str::from_utf8(value).map_err(|_| Error::invalid("invalid numeric OCI PAX metadata"))?;
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(Error::invalid("invalid numeric OCI PAX metadata"));
     }

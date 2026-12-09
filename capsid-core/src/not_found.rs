@@ -24,10 +24,10 @@ impl<T> IgnoreNotFound<T> for io::Result<T> {
     }
 }
 
-impl<T> IgnoreNotFound<T> for rustix::io::Result<T> {
+impl<T> IgnoreNotFound<T> for Result<T, Errno> {
     type Error = Errno;
 
-    fn ignore_not_found(self) -> rustix::io::Result<Option<T>> {
+    fn ignore_not_found(self) -> Result<Option<T>, Errno> {
         match self {
             Ok(value) => Ok(Some(value)),
             Err(Errno::NOENT) => Ok(None),

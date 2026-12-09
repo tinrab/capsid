@@ -60,8 +60,8 @@ impl DiskLease {
             GroupPhase::Starting | GroupPhase::FormattingStarting if supervisor_live => {
                 Ownership::Starting { attempt }
             }
-            GroupPhase::Starting => Ownership::Uncertain { attempt },
-            GroupPhase::Reserved
+            GroupPhase::Starting
+            | GroupPhase::Reserved
             | GroupPhase::FormattingStarting
             | GroupPhase::Formatting { .. } => Ownership::Uncertain { attempt },
             GroupPhase::Running { process } if capsid_host::process_is_live(&process)? => {

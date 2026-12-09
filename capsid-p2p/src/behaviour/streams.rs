@@ -3,6 +3,7 @@ use std::{
     convert::Infallible,
     fmt,
     future::{Ready, ready},
+    result,
     task::{Context, Poll},
     time::Duration,
 };
@@ -133,7 +134,7 @@ impl Behaviour {
         });
     }
 
-    pub(crate) fn revoke(&mut self, peer: PeerId) {
+    pub(crate) fn revoke(&self, peer: PeerId) {
         for (identity, lease) in self.leases.values() {
             if *identity == peer {
                 lease.cancel();
@@ -165,7 +166,7 @@ impl NetworkBehaviour for Behaviour {
         peer: PeerId,
         _: &Multiaddr,
         _: &Multiaddr,
-    ) -> std::result::Result<THandler<Self>, ConnectionDenied> {
+    ) -> result::Result<THandler<Self>, ConnectionDenied> {
         Ok(self.handler(id, peer))
     }
 
@@ -176,7 +177,7 @@ impl NetworkBehaviour for Behaviour {
         _: &Multiaddr,
         _: Endpoint,
         _: PortUse,
-    ) -> std::result::Result<THandler<Self>, ConnectionDenied> {
+    ) -> result::Result<THandler<Self>, ConnectionDenied> {
         Ok(self.handler(id, peer))
     }
 
@@ -356,7 +357,7 @@ impl<C> InboundUpgrade<C> for Protocols {
 
     type Error = Infallible;
 
-    type Future = Ready<std::result::Result<Self::Output, Self::Error>>;
+    type Future = Ready<result::Result<Self::Output, Self::Error>>;
 
     fn upgrade_inbound(self, socket: C, protocol: Self::Info) -> Self::Future {
         ready(Ok((socket, protocol)))
@@ -368,7 +369,7 @@ impl<C> OutboundUpgrade<C> for Protocols {
 
     type Error = Infallible;
 
-    type Future = Ready<std::result::Result<Self::Output, Self::Error>>;
+    type Future = Ready<result::Result<Self::Output, Self::Error>>;
 
     fn upgrade_outbound(self, socket: C, protocol: Self::Info) -> Self::Future {
         ready(Ok((socket, protocol)))

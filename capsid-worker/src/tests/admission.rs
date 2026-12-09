@@ -1,4 +1,8 @@
+use capsid_artifact::testing::manifest;
 use capsid_core::files;
+use capsid_membership::p2p;
+use capsid_model::job;
+use capsid_store::testing::image_id;
 
 use super::*;
 
@@ -144,7 +148,7 @@ fn test_startup_rejection_category_survives_operation_completion_and_controller_
     assert!(matches!(store.find_operation(creation.operation.id)?.state,
         OperationState::Failed { category: Some(retained), .. } if retained == category));
     let retained = store.find_instance(instance.id)?;
-    assert!(matches!(capsid_model::job::known(&retained),
+    assert!(matches!(job::known(&retained),
         Some(Outcome::Failed { category: Some(retained), .. }) if retained == category));
     assert!(matches!(store.attempts(instance.id)?[0].observed,
         ObservedState::Failed { category: Some(retained), .. } if retained == category));
@@ -404,7 +408,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     assert_eq!(worker.admission.peer_network, None);
     assert!(!worker.root.peer().exists());
     worker.configure_peer_profile(&config, &all)?;
-    let expected = capsid_membership::p2p::normalize_peer_profile(&config)?.memory_reservation()?;
+    let expected = p2p::normalize_peer_profile(&config)?.memory_reservation()?;
     let retained = fs::read(worker.root.peer().config())?;
     worker.configure_peer_profile(&config, &all)?;
     config.limits.connections += 1;
@@ -461,22 +465,14 @@ fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_res
 fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf)> {
     let (root, worker, instance, _) = uncreated_attempt(EgressPolicy::None)?;
     let mut spec = instance.spec;
-    spec.image = capsid_store::testing::image_id('a');
+    spec.image = image_id('a');
     spec.process.readiness = Some(serde_json::from_value(serde_json::json!({
         "kind":"http", "port":8080, "path":"/ready", "interval_ms":100,
         "timeout_ms":100, "success_threshold":1, "failure_threshold":1
     }))?);
     let path = worker.root.image(&spec.image).manifest();
     fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
-    fs::write(
-        &path,
-        capsid_artifact::testing::manifest(
-            "unopened.ext4",
-            &capsid_store::testing::image_id('0'),
-            1,
-            "/app",
-        )?,
-    )?;
+    fs::write(&path, manifest("unopened.ext4", &image_id('0'), 1, "/app")?)?;
     Ok((root, worker, spec, path))
 }
 

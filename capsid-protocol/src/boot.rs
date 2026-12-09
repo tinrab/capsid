@@ -71,7 +71,7 @@ impl BootConfig {
         let encoded = cmdline
             .split_whitespace()
             .find_map(|argument| argument.strip_prefix(&prefix))
-            .ok_or(Error::invalid("missing boot configuration"))?;
+            .ok_or_else(|| Error::invalid("missing boot configuration"))?;
         if encoded.len() > MAX_CONFIG_BYTES.div_ceil(3) * 4 {
             return Err(Error::invalid("boot configuration is too large"));
         }

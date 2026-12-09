@@ -4,6 +4,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
+    str,
 };
 
 use capsid_core::len_u64;
@@ -38,7 +39,7 @@ pub fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<()> {
             return Err(Error::Limit(Limit::LayoutFiles));
         }
 
-        let name = std::str::from_utf8(name)
+        let name = str::from_utf8(name)
             .map_err(|_| Error::invalid("OCI layout blob name is not UTF-8"))?;
         ContentDigest::from_hex(name)?;
         names.push(name.to_owned());
@@ -185,7 +186,7 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
         }
 
         let mut output = File::options().write(true).create_new(true).open(target)?;
-        let mut buffer = [0_u8; 64 * 1024];
+        let mut buffer = vec![0_u8; 64 * 1024];
         loop {
             let count = match body.read(&mut buffer) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

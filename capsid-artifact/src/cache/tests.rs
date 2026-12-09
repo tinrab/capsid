@@ -1,3 +1,5 @@
+use std::slice;
+
 use capsid_core::{files, testing::Result};
 use capsid_host::StateRoot;
 
@@ -119,7 +121,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
         *deadline = UnixMillis::from_ms(0);
     }
     {
-        let mut guard = cache.lock()?;
+        let guard = cache.lock()?;
         capsid_host::atomic_json(&path, &lease)?;
         guard.reap()?;
         assert_eq!(guard.usage()?.reserved_bytes, 4096);
@@ -216,11 +218,11 @@ fn test_only_the_transfer_that_uploaded_an_object_holds_it() -> Result {
     let source = writer.staging()?.join("input");
     fs::write(&source, b"content")?;
     writer.publish(&object, &source)?;
-    assert!(!cache.transfer_holds(uploader, std::slice::from_ref(&object))?);
+    assert!(!cache.transfer_holds(uploader, slice::from_ref(&object))?);
     writer.finish()?;
-    assert!(cache.transfer_holds(uploader, std::slice::from_ref(&object))?);
+    assert!(cache.transfer_holds(uploader, slice::from_ref(&object))?);
     // The content is cached, but another transfer never sent its bytes.
-    assert!(!cache.transfer_holds(TransferId::new(), std::slice::from_ref(&object))?);
+    assert!(!cache.transfer_holds(TransferId::new(), slice::from_ref(&object))?);
     let other = ObjectSpec {
         digest: ContentDigest::read(b"other".as_slice())?,
         bytes: 5,

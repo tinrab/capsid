@@ -12,12 +12,12 @@ use capsid_error::{Error, Result};
 use capsid_file::{Snapshot, send_failure, send_with_reply};
 use capsid_protocol::{
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
-    read_frame, reason, write_frame,
+    ports, read_frame, reason, write_frame,
 };
 use capsid_runtime::{Channel, DeadlineStream};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    time::Sleep,
+    time::{self, Instant, Sleep},
 };
 use tokio_util::{
     io::SyncIoBridge,
@@ -43,7 +43,7 @@ pub fn run<T: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<()> {
     let mut wire = SyncIoBridge::new(DeadlineIo {
         inner,
-        deadline: Box::pin(tokio::time::sleep(copy::DEADLINE)),
+        deadline: Box::pin(time::sleep(copy::DEADLINE)),
         cancel: Box::pin(cancel.cancelled_owned()),
     });
     let mut may_have_written = false;
@@ -97,7 +97,7 @@ fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
         }
     };
     let channel = control.ready()?;
-    let mut guest = channel.connect(capsid_protocol::ports::COPY, copy::DEADLINE)?;
+    let mut guest = channel.connect(ports::COPY, copy::DEADLINE)?;
     write_frame(&mut guest, request)?;
     let first: Response = read_frame(&mut guest)?;
     match (&request.action, upload, first) {
@@ -202,7 +202,7 @@ fn report_failure<T: AsyncRead + AsyncWrite + Unpin>(
     inner
         .deadline
         .as_mut()
-        .reset(tokio::time::Instant::now() + DRAIN_TIMEOUT);
+        .reset(Instant::now() + DRAIN_TIMEOUT);
     let mut wire = SyncIoBridge::new(inner);
     let mut discard = [0; 4096];
     while let Ok(count) = wire.read(&mut discard) {

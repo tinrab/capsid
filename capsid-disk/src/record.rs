@@ -228,12 +228,11 @@ impl GroupRecord {
             ));
         }
         match &final_record.phase {
-            GroupPhase::Reserved => Ok(true),
+            GroupPhase::Reserved | GroupPhase::Exited => Ok(true),
             GroupPhase::Starting | GroupPhase::FormattingStarting => Ok(false),
             GroupPhase::Running { process } | GroupPhase::Formatting { process } => {
                 Ok(!capsid_host::process_is_live(process)?)
             }
-            GroupPhase::Exited => Ok(true),
         }
     }
 }

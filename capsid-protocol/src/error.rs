@@ -1,3 +1,5 @@
+use std::result;
+
 use capsid_core::{Categorized, Category, Failure, range::OutOfRange};
 
 use crate::digest::DigestError;
@@ -39,4 +41,4 @@ impl Categorized for Error {
     }
 }
 
-pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = result::Result<T, E>;

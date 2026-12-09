@@ -15,6 +15,7 @@ use capsid_transfer::{
     staging_path, sweep_staging,
 };
 use serde::{Deserialize, Serialize};
+use tokio::task;
 
 use crate::provision;
 
@@ -75,7 +76,7 @@ where
     F: FnMut(Step) -> Fut,
     Fut: Future<Output = Result<bool>>,
 {
-    let manifest = tokio::task::block_in_place(|| Manifest::inspect(volume, &folder.join(DATA)))?;
+    let manifest = task::block_in_place(|| Manifest::inspect(volume, &folder.join(DATA)))?;
     let bytes = serde_json::to_vec(&manifest)?;
     capsid_transfer::upload(folder, bytes, &manifest, send).await
 }
@@ -139,9 +140,9 @@ where
     };
     let folder = root.volume(volume.id);
     let data = folder.data();
-    if !tokio::task::block_in_place(|| data.try_exists())? {
+    if !task::block_in_place(|| data.try_exists())? {
         let imported = folder.import();
-        tokio::task::block_in_place(|| -> Result<()> {
+        task::block_in_place(|| -> Result<()> {
             sweep_staging(&root.volumes())?;
             files::private_directory(&folder)?;
             fs::remove_dir_all(&imported).ignore_not_found()?;
@@ -155,7 +156,7 @@ where
             request,
         )
         .await?;
-        tokio::task::block_in_place(|| -> Result<()> {
+        task::block_in_place(|| -> Result<()> {
             fs::set_permissions(imported.join(DATA), fs::Permissions::from_mode(0o600))?;
             capsid_host::rename_durable(&imported.join(DATA), &data)?;
             fs::remove_dir_all(&imported)?;
@@ -163,7 +164,7 @@ where
         })?;
     }
 
-    tokio::task::block_in_place(|| provision::publish_import(root, volume))
+    task::block_in_place(|| provision::publish_import(root, volume))
 }
 
 // Fails the allocation of a volume whose imported data cannot match.

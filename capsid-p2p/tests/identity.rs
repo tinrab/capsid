@@ -1,12 +1,12 @@
 mod testing;
 
-use std::os::unix::fs::PermissionsExt as _;
+use std::{fs, os::unix::fs::PermissionsExt as _};
 
 use capsid_p2p::{Identity, IdentityStore, PeerId};
 
 #[test]
-fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions()
--> capsid_core::testing::Result {
+fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions() -> testing::Result
+{
     let root = tempfile::tempdir()?;
     let directory = root.path().join("active");
     let old = Identity::create(&directory)?;
@@ -26,14 +26,14 @@ fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions()
         &installed.sign(message)?,
     )?;
     assert_eq!(
-        std::fs::metadata(directory.join("identity.json"))?
+        fs::metadata(directory.join("identity.json"))?
             .permissions()
             .mode()
             & 0o777,
         0o600
     );
     assert!(
-        !std::fs::read_dir(&directory)?
+        !fs::read_dir(&directory)?
             .filter_map(Result::ok)
             .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
     );
@@ -41,8 +41,7 @@ fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions()
 }
 
 #[test]
-fn test_identity_store_uses_the_same_exclusive_lock_as_the_private_api()
--> capsid_core::testing::Result {
+fn test_identity_store_uses_the_same_exclusive_lock_as_the_private_api() -> testing::Result {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("identity");
     Identity::create(&directory)?;

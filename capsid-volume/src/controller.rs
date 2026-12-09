@@ -274,7 +274,7 @@ impl Controller {
         }))
     }
 
-    fn poll_docker(&mut self, store: &mut impl Catalog, volume: &Volume) -> Result<()> {
+    fn poll_docker(&self, store: &mut impl Catalog, volume: &Volume) -> Result<()> {
         let state = match &volume.state {
             State::Creating => match self.drivers.engine()?.create_volume(&self.root, volume.id) {
                 Ok(()) => State::Ready,

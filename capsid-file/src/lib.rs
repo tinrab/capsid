@@ -104,7 +104,7 @@ impl Tree {
             if let Node::File { bytes: length, .. } = &entry.node {
                 bytes = bytes
                     .checked_add(*length)
-                    .ok_or(Error::invalid("copy byte count overflow"))?;
+                    .ok_or_else(|| Error::invalid("copy byte count overflow"))?;
             }
 
             if bytes > MAX_BYTES || metadata > MAX_METADATA {

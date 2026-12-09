@@ -648,11 +648,9 @@ impl Replica {
     }
 
     pub fn retirement_launches(&self) -> Vec<(RequestId, RequestId, RequestId)> {
-        let (stop, remove) = match self.state {
-            State::Retiring { stop, remove, .. } | State::Deleting { stop, remove } => {
-                (stop, remove)
-            }
-            _ => return Vec::new(),
+        let (State::Retiring { stop, remove, .. } | State::Deleting { stop, remove }) = self.state
+        else {
+            return Vec::new();
         };
         let mut result = vec![(self.run_request, stop, remove)];
         if let Some(rollout) = &self.rollout {

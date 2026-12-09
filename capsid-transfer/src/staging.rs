@@ -11,6 +11,7 @@ use capsid_core::{IgnoreNotFound, files, named_enum};
 use capsid_error::{Error, Result};
 use capsid_model::checkpoint::Artifact;
 use serde::{Deserialize, Serialize};
+use tokio::task;
 
 use crate::{
     extent::{Part, advance},
@@ -133,7 +134,7 @@ where
         let mut offset = 0;
         while offset < artifact.size_bytes {
             let reply = fetch(Part::File { name: name.clone() }, offset).await?;
-            offset = tokio::task::block_in_place(|| staging.write(&name, offset, &reply))?;
+            offset = task::block_in_place(|| staging.write(&name, offset, &reply))?;
         }
     }
     Ok(())

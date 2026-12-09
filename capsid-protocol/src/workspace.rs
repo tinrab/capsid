@@ -312,6 +312,7 @@ pub fn target_path(target: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::path;
 
     #[test]
     fn test_targets_stay_below_the_reserved_directory() {
@@ -334,10 +335,7 @@ mod tests {
         ] {
             assert!(validate_target(target).is_err(), "{target:?}");
         }
-        assert!(crate::path::overlap(
-            "/workspaces/a",
-            "/workspaces/a/result"
-        ));
-        assert!(!crate::path::overlap("/workspaces/a", "/workspaces/ab"));
+        assert!(path::overlap("/workspaces/a", "/workspaces/a/result"));
+        assert!(!path::overlap("/workspaces/a", "/workspaces/ab"));
     }
 }

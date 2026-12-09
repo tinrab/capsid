@@ -4,7 +4,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, split};
 
 use crate::{
     Error,
@@ -290,8 +290,8 @@ where
     L: AsyncRead + AsyncWrite + Unpin,
     R: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut local_read, mut local_write) = tokio::io::split(local);
-    let (mut remote_read, mut remote_write) = tokio::io::split(remote);
+    let (mut local_read, mut local_write) = split(local);
+    let (mut remote_read, mut remote_write) = split(remote);
     let result = {
         let upload = async {
             let mut reader = Reader::default();
@@ -341,13 +341,14 @@ where
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
+    use tokio::io::duplex;
 
     use super::*;
 
     #[tokio::test]
     async fn test_binary_half_close_keeps_upload_open_and_observes_completion() -> Result {
-        let (mut local, client) = tokio::io::duplex(64);
-        let (mut remote, mut application) = tokio::io::duplex(64);
+        let (mut local, client) = duplex(64);
+        let (mut remote, mut application) = duplex(64);
         let server = tokio::spawn(async move { serve(&mut local, &mut remote).await });
         let app = tokio::spawn(async move {
             application.write_all(b"reply\0\xff").await?;
@@ -403,7 +404,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_peer_io_failure_is_an_error_instead_of_successful_eof() -> Result {
-        let (mut local, client) = tokio::io::duplex(128);
+        let (mut local, client) = duplex(128);
         let server = tokio::spawn(async move { serve(&mut local, &mut FailedPeer).await });
         let mut client = Tunnel::new(client);
         let mut bytes = Vec::new();
@@ -418,7 +419,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_private_transport_broken_pipe_is_not_a_stdout_closure() -> Result {
-        let (server, client) = tokio::io::duplex(64);
+        let (server, client) = duplex(64);
         drop(server);
         let mut client = Tunnel::new(client);
         client.write_all(b"dispatched bytes").await?;
@@ -431,7 +432,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_late_failure_after_read_half_close_is_not_successful_completion() -> Result {
-        let (mut server, client) = tokio::io::duplex(128);
+        let (mut server, client) = duplex(128);
         send(&mut server, FIN, &[]).await?;
         send(&mut server, FAILED, b"failure").await?;
         let mut client = Tunnel::new(client);
@@ -447,7 +448,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_oversized_local_stream_frame_is_rejected_before_payload_allocation() -> Result {
-        let (mut server, client) = tokio::io::duplex(64);
+        let (mut server, client) = duplex(64);
         server.write_u8(DATA).await?;
         server.write_u32(u32::MAX).await?;
         let mut client = Tunnel::new(client);

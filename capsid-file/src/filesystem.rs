@@ -288,7 +288,7 @@ impl AtomicEntry {
     pub(crate) fn output(&mut self) -> Result<&mut File> {
         self.file
             .as_mut()
-            .ok_or(Error::invalid("not a regular-file publication"))
+            .ok_or_else(|| Error::invalid("not a regular-file publication"))
     }
 
     pub(crate) fn commit(
@@ -331,15 +331,19 @@ impl Drop for AtomicEntry {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Read, os::unix::fs::symlink};
+    use std::{
+        fs::{create_dir, create_dir_all, rename, write},
+        io::Read,
+        os::unix::fs::symlink,
+    };
 
     use super::*;
 
     #[test]
     fn test_the_component_walk_refuses_symlinks_and_parent_components() -> Result<()> {
         let temporary = tempfile::tempdir()?;
-        std::fs::create_dir_all(temporary.path().join("base/a/b"))?;
-        std::fs::create_dir(temporary.path().join("outside"))?;
+        create_dir_all(temporary.path().join("base/a/b"))?;
+        create_dir(temporary.path().join("outside"))?;
         symlink("../../outside", temporary.path().join("base/a/link"))?;
         let base = Root::open(&temporary.path().join("base"))?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
@@ -355,13 +359,13 @@ mod tests {
     fn test_source_read_uses_the_pinned_inode_after_the_name_becomes_a_fifo() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let path = temporary.path().join("source");
-        std::fs::write(&path, b"selected contents")?;
+        write(&path, b"selected contents")?;
         let pinned = fs::open(
             &path,
             OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        std::fs::rename(&path, temporary.path().join("moved"))?;
+        rename(&path, temporary.path().join("moved"))?;
         fs::mknodat(
             fs::CWD,
             &path,

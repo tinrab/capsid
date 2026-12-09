@@ -4,6 +4,7 @@ use std::{
     io::{self, ErrorKind, Read, Seek, SeekFrom},
     net::Shutdown,
     path::Path,
+    result,
     str::FromStr,
     time::{Duration, SystemTime},
 };
@@ -102,7 +103,7 @@ struct Hex(ContentDigest);
 impl FromStr for Hex {
     type Err = DigestError;
 
-    fn from_str(name: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(name: &str) -> result::Result<Self, Self::Err> {
         ContentDigest::from_hex(name).map(Self)
     }
 }

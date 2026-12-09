@@ -11,7 +11,7 @@ use capsid_model::{
 };
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{enrolled_journal, image_id, spec},
+    testing::{enrolled_journal, image_id, spec, store},
 };
 use capsid_worker_journal::WorkerJournal;
 
@@ -169,7 +169,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     let proof = f.journal.list_execution_observations()?.remove(0);
     f.source.worker_observation(f.node, &proof)?;
     assert_eq!(f.count()?, 15);
-    let old = mem::replace(&mut f.source, capsid_store::testing::store()?);
+    let old = mem::replace(&mut f.source, store()?);
     drop(old);
     fs::remove_file(f.root.path().join("source.db"))?;
     f.source = open_store(&f.root.path().join("source.db"))?;

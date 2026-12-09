@@ -1,13 +1,15 @@
 use std::{
     fs::{self, File},
     io::{self, ErrorKind},
+    num::NonZero,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    result,
     time::{Duration, SystemTime},
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_checkpoint::{self as checkpoint, compatibility};
+use capsid_checkpoint::{self as checkpoint, compatibility, restore};
 use capsid_core::{
     IgnoreNotFound, Scratch, files,
     units::{MIB, mib},
@@ -150,11 +152,7 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
         memory_mib: spec.resources.memory_mib,
         writable_mib: spec.resources.writable_mib,
         network: launch.network,
-        tcp_ports: spec
-            .tcp_ports()?
-            .into_iter()
-            .map(std::num::NonZero::get)
-            .collect(),
+        tcp_ports: spec.tcp_ports()?.into_iter().map(NonZero::get).collect(),
     };
     Ok(Some(Plan {
         key: ContentDigest::of(&serde_json::to_vec(&key)?),
@@ -243,7 +241,7 @@ pub(crate) fn claim(
 }
 
 pub(crate) fn resume(config: &SupervisorConfig, vm: &Path, restore: &Restore) -> Result<()> {
-    capsid_checkpoint::restore::resume(
+    restore::resume(
         config,
         vm,
         restore.checkpoint,
@@ -262,7 +260,7 @@ pub(crate) fn capture(
     plan: &Plan,
     vm: &Path,
     disk: &Path,
-) -> std::result::Result<bool, Failure> {
+) -> result::Result<bool, Failure> {
     let snapshots = state.snapshots();
     files::private_directory(&snapshots).map_err(|error| Failure::Skipped(error.into()))?;
     let published = directory(state, &plan.key);
@@ -354,7 +352,7 @@ fn freeze(
     disk: &Path,
     staging: &Path,
     compatibility: Compatibility,
-) -> std::result::Result<Manifest, Failure> {
+) -> result::Result<Manifest, Failure> {
     let checkpoint = CheckpointId::new();
     let mut prepared = false;
     let snapshot = (|| {

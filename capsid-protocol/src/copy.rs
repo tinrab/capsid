@@ -3,7 +3,10 @@ use std::time::Duration;
 use capsid_core::encoding;
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, ContentDigest, Error, RequestId, Result, path::is_absolute};
+use crate::{
+    AttemptId, ContentDigest, Error, RequestId, Result,
+    path::{self, is_absolute},
+};
 
 pub const MAX_ACTIVE: usize = 2;
 
@@ -11,7 +14,7 @@ pub const DEADLINE: Duration = Duration::from_secs(300);
 
 pub const MAX_HISTORY: usize = 256;
 
-pub const MAX_PATH: usize = crate::path::MAX_BYTES;
+pub const MAX_PATH: usize = path::MAX_BYTES;
 
 pub const MAX_ENTRIES: usize = 4096;
 

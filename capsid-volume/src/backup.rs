@@ -15,6 +15,7 @@ use capsid_model::{
 use capsid_protocol::{GuestAction, GuestResult};
 use capsid_runtime::{Channel, RuntimeConfig, label};
 use capsid_transfer::{Part, Retention, StagingPurpose, Step, staging_path};
+use tokio::task;
 
 use crate::{
     conversion::to_u8,
@@ -139,7 +140,7 @@ where
 {
     let folder = capture_folder(root, backup);
     send(&folder, volume, upload).await?;
-    tokio::task::block_in_place(|| fs::remove_dir_all(&folder).ignore_not_found())?;
+    task::block_in_place(|| fs::remove_dir_all(&folder).ignore_not_found())?;
     Ok(())
 }
 

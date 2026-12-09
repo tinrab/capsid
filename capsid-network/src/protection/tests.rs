@@ -1,6 +1,7 @@
 use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
+    process,
 };
 
 use capsid_core::testing::Result;
@@ -32,7 +33,9 @@ fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files(
     assert!(read(&state).is_err());
     write(&path, versions::STATE_RECORD + 1, BTreeSet::new())?;
     assert!(read(&state).is_err());
-    let addresses = (0..=MAX_ADDRESSES as u32).map(Ipv4Addr::from).collect();
+    let addresses = (0..=u32::try_from(MAX_ADDRESSES)?)
+        .map(Ipv4Addr::from)
+        .collect();
     write(&path, versions::STATE_RECORD, addresses)?;
     assert!(read(&state).is_err());
     write(&path, versions::STATE_RECORD, BTreeSet::new())?;
@@ -67,7 +70,7 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
         attempt: AttemptId::new(),
         host_boot_id: capsid_host::boot_id()?,
         parent_namespace: daemons::namespace(THREAD_NAMESPACE)?,
-        supervisor: capsid_host::process_identity(std::process::id())?,
+        supervisor: capsid_host::process_identity(process::id())?,
         slot: 1,
         options: NetworkOptions::default(),
         uplink: Uplink::Public { broker: None },

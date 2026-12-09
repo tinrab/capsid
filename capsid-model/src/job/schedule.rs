@@ -3,7 +3,7 @@ use croner::{
     Cron,
     parser::{CronParser, Seconds},
 };
-use jiff::tz::TimeZone;
+use jiff::tz::{self, TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{error::Result, time::UnixMillis};
@@ -20,6 +20,10 @@ pub enum Concurrency {
 }
 
 impl Concurrency {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's `skip_serializing_if` passes the field by reference"
+    )]
     pub(crate) fn is_skip(&self) -> bool {
         *self == Self::Skip
     }
@@ -59,7 +63,7 @@ impl Schedule {
             .build()
             .parse(pattern)?;
         let zone = match timezone {
-            Some(name) => jiff::tz::db().get(name)?,
+            Some(name) => tz::db().get(name)?,
             None => TimeZone::UTC,
         };
         Ok(Self { cron, zone })

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
-    time::Instant,
+    time::{self, Instant},
 };
 
 use crate::{
@@ -83,11 +83,10 @@ impl Pools {
         let _waiting = Arc::clone(&self.waiting)
             .try_acquire_owned()
             .map_err(|_| Error::Overloaded)?;
-        let stream =
-            tokio::time::timeout_at(deadline, Arc::clone(&self.management).acquire_owned())
-                .await
-                .map_err(|_| Error::Timeout)?
-                .map_err(|_| Error::Closed)?;
+        let stream = time::timeout_at(deadline, Arc::clone(&self.management).acquire_owned())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)?;
         Ok(Permits {
             _stream: stream,
             _bulk: None,

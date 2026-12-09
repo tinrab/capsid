@@ -20,7 +20,10 @@ use capsid_protocol::image::{FailureCategory, ImageFailure};
 use capsid_task::{Invocation, Task};
 use rustix::{
     io::Errno,
-    process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions},
+    process::{
+        Pid, Signal, WaitId, WaitIdOptions, WaitOptions, getpid, kill_process, kill_process_group,
+        set_child_subreaper, wait, waitid,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -103,7 +106,7 @@ fn pid(value: u32) -> Result<Pid> {
         .ok_or_else(|| Error::internal("invalid preparation child PID"))
 }
 
-fn signal(result: rustix::io::Result<()>) -> Result<()> {
+fn signal(result: Result<(), Errno>) -> Result<()> {
     match result {
         Ok(()) | Err(Errno::SRCH) => Ok(()),
         Err(error) => Err(error.into()),
@@ -133,7 +136,7 @@ fn watch(record: &mut Record, path: &Path, child: &mut Child, worker_pid: Pid) -
 
         // Observe exit without reaping: the worker PID must remain owned
         // until its private process group has been signalled.
-        if rustix::process::waitid(
+        if waitid(
             WaitId::Pid(worker_pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         )?
@@ -180,7 +183,7 @@ pub fn run_guard(root: &StateRoot, id: PreparationId) -> Result<()> {
 
     // This process owns only this worker tree. Orphaned grandchildren become
     // waitable children here, including descendants that leave the worker group.
-    rustix::process::set_child_subreaper(Some(rustix::process::getpid()))?;
+    set_child_subreaper(Some(getpid()))?;
     let mut record = Record {
         schema_version: versions::PREPARATION_GUARD,
         id,
@@ -233,8 +236,8 @@ pub fn run_guard(root: &StateRoot, id: PreparationId) -> Result<()> {
 }
 
 fn terminate_tree(worker: Pid) -> Result<Option<i32>> {
-    signal(rustix::process::kill_process_group(worker, Signal::KILL))?;
-    signal(rustix::process::kill_process(worker, Signal::KILL))?;
+    signal(kill_process_group(worker, Signal::KILL))?;
+    signal(kill_process(worker, Signal::KILL))?;
     let mut worker_code = None;
     loop {
         // Nobody else in this guard waits on these children. Unreaped child
@@ -253,18 +256,18 @@ fn terminate_tree(worker: Pid) -> Result<Option<i32>> {
         }
 
         for child in children {
-            signal(rustix::process::kill_process(pid(child)?, Signal::KILL))?;
+            signal(kill_process(pid(child)?, Signal::KILL))?;
         }
 
         loop {
-            match rustix::process::wait(WaitOptions::NOHANG) {
+            match wait(WaitOptions::NOHANG) {
                 Ok(Some((child, status))) => {
                     if child == worker {
                         worker_code = status.exit_status();
                     }
                 }
                 Ok(None) => break,
-                Err(Errno::INTR) => continue,
+                Err(Errno::INTR) => {}
                 Err(Errno::CHILD) => return Ok(worker_code),
                 Err(error) => return Err(error.into()),
             }

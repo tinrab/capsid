@@ -9,6 +9,7 @@ use capsid_p2p::{Config, Limits, Multiaddr, Peer, PeerId, Runtime};
 use libp2p::multiaddr::Protocol;
 
 pub(crate) use capsid_core::testing::Result;
+use tokio::{task, time};
 
 pub(crate) const ECHO: &str = "echo-v1";
 
@@ -50,13 +51,13 @@ pub(crate) fn peer(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
 }
 
 pub(crate) async fn listening(runtime: &Runtime) -> Result<Multiaddr> {
-    let address = tokio::time::timeout(LISTEN_TIMEOUT, async {
+    let address = time::timeout(LISTEN_TIMEOUT, async {
         loop {
             let status = runtime.handle().status();
             if let Some(address) = status.listen.first() {
                 break address.clone().with(Protocol::P2p(status.peer));
             }
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
     })
     .await?;

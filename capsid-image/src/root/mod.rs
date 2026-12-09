@@ -51,7 +51,7 @@ pub fn apply_layer(layer: LayerFile, target: &Path) -> Result<()> {
         let Some(name) = path.file_name().map(OsStr::as_bytes) else {
             continue;
         };
-        let parent = path.parent().unwrap_or(Path::new(""));
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
         if name == OPAQUE {
             clear_directory(&target.join(parent), parent, &written)?;
             continue;
