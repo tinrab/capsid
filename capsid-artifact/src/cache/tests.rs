@@ -39,7 +39,7 @@ fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result
             let bytes = format!("source-object-{index}");
             Ok(ObjectSpec {
                 digest: ContentDigest::read(bytes.as_bytes())?,
-                bytes: bytes.len() as u64,
+                bytes: capsid_core::len_u64(bytes.len()),
             })
         })
         .collect::<io::Result<Vec<_>>>()?;

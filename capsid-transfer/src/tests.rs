@@ -24,7 +24,7 @@ fn sparse(path: &Path, size: u64, writes: &[(u64, &[u8])]) -> Result<Artifact> {
     file.set_len(size)?;
     let bytes = fs::read(path)?;
     Ok(Artifact {
-        size_bytes: bytes.len() as u64,
+        size_bytes: capsid_core::len_u64(bytes.len()),
         digest: ContentDigest::of(&bytes),
     })
 }
@@ -43,11 +43,14 @@ fn copy(source: &Path, staging: &Staging, name: &str, size: u64) -> Result<(usiz
 #[test]
 fn test_sparse_files_travel_as_their_data_and_publish_once_verified() -> Result {
     let (source, target) = (tempfile::tempdir()?, tempfile::tempdir()?);
-    let size = 8 * EXTENT_BYTES as u64;
+    let size = 8 * capsid_core::len_u64(EXTENT_BYTES);
     let memory = sparse(
         &source.path().join("memory"),
         size,
-        &[(3, b"lead"), (5 * EXTENT_BYTES as u64, b"middle")],
+        &[
+            (3, b"lead"),
+            (5 * capsid_core::len_u64(EXTENT_BYTES), b"middle"),
+        ],
     )?;
     // A file that ends in data after a hole, and one that is all hole.
     let tail = sparse(&source.path().join("tail"), size, &[(size - 4, b"tail")])?;

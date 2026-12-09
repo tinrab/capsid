@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
-use capsid_host::{PublisherDir, StateLayout};
+use capsid_host::{Entries, PublisherDir, StateLayout};
 use capsid_model::{
     PublishedPort, WorkloadId,
     publication::{Http, Publication, Route},
@@ -60,15 +60,7 @@ pub fn create_root(root: &Path) -> Result<()> {
 }
 
 pub fn withdraw_all(root: &Path) -> Result<()> {
-    for entry in fs::read_dir(root.publishers())? {
-        let entry = entry?;
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<WorkloadId>().ok())
-        else {
-            continue;
-        };
+    for (id, _) in capsid_host::named_entries::<WorkloadId>(&root.publishers(), Entries::Skip)? {
         let state = PublisherState::new(root, id);
         if !state.stopped()? {
             state.request_stop()?;

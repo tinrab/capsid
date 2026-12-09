@@ -53,7 +53,7 @@ fn spec() -> InstanceSpec {
 
 fn artifact(bytes: &[u8]) -> Artifact {
     Artifact {
-        size_bytes: bytes.len() as u64,
+        size_bytes: capsid_core::len_u64(bytes.len()),
         digest: ContentDigest::of(bytes),
     }
 }
@@ -64,9 +64,9 @@ fn captured(root: &Path) -> Result<Manifest> {
     let folder = root.checkpoint(id);
     fs::create_dir_all(&folder)?;
     let mut memory = File::create(folder.join("memory"))?;
-    memory.seek(SeekFrom::Start(3 * EXTENT_BYTES as u64))?;
+    memory.seek(SeekFrom::Start(3 * capsid_core::len_u64(EXTENT_BYTES)))?;
     memory.write_all(b"heap")?;
-    memory.set_len(6 * EXTENT_BYTES as u64)?;
+    memory.set_len(6 * capsid_core::len_u64(EXTENT_BYTES))?;
     fs::write(folder.join("machine"), b"vcpu state")?;
     fs::write(folder.join("private.ext4"), b"filesystem")?;
     let manifest = Manifest {

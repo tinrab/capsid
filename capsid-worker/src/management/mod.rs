@@ -14,7 +14,7 @@ use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateLayout, systemd};
+use capsid_host::{Entries, StateLayout, systemd};
 use capsid_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
     RuntimeMode, Validate,
@@ -134,33 +134,23 @@ impl Controller {
         files::private_directory(&garbage)?;
         // Only a job with durable termination proof is renamed here. Partial
         // recursive collection never destroys the active job's recovery record.
-        for entry in fs::read_dir(&garbage)? {
-            let entry = entry?;
-            entry
-                .file_name()
-                .to_str()
-                .ok_or_else(|| Error::internal("invalid management garbage name"))?
-                .parse::<AttemptId>()?;
-            files::private_directory(&entry.path())?;
-            fs::remove_dir_all(entry.path())?;
+        for (_, path) in capsid_host::named_entries::<AttemptId>(&garbage, Entries::Strict)? {
+            files::private_directory(&path)?;
+            fs::remove_dir_all(path)?;
         }
 
         capsid_host::sync_directory(&garbage)?;
         let mut jobs = HashMap::new();
-        for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            let attempt: AttemptId = entry
-                .file_name()
-                .to_str()
-                .ok_or_else(|| Error::internal("invalid management job name"))?
-                .parse()?;
+        for (attempt, entry) in
+            capsid_host::named_entries::<AttemptId>(&directory, Entries::Strict)?
+        {
             let path = root.management_job(attempt);
             // Metadata is published before any supervisor launch. A crash before
             // publication owns only this empty staging directory.
             let mut job: Job = match capsid_host::read_json_optional(&path)? {
                 Some(job) => job,
                 None => {
-                    for temporary in fs::read_dir(entry.path())? {
+                    for temporary in fs::read_dir(&entry)? {
                         let temporary = temporary?;
                         let metadata = fs::symlink_metadata(temporary.path())?;
                         let name = temporary.file_name();
@@ -175,7 +165,7 @@ impl Controller {
                         fs::remove_file(temporary.path())?;
                     }
 
-                    fs::remove_dir(entry.path())?;
+                    fs::remove_dir(&entry)?;
                     continue;
                 }
             };
@@ -678,12 +668,9 @@ fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> Result<bool> {
 
 pub fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
     let mut blocked = Vec::new();
-    for directory in capsid_host::sorted_entries(&root.management())? {
-        let attempt = directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| Error::internal("invalid management directory"))?
-            .parse::<AttemptId>()?;
+    for (attempt, directory) in
+        capsid_host::named_entries::<AttemptId>(&root.management(), Entries::Strict)?
+    {
         let path = root.management_job(attempt);
         if fs::symlink_metadata(&path).ignore_not_found()?.is_none() {
             if !capsid_host::sorted_entries(&directory)?.is_empty() {

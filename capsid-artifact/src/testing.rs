@@ -47,7 +47,7 @@ pub fn publish_image(
 ) -> Result<(ContentDigest, ObjectSpec)> {
     let object = ObjectSpec {
         digest: ContentDigest::of(content),
-        bytes: content.len() as u64,
+        bytes: capsid_core::len_u64(content.len()),
     };
     let bytes = manifest(object.digest.hex(), &object.digest, object.bytes, argv)?;
     let id = ContentDigest::of(&bytes);

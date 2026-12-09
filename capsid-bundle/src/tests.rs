@@ -37,7 +37,7 @@ fn test_bundles_are_stored_once_checked_and_removed() -> Result {
     let (id, bytes) = stream(source.path(), root.path())?;
     let stored = store(root.path(), &id, &mut Cursor::new(&bytes))?;
     assert_eq!(stored.id, id);
-    assert_eq!(stored.size_bytes, bytes.len() as u64);
+    assert_eq!(stored.size_bytes, capsid_core::len_u64(bytes.len()));
     // A second push of the same content keeps the stored stream.
     assert_eq!(store(root.path(), &id, &mut Cursor::new(&bytes))?, stored);
     let mount = Mount {
