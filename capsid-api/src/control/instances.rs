@@ -389,8 +389,8 @@ impl Request for Select {
 
     fn run(self, context: Context<'_>) -> Result<Selection> {
         selection::select(
-            context.store,
             context.root,
+            context.store,
             &self.target,
             self.attempt,
             self.purpose,
@@ -500,7 +500,7 @@ fn create(
         // A named worker still has to carry the project's placement labels,
         // which the store checks against the candidates.
         Some(node) => {
-            let candidates = placement_candidates(context.store, context.root)?;
+            let candidates = placement_candidates(context.root, context.store)?;
             context
                 .store
                 .create_instance(new.targeted(node, &candidates))?
@@ -583,10 +583,10 @@ fn require_remote_worker(
     private_network: bool,
 ) -> Result<()> {
     let (store, root) = (&*context.store, context.root);
-    require_worker(store, root, node, &[Capability::Execution])?;
-    cluster::egress_authority::require(store, root, node, egress)?;
+    require_worker(root, store, node, &[Capability::Execution])?;
+    cluster::egress_authority::require(root, store, node, egress)?;
     if private_network {
-        require_private_worker(store, root, node)?;
+        require_private_worker(root, store, node)?;
     }
     Ok(())
 }
@@ -648,8 +648,8 @@ fn remote_copy_target(
     }
 
     require_online_worker(
-        context.store,
         context.root,
+        context.store,
         node,
         &[Capability::Attachments, Capability::RemoteCopy],
     )?;
@@ -685,7 +685,7 @@ fn stopped_remote_copy_target(
         ));
     }
 
-    let report = placement_candidates(context.store, context.root)?
+    let report = placement_candidates(context.root, context.store)?
         .into_iter()
         .find(|candidate| candidate.node == node && candidate.report.has(Capability::Management))
         .ok_or_else(|| {

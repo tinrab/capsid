@@ -40,10 +40,10 @@ fn admit(context: &Context<'_>, instance: &Instance) -> Result<Vec<Candidate>> {
     match instance.worker {
         // Placement picks another worker for an instance whose worker was
         // lost.
-        Some(node) if store.worker_lost(node)? => Ok(placement_candidates(store, root)?),
+        Some(node) if store.worker_lost(node)? => Ok(placement_candidates(root, store)?),
         Some(node) => {
-            require_worker(store, root, node, &[Capability::Execution])?;
-            let candidates = placement_candidates(store, root)?;
+            require_worker(root, store, node, &[Capability::Execution])?;
+            let candidates = placement_candidates(root, store)?;
             if !candidates.iter().any(|candidate| candidate.node == node) {
                 return Err(Error::busy("the instance's worker is not available"));
             }

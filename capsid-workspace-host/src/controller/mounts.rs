@@ -85,8 +85,8 @@ impl Controller {
                 continue;
             };
             let route = match select_route(
-                context.store,
                 context.root,
+                context.store,
                 &instance,
                 Side::Client,
                 context.wall,

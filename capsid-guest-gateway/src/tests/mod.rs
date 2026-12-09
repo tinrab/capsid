@@ -7,6 +7,7 @@ mod secrets;
 
 use std::{
     io,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -20,11 +21,25 @@ use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, InstanceId, LedgerId, NodeId, RequestId,
     ledger::{LedgerOperation, LedgerReply, Page, Query},
+    time::UnixMillis,
 };
 use capsid_store::ControllerStore;
 use tokio::time::Instant;
 
 use super::*;
+
+// A guest call decided at `now`, on this host's boot.
+fn execute(
+    root: &Path,
+    store: &mut ControllerStore,
+    keyring: &Keyring,
+    node: Option<NodeId>,
+    call: &GuestCall,
+    now: UnixMillis,
+) -> capsid_error::Result<GuestReply> {
+    let boot = capsid_host::boot_time()?;
+    crate::execute(root, store, keyring, node, call, now, &boot)
+}
 
 fn page(entries: usize) -> GuestReply {
     let entry = serde_json::json!({

@@ -15,7 +15,7 @@ impl Request for DataPlan {
     type Reply = Plan;
 
     fn run(self, context: Context<'_>) -> Result<Plan> {
-        data::select(context.store, context.root, self.source, None)
+        data::select(context.root, context.store, self.source, None)
     }
 }
 

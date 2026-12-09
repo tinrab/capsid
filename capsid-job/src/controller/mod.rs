@@ -473,7 +473,7 @@ fn retry(
     }
 
     let candidates = if instance.worker.is_some() {
-        match placement_candidates(context.store, context.root) {
+        match placement_candidates(context.root, context.store) {
             Ok(candidates) => candidates,
             Err(error) => return step.block(context.store, plan, error.blocked()),
         }
@@ -525,7 +525,7 @@ fn retry_blocker(
         if context.store.worker_lost(node)? {
             Ok(true)
         } else {
-            require_worker(context.store, context.root, node, &[Capability::Execution])
+            require_worker(context.root, context.store, node, &[Capability::Execution])
                 .map(|_| true)
         }
     } else {

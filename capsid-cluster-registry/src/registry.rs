@@ -202,12 +202,12 @@ impl Registry {
         }))
     }
 
-    pub fn load(store: &ControllerStore, root: &Path) -> Result<Self> {
+    pub fn load(root: &Path, store: &ControllerStore) -> Result<Self> {
         Self::open(&store.authority(), Identity::load(root)?)
     }
 
     // `None` on a host where `capsid cluster init` has not run.
-    pub fn load_if_initialized(store: &ControllerStore, root: &Path) -> Result<Option<Self>> {
+    pub fn load_if_initialized(root: &Path, store: &ControllerStore) -> Result<Option<Self>> {
         Identity::load_if_present(root)?
             .map(|identity| Self::open(&store.authority(), identity))
             .transpose()

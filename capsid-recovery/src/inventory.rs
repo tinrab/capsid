@@ -292,7 +292,7 @@ fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
                 &root.controller_db(),
             )?)?),
         };
-        if !routes::stopped(store, root, workload)? {
+        if !routes::stopped(root, store, workload)? {
             blockers.push(Blocker::Publisher { workload });
         }
     }

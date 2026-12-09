@@ -51,7 +51,7 @@ impl Request for RecordApi {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
-        Registry::load(context.store, context.root)?.record_api(self.node, self.api)
+        Registry::load(context.root, context.store)?.record_api(self.node, self.api)
     }
 }
 

@@ -133,12 +133,12 @@ fn records(registry: &Registry, workload: WorkloadId) -> Result<Vec<Record>> {
 }
 
 pub fn merge(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     workload: WorkloadId,
     publication: &mut Publication,
 ) -> Result<()> {
-    let Some(registry) = Registry::load_if_initialized(store, root)? else {
+    let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(());
     };
     let rows = records(&registry, workload)?;
@@ -181,8 +181,8 @@ pub fn merge(
     Ok(())
 }
 
-pub fn stopped(store: &ControllerStore, root: &Path, workload: WorkloadId) -> Result<bool> {
-    let Some(registry) = Registry::load_if_initialized(store, root)? else {
+pub fn stopped(root: &Path, store: &ControllerStore, workload: WorkloadId) -> Result<bool> {
+    let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(true);
     };
     Ok(records(&registry, workload)?.iter().all(|r| r.closed))

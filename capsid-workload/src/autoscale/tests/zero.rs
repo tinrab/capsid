@@ -69,7 +69,7 @@ fn register(
 fn observe(runtime: &Controller, root: &Path, store: &mut ControllerStore, millis: u64) -> Result {
     let workload = store.find_workload("workers")?;
     let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-    runtime.scale(store, root, control, UnixMillis::now(), &time(millis))?;
+    runtime.scale(root, store, control, UnixMillis::now(), &time(millis))?;
     Ok(())
 }
 

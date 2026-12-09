@@ -397,7 +397,7 @@ fn traffic_moved(
     }
 
     let Some(publication) =
-        publishers::acknowledged(context.store, context.root, update.workload.id)?
+        publishers::acknowledged(context.root, context.store, update.workload.id)?
     else {
         return Ok(false);
     };

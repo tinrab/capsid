@@ -92,7 +92,7 @@ fn execute(
     call: &GuestCall,
     now: u64,
 ) -> capsid_error::Result<LedgerReply> {
-    match crate::execute(
+    match super::execute(
         Path::new("/nonexistent"),
         store,
         &Keyring::default(),

@@ -39,8 +39,8 @@ impl AsRef<[u8]> for SecretBody {
 }
 
 pub fn require(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     node: NodeId,
     policy: EgressPolicy,
 ) -> Result<()> {
@@ -48,7 +48,7 @@ pub fn require(
         return Ok(());
     }
 
-    require_online_worker(store, root, node, &[Capability::RestrictedEgress])
+    require_online_worker(root, store, node, &[Capability::RestrictedEgress])
         .map(drop)
         .map_err(|error| {
             Error::denied("selected worker does not support restricted network authority")

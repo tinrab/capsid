@@ -209,8 +209,8 @@ impl Request for Fork {
             // holds the checkpoint's files.
             (None, None) => {
                 require_worker(
-                    context.store,
                     context.root,
+                    context.store,
                     source_worker,
                     &[Capability::Execution],
                 )?;
@@ -220,7 +220,7 @@ impl Request for Fork {
                 })?
             }
             (Some(node), _) => {
-                let candidates = restore_candidates(context.store, context.root, manifest)?;
+                let candidates = restore_candidates(context.root, context.store, manifest)?;
                 if !candidates.iter().any(|candidate| candidate.node == node) {
                     return Err(Error::conflict(format!(
                         "worker {node} is not an online worker that can restore this checkpoint"
@@ -231,7 +231,7 @@ impl Request for Fork {
                     .create_instance(new.targeted(node, &candidates))?
             }
             (None, Some(labels)) => {
-                let candidates = restore_candidates(context.store, context.root, manifest)?;
+                let candidates = restore_candidates(context.root, context.store, manifest)?;
                 if candidates.is_empty() {
                     return Err(Error::busy("no online worker can restore this checkpoint"));
                 }

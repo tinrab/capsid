@@ -71,6 +71,6 @@ impl Context<'_> {
     // A worker fetches the image itself, so only the image is checked here.
     fn candidates(&self, instance: &NewInstance<'_>) -> Result<Vec<Candidate>> {
         self.worker.validate_image(&instance.spec)?;
-        placement_candidates(self.store, self.root)
+        placement_candidates(self.root, self.store)
     }
 }

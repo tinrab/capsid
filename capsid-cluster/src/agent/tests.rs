@@ -100,10 +100,10 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
     let mut client = ClientState::open(&worker)?;
     client.tick(report.clone()).await?;
     let store = ControllerStore::open(service.authority())?;
-    require_worker(&store, root.path(), report.id, &[Capability::Execution])?;
+    require_worker(root.path(), &store, report.id, &[Capability::Execution])?;
     report.capabilities.remove(&Capability::Execution);
     client.tick(report.clone()).await?;
-    assert!(require_worker(&store, root.path(), report.id, &[Capability::Execution]).is_err());
+    assert!(require_worker(root.path(), &store, report.id, &[Capability::Execution]).is_err());
     service.shutdown().await;
     Ok(())
 }

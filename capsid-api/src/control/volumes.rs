@@ -57,8 +57,8 @@ impl Request for Create {
 
         if let Some(node) = request.worker {
             let candidate = capsid_cluster_registry::placement::placement_candidates(
-                context.store,
                 context.root,
+                context.store,
             )?
             .into_iter()
             .find(|candidate| {
@@ -189,8 +189,8 @@ impl Request for Move {
         let node = match self.request.node {
             Some(node) => {
                 let candidate = capsid_cluster_registry::placement::placement_candidates(
-                    context.store,
                     context.root,
+                    context.store,
                 )?
                 .into_iter()
                 .find(|candidate| {
@@ -208,7 +208,7 @@ impl Request for Move {
                 }
                 node
             }
-            None => relocation::volume_target(context.store, context.root, &volume)?
+            None => relocation::volume_target(context.root, context.store, &volume)?
                 .ok_or_else(|| Error::busy("no other online worker has room for the volume"))?,
         };
         Ok(context
@@ -330,7 +330,7 @@ impl Request for Restore {
         let node = match (self.request.node, old.worker) {
             (Some(node), _) => Some(admit_on(&context, node, old.spec.size_mib)?),
             (None, Some(_)) if old.state == State::Lost => Some(
-                relocation::volume_target(context.store, context.root, &old)?
+                relocation::volume_target(context.root, context.store, &old)?
                     .ok_or_else(|| Error::busy("no online worker has room for the volume"))?,
             ),
             (None, Some(node)) => Some(admit_on(&context, node, old.spec.size_mib)?),
@@ -350,7 +350,7 @@ impl Request for Restore {
 
 fn admit_on(context: &Context<'_>, node: NodeId, size_mib: u64) -> Result<NodeId> {
     let candidate =
-        capsid_cluster_registry::placement::placement_candidates(context.store, context.root)?
+        capsid_cluster_registry::placement::placement_candidates(context.root, context.store)?
             .into_iter()
             .find(|candidate| {
                 candidate.node == node && candidate.report.has(Capability::RemoteVolumes)

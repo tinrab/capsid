@@ -136,6 +136,7 @@ impl Request for Guest {
             None,
             &self.call,
             context.wall,
+            &context.boot,
         )
     }
 }

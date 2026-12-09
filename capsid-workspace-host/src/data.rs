@@ -57,16 +57,16 @@ pub struct Plan {
 }
 
 pub fn select(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     source: Source,
     node: Option<NodeId>,
 ) -> Result<Plan> {
     let (attachment, storage) = authorize(store, source, node, Phase::Opening)?;
     let destination = if let Some(node) = storage.worker {
         require_online_worker(
-            store,
             root,
+            store,
             node,
             &[Capability::Attachments, Capability::WorkspaceData],
         )?;

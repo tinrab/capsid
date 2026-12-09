@@ -16,7 +16,7 @@ use crate::moves::draining;
 // imported volume, and removes the controller's copy of finished moves.
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     for volume in context.store.drain_volume_moves()? {
-        let Some(target) = volume_target(context.store, context.root, &volume)? else {
+        let Some(target) = volume_target(context.root, context.store, &volume)? else {
             continue;
         };
         let request = MoveRequest {
@@ -56,12 +56,12 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
 // An online worker other than the volume's, not draining, that stores
 // volumes and has room for this one.
 pub fn volume_target(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     volume: &Volume,
 ) -> Result<Option<NodeId>> {
     let draining = draining(store)?;
-    for candidate in placement_candidates(store, root)? {
+    for candidate in placement_candidates(root, store)? {
         if Some(candidate.node) == volume.worker
             || draining.contains(&candidate.node)
             || !candidate.report.has(Capability::RemoteVolumes)

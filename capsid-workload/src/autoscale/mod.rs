@@ -80,8 +80,8 @@ impl Controller {
         context.store.reconcile_queue_retirements(&context.boot)?;
         for control in context.store.list_autoscale_controls()? {
             if let Err(error) = self.scale(
-                context.store,
                 context.root,
+                context.store,
                 control,
                 context.wall,
                 &context.boot,
@@ -94,8 +94,8 @@ impl Controller {
 
     fn scale(
         &self,
-        store: &mut ControllerStore,
         root: &Path,
+        store: &mut ControllerStore,
         mut control: Control,
         wall: UnixMillis,
         boot: &BootTime,
@@ -131,10 +131,10 @@ impl Controller {
             let result = match control.policy.source {
                 Source::Queue { .. } => queue::observe(store, &workload, &mut control, boot),
                 Source::Http { .. } => {
-                    http::observe(store, root, &workload, &mut control, floor, boot)
+                    http::observe(root, store, &workload, &mut control, floor, boot)
                 }
                 Source::Connections { .. } => {
-                    connection_demand(store, root, &workload, &floor, boot).map(|sample| {
+                    connection_demand(root, store, &workload, &floor, boot).map(|sample| {
                         evaluate(&mut control, workload.desired_replicas, sample, boot)
                     })
                 }
@@ -163,8 +163,8 @@ impl Default for Controller {
 }
 
 fn connection_demand(
-    store: &ControllerStore,
     root: &Path,
+    store: &ControllerStore,
     workload: &Workload,
     floor: &BootTime,
     boot: &BootTime,

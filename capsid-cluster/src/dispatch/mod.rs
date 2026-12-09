@@ -182,7 +182,7 @@ impl<C: WorkerCall> Request for WorkerRequest<C> {
     type Reply = C::Reply;
 
     fn run(self, context: Context<'_>) -> Result<C::Reply> {
-        let mut registry = Registry::load(context.store, context.root)?;
+        let mut registry = Registry::load(context.root, context.store)?;
         let worker = Worker {
             root: context.root,
             registry: &mut registry,
@@ -306,7 +306,7 @@ impl Request for WorkspaceDataCheck {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
-        let registry = Registry::load(context.store, context.root)?;
+        let registry = Registry::load(context.root, context.store)?;
         if registry
             .authorize(&self.peer, context.wall, Role::Worker)?
             .node
@@ -356,6 +356,7 @@ fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Re
         epoch,
         now,
     } = worker;
+    let boot = capsid_host::boot_time()?;
     registry.with_execution(peer, request.session, epoch, now, |_| {
         guest::execute(
             root,
@@ -364,6 +365,7 @@ fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Re
             Some(request.session.node),
             &request.call,
             now.wall,
+            &boot,
         )
     })
 }

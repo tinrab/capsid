@@ -199,8 +199,8 @@ impl Controller {
         storage: &Instance,
     ) -> Result<()> {
         let route = match select_route(
-            context.store,
             context.root,
+            context.store,
             storage,
             Side::Storage,
             context.wall,

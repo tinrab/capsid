@@ -90,8 +90,8 @@ impl Request for Source {
         let layer = match instance.worker {
             Some(node) => {
                 require_online_worker(
-                    context.store,
                     context.root,
+                    context.store,
                     node,
                     &[Capability::Attachments, Capability::RemoteCopy],
                 )?;
