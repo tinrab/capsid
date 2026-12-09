@@ -1,3 +1,5 @@
+mod http;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, iter,
@@ -14,6 +16,10 @@ use crate::{
     ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
     error::{Error, Result},
     script,
+};
+
+pub use self::http::{
+    CALLER_HEADER, HttpRequest, HttpRule, Identity, MAX_HTTP_RULES, normalize_path,
 };
 
 pub const MAX_PORTS: usize = 16;
@@ -191,6 +197,11 @@ pub struct Attachment {
     // allows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub callers: Vec<Caller>,
+
+    // The requests the provided ports admit; a port without rules passes any
+    // TCP stream.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http: Vec<HttpRule>,
 }
 
 impl Attachment {
@@ -215,8 +226,34 @@ impl Attachment {
             return Err(Error::invalid("duplicate private caller"));
         }
 
+        if self.http.len() > MAX_HTTP_RULES {
+            return Err(Error::invalid(format!(
+                "a private attachment has at most {MAX_HTTP_RULES} HTTP rules"
+            )));
+        }
+
+        for rule in &self.http {
+            if !self.provide.contains(&rule.service) {
+                return Err(Error::invalid(format!(
+                    "HTTP rule for {} names a service port the attachment does not provide",
+                    rule.service
+                )));
+            }
+
+            rule.validate()?;
+        }
+
         ServicePort::validate_distinct(&self.provide)?;
         ServicePort::validate_distinct(&self.allow)
+    }
+
+    // The rules of the provided `port`.
+    pub fn rules(&self, port: &ServicePort) -> Vec<HttpRule> {
+        self.http
+            .iter()
+            .filter(|rule| rule.service == *port)
+            .cloned()
+            .collect()
     }
 
     // Whether the provided services admit a caller with this instance name
@@ -548,6 +585,14 @@ pub struct ServeRoute {
     pub port: NonZeroU16,
 
     pub callers: Vec<Endpoint>,
+
+    // The port's HTTP rules, and who each caller is, as the rules and the
+    // `capsid-caller` header name it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http: Vec<HttpRule>,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<InstanceId, Identity>,
 }
 
 // One worker's share of the private service policy, which the controller
@@ -683,6 +728,7 @@ mod tests {
             provide: vec![],
             allow: vec![],
             callers: vec![],
+            http: Vec::new(),
         };
         network.validate_attachment(&attachment)?;
         assert!(attachment.allow.is_empty());
@@ -707,6 +753,7 @@ mod tests {
             provide: vec![],
             allow: vec![],
             callers: vec![caller.clone()],
+            http: Vec::new(),
         };
         assert!(attachment.validate().is_err());
         attachment.provide.push("db:5432".parse()?);

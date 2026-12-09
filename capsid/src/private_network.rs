@@ -6,7 +6,7 @@ use capsid_model::{
     IdempotentRequest, Validate,
     api::route,
     private_network::{
-        Attachment, Caller, CreateRequest, DnsLabel, Inspection, Network, NetworkSpec,
+        Attachment, Caller, CreateRequest, DnsLabel, HttpRule, Inspection, Network, NetworkSpec,
         OrdinalNames, ServicePort,
     },
 };
@@ -97,6 +97,7 @@ pub(crate) async fn attachment(
     provide: Vec<ServicePort>,
     allow: Vec<ServicePort>,
     callers: Vec<Caller>,
+    http: Vec<HttpRule>,
 ) -> Result<Option<Attachment>> {
     let Some(target) = target else {
         return Ok(None);
@@ -109,6 +110,7 @@ pub(crate) async fn attachment(
         provide,
         allow,
         callers,
+        http,
     };
     network.validate_attachment(&attachment)?;
     Ok(Some(attachment))

@@ -7,7 +7,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, ServiceId, StartupStage,
-    private_network::{Attachment, ConnectRequest, Network},
+    private_network::{Attachment, ConnectRequest, HttpRule, Identity, Network},
 };
 use capsid_runtime::{Channel, Purpose};
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,13 @@ pub struct Route {
     pub channel: Channel,
 
     pub port: NonZeroU16,
+
+    // The port's HTTP rules, which the caller's gateway enforces on a host
+    // without workers, and the caller as they name it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http: Vec<HttpRule>,
+
+    pub caller: Identity,
 }
 
 #[cfg(test)]

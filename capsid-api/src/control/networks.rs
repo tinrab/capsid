@@ -24,6 +24,8 @@ impl Request for Connect {
         let Backend {
             service,
             instance: target,
+            http,
+            caller,
         } = context.store.private_destination(&request)?;
         verify_source(
             context.root,
@@ -40,6 +42,8 @@ impl Request for Connect {
             attempt: target.attempt,
             port: request.port,
             channel: Channel::of(context.root, &config.launch()),
+            http,
+            caller,
         })
     }
 }

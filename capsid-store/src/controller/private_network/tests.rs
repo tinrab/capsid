@@ -150,7 +150,10 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
         ("listed", vec!["instance/source"]),
         ("closed", vec!["workload/web"]),
     ] {
-        let attachment = serde_json::json!({"provide":["db:5432"],"callers":callers});
+        let mut attachment = serde_json::json!({"provide":["db:5432"],"callers":callers});
+        if name == "listed" {
+            attachment["http"] = serde_json::json!([{"service":"db:5432","path":"/v1/*"}]);
+        }
         let backend = store
             .create_instance(
                 NewInstance::new(RequestId::new(), attached(network.id, name, attachment)?)
@@ -202,6 +205,14 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
             .serve(backend.id, backend.attempt, call.service, request.port)
             .ok_or("missing a backend's route")?;
         assert_eq!(serve.callers.contains(&caller), admitted);
+        // Only the port with rules names its callers.
+        let named = serve.identities.get(&source.id).map(ToString::to_string);
+        if backend.spec.name.as_str() == "listed" {
+            assert_eq!(serve.http.len(), 1);
+            assert_eq!(named.as_deref(), Some("instance/source"));
+        } else {
+            assert!(serve.http.is_empty() && named.is_none());
+        }
     }
     assert_eq!(store.private_routes(destination_node)?, routes);
     assert_eq!(store.private_routes(NodeId::new())?, Routes::default());
@@ -563,6 +574,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             provide: vec!["db:5433".parse()?],
             allow: vec![],
             callers: vec![],
+            http: Vec::new(),
         }),
         secrets: Default::default(),
         ledgers: Default::default(),

@@ -11,7 +11,7 @@ use capsid_cluster_protocol::{PRIVATE_SERVICE_ALPN, sessions::Node};
 use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateLayout,
-    net::{self, read_frame, write_frame},
+    net::{self, Policy, read_frame, write_frame},
 };
 use capsid_identity::Membership;
 use capsid_membership::{load_membership, p2p};
@@ -283,12 +283,30 @@ where
         ));
     }
 
+    // A port with HTTP rules checks each request here, on the backend's
+    // worker, so a caller's worker cannot skip them.
+    let policy = if route.http.is_empty() {
+        None
+    } else {
+        let identity = route
+            .identities
+            .get(&caller.instance)
+            .cloned()
+            .ok_or_else(|| Error::denied("this worker's private routes do not name the caller"))?;
+        Some(Policy {
+            rules: route.http.clone(),
+            caller: identity,
+        })
+    };
     let node = member.certificate.member.node;
     let attempt = call.attempt;
     let guest = tokio::task::spawn_blocking(move || guest(&root, node, &call)).await??;
     let mut guest = UnixStream::from_std(guest)?;
     write_frame(&mut stream, &forwarding::Response::new(attempt, true)).await?;
-    Ok(net::relay(&mut stream, &mut guest).await?)
+    match policy {
+        Some(policy) => Ok(net::serve_rules_framed(stream, guest, policy).await?),
+        None => Ok(net::relay(&mut stream, &mut guest).await?),
+    }
 }
 
 fn guest(root: &Path, node: NodeId, call: &Call) -> Result<std::os::unix::net::UnixStream> {
