@@ -475,8 +475,7 @@ path = "/tmp/pool-ready"
             timeout=10,
         )
         assert (
-            expiring["state"]["selection"]["deadline"]["ms"]
-            > time.clock_gettime(time.CLOCK_BOOTTIME) * 1000 + 500
+            expiring["state"]["selection"]["expires_at"] > time.time() * 1000 + 500
         )
         assert not terminal(root)
         session.crash_daemon()

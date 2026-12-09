@@ -105,13 +105,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
     assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Running);
     assert_eq!(backends(&store, &request(&old))?, []);
     assert_eq!(backends(&store, &request(&candidate))?, [candidate.id]);
-    store.remove_workload(
-        "database",
-        RequestId::new(),
-        false,
-        UnixMillis::now(),
-        &testing::boot(),
-    )?;
+    store.remove_workload("database", RequestId::new(), false, UnixMillis::now())?;
     assert_eq!(backends(&store, &request(&candidate))?, []);
     Ok(())
 }

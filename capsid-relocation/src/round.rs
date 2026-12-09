@@ -6,26 +6,8 @@ use capsid_protocol::reason;
 
 use crate::{moves, volumes};
 
-// Starts the moves that drains ask for and advances every move by a step.
+// Advances every move by a step.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    context.store.settle_lost_workers()?;
-    volumes::poll(context)?;
-    let drains = context
-        .store
-        .drain_moves()?
-        .into_iter()
-        .map(|(drain, instance)| (Some(drain), instance));
-    // Checkpoints run one at a time; the next poll starts the next move.
-    start_moves(context, drains, true)?;
-    // A sandbox with volumes and a restart policy on a lost worker comes back
-    // through a move that restores its volumes; one try each.
-    let recoveries = context
-        .store
-        .recovery_moves()?
-        .into_iter()
-        .map(|instance| (None, instance));
-    start_moves(context, recoveries, false)?;
-
     for record in context.store.list_active_relocations()? {
         let mut next = record.clone();
         match moves::step(context, &mut next) {
@@ -46,6 +28,27 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Starts the moves that drains and lost workers ask for.
+pub fn sweep(context: &mut Context<'_>) -> Result<()> {
+    context.store.settle_lost_workers()?;
+    volumes::poll(context)?;
+    let drains = context
+        .store
+        .drain_moves()?
+        .into_iter()
+        .map(|(drain, instance)| (Some(drain), instance));
+    // Checkpoints run one at a time; the next poll starts the next move.
+    start_moves(context, drains, true)?;
+    // A sandbox with volumes and a restart policy on a lost worker comes back
+    // through a move that restores its volumes; one try each.
+    let recoveries = context
+        .store
+        .recovery_moves()?
+        .into_iter()
+        .map(|instance| (None, instance));
+    start_moves(context, recoveries, false)
 }
 
 // Creates a move for each instance; a busy store skips the instance, or ends

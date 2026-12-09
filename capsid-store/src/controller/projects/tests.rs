@@ -507,7 +507,7 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
     // The controller loop that fills the pool has no project of its own.
     store.set_scope(Scope::All);
     let member = store
-        .allocate_pool_member(pool.id, &capsid_host::boot_time()?)?
+        .allocate_pool_member(pool.id, UnixMillis::now())?
         .ok_or("member allocation refused")?;
     store.begin_pool_member(&member)?;
     let intent = store
@@ -712,7 +712,7 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
 }
 
 fn purge_pass(store: &mut ControllerStore, at: u64) -> Result<Vec<Project>> {
-    Ok(store.advance_project_removals(UnixMillis::from_ms(at), &testing::boot())?)
+    Ok(store.advance_project_removals(UnixMillis::from_ms(at))?)
 }
 
 #[test]

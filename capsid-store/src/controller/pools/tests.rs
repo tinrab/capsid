@@ -47,7 +47,7 @@ impl Fixture {
     fn ready_member(&mut self) -> Result<(Member, Instance)> {
         let member = self
             .store
-            .allocate_pool_member(self.pool.id, &capsid_host::boot_time()?)?
+            .allocate_pool_member(self.pool.id, UnixMillis::now())?
             .ok_or("member allocation refused")?;
         self.store.begin_pool_member(&member)?;
         let intent = self
@@ -87,8 +87,7 @@ impl Fixture {
                 lease_ms: None,
                 wait_ms: 0,
             },
-            &capsid_host::boot_time()?,
-            UnixMillis::from_ms(0),
+            UnixMillis::now(),
         )?)
     }
 }
@@ -102,12 +101,9 @@ fn test_pool_reserves_a_ready_member_exclusively_and_replays_the_same_claim() ->
         matches!(&first.state,ClaimState::Reserved { selection } if selection.instance == instance.id && selection.attempt == instance.attempt)
     );
     assert!(matches!(fixture.claim(),Err(error) if error.to_string().contains("no ready member")));
-    let replay = fixture.store.claim_pool(
-        "agents",
-        first.request.clone(),
-        &capsid_host::boot_time()?,
-        UnixMillis::from_ms(999),
-    )?;
+    let replay = fixture
+        .store
+        .claim_pool("agents", first.request.clone(), UnixMillis::now())?;
     assert_eq!(replay.id, first.id);
     assert_eq!(replay.state, first.state);
     let mut conflicting = first.request.clone();
@@ -115,12 +111,7 @@ fn test_pool_reserves_a_ready_member_exclusively_and_replays_the_same_claim() ->
     assert!(
         fixture
             .store
-            .claim_pool(
-                "agents",
-                conflicting,
-                &capsid_host::boot_time()?,
-                UnixMillis::from_ms(0)
-            )
+            .claim_pool("agents", conflicting, UnixMillis::now(),)
             .is_err()
     );
     Ok(())
@@ -155,12 +146,9 @@ fn test_pool_release_is_attempt_fenced_and_old_claim_never_allocates_again() -> 
     )?;
     assert_eq!(repeated.state, released.state);
     fixture.ready_member()?;
-    let replay = fixture.store.claim_pool(
-        "agents",
-        active.request,
-        &capsid_host::boot_time()?,
-        UnixMillis::from_ms(0),
-    )?;
+    let replay = fixture
+        .store
+        .claim_pool("agents", active.request, UnixMillis::now())?;
     assert_eq!(replay.id, active.id);
     assert!(
         matches!(replay.state,ClaimState::Retiring { selection:ref previous,.. } if previous == &selection)
@@ -180,7 +168,7 @@ fn test_pool_retiring_and_leased_members_hold_the_total_capacity_limit() -> Resu
     assert!(
         fixture
             .store
-            .allocate_pool_member(fixture.pool.id, &capsid_host::boot_time()?)?
+            .allocate_pool_member(fixture.pool.id, UnixMillis::now())?
             .is_none()
     );
     assert_eq!(fixture.store.inspect_pool("agents")?.members.len(), 2);
@@ -192,7 +180,7 @@ fn test_a_member_launches_the_pools_pinned_spec_unchanged() -> Result {
     let mut fixture = Fixture::create()?;
     let member = fixture
         .store
-        .allocate_pool_member(fixture.pool.id, &capsid_host::boot_time()?)?
+        .allocate_pool_member(fixture.pool.id, UnixMillis::now())?
         .ok_or("no member")?;
     fixture.store.begin_pool_member(&member)?;
     let intent = fixture
@@ -225,8 +213,7 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
             lease_ms: None,
             wait_ms: 5000,
         },
-        &capsid_host::boot_time()?,
-        UnixMillis::from_ms(0),
+        UnixMillis::now(),
     )?;
     let cancelled = fixture
         .store
@@ -262,8 +249,8 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
 fn test_pool_uncommitted_members_and_lifecycle_mutations_are_fenced() -> Result {
     let mut fixture = Fixture::create()?;
     let (_, instance) = fixture.ready_member()?;
-    let boot = capsid_host::boot_time()?;
-    let lease = PoolAccess::Lease(&boot);
+    let now = UnixMillis::now();
+    let lease = PoolAccess::Lease(now);
     assert!(fixture.store.pool_access(instance.id, lease).is_err());
     let reserved = fixture.claim()?;
     assert!(fixture.store.pool_access(instance.id, lease).is_err());
@@ -298,12 +285,7 @@ fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result 
     drop(fixture.store);
     let mut recovered = ControllerStore::open(&Authority::isolated(&path)?)?;
     recovered.recover_pool_waiters()?;
-    let replay = recovered.claim_pool(
-        "agents",
-        accepted.request,
-        &capsid_host::boot_time()?,
-        UnixMillis::from_ms(999_999),
-    )?;
+    let replay = recovered.claim_pool("agents", accepted.request, UnixMillis::now())?;
     assert_eq!(replay.id, accepted.id);
     assert_eq!(replay.state, accepted.state);
     Ok(())
@@ -321,8 +303,7 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
             lease_ms: None,
             wait_ms: 5000,
         },
-        &capsid_host::boot_time()?,
-        UnixMillis::from_ms(0),
+        UnixMillis::now(),
     )?;
     fixture.store.recover_pool_waiters()?;
     let cancelled = fixture.store.find_pool_claim(reserved.request.request_id)?;
@@ -346,7 +327,7 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
     assert!(
         fixture
             .store
-            .allocate_pool_member(fixture.pool.id, &capsid_host::boot_time()?)?
+            .allocate_pool_member(fixture.pool.id, UnixMillis::now())?
             .is_some()
     );
     assert_eq!(fixture.store.inspect_pool("agents")?.counts.total, 2);
@@ -359,14 +340,14 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
     let mut store = fixture.store;
     let mut failed = fixture.pool.clone();
     failed.failures = 5;
-    failed.retry_at = Some(capsid_host::boot_time()?.after(1000));
+    failed.retry_at = Some(UnixMillis::now().after(1000));
     failed.blocked = Some("replenishment stopped after five failures; resume to retry".into());
     store.observe_pool(&fixture.pool, &failed)?;
     let path = StateRoot::new(fixture.directory.path()).controller_db();
     drop(store);
     let mut recovered = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let later = capsid_host::boot_time()?.after(60_000);
-    assert!(recovered.allocate_pool_member(failed.id, &later)?.is_none());
+    let later = UnixMillis::now().after(60_000);
+    assert!(recovered.allocate_pool_member(failed.id, later)?.is_none());
     assert!(recovered.list_pool_members(failed.id)?.is_empty());
     recovered.put_pool(
         "agents",
@@ -375,7 +356,7 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
             change: Change::Resume,
         },
     )?;
-    assert!(recovered.allocate_pool_member(failed.id, &later)?.is_some());
+    assert!(recovered.allocate_pool_member(failed.id, later)?.is_some());
     assert_eq!(recovered.find_pool("agents")?.failures, 0);
     Ok(())
 }
@@ -383,7 +364,7 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
 #[test]
 fn test_a_pool_keeps_a_bounded_history_of_ended_claims() -> Result {
     let mut fixture = Fixture::create()?;
-    let boot = capsid_host::boot_time()?;
+    let now = UnixMillis::now();
     let mut first = None;
     for _ in 0..claims::MAX_ENDED_CLAIMS + 8 {
         let waiting = fixture.store.claim_pool(
@@ -393,8 +374,7 @@ fn test_a_pool_keeps_a_bounded_history_of_ended_claims() -> Result {
                 lease_ms: None,
                 wait_ms: 5000,
             },
-            &boot,
-            UnixMillis::from_ms(0),
+            now,
         )?;
         fixture
             .store

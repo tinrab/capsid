@@ -94,6 +94,9 @@ const WORKSPACE_ATTACHMENT_BY_ID: &str = concat!(
     "))"
 );
 
+const CHANGING: &str = "
+    SELECT record FROM workspaces WHERE state IN ('creating', 'deleting') ORDER BY rowid";
+
 const LIST_WORKSPACES: &str = concat!(
     "SELECT record FROM workspaces
             WHERE name IS NOT NULL
@@ -276,6 +279,11 @@ impl ControllerStore {
 
     pub fn find_workspace(&self, target: impl Into<Target<WorkspaceId>>) -> Result<Workspace> {
         find(&self.connection, self.scope, target)
+    }
+
+    // The workspaces that are being created or deleted.
+    pub fn list_changing_workspaces(&self) -> Result<Vec<Workspace>> {
+        records::list(&self.connection, CHANGING, [])
     }
 
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>> {

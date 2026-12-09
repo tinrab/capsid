@@ -264,7 +264,8 @@ pub(crate) async fn follow_move(
 // the data through the controllers, and starts it on the target worker.
 async fn wait_moved(client: &Client, record: Relocation) -> Result<Relocation> {
     let path = route::relocation(record.id);
-    wait::until(
+    wait::until_changed(
+        client,
         MOVE_TIMEOUT,
         async || {
             let record: Relocation = client.get(&path).await?;
@@ -489,7 +490,8 @@ pub(crate) async fn wait_operation_for(
     let path = route::operation(id);
     let mut observed = wait::Observed::new(client, path, operation);
     let mut previous = None;
-    wait::until(
+    wait::until_changed(
+        client,
         timeout,
         async || {
             let operation: Operation = observed.next().await?;

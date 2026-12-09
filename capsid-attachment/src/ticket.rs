@@ -1,11 +1,11 @@
-use std::num::NonZeroU16;
+use std::{num::NonZeroU16, time::Duration};
 
 use capsid_cluster_protocol::{Call, Route};
 use capsid_core::Category;
 use capsid_error::Error;
 use capsid_model::{
-    AttemptId, InstanceId, NodeId, RequestId, TicketId, WorkspaceAttachmentId, WorkspaceGrantId,
-    cluster::WorkerSession, logs::LogStream,
+    AttemptId, Instance, InstanceId, NodeId, ProjectId, RequestId, TicketId, WorkspaceAttachmentId,
+    WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{
@@ -14,8 +14,12 @@ use capsid_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-// Tickets travel in worker poll replies, which share the cluster request limit.
+pub const MAX_LOG_WAIT: Duration = Duration::from_secs(5);
+
 pub const MAX_TICKET_BYTES: usize = 32 * 1024;
+
+// Tickets that travel in one answer to a worker.
+pub(crate) const MAX_OFFER_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,9 +32,22 @@ pub struct Ticket {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
+    pub project: ProjectId,
     pub node: NodeId,
     pub instance: InstanceId,
     pub attempt: AttemptId,
+}
+
+impl Target {
+    // The instance's current attempt.
+    pub fn of(instance: &Instance) -> Self {
+        Self {
+            project: instance.project,
+            node: instance.worker,
+            instance: instance.id,
+            attempt: instance.attempt,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +83,9 @@ pub enum Operation {
     Logs {
         offset: u64,
         stream: LogStream,
+        // How long the worker waits for output past `offset`, up to
+        // `MAX_LOG_WAIT`, while the attempt runs.
+        wait_ms: u64,
     },
     Result {
         offset: u64,

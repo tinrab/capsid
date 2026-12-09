@@ -21,7 +21,8 @@ use crate::{
 
 const BY_NAME: &str = "SELECT record FROM volumes WHERE name = ?1 AND project = ?2";
 
-const WORKLOAD_BY_NAME: &str = "SELECT record FROM workloads WHERE name = ?1 AND project = ?2";
+const WORKLOAD_BY_NAME: &str =
+    "SELECT record FROM workload_records WHERE name = ?1 AND project = ?2";
 
 const OWNED: &str = "
     SELECT record FROM volumes

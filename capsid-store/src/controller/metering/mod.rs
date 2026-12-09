@@ -226,12 +226,13 @@ impl ControllerStore {
     // Adds what ran and what was stored since the last sample, split where
     // hours begin; returns whether it sampled.
     pub fn sample_usage(&mut self, now: UnixMillis) -> Result<bool> {
-        let tx = self.connection.write()?;
-        let last = sampled_at(&tx)?;
-        if last.is_some_and(|last| now < last.after(SAMPLE_MS)) {
+        let due = |last: Option<UnixMillis>| last.is_none_or(|last| now >= last.after(SAMPLE_MS));
+        if !due(sampled_at(&self.connection)?) {
             return Ok(false);
         }
 
+        let tx = self.connection.write()?;
+        let last = sampled_at(&tx)?;
         if let Some(last) = last {
             let from = last.max(now.before(MAX_GAP_MS)).as_ms();
             let readings = measure(&tx)?;

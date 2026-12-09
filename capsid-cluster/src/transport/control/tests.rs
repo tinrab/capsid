@@ -1,6 +1,9 @@
 use std::{
     error,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64},
+    },
     time::Duration,
 };
 
@@ -18,12 +21,12 @@ use tokio::{
     sync::oneshot,
     task, time,
 };
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_rustls::TlsConnector;
 
 use super::{Peer, bridge, serve};
 use crate::{
     testing::{authority, enrollment},
-    transport::{Connection, Operations},
+    transport::{Connection, Lead, Operations, listener::acceptor},
 };
 
 fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
@@ -50,7 +53,16 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     )?;
     let epoch = registry.next_controller_epoch()?;
     drop(registry);
+    let lead = Lead {
+        leadership: controller.leadership(),
+        leading: AtomicBool::new(true),
+        epoch: AtomicU64::new(epoch.get()),
+    };
     let connection = Connection {
+        lead: Arc::new(lead),
+        uploads: Arc::default(),
+        clients: Arc::default(),
+        refusal: None,
         root: Arc::new(directory),
         authority: controller,
         identity: Arc::new(identity),
@@ -71,10 +83,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
 #[tokio::test]
 async fn test_partial_management_request_closes_after_node_revocation() -> Result {
     let (_root, connection, certificate, key) = fixture()?;
-    let acceptor = TlsAcceptor::from(Arc::new(capsid_identity::server(
-        &connection.identity,
-        UnixMillis::now(),
-    )?));
+    let acceptor = acceptor(&connection.identity)?;
     let config = capsid_identity::client(
         &connection.identity.info,
         Some(Credentials {

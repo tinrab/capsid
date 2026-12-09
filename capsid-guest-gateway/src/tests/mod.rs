@@ -16,29 +16,15 @@ use std::{
 
 use capsid_authority::Commits;
 use capsid_core::testing::Result;
-use capsid_host::{StateRoot, secret::Keyring};
+use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, InstanceId, LedgerId, NodeId, RequestId,
     ledger::{LedgerOperation, LedgerReply, Page, Query},
-    time::UnixMillis,
 };
 use capsid_store::ControllerStore;
 use tokio::time::{self, Instant};
 
 use super::*;
-
-// A guest call decided at `now`, on this host's boot.
-fn execute(
-    root: &StateRoot,
-    store: &mut ControllerStore,
-    keyring: &Keyring,
-    node: NodeId,
-    call: &GuestCall,
-    now: UnixMillis,
-) -> capsid_error::Result<GuestReply> {
-    let boot = capsid_host::boot_time()?;
-    crate::execute(root, store, keyring, node, call, now, &boot)
-}
 
 fn page(entries: usize) -> GuestReply {
     let entry = serde_json::json!({

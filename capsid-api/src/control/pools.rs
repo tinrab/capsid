@@ -132,10 +132,9 @@ impl Request for Claim {
 
 impl Claim {
     fn commit(self, context: &mut Context<'_>) -> Result<PoolClaim> {
-        let claim =
-            context
-                .store
-                .claim_pool(&self.target, self.request, &context.boot, context.wall)?;
+        let claim = context
+            .store
+            .claim_pool(&self.target, self.request, context.wall)?;
         commit_claim(context, claim)
     }
 }

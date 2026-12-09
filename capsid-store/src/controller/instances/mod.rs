@@ -38,13 +38,23 @@ const LIVE_INSTANCES: &str = concat!(
     ORDER BY name"
 );
 
+// The instances that ended and have a restart to decide or to wait for.
+const ENDED: &str = "
+    SELECT record FROM instances
+    WHERE state IN ('stopped', 'failed', 'unknown')
+        AND name IS NOT NULL
+        AND json_extract(record, '$.restart.phase.kind') IN ('watching', 'backoff')
+    ORDER BY rowid";
+
 const OPERATION_BY_ID: &str = "SELECT record FROM operations WHERE id = ?1";
 
 const OPERATION_BY_REQUEST: &str = "SELECT record FROM operations WHERE request = ?1";
 
 const INSERT_INSTANCE: &str = "
-    INSERT INTO instances (id, name, creation_request, worker, attempt, state, record, project)
-    VALUES (?1, ?2, ?3, ?4, ?5, json_extract(?6, '$.observed.kind'), ?6, ?7)";
+    INSERT INTO instances
+        (id, name, creation_request, worker, attempt, image, state, record, project)
+    VALUES (?1, ?2, ?3, ?4, ?5, json_extract(?6, '$.spec.image'),
+        json_extract(?6, '$.observed.kind'), ?6, ?7)";
 
 const UPDATE_INSTANCE: &str = "
     UPDATE instances SET name = ?2, worker = ?3, attempt = ?4,
@@ -357,6 +367,10 @@ impl ControllerStore {
             LIVE_INSTANCES,
             [Option::<ProjectId>::None],
         )
+    }
+
+    pub fn list_ended_instances(&self) -> Result<Vec<Instance>> {
+        records::list(&self.connection, ENDED, [])
     }
 
     pub fn find_operation(&self, id: OperationId) -> Result<Operation> {

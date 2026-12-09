@@ -190,7 +190,7 @@ async fn wait_for(
 ) -> Result<ExitCode> {
     let path = route::job_group(target);
     let mut last = None;
-    let settled = wait::poll(timeout, async || {
+    let settled = wait::poll_changes(client, timeout, async || {
         let response: Inspection = client.get(&path).await?;
         let code = match response.progress {
             Progress::Succeeded | Progress::Removed => Some(ExitCode::SUCCESS),

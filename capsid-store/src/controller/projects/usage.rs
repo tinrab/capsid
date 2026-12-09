@@ -29,7 +29,7 @@ const INSTANCES: &str = concat!(
 // Replicas the controller has yet to create are already promised.
 const WORKLOADS: &str = concat!(
     "
-    SELECT record FROM workloads
+    SELECT record FROM workload_records
     WHERE ",
     in_projects!("?1"),
     "

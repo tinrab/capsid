@@ -45,7 +45,8 @@ pub(crate) async fn job(
     let path = route::workload(workload);
     let run_path = route::workload_run(workload, id);
     let mut previous = None;
-    wait::until(
+    wait::until_changed(
+        client,
         TIMEOUT,
         async || {
             let run: Run = client.get(&run_path).await?;
@@ -152,7 +153,8 @@ async fn follow(
     let id = inspection.workload.id;
     let submission = inspection.submission.clone();
     let mut observed = wait::Observed::new(client, route::workload(id), inspection);
-    wait::until(
+    wait::until_changed(
+        client,
         TIMEOUT,
         async || {
             let mut inspection: Inspection = observed.next().await?;

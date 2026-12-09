@@ -14,7 +14,7 @@ use capsid_host::{
     net::{self, read_frame},
 };
 use capsid_identity::{PeerDigest, grant_live};
-use capsid_membership::{load_membership, p2p};
+use capsid_membership::{MemberLink, load_membership, p2p};
 use capsid_model::{
     cluster::{Role, WorkerSession},
     time::UnixMillis,
@@ -40,11 +40,11 @@ fn session_changed() -> Error {
 pub struct Context {
     pub current: watch::Receiver<Option<WorkerSession>>,
     pub management: ManagementHandle,
+    pub link: MemberLink,
 }
 
-async fn control(root: &StateRoot, request: &DirectRequest) -> Result<Reply> {
-    let member = load_membership(root, Role::Worker)?;
-    capsid_cluster_protocol::call(root, &member.cluster, Some(member.credentials()), request)
+async fn control(link: &MemberLink, request: &DirectRequest) -> Result<Reply> {
+    link.call(request)
         .await
         .map_err(|error| Error::failure(error.category(), "attachment control").with_source(error))
 }
@@ -104,10 +104,10 @@ async fn admit<T: Stream>(
 }
 
 // Claims the ticket from the controller, retrying until it is ready.
-async fn claim(root: &StateRoot, request: &DirectRequest) -> Result<()> {
+async fn claim(link: &MemberLink, request: &DirectRequest) -> Result<()> {
     let claiming = async {
         loop {
-            if control(root, request).await?.ready {
+            if control(link, request).await?.ready {
                 return Ok::<(), Error>(());
             }
 
@@ -144,13 +144,13 @@ where
         action: Action::Claim,
     };
     let accepted = tokio::select! {
-        result = claim(&root, &request) => result,
+        result = claim(&context.link, &request) => result,
         result = caller_left(&socket) => result,
         _ = context.current.changed() => Err(session_changed()),
     };
     if let Err(error) = accepted {
         request.action = Action::Close;
-        let _ = control(&root, &request).await;
+        let _ = control(&context.link, &request).await;
         return Err(error);
     }
 
@@ -166,7 +166,7 @@ where
     let monitor = async {
         loop {
             time::sleep(CHECK_INTERVAL).await;
-            control(&root, &request).await?;
+            control(&context.link, &request).await?;
         }
     };
     let result = tokio::select! {
@@ -178,6 +178,6 @@ where
         _ = context.current.changed() => Err(session_changed()),
     };
     request.action = Action::Close;
-    let _ = control(&root, &request).await;
+    let _ = control(&context.link, &request).await;
     result
 }

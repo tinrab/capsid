@@ -1,8 +1,18 @@
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    mem,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use capsid_core::sync;
-use capsid_model::LedgerId;
+use capsid_model::{InstanceId, LedgerId, NodeId, WorkloadId};
 use tokio::sync::watch;
+
+use crate::work::Changed;
 
 pub const MAX_READ_WAIT: Duration = Duration::from_secs(30);
 
@@ -15,6 +25,30 @@ pub struct Commits {
     secrets: watch::Sender<u64>,
 
     changes: watch::Sender<u64>,
+
+    workers: Mutex<HashMap<NodeId, Worker>>,
+
+    workloads: Mutex<Changed<WorkloadId>>,
+
+    room: AtomicBool,
+
+    routes: watch::Sender<u64>,
+}
+
+#[derive(Debug)]
+struct Worker {
+    work: Changed<InstanceId>,
+    changed: watch::Sender<u64>,
+}
+
+impl Default for Worker {
+    // What changed before anyone looked is unknown.
+    fn default() -> Self {
+        Self {
+            work: Changed::All,
+            changed: watch::Sender::new(0),
+        }
+    }
 }
 
 impl Default for Commits {
@@ -24,6 +58,10 @@ impl Default for Commits {
             ledgers: Mutex::default(),
             secrets: watch::Sender::new(0),
             changes: watch::Sender::new(0),
+            workers: Mutex::default(),
+            workloads: Mutex::new(Changed::All),
+            room: AtomicBool::new(true),
+            routes: watch::Sender::new(0),
         }
     }
 }
@@ -64,6 +102,82 @@ impl Commits {
     // can be read.
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    // Wakes when a commit changes what a worker should do.
+    pub fn worker(&self, node: NodeId) -> watch::Receiver<u64> {
+        sync::lock(&self.workers)
+            .entry(node)
+            .or_default()
+            .changed
+            .subscribe()
+    }
+
+    // Takes the changes that the caller now looks at for commands.
+    pub fn take_work(&self, node: NodeId) -> Changed<InstanceId> {
+        mem::take(&mut sync::lock(&self.workers).entry(node).or_default().work)
+    }
+
+    // Puts back the changes that still need a look.
+    pub fn return_work(&self, node: NodeId, work: Changed<InstanceId>) {
+        sync::lock(&self.workers)
+            .entry(node)
+            .or_default()
+            .work
+            .merge(work);
+    }
+
+    pub(crate) fn instance_changed(&self, node: NodeId, instance: InstanceId) {
+        let mut workers = sync::lock(&self.workers);
+        let worker = workers.entry(node).or_default();
+        worker.work.add(instance);
+        worker.changed.send_modify(bump);
+    }
+
+    pub(crate) fn worker_changed(&self, node: NodeId) {
+        sync::lock(&self.workers)
+            .entry(node)
+            .or_default()
+            .changed
+            .send_modify(bump);
+    }
+
+    // A controller that starts to lead has missed the commits of the last
+    // leader, so it looks at everything once.
+    pub fn forget(&self) {
+        self.workloads_changed(Changed::All);
+        for worker in sync::lock(&self.workers).values_mut() {
+            worker.work = Changed::All;
+            worker.changed.send_modify(bump);
+        }
+    }
+
+    // Takes the workloads that the control loop now looks at.
+    pub fn take_workloads(&self) -> Changed<WorkloadId> {
+        mem::take(&mut sync::lock(&self.workloads))
+    }
+
+    pub fn workloads_changed(&self, changed: Changed<WorkloadId>) {
+        sync::lock(&self.workloads).merge(changed);
+    }
+
+    // Whether an instance ended since the last call, or a worker opened, so that
+    // work waiting for room may fit.
+    pub fn take_room(&self) -> bool {
+        self.room.swap(false, Ordering::AcqRel)
+    }
+
+    pub(crate) fn room_made(&self) {
+        self.room.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn routes_changed(&self) {
+        self.routes.send_modify(bump);
+    }
+
+    // Wakes when a commit may change a route to a service.
+    pub fn routes(&self) -> watch::Receiver<u64> {
+        self.routes.subscribe()
     }
 }
 

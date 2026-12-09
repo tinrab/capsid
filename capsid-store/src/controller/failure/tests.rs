@@ -24,33 +24,29 @@ fn worker(node: NodeId, online: bool) -> WorkerPresence {
     }
 }
 
-fn time(boot: &str, millis: u64) -> BootTime {
-    BootTime {
-        boot_id: boot.into(),
-        ms: millis,
-    }
-}
-
 #[test]
-fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_suspicion() -> Result {
+fn test_loss_requires_continuous_grace_and_a_new_controller_restarts_suspicion() -> Result {
     let mut store = testing::store()?;
     let id = NodeId::new();
     let offline = worker(id, false);
-    store.observe_worker_availability(1, &time("a", 1000), slice::from_ref(&offline))?;
+    let at = UnixMillis::from_ms;
+    store.observe_worker_availability(1, at(1000), slice::from_ref(&offline))?;
     let original = store.list_worker_losses()?.remove(0);
-    store.observe_worker_availability(1, &time("a", 30_999), slice::from_ref(&offline))?;
+    store.observe_worker_availability(1, at(30_999), slice::from_ref(&offline))?;
     assert!(store.worker_unavailable(id)?.is_none());
-    store.observe_worker_availability(2, &time("a", 31_000), slice::from_ref(&offline))?;
+    store.observe_worker_availability(2, at(31_000), slice::from_ref(&offline))?;
     let restarted = store.list_worker_losses()?.remove(0);
     assert_ne!(restarted.incident, original.incident);
     assert_eq!(restarted.phase, Phase::Suspected);
-    store.observe_worker_availability(2, &time("b", 0), slice::from_ref(&offline))?;
+    store.observe_worker_availability(2, at(60_999), slice::from_ref(&offline))?;
     assert!(store.worker_unavailable(id)?.is_none());
-    store.observe_worker_availability(2, &time("b", 30_000), slice::from_ref(&offline))?;
+    store.observe_worker_availability(2, at(61_000), slice::from_ref(&offline))?;
     let unavailable = store.worker_unavailable(id)?.ok_or("loss did not mature")?;
-    store.observe_worker_availability(3, &time("c", 0), slice::from_ref(&offline))?;
+    // A worker found lost stays lost under the next controller, whose clock
+    // may be behind.
+    store.observe_worker_availability(3, at(0), slice::from_ref(&offline))?;
     assert_eq!(store.worker_unavailable(id)?, Some(unavailable));
-    store.observe_worker_availability(3, &time("c", 1), &[worker(id, true)])?;
+    store.observe_worker_availability(3, at(1), &[worker(id, true)])?;
     assert_eq!(store.list_worker_losses()?, []);
     Ok(())
 }
@@ -117,10 +113,14 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
         bind(&mut store, &current, id)?;
         let offline = worker(id, false);
         let begin = incident * 60_000;
-        store.observe_worker_availability(1, &time("a", begin), slice::from_ref(&offline))?;
         store.observe_worker_availability(
             1,
-            &time("a", begin + 30_000),
+            UnixMillis::from_ms(begin),
+            slice::from_ref(&offline),
+        )?;
+        store.observe_worker_availability(
+            1,
+            UnixMillis::from_ms(begin + 30_000),
             slice::from_ref(&offline),
         )?;
         store.reconcile_workload(workload.id, UnixMillis::now())?;
@@ -155,10 +155,10 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let old = bind(&mut store, &workload, id)?;
     let offline = worker(id, false);
-    store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
+    store.observe_worker_availability(1, UnixMillis::from_ms(0), slice::from_ref(&offline))?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     assert_eq!(store.find_workload("service")?.replicas.len(), 2);
-    store.observe_worker_availability(1, &time("a", 30_000), slice::from_ref(&offline))?;
+    store.observe_worker_availability(1, UnixMillis::from_ms(30_000), slice::from_ref(&offline))?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     let replaced = store.find_workload("service")?;
     assert_eq!(replaced.replicas.len(), 4);
@@ -251,8 +251,8 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
         owners.push((workload, instances));
     }
     let offline = worker(id, false);
-    store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
-    store.observe_worker_availability(1, &time("a", 30_000), slice::from_ref(&offline))?;
+    store.observe_worker_availability(1, UnixMillis::from_ms(0), slice::from_ref(&offline))?;
+    store.observe_worker_availability(1, UnixMillis::from_ms(30_000), slice::from_ref(&offline))?;
     for (workload, instances) in owners {
         store.reconcile_workload(workload.id, UnixMillis::now())?;
         let current = store.find_workload(workload.id)?;
@@ -283,8 +283,8 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
     let instances = bind(&mut store, &workload, id)?;
     let before = store.find_workload("retained")?;
     let offline = worker(id, false);
-    store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
-    store.observe_worker_availability(1, &time("a", 90_000), &[offline])?;
+    store.observe_worker_availability(1, UnixMillis::from_ms(0), slice::from_ref(&offline))?;
+    store.observe_worker_availability(1, UnixMillis::from_ms(90_000), &[offline])?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     let retained = store.find_workload("retained")?;
     assert_eq!(retained.replicas.len(), 1);
@@ -309,7 +309,7 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     assert_eq!(store.find_workload("retained")?, retained);
-    store.observe_worker_availability(2, &time("b", 0), &[worker(id, true)])?;
+    store.observe_worker_availability(2, UnixMillis::from_ms(0), &[worker(id, true)])?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     let reconnected = store.find_workload("retained")?;
     assert_eq!(reconnected.replicas[0].state, before.replicas[0].state);
@@ -351,8 +351,8 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
     bind(&mut store, &workload, id)?;
     let before = store.find_workload("retained")?;
     let offline = worker(id, false);
-    store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
-    store.observe_worker_availability(1, &time("a", 30_000), &[offline])?;
+    store.observe_worker_availability(1, UnixMillis::from_ms(0), slice::from_ref(&offline))?;
+    store.observe_worker_availability(1, UnixMillis::from_ms(30_000), &[offline])?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     let mut replacement = original.clone();
     replacement.failover = FailoverPolicy::ReplaceUnreachable;

@@ -1,3 +1,4 @@
+use capsid_authority::Changed;
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_cluster_registry::placement::{placement_candidates, worker_inventory};
 use capsid_controller::Context;
@@ -10,6 +11,7 @@ use capsid_model::{
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
     cluster::Role,
     placement::Blocked,
+    time::UnixMillis,
     workload::{
         AcquisitionState, Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase,
         Revision, State, Workload,
@@ -136,8 +138,8 @@ fn inspect_autoscale(
         Source::Connections { .. } => (None, None, None),
     };
     // Inspection also answers the guest gateway, which holds no controller context.
-    let boot = capsid_host::boot_time()?;
-    let mut inspection = autoscale::Inspection::new(control, queue, &boot, lifecycle);
+    let now = UnixMillis::now();
+    let mut inspection = autoscale::Inspection::new(control, queue, now, lifecycle);
     inspection.http_lifecycle = http_lifecycle;
     Ok(inspection)
 }
@@ -244,25 +246,46 @@ fn worker_presence(node: &Node) -> Option<WorkerPresence> {
     })
 }
 
-pub fn poll(context: &mut Context<'_>) -> Result<()> {
+// Compares the workers that are online with the last look.
+pub fn observe_workers(context: &mut Context<'_>) -> Result<()> {
     if let Some((epoch, nodes)) = worker_inventory(context.root, context.store)? {
         let workers: Vec<_> = nodes.iter().filter_map(worker_presence).collect();
         context
             .store
-            .observe_worker_availability(epoch, &context.boot, &workers)?;
+            .observe_worker_availability(epoch, context.wall, &workers)?;
     }
+    Ok(())
+}
 
-    for workload in context.store.dispatch_workloads()? {
-        if workload.state == Lifecycle::Removed {
-            continue;
-        }
-
+pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>) -> Result<()> {
+    let mut moving = Changed::default();
+    for workload in context.store.dispatch_workloads(due)? {
         let advanced = advance(context, &workload);
         context
             .failures
             .isolate("workload", &workload.name, advanced)?;
+        if in_transition(&context.store.find_workload(workload.id)?) {
+            moving.add(workload.id);
+        }
     }
+
+    context.store.commits().workloads_changed(moving);
     Ok(())
+}
+
+// Whether the next step waits for something that no commit announces, such as
+// a publisher that lets go of its last connection.
+fn in_transition(workload: &Workload) -> bool {
+    workload.state == Lifecycle::Deleting
+        || workload.replicas.iter().any(|replica| {
+            matches!(
+                replica.state,
+                State::Retiring { .. } | State::Deleting { .. }
+            ) || replica
+                .rollout
+                .as_ref()
+                .is_some_and(|rollout| !rollout.phase.terminal())
+        })
 }
 
 fn advance(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
@@ -539,7 +562,7 @@ fn retire(
         None
     };
     let RetirementPhase::Draining { deadline } = phase else {
-        let deadline = context.boot.after(retirement.drain_timeout_ms);
+        let deadline = context.wall.after(retirement.drain_timeout_ms);
         let draining = State::Retiring {
             stop: retirement.stop,
             remove: retirement.remove,
@@ -567,7 +590,7 @@ fn retire(
                 .is_some_and(|count| *count > 0)
         })
     });
-    if connected && !deadline.expired_by(&context.boot) {
+    if connected && !deadline.reached_by(context.wall) {
         return Ok(());
     }
 

@@ -3,7 +3,7 @@ use capsid_model::{
     RequestId, WorkloadId,
     autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
     profile::Ceiling,
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
     workload::{DesiredSelection, Lifecycle, Workload},
 };
 use rusqlite::{Connection, params};
@@ -232,7 +232,6 @@ impl ControllerStore {
         mut next: Control,
         target: Option<u16>,
         wall: UnixMillis,
-        boot: &BootTime,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
         let Some(current) = get(&tx, next.workload)? else {
@@ -249,7 +248,7 @@ impl ControllerStore {
         }
 
         if let Some(target) = within_ceiling(&tx, &workload, target, &mut next)? {
-            let decision = decide(&current, &next, &workload, target, boot)?;
+            let decision = decide(&current, &next, &workload, target, wall)?;
             if target < workload.desired_replicas
                 && matches!(current.policy.source, Source::Queue { .. })
             {
@@ -274,7 +273,7 @@ impl ControllerStore {
                 },
             )?;
             next.last_decision = Some(decision);
-            next.cooldown_until = Some(boot.after(next.policy.cooldown_ms));
+            next.cooldown_until = Some(wall.after(next.policy.cooldown_ms));
             next.window = None;
             next.progress = Progress::Scaling;
         }
@@ -316,7 +315,7 @@ fn decide(
     next: &Control,
     workload: &Workload,
     target: u16,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<Decision> {
     if current.mode != Mode::Active
         || target < current.policy.min_replicas
@@ -334,7 +333,7 @@ fn decide(
         .ok_or_else(|| StoreError::conflict("automatic decision has no complete demand sample"))?;
     Ok(Decision {
         request_id: RequestId::new(),
-        accepted_at: boot.clone(),
+        accepted_at: now,
         policy_generation: current.generation,
         workload_generation: workload.generation,
         previous_replicas: workload.desired_replicas,

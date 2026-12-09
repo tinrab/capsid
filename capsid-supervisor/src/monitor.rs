@@ -303,10 +303,11 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let Some(accepted) = &self.pool_deadline else {
             return Ok(None);
         };
-        let deadline = &accepted.selection.deadline;
-        let boot = capsid_host::boot_time()?;
-        let remaining = Duration::from_millis(deadline.remaining_ms(&boot));
-        if deadline.expired_by(&boot) {
+        let remaining = accepted
+            .selection
+            .expires_at
+            .duration_since(UnixMillis::now());
+        if remaining.is_zero() {
             self.publications.disable();
             self.deadlines.stop.get_or_insert_with(Instant::now);
         }

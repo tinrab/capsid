@@ -1,7 +1,7 @@
 mod management;
 
 use std::{
-    fs,
+    fs, future,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
@@ -18,8 +18,50 @@ use capsid_volume::{self as volume, Controller as Volumes};
 use capsid_worker::Worker;
 use capsid_worker_journal::WorkerJournal;
 pub use management::Handle as ManagementHandle;
+use tokio::sync::watch;
 
-const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);
+// How often the worker looks at its supervisors, which tell it nothing.
+const RECONCILE_INTERVAL: Duration = Duration::from_millis(100);
+
+// What the worker thread and the loops that talk to the leader tell each other.
+#[derive(Clone)]
+pub(crate) struct Signals {
+    worker: ManagementHandle,
+    accepted: watch::Sender<u64>,
+    changed: watch::Sender<u64>,
+}
+
+impl Signals {
+    // The journal may have new commands.
+    pub(crate) fn accepted(&self) {
+        self.worker.accepted();
+        bump(&self.accepted);
+    }
+
+    pub(crate) fn watch_accepted(&self) -> Signal {
+        Signal(self.accepted.subscribe())
+    }
+
+    // Wakes when the worker thread wrote to the journal.
+    pub(crate) fn watch_changes(&self) -> Signal {
+        Signal(self.changed.subscribe())
+    }
+}
+
+// What happened since it was made.
+pub(crate) struct Signal(watch::Receiver<u64>);
+
+impl Signal {
+    pub(crate) async fn wait(mut self) {
+        if self.0.changed().await.is_err() {
+            future::pending().await
+        }
+    }
+}
+
+fn bump(signal: &watch::Sender<u64>) {
+    signal.send_modify(|count| *count = count.wrapping_add(1));
+}
 
 // How the worker thread ends: a graceful stop shuts management helpers down
 // first, and a crash, which tests stage, leaves them for recovery.
@@ -33,7 +75,7 @@ pub struct Enrolled {
     report: Arc<Mutex<Result<Report, Arc<Error>>>>,
     stop: mpsc::SyncSender<Stop>,
     task: Option<thread::JoinHandle<()>>,
-    management: ManagementHandle,
+    signals: Signals,
 }
 
 impl Enrolled {
@@ -66,7 +108,14 @@ impl Enrolled {
         let saved = Arc::clone(&report);
         let (stop, stopping) = mpsc::sync_channel(1);
         let (commands, receiving) = mpsc::sync_channel(16);
+        let signals = Signals {
+            worker: ManagementHandle::new(commands),
+            accepted: watch::Sender::new(0),
+            changed: watch::Sender::new(0),
+        };
+        let changed = signals.changed.clone();
         let runtime = Runtime {
+            changed,
             worker,
             intents,
             volumes,
@@ -79,12 +128,16 @@ impl Enrolled {
             report,
             stop,
             task: Some(task),
-            management: ManagementHandle::new(commands),
+            signals,
         })
     }
 
     pub fn management(&self) -> ManagementHandle {
-        self.management.clone()
+        self.signals.worker.clone()
+    }
+
+    pub(crate) fn signals(&self) -> &Signals {
+        &self.signals
     }
 
     #[cfg(test)]
@@ -119,6 +172,7 @@ struct Runtime {
     intents: WorkerJournal,
     volumes: Volumes,
     management: management::Coordinator,
+    changed: watch::Sender<u64>,
 }
 
 impl Runtime {
@@ -129,6 +183,7 @@ impl Runtime {
         stopping: &mpsc::Receiver<Stop>,
         commands: &mpsc::Receiver<management::Message>,
     ) {
+        let mut version = None;
         loop {
             if let Ok(stop) = stopping.try_recv() {
                 if matches!(stop, Stop::Graceful) {
@@ -140,8 +195,15 @@ impl Runtime {
             }
 
             *sync::lock(report) = self.reconcile().map_err(Arc::new);
-            match commands.recv_timeout(COMMAND_POLL_INTERVAL) {
-                Ok(command) => {
+            let current = self.intents.version().ok();
+            if current.is_none() || current != version {
+                version = current;
+                bump(&self.changed);
+            }
+
+            match commands.recv_timeout(RECONCILE_INTERVAL) {
+                Ok(management::Message::Accepted) => {}
+                Ok(management::Message::Management(command)) => {
                     self.management
                         .dispatch(command, &mut self.worker, &mut self.intents);
                 }

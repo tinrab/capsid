@@ -63,11 +63,7 @@ pub fn select(
     node: NodeId,
 ) -> Result<Plan> {
     let (attachment, storage) = authorize(store, source, node, Phase::Opening)?;
-    let target = Target {
-        node: storage.worker,
-        instance: storage.id,
-        attempt: storage.attempt,
-    };
+    let target = Target::of(&storage);
     require_online_worker(
         root,
         store,

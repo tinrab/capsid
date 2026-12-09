@@ -29,7 +29,15 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-pub struct Message {
+// What wakes the worker thread before its next pass is due.
+pub enum Message {
+    // The journal has new commands.
+    Accepted,
+
+    Management(Request),
+}
+
+pub struct Request {
     id: AttemptId,
     operation: Operation,
     reply: mpsc::Sender<Result<Status>>,
@@ -76,14 +84,19 @@ impl Handle {
         Self { sender }
     }
 
+    // A full queue wakes the thread just as well.
+    pub(crate) fn accepted(&self) {
+        let _ = self.sender.try_send(Message::Accepted);
+    }
+
     fn call(&self, id: AttemptId, operation: Operation) -> Result<Status> {
         let (reply, receive) = mpsc::channel();
         self.sender
-            .try_send(Message {
+            .try_send(Message::Management(Request {
                 id,
                 operation,
                 reply,
-            })
+            }))
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => Error::busy("worker management queue is full"),
                 mpsc::TrySendError::Disconnected(_) => {
@@ -280,7 +293,7 @@ impl Coordinator {
 
     pub(crate) fn dispatch(
         &mut self,
-        message: Message,
+        message: Request,
         worker: &mut Worker,
         journal: &mut WorkerJournal,
     ) {

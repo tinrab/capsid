@@ -438,6 +438,9 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
             Blocker::DirectInstance { instance } => {
                 format!("instance {instance} requires operator action")
             }
+            Blocker::Pinned { instance } => format!(
+                "instance {instance} is pinned to this worker; move it with `capsid move --node`, or remove it"
+            ),
             Blocker::RemovingInstance { instance } => {
                 format!("instance {instance} is waiting for worker removal proof")
             }

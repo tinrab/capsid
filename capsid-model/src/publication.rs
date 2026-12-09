@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     AttemptId, InstanceId, ProcessIdentity, RevisionId, Validate,
     error::{Error, Result},
-    time::BootTime,
+    time::UnixMillis,
     versions,
     workload::MAX_REPLICAS,
 };
@@ -183,7 +183,7 @@ pub struct PublicationTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Publication {
-    pub sampled_at: Option<BootTime>,
+    pub sampled_at: Option<UnixMillis>,
 
     pub http: Option<HttpInspection>,
 

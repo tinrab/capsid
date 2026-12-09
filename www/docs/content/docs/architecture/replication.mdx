@@ -47,6 +47,10 @@ A new leader first checks with a majority that it really is the leader, and appl
 Then it starts the control loop's work from the records in the database.
 An update, a drain, or a project removal that the old leader began carries on with the new one.
 
+Deadlines are stored as ordinary dates and times, so they mean the same to every controller.
+The time a new replica has to stay healthy, or the time a drain may take, doesn't start over.
+If the controllers' clocks differ by three seconds, such a deadline can shift by three seconds, so keep them in sync with NTP.
+
 Your instances don't notice.
 The workers find the new leader and reconnect to it.
 

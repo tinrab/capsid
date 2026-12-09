@@ -14,7 +14,7 @@ use capsid_model::{
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_placement::node::{Capability, Ingress, Report};
+use capsid_placement::node::{Ingress, Report};
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -294,7 +294,6 @@ impl Registry {
             return Err(Error::conflict("worker incarnation was closed"));
         };
         let sha = ContentDigest::of(&serde_json::to_vec(request)?);
-        let volumes = request.report.has(Capability::Volumes);
         let repeated = if let Some(last) = last {
             poll::repeated(last.sequence, &last.sha, request.sequence, &sha, "worker")?
         } else {
@@ -305,7 +304,6 @@ impl Registry {
             return Ok(Ack::new(
                 request.session,
                 request.sequence,
-                volumes,
                 controllers(&tx)?,
             ));
         }
@@ -321,12 +319,7 @@ impl Registry {
         save(&tx, member.node, &stored)?;
         let controllers = controllers(&tx)?;
         tx.commit()?;
-        Ok(Ack::new(
-            request.session,
-            request.sequence,
-            volumes,
-            controllers,
-        ))
+        Ok(Ack::new(request.session, request.sequence, controllers))
     }
 
     fn check_report(

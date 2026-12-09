@@ -89,6 +89,9 @@ const UPDATE_CHECKPOINT: &str = "
     UPDATE checkpoints SET record = ?1, name = ?3, state = json_extract(?1, '$.state.kind')
     WHERE id = ?2";
 
+const SETTLING: &str = "
+    SELECT record FROM checkpoints WHERE state IN ('captured', 'restoring') ORDER BY rowid";
+
 const LIST_CHECKPOINTS: &str = concat!(
     "
     SELECT record FROM checkpoints
@@ -553,6 +556,11 @@ impl ControllerStore {
         .transpose()
     }
 
+    // The checkpoints whose next state depends on their instance.
+    pub fn list_settling_checkpoints(&self) -> Result<Vec<Checkpoint>> {
+        records::list(&self.connection, SETTLING, [])
+    }
+
     pub fn list_checkpoints(&self) -> Result<Vec<Checkpoint>> {
         records::list(&self.connection, LIST_CHECKPOINTS, [self.scope.glob()])
     }
@@ -563,12 +571,6 @@ impl ControllerStore {
 
     pub fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool> {
         operation_busy(&self.connection, instance)
-    }
-
-    pub fn checkpoint_pins_attempt(&self, attempt: AttemptId) -> Result<bool> {
-        Ok(self.list_checkpoints()?.iter().any(|record| {
-            record.source_attempt == attempt && !matches!(record.state, State::Deleted)
-        }))
     }
 
     pub fn checkpoint_restore(

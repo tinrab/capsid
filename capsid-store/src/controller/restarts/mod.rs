@@ -2,7 +2,7 @@ use capsid_database::{Result, StoreError};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, OperationKind, RequestId,
     restart::{Control, Decision, Origin, Phase, Plan, decision},
-    time::BootTime,
+    time::UnixMillis,
 };
 use capsid_placement::Candidate;
 use rusqlite::Connection;
@@ -66,7 +66,7 @@ impl ControllerStore {
         &mut self,
         id: InstanceId,
         plan: &Plan,
-        boot: &BootTime,
+        now: UnixMillis,
         candidates: &[Candidate],
     ) -> Result<bool> {
         let tx = self.connection.write()?;
@@ -80,7 +80,7 @@ impl ControllerStore {
         if instance.attempt != plan.attempt
             || instance.desired == DesiredState::Absent
             || !matches!(&instance.restart.phase, Phase::Backoff { plan: current, .. } if current.as_ref() == plan)
-            || !plan.not_before.reached_by(boot)
+            || !plan.not_before.reached_by(now)
         {
             return Ok(false);
         }

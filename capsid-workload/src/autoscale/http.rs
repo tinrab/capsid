@@ -5,7 +5,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     autoscale::{Control, Demand, Direction, HttpDemand, Policy, Progress, Source},
     publication::SAMPLE_MAX_AGE_MS,
-    time::BootTime,
+    time::UnixMillis,
     workload::Workload,
 };
 use capsid_publication as publication;
@@ -18,8 +18,8 @@ pub(crate) fn observe(
     store: &ControllerStore,
     workload: &Workload,
     control: &mut Control,
-    floor: BootTime,
-    boot: &BootTime,
+    floor: UnixMillis,
+    now: UnixMillis,
 ) -> Result<Option<u16>, Blocked> {
     let targets = ready_targets(store, workload)?;
     if workload.desired_replicas == 0 && !store.list_workload_instances(workload.id)?.is_empty() {
@@ -28,7 +28,7 @@ pub(crate) fn observe(
         ));
     }
 
-    let sample = publication::connection_sample(root, workload.id, &floor, boot)?;
+    let sample = publication::connection_sample(root, workload.id, floor, now)?;
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
     {
@@ -75,7 +75,7 @@ pub(crate) fn observe(
         u64::from(control.policy.min_replicas),
         u64::from(control.policy.max_replicas),
     );
-    let collected_at = demand.collected_at.clone();
+    let collected_at = demand.collected_at;
     control.demand = Some(Demand::Http(demand));
     let direction = match required.cmp(&u64::from(workload.desired_replicas)) {
         Ordering::Greater => Direction::Up,
@@ -90,8 +90,8 @@ pub(crate) fn observe(
         control,
         workload.desired_replicas,
         direction,
-        &collected_at,
-        boot,
+        collected_at,
+        now,
     ))
 }
 
@@ -102,8 +102,7 @@ fn demand_changed(old: Option<&Demand>, demand: &HttpDemand) -> bool {
     old.publisher != demand.publisher
         || old.route_generation != demand.route_generation
         || old.policy_generation != demand.policy_generation
-        || old.collected_at.boot_id != demand.collected_at.boot_id
-        || demand.collected_at.ms.saturating_sub(old.collected_at.ms) > SAMPLE_MAX_AGE_MS
+        || old.collected_at.after(SAMPLE_MAX_AGE_MS) < demand.collected_at
 }
 
 fn settled(needed: u64, policy: &Policy) -> Progress {
@@ -150,46 +149,34 @@ mod tests {
             store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
         let policy = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         let runtime = Controller::new();
-        let boot = capsid_host::boot_time()?;
+        let start = UnixMillis::now();
         let directory = state.publisher(workload.id);
         files::private_directory(&directory)?;
         capsid_host::atomic_json(
             &directory.route(),
             &serde_json::json!({"version":versions::STATE_RECORD,"generation":1,"targets":[]}),
         )?;
-        let mut snapshot = serde_json::json!({"schema_version":versions::STATE_RECORD,"workload":workload.id,"host_boot_id":boot.boot_id,
+        let mut snapshot = serde_json::json!({"schema_version":versions::STATE_RECORD,"workload":workload.id,"host_boot_id":capsid_host::boot_id()?,
             "process":capsid_host::process_identity(process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
-            "metrics":{"schema_version":versions::STATE_RECORD,"collected_at":boot},
+            "metrics":{"schema_version":versions::STATE_RECORD,"collected_at":start},
             "http":{"limits":Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
-        runtime.scale(&state, &mut store, policy.clone(), UnixMillis::now(), &boot)?;
+        runtime.scale(&state, &mut store, policy.clone(), start)?;
         assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         snapshot["http"]["policy_generation"] = policy.generation.into();
         for elapsed in [1, 1001] {
             if elapsed == 1 {
-                snapshot["metrics"]["collected_at"] = serde_json::to_value(boot.after(1))?;
+                snapshot["metrics"]["collected_at"] = serde_json::to_value(start.after(1))?;
             }
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
-            runtime.scale(
-                &state,
-                &mut store,
-                current,
-                UnixMillis::now(),
-                &boot.after(elapsed),
-            )?;
+            runtime.scale(&state, &mut store, current, start.after(elapsed))?;
             assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         }
-        snapshot["metrics"]["collected_at"] = serde_json::to_value(boot.after(1002))?;
+        snapshot["metrics"]["collected_at"] = serde_json::to_value(start.after(1002))?;
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
         let current = store_policy(&store, workload.id)?;
-        runtime.scale(
-            &state,
-            &mut store,
-            current,
-            UnixMillis::now(),
-            &boot.after(1002),
-        )?;
+        runtime.scale(&state, &mut store, current, start.after(1002))?;
         let accepted = store.find_workload("api")?;
         assert_eq!(accepted.desired_replicas, 1);
         let launch = accepted.replicas[0].run_request;
@@ -201,16 +188,10 @@ mod tests {
         let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
         let restarted = Controller::new();
         for elapsed in [2002, 3002, 4002] {
-            snapshot["metrics"]["collected_at"] = serde_json::to_value(boot.after(elapsed))?;
+            snapshot["metrics"]["collected_at"] = serde_json::to_value(start.after(elapsed))?;
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
-            restarted.scale(
-                &state,
-                &mut store,
-                current,
-                UnixMillis::now(),
-                &boot.after(elapsed),
-            )?;
+            restarted.scale(&state, &mut store, current, start.after(elapsed))?;
             let pending = store.find_workload("api")?;
             assert_eq!(pending.desired_replicas, 1);
             assert_eq!(pending.replicas[0].run_request, launch);

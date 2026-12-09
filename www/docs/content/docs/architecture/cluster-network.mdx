@@ -42,6 +42,23 @@ A worker that hasn't reported for 10 seconds is shown as offline.
 
 The worker inside a daemon does the same, over a Unix socket in the state directory.
 
+### Asking and waiting
+
+If a worker asked again and again, it would either ask too often or find out too late.
+So the leader doesn't answer a request for work until there's something to do.
+If nothing comes up for five seconds, it answers that there's nothing, and the worker asks again.
+
+The leader knows which instances each write to its database changed, and on which workers they are.
+It wakes only those workers, and one answer can hold up to 64 commands.
+
+News travels the other way in requests of its own.
+When something changes on the worker, it sends that at once, the oldest first.
+The leader accepts or refuses each piece separately, so one it can't use doesn't hold up the rest.
+
+A worker's requests share one HTTP/2 connection to the leader.
+Images, code, checkpoints, and volumes go over a second one, so a large copy doesn't delay a command.
+Terminals and other long streams each get a connection of their own.
+
 Each worker has a session with the current leader.
 When another controller becomes the leader, the old sessions end and the workers start new ones.
 A late message from an old session is then easy to recognize, and is refused.
@@ -66,6 +83,8 @@ If the controllers talk over libp2p, only its own host can reach it, so services
 
 Being able to reach a worker isn't permission to use it.
 For each `exec`, copy, or forwarded port, the controller hands out a short-lived certificate for that one operation, and the worker checks it.
+
+A worker can have 256 of these open at the same time, and one project can use at most 128 of them.
 
 ## libp2p
 

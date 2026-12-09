@@ -1,11 +1,87 @@
 use std::time::Duration;
 
 use capsid_client::Client;
+use capsid_core::millis;
 use capsid_error::{Error, Result};
+use capsid_model::{api::route, event::Page};
 use serde::de::DeserializeOwned;
 use tokio::time::{Instant, sleep};
 
 pub(crate) const INTERVAL: Duration = Duration::from_millis(100);
+
+const SETTLE: Duration = Duration::from_millis(50);
+
+// A record that a probe reads can also change without an event, such as the
+// progress of a checkpoint, and is looked at again after this long.
+const EVENT_WAIT: Duration = Duration::from_secs(1);
+
+// The position in the daemon's events after which a probe looked.
+struct Cursor<'a> {
+    client: &'a Client,
+    after: u64,
+}
+
+impl<'a> Cursor<'a> {
+    // Past every event, so the answer holds only the newest position.
+    async fn now(client: &'a Client) -> Result<Self> {
+        let mut cursor = Self {
+            client,
+            after: u64::MAX,
+        };
+        cursor.read(Duration::ZERO).await?;
+        Ok(cursor)
+    }
+
+    async fn read(&mut self, wait: Duration) -> Result<()> {
+        let page: Page = self
+            .client
+            .get(&format!(
+                "{}?limit=1000&after={}&wait_ms={}",
+                route::EVENTS,
+                self.after,
+                millis(wait)
+            ))
+            .await?;
+        self.after = page.next;
+        Ok(())
+    }
+}
+
+// Waits for a record of the cluster. The probe looks again when something in
+// the caller's projects changed.
+pub(crate) async fn until_changed<T>(
+    client: &Client,
+    timeout: Duration,
+    mut probe: impl AsyncFnMut() -> Result<Option<T>>,
+    pending: impl FnOnce() -> String,
+) -> Result<T> {
+    poll_changes(client, timeout, &mut probe)
+        .await?
+        .ok_or_else(|| Error::timed_out(pending()))
+}
+
+pub(crate) async fn poll_changes<T>(
+    client: &Client,
+    timeout: Duration,
+    mut probe: impl AsyncFnMut() -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let deadline = Instant::now() + timeout;
+    let mut cursor = Cursor::now(client).await?;
+    loop {
+        if let Some(value) = probe().await? {
+            return Ok(Some(value));
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+
+        cursor.read(EVENT_WAIT.min(remaining)).await?;
+        // Events come in groups, and one look covers them.
+        sleep(SETTLE.min(remaining)).await;
+    }
+}
 
 // Like `capsid_host::poll_until_async`, but the probe may keep state between
 // observations, such as the last progress line it printed. That takes an

@@ -1,9 +1,11 @@
 use std::{
     error::Error as StdError,
+    iter,
     sync::mpsc,
     time::{Duration, Instant},
 };
 
+use capsid_authority::Changed;
 use capsid_bundle as bundle;
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Core, Job};
@@ -11,6 +13,7 @@ use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::Result;
 use capsid_guest_gateway::children;
 use capsid_job::{self as job, group, runs};
+use capsid_model::WorkloadId;
 use capsid_preparation::pull::{self, AcquisitionAdmission as _};
 use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::Requester;
@@ -21,6 +24,14 @@ use capsid_workspace_host as workspace;
 use crate::{issuers::Issuers, keyring::Sealing};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
+
+// A pass handles what changed since the last one. A sweep looks at everything,
+// for what no commit announces: time that passed, files, and reports of workers.
+pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+
+// Requests that wait are answered before the next pass, unless they keep coming
+// for this long.
+const MAX_REQUEST_TIME: Duration = Duration::from_millis(250);
 
 // How often the leader deletes records whose removal finished a day ago.
 pub(crate) const REAP_INTERVAL: Duration = Duration::from_secs(60);
@@ -40,6 +51,7 @@ pub(crate) struct Actor {
     pub(crate) autoscale: autoscale::Controller,
     pub(crate) sealing: Sealing,
     pub(crate) leading: bool,
+    pub(crate) swept: Every,
     pub(crate) bundles_swept: Every,
     pub(crate) reaped: Every,
     pub(crate) purged: Every,
@@ -74,9 +86,7 @@ fn meter(context: &mut Context<'_>) -> Result<()> {
 
 // Advances each project being purged.
 fn purge(context: &mut Context<'_>) -> Result<()> {
-    let removed = context
-        .store
-        .advance_project_removals(context.wall, &context.boot)?;
+    let removed = context.store.advance_project_removals(context.wall)?;
     for project in removed {
         diagnostic::info!("purged project {}", project.name);
     }
@@ -84,7 +94,7 @@ fn purge(context: &mut Context<'_>) -> Result<()> {
 }
 
 // Removes the code bundles and boot snapshots that nothing references.
-fn sweep(context: &Context<'_>) -> Result<()> {
+fn sweep_bundles(context: &Context<'_>) -> Result<()> {
     bundle::sweep(context.root, &context.store.referenced_bundles()?)?;
     snapshot::sweep(context.root)?;
     Ok(())
@@ -94,17 +104,28 @@ impl Actor {
     pub(crate) fn run(mut self, receiver: mpsc::Receiver<Job>) {
         let mut reconciled = Instant::now();
         loop {
-            match receiver.recv_timeout(RECONCILE_INTERVAL) {
-                Ok(job) => {
-                    job(self.core.context());
-                    self.core.store.act_for(Requester::controller());
-                }
+            let wait = RECONCILE_INTERVAL.saturating_sub(reconciled.elapsed());
+            match receiver.recv_timeout(wait) {
+                Ok(job) => self.answer(job, &receiver),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+
             if reconciled.elapsed() >= RECONCILE_INTERVAL {
-                reconciled = Instant::now();
                 self.reconcile();
+                // Counted from the end, so a slow pass leaves time for requests.
+                reconciled = Instant::now();
+            }
+        }
+    }
+
+    fn answer(&mut self, first: Job, waiting: &mpsc::Receiver<Job>) {
+        let started = Instant::now();
+        for job in iter::once(first).chain(waiting.try_iter()) {
+            job(self.core.context());
+            self.core.store.act_for(Requester::controller());
+            if started.elapsed() >= MAX_REQUEST_TIME {
+                break;
             }
         }
     }
@@ -156,6 +177,7 @@ impl Actor {
             publishers,
             workspaces,
             autoscale,
+            swept,
             bundles_swept,
             reaped,
             purged,
@@ -167,15 +189,34 @@ impl Actor {
         let Some(mut context) = report("controller clock", core.context()) else {
             return;
         };
-        report("shared resource reservations", context.refresh_admission());
-        report("service publications", publishers.poll(&mut context));
-        report(
-            "guest children",
-            children::reap(context.store, context.wall, &context.boot),
-        );
+        let commits = context.store.commits();
+        let sweep = swept.due();
+        let (mut due, room) = (commits.take_workloads(), commits.take_room() || sweep);
+        if sweep {
+            due = Changed::All;
+        }
+
+        let refreshed = if due.is_empty() {
+            context.refresh_images()
+        } else {
+            context.refresh_admission()
+        };
+        report("shared resource reservations", refreshed);
+        report("service publications", publishers.poll(&mut context, &due));
+        if sweep {
+            report(
+                "guest children",
+                children::reap(context.store, context.wall),
+            );
+            report(
+                "worker availability",
+                workload::observe_workers(&mut context),
+            );
+        }
+
         report("cache pruning", context.pruner.poll(context.images));
         if bundles_swept.due() {
-            report("unused bundles and snapshots", sweep(&context));
+            report("unused bundles and snapshots", sweep_bundles(&context));
         }
 
         report("registry acquisition", poll_pulls(&mut context));
@@ -183,12 +224,21 @@ impl Actor {
             .admission
             .reserve_acquisitions(context.pulls.reservations());
 
-        reconcile_controllers(&mut context, workspaces);
+        reconcile_controllers(&mut context, workspaces, &due, room);
+        if sweep {
+            report("moves off workers", relocation::sweep(&mut context));
+        }
+
         reconcile_pools(&mut context);
 
-        report("service publications", publishers.poll(&mut context));
+        // Routes follow at once what this pass changed, and the next pass goes on
+        // from there.
+        let changed = commits.take_workloads();
+        commits.workloads_changed(changed.clone());
+        due.merge(changed);
+        report("service publications", publishers.poll(&mut context, &due));
         report("autoscale reconciliation", autoscale.poll(&mut context));
-        report("automatic restart", restart::poll(&mut context));
+        report("automatic restart", restart::poll(&mut context, sweep));
         report("usage metering", meter(&mut context));
         report("issued credentials", issuers.poll(&mut context));
         if durables.due() {
@@ -215,17 +265,22 @@ fn advance_durables(context: &mut Context<'_>) -> Result<()> {
     Ok(context.store.advance_durables(context.wall, &candidates)?)
 }
 
-fn reconcile_controllers(context: &mut Context<'_>, workspaces: &mut workspace::Controller) {
-    report("run acquisition", runs::poll(context));
-    report("job-group reconciliation", group::poll(context));
+fn reconcile_controllers(
+    context: &mut Context<'_>,
+    workspaces: &mut workspace::Controller,
+    due: &Changed<WorkloadId>,
+    room: bool,
+) {
+    report("run acquisition", runs::poll(context, room));
+    report("job-group reconciliation", group::poll(context, due));
     report("revision acquisition", sources::poll(context));
-    report("workload reconciliation", workload::poll(context));
+    report("workload reconciliation", workload::poll(context, due));
     report(
         "file management expiry",
         context.store.expire_management(context.wall),
     );
     report("workspace storage reconciliation", workspaces.poll(context));
-    report("job reconciliation", job::poll(context));
+    report("job reconciliation", job::poll(context, due));
     report("checkpoint reconciliation", capture::poll(context));
     report("sandbox moves", relocation::poll(context));
 }

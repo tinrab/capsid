@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ObserverId, ReporterEpoch, ReporterId, RequestId, publication::PublicationTarget,
-    time::BootTime,
+    time::UnixMillis,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +44,7 @@ pub struct Report {
 pub struct Observation {
     pub report: Report,
 
-    pub received_at: BootTime,
+    pub received_at: UnixMillis,
 
     pub observer: ObserverId,
 }
@@ -52,7 +52,7 @@ pub struct Observation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Phase {
-    Quiescing { deadline: BootTime },
+    Quiescing { deadline: UnixMillis },
 
     Idle,
 

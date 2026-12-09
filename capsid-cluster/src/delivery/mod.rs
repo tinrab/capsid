@@ -1,0 +1,117 @@
+mod commands;
+mod reports;
+mod transfers;
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use capsid_artifact::ArtifactCache;
+use capsid_core::{ErrorReport, diagnostic::Repeated, sync};
+use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
+use capsid_membership::MemberLink;
+use capsid_model::cluster::WorkerSession;
+use capsid_protocol::reason;
+
+use crate::{
+    delivery::{commands::Commands, reports::Reports, transfers::Transfers},
+    enrolled::Signals,
+    polling::SessionPoller,
+};
+
+// How long a loop waits after an error.
+const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+// What each loop last failed with; the first one shows in the worker's status.
+#[derive(Clone, Copy)]
+enum Loop {
+    Commands,
+    Reports,
+    Transfers,
+}
+
+#[derive(Default)]
+struct Failures {
+    loops: [Option<String>; 3],
+    shown: Repeated,
+}
+
+#[derive(Clone, Default)]
+struct Status(Arc<Mutex<Failures>>);
+
+impl Status {
+    fn update(&self, source: Loop, error: Option<&Error>) {
+        self.set(source, error.map(|error| error.report().to_string()));
+    }
+
+    fn set(&self, source: Loop, error: Option<String>) {
+        let mut failures = sync::lock(&self.0);
+        failures.loops[source as usize] = error.map(|error| reason::truncate(&error));
+        let first = failures.loops.iter().flatten().next().cloned();
+        failures.shown.update("worker execution", first);
+    }
+
+    fn error(&self) -> Option<String> {
+        sync::lock(&self.0).shown.last().map(str::to_owned)
+    }
+}
+
+// What passes between the leader and the worker's journal. Commands, reports,
+// and transfers have loops of their own, so none waits for another.
+pub(crate) struct Delivery {
+    commands: SessionPoller<WorkerSession>,
+    reports: SessionPoller<WorkerSession>,
+    transfers: SessionPoller<WorkerSession>,
+    status: Status,
+}
+
+impl Delivery {
+    pub(crate) fn start(
+        root: &StateRoot,
+        link: &MemberLink,
+        signals: &Signals,
+        beside_controller: bool,
+    ) -> Result<Self> {
+        ArtifactCache::create(root, None)?;
+        let status = Status::default();
+        Ok(Self {
+            commands: SessionPoller::start(
+                "worker commands",
+                Commands::new(root.clone(), link.clone(), signals.clone(), status.clone()),
+            ),
+            reports: SessionPoller::start(
+                "worker reports",
+                Reports::new(root.clone(), link.clone(), signals.clone(), status.clone()),
+            ),
+            transfers: SessionPoller::start(
+                "worker transfers",
+                Transfers::new(
+                    root.clone(),
+                    link.clone(),
+                    signals.clone(),
+                    status.clone(),
+                    beside_controller,
+                ),
+            ),
+            status,
+        })
+    }
+
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
+        for poller in [&self.commands, &self.reports, &self.transfers] {
+            poller.update(session);
+        }
+    }
+
+    pub(crate) fn error(&self) -> Option<String> {
+        self.status.error()
+    }
+
+    pub(crate) async fn shutdown(self) -> Result<()> {
+        let commands = self.commands.shutdown().await;
+        let transfers = self.transfers.shutdown().await;
+        commands.and(transfers).and(self.reports.shutdown().await)
+    }
+}

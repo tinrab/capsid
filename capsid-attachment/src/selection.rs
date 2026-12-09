@@ -3,7 +3,7 @@ use capsid_database::target::Target as InstanceTarget;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, logs::LogStream, time::BootTime,
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, logs::LogStream, time::UnixMillis,
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{ExecState, GuestResult};
@@ -46,10 +46,10 @@ pub fn select(
     target: impl Into<InstanceTarget<InstanceId>>,
     attempt: Option<AttemptId>,
     purpose: Purpose,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<Selection> {
     let instance = store.find_instance(target)?;
-    store.pool_access(instance.id, PoolAccess::Lease(boot))?;
+    store.pool_access(instance.id, PoolAccess::Lease(now))?;
     match purpose {
         Purpose::Logs { offset, stream } => {
             select_logs(root, store, &instance, attempt, offset, stream)
@@ -105,9 +105,8 @@ fn on_worker(
     require_online_worker(root, store, node, &[Capability::Attachments])?;
     Ok(Selection::Worker {
         target: Target {
-            node,
-            instance: instance.id,
             attempt,
+            ..Target::of(instance)
         },
     })
 }
@@ -131,11 +130,7 @@ fn select_command(
         )));
     }
 
-    let target = Target {
-        node: instance.worker,
-        instance: instance.id,
-        attempt: instance.attempt,
-    };
+    let target = Target::of(instance);
     check_execution(store, &target, Access::Application)?;
     require_online_worker(root, store, target.node, &[Capability::Attachments])?;
     Ok(Selection::Worker { target })

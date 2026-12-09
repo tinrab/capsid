@@ -52,8 +52,8 @@ def main():
         def workload(name="web"):
             return session.json("workload", "inspect", name)
 
-        def status():
-            return session.json("cluster", "drain-status", nodes[0])
+        def status(node=None):
+            return session.json("cluster", "drain-status", node or nodes[0])
 
         def serving_on(node, name="web"):
             current = workload(name)
@@ -97,8 +97,9 @@ def main():
             return session.execute(
                 "run",
                 "-d",
-                "--node",
-                nodes[0],
+                # A sandbox with a volume moves in the drain, and a pinned one
+                # would stay.
+                *(["--label", "pool=compute"] if mount else ["--node", nodes[0]]),
                 "--name",
                 name,
                 "--memory-mib",
@@ -376,19 +377,18 @@ def main():
         rooms = root / "rooms.toml"
         rooms.write_text(
             'name = "rooms"\nimage = "busybox"\nport = 8080\nidle_ms = 600000\n'
-            f'node = "{nodes[0]}"\negress = "none"\n'
+            'egress = "none"\n'
             'argv = ["/bin/busybox", "sleep", "3600"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
             '[volume]\nsize_mib = 32\npath = "/data"\n'
         )
         session.json("durable", "class", "create", rooms)
         before = session.json("durable", "activate", "rooms/r1", timeout=300)
-        assert before["instance"]["worker"] == nodes[0], before
+        source = before["instance"]["worker"]
+        target = next(node for node in nodes if node != source)
         sandbox = before["durable"]["instance_name"]
         shell(sandbox, "echo durable-data > /data/marker; /bin/busybox sync")
-        session.command(
-            "--json", "cluster", "drain", nodes[0], "--timeout", "300s", "-d"
-        )
+        session.command("--json", "cluster", "drain", source, "--timeout", "300s", "-d")
 
         def followed():
             current = session.json("durable", "inspect", "rooms/r1")
@@ -396,7 +396,7 @@ def main():
             return (
                 current
                 if instance
-                and instance["worker"] == nodes[1]
+                and instance["worker"] == target
                 and current["durable"]["generation"] == 2
                 and current["durable"]["state"] == "running"
                 else None
@@ -408,8 +408,8 @@ def main():
         assert "durable-data" in shell(sandbox, "/bin/busybox cat /data/marker")
         again = session.json("durable", "activate", "rooms/r1", timeout=300)
         assert again["instance"]["id"] == after["instance"]["id"], again
-        session.wait(lambda: status()["phase"] == "drained", timeout=120)
-        session.command("cluster", "resume", nodes[0])
+        session.wait(lambda: status(source)["phase"] == "drained", timeout=120)
+        session.command("cluster", "resume", source)
         session.json("durable", "rm", "rooms/r1")
         session.wait(lambda: session.json("durable", "ls", "rooms") == [], timeout=180)
         session.json("durable", "class", "rm", "rooms")

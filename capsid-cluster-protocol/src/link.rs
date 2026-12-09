@@ -1,0 +1,242 @@
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use capsid_client::Attachment;
+use capsid_core::sync;
+use capsid_error::{Error, Result};
+use capsid_host::{ServiceTask, StateRoot};
+use capsid_identity::{ControlTransport, Credentials, Info};
+use http_body_util::Full;
+use hyper::{
+    body::{Bytes, Incoming},
+    client::conn::http2::{self, SendRequest},
+    http::{Request, Response},
+};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use serde::Serialize;
+use tokio_rustls::client::TlsStream;
+
+use crate::{
+    Call, Controller, HttpError, Route, Traffic,
+    client::{self, connect_tls},
+};
+
+// A controller whose host is gone is noticed while a request waits for it.
+const PING_INTERVAL: Duration = Duration::from_secs(2);
+
+const PING_TIMEOUT: Duration = Duration::from_secs(4);
+
+// A node's connection to the controllers, which its requests share. It stays
+// open between requests, and follows the leader and the node's certificate.
+#[derive(Clone)]
+pub struct Link {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    root: StateRoot,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    certificate: Option<String>,
+    // The controller that answered last.
+    leader: Option<Controller>,
+    open: Vec<Open>,
+}
+
+#[derive(Clone)]
+struct Open {
+    target: Controller,
+    traffic: Traffic,
+    sender: SendRequest<Full<Bytes>>,
+    _connection: Arc<ServiceTask<Error>>,
+}
+
+impl Link {
+    pub fn new(root: StateRoot) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                root,
+                state: Mutex::default(),
+            }),
+        }
+    }
+
+    pub async fn call<C: Call>(
+        &self,
+        info: &Info,
+        credentials: Option<Credentials<'_>>,
+        call: &C,
+    ) -> Result<C::Reply> {
+        let bytes = self
+            .request_bytes(info, credentials, call.route(), call)
+            .await?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| Error::internal("invalid cluster response").with_source(error))
+    }
+
+    pub async fn request_bytes(
+        &self,
+        info: &Info,
+        credentials: Option<Credentials<'_>>,
+        route: Route,
+        body: &impl Serialize,
+    ) -> Result<Vec<u8>> {
+        let body = serde_json::to_vec(body)?;
+        if body.len() > route.request_limit() {
+            return Err(Error::invalid("cluster request exceeds its size limit"));
+        }
+
+        let body = Bytes::from(body);
+        let mut pending = self.controllers(info)?;
+        let mut tried = Vec::new();
+        let mut last = None;
+        while let Some(target) = pending.pop() {
+            if tried.contains(&target) {
+                continue;
+            }
+
+            tried.push(target);
+            let result = client::exchange(self, info, target, credentials, route, body.clone());
+            let error = match result.await {
+                Ok(Ok(bytes)) => {
+                    sync::lock(&self.shared.state).leader = Some(target);
+                    return Ok(bytes);
+                }
+                // The connection still works, whatever the answer.
+                Ok(Err(refusal)) => refusal,
+                Err(error) => {
+                    self.close(target);
+                    error
+                }
+            };
+            self.forget_leader(target);
+            if !client::not_executed(&error) || tried.len() >= client::MAX_ATTEMPTS {
+                return Err(error);
+            }
+
+            if let Some(leader) = client::leader_hint(&error)
+                && info.control_transport == ControlTransport::Tcp
+            {
+                pending.push(Controller::Remote(leader));
+            }
+
+            last = Some(error);
+        }
+        Err(last.unwrap_or_else(|| Error::busy("no controller is reachable")))
+    }
+
+    // The controllers to try, from the end: the one that answered last, then
+    // the node's own, then the others. libp2p control reaches the single
+    // controller by its peer identity.
+    fn controllers(&self, info: &Info) -> Result<Vec<Controller>> {
+        let mut known = Controller::known(&self.shared.root, info)?;
+        if info.control_transport == ControlTransport::Libp2p {
+            known.truncate(1);
+        } else if let Some(leader) = sync::lock(&self.shared.state).leader {
+            known.insert(0, leader);
+        }
+
+        known.reverse();
+        Ok(known)
+    }
+
+    fn forget_leader(&self, target: Controller) {
+        let mut state = sync::lock(&self.shared.state);
+        if state.leader == Some(target) {
+            state.leader = None;
+        }
+    }
+
+    fn close(&self, target: Controller) {
+        sync::lock(&self.shared.state)
+            .open
+            .retain(|open| open.target != target);
+    }
+
+    pub(crate) async fn send(
+        &self,
+        info: &Info,
+        target: Controller,
+        traffic: Traffic,
+        credentials: Option<Credentials<'_>>,
+        request: Request<Full<Bytes>>,
+    ) -> Result<Response<Incoming>> {
+        let mut open = match self.existing(target, traffic, credentials) {
+            Some(open) => open,
+            None => self.open(info, target, traffic, credentials).await?,
+        };
+        open.sender.ready().await.map_err(HttpError::from)?;
+        Ok(open
+            .sender
+            .send_request(request)
+            .await
+            .map_err(HttpError::from)?)
+    }
+
+    fn existing(
+        &self,
+        target: Controller,
+        traffic: Traffic,
+        credentials: Option<Credentials<'_>>,
+    ) -> Option<Open> {
+        let mut state = sync::lock(&self.shared.state);
+        let certificate = credentials.map(|credentials| credentials.certificate);
+        if state.certificate.as_deref() != certificate {
+            state.open.clear();
+            state.certificate = certificate.map(str::to_owned);
+        }
+
+        state.open.retain(|open| !open.sender.is_closed());
+        state
+            .open
+            .iter()
+            .find(|open| open.target == target && open.traffic == traffic)
+            .cloned()
+    }
+
+    async fn open(
+        &self,
+        info: &Info,
+        target: Controller,
+        traffic: Traffic,
+        credentials: Option<Credentials<'_>>,
+    ) -> Result<Open> {
+        let root = &self.shared.root;
+        let stream: TlsStream<Attachment> =
+            connect_tls(root, info, target, traffic, credentials, &[HTTP2]).await?;
+        let (sender, connection) = http2::Builder::new(TokioExecutor::new())
+            .timer(TokioTimer::new())
+            .keep_alive_interval(PING_INTERVAL)
+            .keep_alive_timeout(PING_TIMEOUT)
+            .adaptive_window(true)
+            .handshake(TokioIo::new(stream))
+            .await
+            .map_err(HttpError::from)?;
+        let connection = ServiceTask::spawn("controller connection", |stop| async move {
+            tokio::select! {
+                () = stop.cancelled() => {}
+                _ = connection => {}
+            }
+            Ok(())
+        });
+        let open = Open {
+            target,
+            traffic,
+            sender,
+            _connection: Arc::new(connection),
+        };
+        let mut state = sync::lock(&self.shared.state);
+        // The certificate may have been renewed while this connected.
+        if state.certificate.as_deref() == credentials.map(|credentials| credentials.certificate) {
+            state.open.push(open.clone());
+        }
+        Ok(open)
+    }
+}
+
+pub const HTTP2: &[u8] = b"h2";

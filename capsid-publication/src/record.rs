@@ -4,7 +4,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, ProcessIdentity, WorkloadId,
     publication::{HttpInspection, PublicationTarget, Route},
-    time::{BootId, BootTime},
+    time::{BootId, UnixMillis},
     versions,
 };
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct ConnectionMetrics {
     pub schema_version: u32,
-    pub collected_at: BootTime,
+    pub collected_at: UnixMillis,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

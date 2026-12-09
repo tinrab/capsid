@@ -77,9 +77,9 @@ def start_worker(
     """Start `capsid worker` on the joined state directory `root`.
 
     `ingress` is True for a free loopback endpoint, an endpoint string, or False
-    for none. `namespace` is a network namespace path the worker runs in. With
-    `expect_online`, waits until the controller lists this process as an online
-    agent.
+    for none. `namespace` is a network namespace path the worker runs in. A
+    worker pinned to `cpus` promises no more than those. With `expect_online`,
+    waits until the controller lists this process as an online agent.
     """
     argv = ["nsenter", f"--net={namespace}"] if namespace else []
     if cpus:
@@ -87,6 +87,8 @@ def start_worker(
     argv += [str(session.capsid), "worker", "--state-dir", str(root)]
     if unjailed:
         argv.append("--diagnostic-unjailed")
+    if cpus:
+        argv += ["--cpu-overcommit", "1"]
     for label in labels:
         argv += ["--label", label]
     if ingress:

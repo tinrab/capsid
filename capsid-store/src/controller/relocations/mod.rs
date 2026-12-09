@@ -93,7 +93,8 @@ fn movable(connection: &Connection, instance: &Instance) -> Result<bool> {
 }
 
 // Whether a drain still has to move this instance: it is movable and the
-// drain has not tried yet. A move that failed leaves it to the operator.
+// drain has not tried yet. A move that failed leaves it to the operator, and
+// so does a sandbox pinned to the worker.
 pub(crate) fn drain_pending(
     connection: &Connection,
     instance: &Instance,
@@ -103,7 +104,8 @@ pub(crate) fn drain_pending(
         return Ok(true);
     }
 
-    Ok(movable(connection, instance)?
+    Ok(instance.spec.placement.node.is_none()
+        && movable(connection, instance)?
         && !records::exists(connection, DRAIN_TRIED, params![instance.id, drain])?)
 }
 
@@ -241,6 +243,14 @@ impl ControllerStore {
             ));
         }
 
+        if let Some(node) = instance.spec.placement.node
+            && request.node.is_none()
+        {
+            return Err(StoreError::conflict(format!(
+                "the sandbox is pinned to worker {node}; name the worker to move it to with --node"
+            )));
+        }
+
         if moving(&tx, &instance)?.is_some() {
             return Err(StoreError::busy("the sandbox is already moving"));
         }
@@ -294,7 +304,8 @@ impl ControllerStore {
 
     // Standalone sandboxes with volumes and a restart policy, durable
     // sandboxes with volumes, and service replicas with volumes, whose worker
-    // was lost and that no move has tried to bring back.
+    // was lost, that aren't pinned to it, and that no move has tried to bring
+    // back.
     pub fn recovery_moves(&self) -> Result<Vec<Instance>> {
         let mut found = Vec::new();
         for worker in self.list_lost_workers()? {
@@ -304,6 +315,7 @@ impl ControllerStore {
                 let service = workloads::owner(&self.connection, instance.id)?.is_some();
                 let durable = durables::holds(&self.connection, &instance)?;
                 if instance.spec.mounts.is_empty()
+                    || instance.spec.placement.node.is_some()
                     || !service && !durable && instance.spec.restart.is_never()
                     || instance.desired == DesiredState::Absent
                     || !matches!(instance.observed, ObservedState::Failed { .. })

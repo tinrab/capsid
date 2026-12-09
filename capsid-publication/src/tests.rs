@@ -5,7 +5,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, RevisionId, WorkloadId,
     publication::{PublicationTarget, Route, SAMPLE_MAX_AGE_MS},
-    time::BootTime,
+    time::UnixMillis,
     versions,
 };
 
@@ -41,19 +41,16 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     files::private_directory(&state.publisher(id))?;
     desired_route(&state, id, vec![target()])?;
     let route = load_route(&state.publisher(id).route())?;
-    let boot = BootTime {
-        boot_id: capsid_host::boot_id()?,
-        ms: 1_000,
-    };
+    let now = UnixMillis::from_ms(1_000);
     let mut snapshot = Snapshot {
         http: None,
         metrics: Some(ConnectionMetrics {
             schema_version: versions::STATE_RECORD,
-            collected_at: boot.clone(),
+            collected_at: now,
         }),
         schema_version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: boot.boot_id.clone(),
+        host_boot_id: capsid_host::boot_id()?,
         process: capsid_host::process_identity(process::id())?,
         generation: route.generation,
         bound: true,
@@ -64,21 +61,21 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     let path = state.publisher(id).status();
     capsid_host::atomic_json(&path, &snapshot)?;
     assert!(
-        connection_sample(&state, id, &boot, &boot)?
+        connection_sample(&state, id, now, now)?
             .connections
             .is_empty()
     );
-    assert!(connection_sample(&state, id, &boot, &boot.after(SAMPLE_MAX_AGE_MS + 1)).is_err());
+    assert!(connection_sample(&state, id, now, now.after(SAMPLE_MAX_AGE_MS + 1)).is_err());
     snapshot.metrics = None;
     capsid_host::atomic_json(&path, &snapshot)?;
-    assert!(connection_sample(&state, id, &boot, &boot).is_err());
+    assert!(connection_sample(&state, id, now, now).is_err());
     snapshot.metrics = Some(ConnectionMetrics {
         schema_version: versions::STATE_RECORD,
-        collected_at: boot.clone(),
+        collected_at: now,
     });
     capsid_host::atomic_json(&path, &snapshot)?;
     desired_route(&state, id, Vec::new())?;
-    assert!(connection_sample(&state, id, &boot, &boot).is_err());
+    assert!(connection_sample(&state, id, now, now).is_err());
     Ok(())
 }
 

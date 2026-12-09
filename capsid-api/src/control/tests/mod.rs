@@ -69,7 +69,7 @@ use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::testing::drivers;
 use capsid_store::{
     ClassSource, Scope,
-    testing::{boot, keyring, spec, valid_name},
+    testing::{keyring, spec, valid_name},
 };
 use serde_json::json;
 
@@ -379,9 +379,9 @@ impl World {
             lease_ms: None,
             wait_ms: 5000,
         };
-        let claim =
-            core.store
-                .claim_pool("agents", claim_request.clone(), &boot(), UnixMillis::now())?;
+        let claim = core
+            .store
+            .claim_pool("agents", claim_request.clone(), UnixMillis::now())?;
         let class_spec: ClassSpec = serde_json::from_value(json!({
             "name":"chat","image":"python","port":8080,
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}

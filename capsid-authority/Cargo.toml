@@ -19,7 +19,7 @@ testing = []
 capsid-core.workspace = true
 capsid-database.workspace = true
 capsid-host.workspace = true
-capsid-model.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
 capsid-raft.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

@@ -11,11 +11,8 @@ use capsid_model::{
 
 use crate::{controller::autoscale_queue::*, testing};
 
-fn time(millis: u64) -> BootTime {
-    BootTime {
-        boot_id: "boot".into(),
-        ms: millis,
-    }
+fn time(millis: u64) -> UnixMillis {
+    UnixMillis::from_ms(millis)
 }
 
 fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> {
@@ -32,13 +29,7 @@ fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> 
     let mut control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
     control.observer = Some(ObserverId::new());
     control.observer_started = Some(time(0));
-    store.observe_autoscale(
-        workload.generation,
-        control,
-        None,
-        UnixMillis::now(),
-        &time(0),
-    )?;
+    store.observe_autoscale(workload.generation, control, None, time(0))?;
     let registered = store.put_autoscale_queue(
         "workers",
         &Mutation {
@@ -47,7 +38,7 @@ fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> 
                 reporter: ReporterId::new(),
             },
         },
-        &time(0),
+        time(0),
     )?;
     Ok((
         root,
@@ -113,14 +104,14 @@ fn report(authority: &Authority, workers: Vec<Activity>) -> Report {
 fn test_report_retry_does_not_refresh_and_replacement_fences_old_epoch() -> Result {
     let (root, mut store, workload, authority) = setup()?;
     let mut report = report(&authority, Vec::new());
-    let original = store.report_autoscale_queue("workers", &report, &time(1))?;
-    let replay = store.report_autoscale_queue("workers", &report, &time(6000))?;
+    let original = store.report_autoscale_queue("workers", &report, time(1))?;
+    let replay = store.report_autoscale_queue("workers", &report, time(6000))?;
     assert_eq!(original, replay);
     report.queued = 1;
     report.oldest_waiting_ms = Some(0);
     assert!(
         store
-            .report_autoscale_queue("workers", &report, &time(6001))
+            .report_autoscale_queue("workers", &report, time(6001))
             .is_err()
     );
     let replacement = Mutation {
@@ -130,12 +121,12 @@ fn test_report_retry_does_not_refresh_and_replacement_fences_old_epoch() -> Resu
             reporter: ReporterId::new(),
         },
     };
-    let replaced = store.put_autoscale_queue("workers", &replacement, &time(6002))?;
+    let replaced = store.put_autoscale_queue("workers", &replacement, time(6002))?;
     assert_ne!(replaced.authority, Some(authority));
     report.sequence = 2;
     assert!(
         store
-            .report_autoscale_queue("workers", &report, &time(6003))
+            .report_autoscale_queue("workers", &report, time(6003))
             .is_err()
     );
     drop(store);
@@ -143,7 +134,7 @@ fn test_report_retry_does_not_refresh_and_replacement_fences_old_epoch() -> Resu
         &StateRoot::new(root.path()).controller_db(),
     )?)?;
     assert_eq!(
-        store.put_autoscale_queue("workers", &replacement, &time(6004))?,
+        store.put_autoscale_queue("workers", &replacement, time(6004))?,
         replaced
     );
     assert_eq!(store.find_workload("workers")?.id, workload.id);
@@ -169,23 +160,17 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
             },
         ],
     );
-    let state = store.report_autoscale_queue("workers", &report, &time(1))?;
+    let state = store.report_autoscale_queue("workers", &report, time(1))?;
     let mut control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
     control.demand = Some(Demand::Queue(
         state.observation.ok_or("missing observation")?,
     ));
     assert!(
         store
-            .observe_autoscale(
-                workload.generation,
-                control.clone(),
-                Some(1),
-                UnixMillis::now(),
-                &time(2)
-            )
+            .observe_autoscale(workload.generation, control.clone(), Some(1), time(2))
             .is_err()
     );
-    store.begin_queue_retirement(&control, &workload, &target(&workload, &idle), &time(2))?;
+    store.begin_queue_retirement(&control, &workload, &target(&workload, &idle), time(2))?;
     let retirement = store
         .autoscale_queue(workload.id)?
         .retirement
@@ -200,23 +185,19 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
             target: wrong,
         },
     };
-    assert!(
-        store
-            .put_autoscale_queue("workers", &ack, &time(3))
-            .is_err()
-    );
+    assert!(store.put_autoscale_queue("workers", &ack, time(3)).is_err());
     ack.operation = Operation::AcknowledgeIdle {
         authority,
         retirement: retirement.id,
         target: target(&workload, &idle),
     };
-    store.put_autoscale_queue("workers", &ack, &time(3))?;
+    store.put_autoscale_queue("workers", &ack, time(3))?;
     report.sequence += 1;
     report.workers[0].active = 1;
     report.active = 2;
     assert!(
         store
-            .report_autoscale_queue("workers", &report, &time(4))
+            .report_autoscale_queue("workers", &report, time(4))
             .is_err()
     );
     drop(store);
@@ -231,13 +212,7 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
             .id,
         retirement.id
     );
-    store.observe_autoscale(
-        workload.generation,
-        control,
-        Some(1),
-        UnixMillis::now(),
-        &time(5),
-    )?;
+    store.observe_autoscale(workload.generation, control, Some(1), time(5))?;
     let selected = store.find_workload("workers")?;
     assert_eq!(selected.desired_replicas, 1);
     assert!(matches!(
@@ -258,8 +233,8 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
     let instance = bind(&mut store, &workload, 0)?;
     let workload = store.find_workload("workers")?;
     let control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
-    store.begin_queue_retirement(&control, &workload, &target(&workload, &instance), &time(1))?;
-    let state = store.reconcile_queue_retirement(&workload, Some(&control), &time(10001))?;
+    store.begin_queue_retirement(&control, &workload, &target(&workload, &instance), time(1))?;
+    let state = store.reconcile_queue_retirement(&workload, Some(&control), time(10001))?;
     let retirement = state.retirement.ok_or("missing retirement")?;
     assert!(matches!(retirement.phase, Phase::Cancelling { .. }));
     assert_eq!(
@@ -276,7 +251,7 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
     };
     assert!(
         store
-            .put_autoscale_queue("workers", &idle, &time(10002))
+            .put_autoscale_queue("workers", &idle, time(10002))
             .is_err()
     );
     store.put_autoscale(
@@ -295,7 +270,7 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
     };
     assert!(
         store
-            .put_autoscale_queue("workers", &replace, &time(10003))
+            .put_autoscale_queue("workers", &replace, time(10003))
             .is_err()
     );
     let cancel = Mutation {
@@ -306,8 +281,8 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
             target: retirement.target,
         },
     };
-    store.put_autoscale_queue("workers", &cancel, &time(10004))?;
-    store.put_autoscale_queue("workers", &replace, &time(10005))?;
+    store.put_autoscale_queue("workers", &cancel, time(10004))?;
+    store.put_autoscale_queue("workers", &replace, time(10005))?;
     assert_eq!(store.find_workload("workers")?.desired_replicas, 2);
     Ok(())
 }
@@ -349,13 +324,13 @@ fn test_report_rejects_inconsistent_counts_duplicate_workers_and_stale_attempts(
     for (index, invalid) in cases.iter().enumerate() {
         assert!(
             store
-                .report_autoscale_queue("workers", invalid, &time(1))
+                .report_autoscale_queue("workers", invalid, time(1))
                 .is_err(),
             "accepted invalid report {index}"
         );
         assert!(store.autoscale_queue(workload.id)?.observation.is_none());
     }
-    store.report_autoscale_queue("workers", &valid, &time(1))?;
+    store.report_autoscale_queue("workers", &valid, time(1))?;
     Ok(())
 }
 
@@ -369,18 +344,12 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
             reporter: ReporterId::new(),
         },
     };
-    let accepted = store.put_autoscale_queue("workers", &replacement, &time(1))?;
+    let accepted = store.put_autoscale_queue("workers", &replacement, time(1))?;
     let mut specification: Spec = serde_json::from_value(serde_json::json!({
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
         "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}
     }))?;
-    let removed = store.remove_workload(
-        "workers",
-        RequestId::new(),
-        false,
-        UnixMillis::now(),
-        &testing::boot(),
-    )?;
+    let removed = store.remove_workload("workers", RequestId::new(), false, UnixMillis::now())?;
     for replica in &removed.replicas {
         store.observe_replica(
             workload.id,
@@ -399,7 +368,7 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
     )?;
     assert_ne!(next.id, workload.id);
     assert_eq!(
-        store.put_autoscale_queue("workers", &replacement, &time(2))?,
+        store.put_autoscale_queue("workers", &replacement, time(2))?,
         accepted
     );
     assert!(store.autoscale_queue(next.id)?.authority.is_none());
@@ -411,7 +380,7 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
     };
     assert!(
         store
-            .put_autoscale_queue("workers", &conflicting, &time(3))
+            .put_autoscale_queue("workers", &conflicting, time(3))
             .is_err()
     );
     Ok(())
@@ -423,7 +392,7 @@ fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() 
     let instance = bind(&mut store, &workload, 0)?;
     let workload = store.find_workload("workers")?;
     let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-    store.begin_queue_retirement(&control, &workload, &target(&workload, &instance), &time(1))?;
+    store.begin_queue_retirement(&control, &workload, &target(&workload, &instance), time(1))?;
     let specification = Spec {
         failover: workload.failover,
         template: store.find_workload_revision(workload.revision)?.spec,
@@ -437,7 +406,7 @@ fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() 
         UnixMillis::now(),
     )?;
     assert!(store.get_autoscale(workload.id)?.is_none());
-    store.reconcile_queue_retirements(&time(2))?;
+    store.reconcile_queue_retirements(time(2))?;
     let retirement = store
         .autoscale_queue(workload.id)?
         .retirement
@@ -455,7 +424,7 @@ fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() 
             target: retirement.target,
         },
     };
-    let resolved = store.put_autoscale_queue("workers", &acknowledgement, &time(3))?;
+    let resolved = store.put_autoscale_queue("workers", &acknowledgement, time(3))?;
     assert_eq!(
         resolved.retirement.ok_or("missing retirement")?.phase,
         Phase::Cancelled

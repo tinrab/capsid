@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_attempt::local_channel;
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -13,6 +14,7 @@ use capsid_host::{PublisherDir, StateRoot};
 use capsid_model::{
     AttemptId, Instance, PublishedPort, WorkloadId,
     publication::{HttpInspection, PublicationTarget, Route},
+    time::UnixMillis,
     versions,
 };
 use capsid_protocol::reason;
@@ -233,13 +235,21 @@ impl Publisher<'_> {
                 "service route differs from its declared bindings",
             ));
         }
+
+        // A guest on this host is reached without its worker, so its service
+        // stays up while the daemon restarts.
+        let upstream = if self
+            .root
+            .attempt(instance.attempt)
+            .supervisor()
+            .try_exists()?
+        {
+            Upstream::Guest(local_channel(&self.root, &instance)?)
+        } else {
+            Upstream::Worker(self.workers.open(&self.root, id, target, instance.worker)?)
+        };
         Ok(Endpoint {
-            upstream: Upstream::Worker(self.workers.open(
-                &self.root,
-                id,
-                target,
-                instance.worker,
-            )?),
+            upstream,
             attempt: target.attempt,
             revision: Some(target.revision),
             ports: instance.spec.published_ports,
@@ -268,7 +278,7 @@ impl Publisher<'_> {
             self.snapshot.connections = connections;
             self.snapshot.metrics = Some(ConnectionMetrics {
                 schema_version: versions::STATE_RECORD,
-                collected_at: capsid_host::boot_time()?,
+                collected_at: UnixMillis::now(),
             });
             self.last_sample = Instant::now();
         }

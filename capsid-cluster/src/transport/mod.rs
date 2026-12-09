@@ -5,12 +5,16 @@ mod routes;
 mod service;
 
 use std::{
+    collections::{HashMap, HashSet},
     num::NonZeroU64,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 use capsid_attachment::Broker;
-use capsid_authority::Authority;
+use capsid_authority::{Authority, Leadership};
 use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Registry;
 use capsid_controller::{ExecutionHandle, Request};
@@ -20,15 +24,19 @@ use capsid_identity::{Identity, PeerDigest};
 use capsid_model::time::UnixMillis;
 use tokio::{sync::Semaphore, task};
 
-use crate::egress_authority;
+use crate::{dispatch::Subject, egress_authority};
 
 pub use crate::transport::service::Service;
 
 const MAX_OPERATIONS: u16 = 32;
 
+// Chunks of images, bundles, checkpoints, and volumes read or written at once.
+const MAX_TRANSFERS: usize = 16;
+
 #[derive(Clone)]
 struct Operations {
     general: Arc<Semaphore>,
+    transfers: Arc<Semaphore>,
     egress: Arc<Semaphore>,
 }
 
@@ -36,6 +44,7 @@ impl Default for Operations {
     fn default() -> Self {
         Self {
             general: Arc::new(Semaphore::new(usize::from(MAX_OPERATIONS))),
+            transfers: Arc::new(Semaphore::new(MAX_TRANSFERS)),
             egress: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
         }
     }
@@ -54,6 +63,23 @@ impl Operations {
         .await?
     }
 
+    // Reads or writes a chunk of a file. A transfer waits for its turn, and
+    // the request's deadline bounds the wait.
+    async fn transfer<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let permit = Arc::clone(&self.transfers)
+            .acquire_owned()
+            .await
+            .map_err(|error| Error::internal("cluster transfers are closed").with_source(error))?;
+        task::spawn_blocking(move || {
+            let _permit = permit;
+            operation()
+        })
+        .await?
+    }
+
     async fn drain(&self) {
         let _guard = Arc::clone(&self.general)
             .acquire_many_owned(u32::from(MAX_OPERATIONS))
@@ -61,10 +87,34 @@ impl Operations {
     }
 }
 
-// What one accepted cluster connection serves with: shared state, and what
-// the listener knew about leadership and the peer when it accepted it.
+// Whether this controller serves nodes now, and under which epoch.
+struct Lead {
+    leadership: Leadership,
+    leading: AtomicBool,
+    epoch: AtomicU64,
+}
+
+impl Lead {
+    fn leading(&self) -> bool {
+        self.leading.load(Ordering::Acquire)
+    }
+
+    fn epoch(&self) -> NonZeroU64 {
+        NonZeroU64::new(self.epoch.load(Ordering::Acquire)).unwrap_or(NonZeroU64::MIN)
+    }
+}
+
+// What one request on a cluster connection is served with: shared state, what
+// the listener knows about the peer, and who led when the request arrived.
 #[derive(Clone)]
 struct Connection {
+    lead: Arc<Lead>,
+    // Files that an upload is writing to.
+    uploads: Arc<Mutex<HashSet<Subject>>>,
+    // Open connections of each certificate.
+    clients: Arc<Mutex<HashMap<PeerDigest, usize>>>,
+    // Set on a connection that only gets this answer.
+    refusal: Option<&'static str>,
     root: Arc<StateRoot>,
     authority: Authority,
     identity: Arc<Identity>,
@@ -81,6 +131,15 @@ struct Connection {
 }
 
 impl Connection {
+    // A connection outlives a change of leader, so each request looks again.
+    fn current(&self) -> Self {
+        let mut connection = self.clone();
+        connection.leading = self.lead.leading();
+        connection.leader = self.lead.leadership.leader_address();
+        connection.epoch = self.lead.epoch();
+        connection
+    }
+
     async fn registry<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Registry) -> Result<T> + Send + 'static,

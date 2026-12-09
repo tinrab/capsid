@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_client::Stream;
-use capsid_cluster_protocol::{Binding, REQUEST_TIMEOUT};
+use capsid_cluster_protocol::Binding;
 use capsid_cluster_registry::Registry;
 use capsid_error::{Error, Result};
 use capsid_host::net::{DRAIN_TIMEOUT, splice};
@@ -103,10 +103,10 @@ where
     let (socket, mut bridge) = io::duplex(BRIDGE_BUFFER_BYTES);
     let finished = CancellationToken::new();
     let transfer = splice(&mut stream, &mut bridge, finished.clone());
-    let serving = capsid_host::with_deadline(REQUEST_TIMEOUT, "management request", serve(socket));
+    let serving = serve(socket);
     tokio::pin!(transfer, serving);
     tokio::select! {
-        result = &mut serving => match result? {
+        result = &mut serving => match result {
             Ok(true) => Ok(transfer.await?),
             result => {
                 finished.cancel();

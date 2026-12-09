@@ -352,6 +352,8 @@ pub(crate) struct LogQuery {
     #[serde(default)]
     serial: bool,
     attempt: Option<AttemptId>,
+    #[serde(default)]
+    wait_ms: u64,
 }
 
 async fn logs(
@@ -367,7 +369,11 @@ async fn logs(
     {
         Selection::Complete { result } => Ok(Json(result).into_response()),
         Selection::Worker { target } => {
-            let operation = AttachmentOperation::Logs { offset, stream };
+            let operation = AttachmentOperation::Logs {
+                offset,
+                stream,
+                wait_ms: query.wait_ms,
+            };
             if let Some(plan) = state
                 .relay_plan(target.node, attachments::accepts_proxy(&headers))
                 .await?

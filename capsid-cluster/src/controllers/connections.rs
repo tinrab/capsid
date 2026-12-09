@@ -137,6 +137,7 @@ impl ControllerConnections {
             Controller::Remote(info.primary()?),
             Traffic::Control,
             Some(issued.credentials()),
+            &[],
         )
         .await?;
         let (sender, connection) = http1::handshake(TokioIo::new(stream))

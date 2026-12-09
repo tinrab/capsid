@@ -14,7 +14,7 @@ use capsid_egress::{
 };
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_membership::load_membership;
+use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
     AttemptId, Instance, InstanceId, PendingReason,
     cluster::{Role, WorkerSession},
@@ -108,6 +108,7 @@ pub(crate) struct Job {
 #[derive(Clone)]
 pub struct Source {
     pub(crate) root: StateRoot,
+    link: MemberLink,
     shared: Arc<Mutex<State>>,
     sender: mpsc::Sender<Job>,
 }
@@ -117,9 +118,10 @@ pub(crate) fn unavailable() -> Error {
 }
 
 impl Source {
-    pub(crate) fn new(root: StateRoot, sender: mpsc::Sender<Job>) -> Self {
+    pub(crate) fn new(root: StateRoot, link: MemberLink, sender: mpsc::Sender<Job>) -> Self {
         Self {
             root,
+            link,
             shared: Arc::new(Mutex::new(State {
                 session: None,
                 pending: HashMap::new(),
@@ -309,10 +311,8 @@ impl Source {
         };
         let bytes = time::timeout(
             FORWARD_TIMEOUT,
-            capsid_cluster_protocol::request_bytes(
-                &self.root,
-                &membership.cluster,
-                Some(membership.credentials()),
+            self.link.request_bytes(
+                &membership,
                 route,
                 &AuthorityRequest {
                     version: versions::CLUSTER_PROTOCOL,

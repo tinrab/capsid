@@ -8,6 +8,7 @@ With three, the other two take over within seconds.
 
 This guide starts from a cluster with one controller and [at least one worker](/docs/guides/add-workers).
 The controllers are `10.0.0.10`, `10.0.0.12`, and `10.0.0.13`, and they need to reach each other on port 7000.
+Their clocks should agree to within a second or so, which NTP takes care of on most systems.
 
 Your commands and manifests stay the same, and what's running keeps running.
 The new controllers' hosts become workers as well, so they also get instances.

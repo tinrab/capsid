@@ -34,7 +34,8 @@ const PUT_INTENT: &str = "
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
 const PUT_OUTBOX: &str = "
-    INSERT INTO execution_outbox VALUES (?1, ?2)
+    INSERT INTO execution_outbox (instance, position, record)
+    VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM execution_outbox), ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
 const HEAD: &str = "SELECT sequence, digest FROM execution_head WHERE id = 1";
@@ -59,7 +60,12 @@ const UPDATE_ATTEMPT: &str =
 
 const DROP_ATTEMPT: &str = "DELETE FROM execution_attempts WHERE attempt = ?1";
 
-const LIST_OUTBOX: &str = "SELECT record FROM execution_outbox ORDER BY instance";
+const LIST_OUTBOX: &str = "SELECT record FROM execution_outbox ORDER BY position";
+
+const DEFER_OUTBOX: &str = "
+    UPDATE execution_outbox
+    SET position = (SELECT MAX(position) + 1 FROM execution_outbox)
+    WHERE instance = ?1";
 
 const DELETE_OUTBOX: &str = "DELETE FROM execution_outbox WHERE instance = ?1";
 
@@ -411,8 +417,23 @@ impl WorkerJournal {
             .and_then(|value| value.restore))
     }
 
+    // What the controllers haven't acknowledged yet, the oldest first.
     pub fn list_execution_observations(&self) -> Result<Vec<Observation>> {
         records::list(&self.connection, LIST_OUTBOX, [])
+    }
+
+    // Lets the other observations go before one that the controller refused.
+    pub fn defer_observation(&mut self, id: InstanceId) -> Result<()> {
+        let tx = self.connection.write()?;
+        records::execute(&tx, DEFER_OUTBOX, [id])?;
+        Ok(tx.commit()?)
+    }
+
+    // Differs from its last value when the journal changed, here or through
+    // another connection.
+    pub fn version(&self) -> Result<(i64, u64)> {
+        let others = records::one(&self.connection, "PRAGMA data_version", [])?;
+        Ok((others, self.connection.total_changes()))
     }
 
     pub fn acknowledge_execution(

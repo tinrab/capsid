@@ -5,7 +5,7 @@ use capsid_model::{
         Run, State as JobState,
         group::{self, Group, State},
     },
-    time::BootTime,
+    time::UnixMillis,
     workload::{Lifecycle, State as ReplicaState},
 };
 use rusqlite::{Connection, params};
@@ -60,7 +60,7 @@ struct Eligible {
 fn observe_member(
     tx: &Connection,
     observation: &Observation,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<Option<Eligible>> {
     let Some(mut member) = membership(tx, observation.member.workload)? else {
         return Ok(None);
@@ -103,7 +103,7 @@ fn observe_member(
         JobState::Pending => replica.state == ReplicaState::Pending && instance.is_none(),
         JobState::Retrying { plan, .. } => {
             observation.terminated
-                && plan.not_before.reached_by(boot)
+                && plan.not_before.reached_by(now)
                 && instance.as_ref().is_some_and(|instance| {
                     instance.attempt == plan.attempt
                         && matches!(
@@ -208,13 +208,13 @@ impl ControllerStore {
     pub fn reconcile_job_groups(
         &mut self,
         observations: &[Observation],
-        boot: &BootTime,
+        now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut groups: Vec<Group> = records::list(&tx, LIVE_GROUPS, [])?;
         let mut eligible = Vec::new();
         for observation in observations {
-            eligible.extend(observe_member(&tx, observation, boot)?);
+            eligible.extend(observe_member(&tx, observation, now)?);
         }
 
         dispatch(&tx, &mut groups, eligible)?;

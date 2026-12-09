@@ -7,6 +7,7 @@ use capsid_host::{ServiceTask, StateRoot, remove_synced};
 use capsid_identity::{
     Certificate, ControlTransport, Identity, Info, Membership, SigningRequest, private_read,
 };
+use capsid_membership::MemberLink;
 use capsid_model::{cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use capsid_worker::{Host, HostBudget};
@@ -47,7 +48,8 @@ impl HostWorker {
         }
 
         let root = host.root.clone();
-        let services = Services::start(host, Reach::Controller, None, Some(budget)).await?;
+        let link = MemberLink::new(root.clone(), Role::Worker);
+        let services = Services::start(host, link, Reach::Controller, None, Some(budget)).await?;
         Ok(Some(Self {
             root,
             settings,
@@ -97,7 +99,12 @@ impl HostWorker {
     }
 
     async fn session(&self, stop: &CancellationToken) -> Result<()> {
-        let mut agent = Agent::start(&self.root, Reach::Controller, self.settings.clone())?;
+        let mut agent = Agent::start(
+            &self.root,
+            self.services.link.clone(),
+            Reach::Controller,
+            self.settings.clone(),
+        )?;
         agent.run(&self.services, stop).await
     }
 }

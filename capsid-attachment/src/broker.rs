@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -15,15 +15,15 @@ use capsid_placement::node::Report;
 use capsid_protocol::GuestResult;
 use tokio::{
     io::DuplexStream,
-    sync::{OwnedSemaphorePermit, Semaphore, oneshot},
+    sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch},
     time,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
     Access, Channel, MAX_DATA_STREAMS, MAX_DATA_STREAMS_PER_NODE, MAX_ENTRIES, MAX_STREAMS,
-    MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation, PENDING_TTL, PREPARE_TTL, Registration,
-    Target, Ticket, direct::Grant,
+    MAX_STREAMS_PER_NODE, MAX_STREAMS_PER_PROJECT, MAX_TICKET_BYTES, OFFER_INTERVAL, Operation,
+    PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket, direct::Grant, ticket::MAX_OFFER_BYTES,
 };
 
 // How long a worker may take to answer a guest request once its attachment is open.
@@ -34,6 +34,8 @@ pub(crate) struct Entry {
     pub(crate) ticket: Ticket,
     pub(crate) session: Option<WorkerSession>,
     pub(crate) deadline: Instant,
+    // When a worker last got the ticket in an answer.
+    pub(crate) offered: Option<Instant>,
     // Set once a worker holds transport for this ticket. Workers prepare only after it.
     pub(crate) claimed: bool,
     pub(crate) response: Option<oneshot::Sender<Result<DuplexStream>>>,
@@ -60,6 +62,7 @@ pub struct Broker {
     data: OnceLock<Arc<Semaphore>>,
     data_grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
     pub(crate) entries: Mutex<BTreeMap<TicketId, Entry>>,
+    opened: Mutex<HashMap<NodeId, watch::Sender<u64>>>,
     pub tasks: TaskTracker,
     pub(crate) stop: CancellationToken,
 }
@@ -143,6 +146,20 @@ impl Broker {
         }
     }
 
+    // Wakes when a client opens an attachment to the worker.
+    pub fn opened(&self, node: NodeId) -> watch::Receiver<u64> {
+        sync::lock(&self.opened)
+            .entry(node)
+            .or_insert_with(|| watch::Sender::new(0))
+            .subscribe()
+    }
+
+    fn announce(&self, node: NodeId) {
+        if let Some(opened) = sync::lock(&self.opened).get(&node) {
+            opened.send_modify(|count| *count = count.wrapping_add(1));
+        }
+    }
+
     pub async fn open(self: &Arc<Self>, target: Target, operation: Operation) -> Result<Channel> {
         if serde_json::to_vec(&operation)?.len() > MAX_TICKET_BYTES {
             return Err(Error::invalid(format!(
@@ -151,12 +168,12 @@ impl Broker {
             )));
         }
 
-        let id = TicketId::new();
+        let (id, node) = (TicketId::new(), target.node);
         let cancel = self.stop.child_token();
         let (response, mut receive) = oneshot::channel();
         {
             let mut entries = sync::lock(&self.entries);
-            if self.stop.is_cancelled() || at_capacity(&entries, target.node, &operation) {
+            if self.stop.is_cancelled() || at_capacity(&entries, &target, &operation) {
                 return Err(Error::busy("remote attachment capacity is unavailable"));
             }
 
@@ -171,6 +188,7 @@ impl Broker {
                     },
                     session: None,
                     deadline: Instant::now() + PENDING_TTL,
+                    offered: None,
                     claimed: false,
                     response: Some(response),
                     cancel: cancel.clone(),
@@ -178,6 +196,7 @@ impl Broker {
             );
         }
 
+        self.announce(node);
         let registration = Registration {
             broker: Arc::clone(self),
             id,
@@ -239,18 +258,20 @@ impl Broker {
                     || entry.ticket.target.node != session.node
                     || entry.deadline <= now
                     || entry.response.is_none()
+                    || entry.offered.is_some_and(|at| now < at + OFFER_INTERVAL)
                     || entry.session.is_some_and(|old| old != session)
                 {
                     continue;
                 }
 
                 let size = serde_json::to_vec(&entry.ticket)?.len() + 1;
-                if bytes + size > MAX_TICKET_BYTES {
+                if bytes + size > MAX_OFFER_BYTES {
                     continue;
                 }
 
                 bytes += size;
                 entry.session = Some(session);
+                entry.offered = Some(now);
                 tickets.push(entry.ticket.clone());
             }
         }
@@ -329,7 +350,7 @@ impl Entry {
 
 pub(crate) fn at_capacity(
     entries: &BTreeMap<TicketId, Entry>,
-    node: NodeId,
+    target: &Target,
     operation: &Operation,
 ) -> bool {
     let data = operation.is_data();
@@ -344,9 +365,18 @@ pub(crate) fn at_capacity(
     entries.len() >= MAX_ENTRIES
         || held.clone().count() >= global
         || held
-            .filter(|entry| entry.ticket.target.node == node)
+            .clone()
+            .filter(|entry| entry.ticket.target.node == target.node)
             .count()
             >= per_node
+        || !data
+            && held
+                .filter(|entry| {
+                    entry.ticket.target.node == target.node
+                        && entry.ticket.target.project == target.project
+                })
+                .count()
+                >= MAX_STREAMS_PER_PROJECT
 }
 
 #[cfg(feature = "testing")]

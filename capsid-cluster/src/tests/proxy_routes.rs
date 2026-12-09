@@ -16,7 +16,7 @@ use capsid_placement::node::NodeAddress;
 use capsid_protocol::ContentDigest;
 use capsid_proxy::routes::*;
 use capsid_publication::save_route;
-use capsid_store::{ControllerStore, testing::boot};
+use capsid_store::ControllerStore;
 use capsid_workload::publishers;
 
 use crate::testing::Cluster;
@@ -235,13 +235,9 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
     let mut fixture = Fixture::create()?;
     let poll = fixture.poll();
     fixture.send(&poll)?;
-    fixture.store.remove_workload(
-        fixture.workload,
-        RequestId::new(),
-        false,
-        UnixMillis::now(),
-        &boot(),
-    )?;
+    fixture
+        .store
+        .remove_workload(fixture.workload, RequestId::new(), false, UnixMillis::now())?;
     assert!(!publishers::stopped(
         &StateRoot::new(fixture.cluster.path()),
         &fixture.store,

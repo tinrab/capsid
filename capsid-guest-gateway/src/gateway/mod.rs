@@ -5,6 +5,7 @@ use std::{sync::Arc, time::Duration};
 use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
+use capsid_membership::MemberLink;
 use capsid_model::{
     Isolation, Runtime, RuntimeMode, cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
 };
@@ -18,7 +19,7 @@ use hyper_util::{
 };
 use tokio::{net::UnixStream, sync::watch};
 
-use crate::{GuestCall, GuestOperation, GuestReply, calls};
+use crate::{GuestCall, GuestOperation, GuestReply, calls::GuestCallRequest};
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 
@@ -50,10 +51,11 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(root: StateRoot, mode: RuntimeMode) -> Self {
+    pub fn start(root: StateRoot, mode: RuntimeMode, link: MemberLink) -> Self {
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
             root: root.clone(),
+            link,
             session: current,
         };
         let (handle, task) = listen(root, mode, Arc::new(gateway), HOST_CONNECTIONS);
@@ -81,6 +83,7 @@ impl Service {
 
 struct Gateway {
     root: StateRoot,
+    link: MemberLink,
     session: watch::Receiver<Option<WorkerSession>>,
 }
 
@@ -159,7 +162,7 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
     let decided = async {
         let session =
             (*gateway.session.borrow()).ok_or_else(|| Error::internal("worker is disconnected"))?;
-        calls::call(&gateway.root, session, call).await
+        gateway.link.call(&GuestCallRequest { session, call }).await
     };
     capsid_host::with_deadline(timeout, "guest authority", decided).await?
 }

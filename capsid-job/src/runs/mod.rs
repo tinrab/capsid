@@ -145,8 +145,21 @@ fn admit(context: &Context<'_>, run: &RunSpec) -> Result<(Vec<VolumeMount>, Vec<
     Ok((mounts, workspaces))
 }
 
-pub fn poll(context: &mut Context<'_>) -> Result<()> {
+// Runs that wait for room are tried again when there may be some.
+pub fn poll(context: &mut Context<'_>, room: bool) -> Result<()> {
     for intent in context.store.list_pending_runs()? {
+        if !room
+            && matches!(
+                intent.state,
+                State::Pending {
+                    stage: RunStage::Capacity | RunStage::Quota,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
+
         if context.store.workload_launch(intent.request_id)? {
             continue;
         }

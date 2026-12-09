@@ -1,3 +1,4 @@
+mod boot_time;
 mod conversion;
 mod copy;
 mod deadline;
@@ -16,6 +17,7 @@ mod task;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub use boot_time::BootTime;
 pub use copy::{copy_exact, create_private};
 pub use deadline::{poll_until_async, timed_out, with_deadline};
 pub use error::{Error, Result};

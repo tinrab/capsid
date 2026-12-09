@@ -1,7 +1,7 @@
 use capsid_database::{Result, target::Target};
 use capsid_model::{
     DesiredState, OperationKind, RequestId, WorkloadId, run,
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
     workload::{Lifecycle, State, Workload},
 };
 
@@ -25,7 +25,6 @@ impl ControllerStore {
         id: RequestId,
         volumes: bool,
         wall: UnixMillis,
-        boot: &BootTime,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -49,7 +48,7 @@ impl ControllerStore {
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         job_groups::admit_member_removal(&tx, workload.id)?;
         if workload.state == Lifecycle::Active {
-            jobs::deleting(&tx, &workload, boot)?;
+            jobs::deleting(&tx, &workload, wall)?;
             autoscale::pause(&tx, workload.id, "declaration removal")?;
             workload.state = Lifecycle::Deleting;
             workload.remove_volumes = volumes;

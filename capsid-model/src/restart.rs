@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, Instance, ObservedState, OperationSource, RequestId, StartupStage,
     error::{Error, Result},
-    time::{Backoff, BootTime},
+    time::{Backoff, UnixMillis},
 };
 
 named_enum! {
@@ -43,9 +43,7 @@ pub struct Plan {
 
     pub start_request: RequestId,
 
-    pub delay_ms: u64,
-
-    pub not_before: BootTime,
+    pub not_before: UnixMillis,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +63,7 @@ pub enum Phase {
     Disabled,
 
     Watching {
-        running_since: Option<BootTime>,
+        running_since: Option<UnixMillis>,
     },
 
     Backoff {

@@ -69,6 +69,10 @@ impl UnixMillis {
         Self(self.0.saturating_add(delay_ms))
     }
 
+    pub fn reached_by(self, now: Self) -> bool {
+        self <= now
+    }
+
     pub fn before(self, delay_ms: u64) -> Self {
         Self(self.0.saturating_sub(delay_ms))
     }
@@ -165,46 +169,6 @@ impl FromSql for BootId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BootTime {
-    pub boot_id: BootId,
-
-    pub ms: u64,
-}
-
-impl BootTime {
-    pub fn after(&self, delay_ms: u64) -> Self {
-        Self {
-            boot_id: self.boot_id.clone(),
-            ms: self.ms.saturating_add(delay_ms),
-        }
-    }
-
-    // A deadline from another boot counts its delay again from `boot`, since
-    // the clock it counted on is gone; one from this boot stays as it is.
-    pub fn rebased(&self, boot: &Self, delay_ms: u64) -> Option<Self> {
-        (self.boot_id != boot.boot_id).then(|| boot.after(delay_ms))
-    }
-
-    pub fn reached_by(&self, boot: &Self) -> bool {
-        self.boot_id == boot.boot_id && self.ms <= boot.ms
-    }
-
-    // A deadline from another boot has also passed: the clock it counted on is gone.
-    pub fn expired_by(&self, boot: &Self) -> bool {
-        self.boot_id != boot.boot_id || self.ms <= boot.ms
-    }
-
-    // The time left until this deadline, which is none once `expired_by` holds.
-    pub fn remaining_ms(&self, boot: &Self) -> u64 {
-        if self.boot_id == boot.boot_id {
-            self.ms.saturating_sub(boot.ms)
-        } else {
-            0
-        }
-    }
-}
-
 // Doubling stops here so the shift cannot overflow; `max_ms` caps the delay long before.
 const MAX_DOUBLINGS: u32 = 16;
 
@@ -228,21 +192,6 @@ impl Backoff {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_boot_relative_deadlines_never_compare_different_host_boots() {
-        let boot = BootTime {
-            boot_id: "one".into(),
-            ms: 1000,
-        };
-        let due = boot.after(1000);
-        assert!(!due.reached_by(&boot));
-        assert!(due.reached_by(&boot.after(1000)));
-        assert!(!due.reached_by(&BootTime {
-            boot_id: "two".into(),
-            ms: 9999
-        }));
-    }
 
     #[test]
     fn test_unix_millis_measures_against_record_fields() {

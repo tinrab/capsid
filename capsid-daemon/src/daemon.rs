@@ -39,7 +39,7 @@ use tokio::{runtime, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    actor::{Actor, DURABLE_INTERVAL, PURGE_INTERVAL, REAP_INTERVAL},
+    actor::{Actor, DURABLE_INTERVAL, PURGE_INTERVAL, REAP_INTERVAL, SWEEP_INTERVAL},
     conversion::to_usize,
     host::{Runtime, RuntimeOptions},
     keyring,
@@ -129,7 +129,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let mut shutdown = Shutdown::listen()?;
     cluster.start(node).await?;
     let (controller, receiver) = Channel::create();
-    let commits = store.ledger_commits();
+    let commits = store.commits();
     cluster.attach_execution(controller.execution(Arc::clone(&commits)));
     let actor = controllers.into_actor(root.clone(), store, admission, keyring.clone(), &cluster);
     let actor = thread::spawn(move || actor.run(receiver));
@@ -247,6 +247,7 @@ impl Controllers {
             autoscale: autoscale::Controller::new(),
             sealing: Default::default(),
             leading: false,
+            swept: Every::new(SWEEP_INTERVAL),
             bundles_swept: Every::new(capsid_bundle::SWEEP_INTERVAL),
             reaped: Every::new(REAP_INTERVAL),
             purged: Every::new(PURGE_INTERVAL),

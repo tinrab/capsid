@@ -5,7 +5,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, ProcessIdentity, WorkloadId,
     publication::{HttpInspection, PublicationTarget, SAMPLE_MAX_AGE_MS},
-    time::BootTime,
+    time::UnixMillis,
     versions,
 };
 
@@ -17,14 +17,14 @@ pub struct ConnectionSample {
     pub route_generation: u64,
     pub targets: Vec<PublicationTarget>,
     pub connections: BTreeMap<AttemptId, u32>,
-    pub collected_at: BootTime,
+    pub collected_at: UnixMillis,
 }
 
 pub fn connection_sample(
     root: &StateRoot,
     id: WorkloadId,
-    minimum: &BootTime,
-    boot: &BootTime,
+    minimum: UnixMillis,
+    now: UnixMillis,
 ) -> Result<ConnectionSample> {
     let snapshot =
         read_snapshot(root, id)?.ok_or_else(|| Error::internal("publication sample is missing"))?;
@@ -38,9 +38,9 @@ pub fn connection_sample(
         .metrics
         .ok_or_else(|| Error::internal("publisher does not supply complete connection samples"))?;
     if metrics.schema_version != versions::STATE_RECORD
-        || !metrics.collected_at.reached_by(boot)
-        || !minimum.reached_by(&metrics.collected_at)
-        || boot.ms.saturating_sub(metrics.collected_at.ms) > SAMPLE_MAX_AGE_MS
+        || !metrics.collected_at.reached_by(now)
+        || !minimum.reached_by(metrics.collected_at)
+        || metrics.collected_at.after(SAMPLE_MAX_AGE_MS) < now
     {
         return Err(Error::internal(
             "publication sample is stale or precedes this observer",

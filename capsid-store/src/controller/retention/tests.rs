@@ -1,6 +1,6 @@
 use crate::testing::new_instance;
 use capsid_authority::Authority;
-use capsid_core::{len_u64, testing::Result};
+use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
 
@@ -9,40 +9,12 @@ use crate::{
     testing,
 };
 
-#[test]
-fn test_collection_batches_rotate_between_owners_with_large_histories() -> Result {
-    let mut store = testing::store()?;
-    for name in ["one", "two"] {
-        let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":name, "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},
-            "resources":capsid_model::Resources::default()
-        }))?;
-        let instance = store
-            .create_instance(new_instance(RequestId::new(), spec))?
-            .instance;
-        for _ in 0..(HISTORY_CAPACITY + len_u64(COLLECTION_BATCH)) {
-            let attempt = Attempt {
-                id: AttemptId::new(),
-                instance: instance.id,
-                observed: ObservedState::Stopped { outcome: None },
-            };
-            store.connection.execute_unreplicated(
-                "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
-                params![attempt.id, instance.id, serde_json::to_string(&attempt)?],
-            )?;
-        }
-    }
-    let first = store.list_history_candidates(None)?;
-    assert_eq!(first.len(), COLLECTION_BATCH);
-    let second = store.list_history_candidates(Some(first[0].instance))?;
-    assert_eq!(second.len(), COLLECTION_BATCH);
-    assert_ne!(first[0].instance, second[0].instance);
-    assert!(
-        second
-            .iter()
-            .all(|attempt| attempt.instance == second[0].instance)
-    );
-    Ok(())
+fn candidates(store: &ControllerStore) -> Result<Vec<Attempt>> {
+    let instance = store.find_instance("history")?;
+    remote_candidates(&store.connection, &instance)?
+        .into_iter()
+        .map(|id| Ok(store.find_attempt("history", id)?))
+        .collect()
 }
 
 #[test]
@@ -90,10 +62,10 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     ));
     let stop_request = RequestId::new();
     let stop = store.request_operation(id, stop_request, OperationKind::Stop)?;
-    let candidates = store.list_history_candidates(None)?;
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0].id, creation.instance.attempt);
-    store.prune_attempt(&candidates[0])?;
+    let old = candidates(&store)?;
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].id, creation.instance.attempt);
+    store.prune_attempt(&old[0])?;
     let expired = store
         .find_attempt("history", creation.instance.attempt)
         .err()
@@ -102,13 +74,13 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     assert!(expired.contains("does not belong") && expired.contains("is not retained"));
     // Free another slot, then collect a policy-generated operation as well.
     store.request_operation(id, RequestId::new(), OperationKind::Start)?;
-    let old = store.list_history_candidates(None)?.remove(0);
+    let old = candidates(&store)?.remove(0);
     assert_eq!(old.id, requests[0].attempt.ok_or("missing attempt")?);
     store.prune_attempt(&old)?;
     let current = store.find_instance("history")?;
     store.observe_instance(id, current.attempt, stopped)?;
     store.request_operation(id, RequestId::new(), OperationKind::Start)?;
-    let old = store.list_history_candidates(None)?.remove(0);
+    let old = candidates(&store)?.remove(0);
     assert_eq!(old.id, requests[1].attempt.ok_or("missing attempt")?);
     store.prune_attempt(&old)?;
     drop(store);

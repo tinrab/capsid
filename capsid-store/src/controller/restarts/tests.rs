@@ -35,11 +35,7 @@ fn schedule(store: &mut ControllerStore, instance: &Instance) -> capsid_database
         previous: instance.observed.clone(),
         start_request: RequestId::new(),
         stop_request: RequestId::new(),
-        delay_ms,
-        not_before: BootTime {
-            boot_id: "test".into(),
-            ms: delay_ms,
-        },
+        not_before: UnixMillis::from_ms(delay_ms),
     };
     control.phase = Phase::Backoff {
         plan: Box::new(plan.clone()),
@@ -68,14 +64,11 @@ fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attemp
     assert!(!store.start_restart(
         first.id,
         &plan,
-        &BootTime {
-            boot_id: "test".into(),
-            ms: 999
-        },
+        UnixMillis::from_ms(plan.not_before.as_ms() - 1),
         &[worker(first.worker)]
     )?);
-    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[worker(first.worker)])?);
-    assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[worker(first.worker)])?);
+    assert!(store.start_restart(first.id, &plan, plan.not_before, &[worker(first.worker)])?);
+    assert!(!store.start_restart(first.id, &plan, plan.not_before, &[worker(first.worker)])?);
     let next = store.find_instance("retry")?;
     assert_ne!(next.attempt, first.attempt);
     assert_eq!(next.restart.restarts, 1);
@@ -108,7 +101,7 @@ fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_l
         store.find_instance("retry")?.restart.phase,
         Phase::Suspended
     );
-    assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[worker(first.worker)])?);
+    assert!(!store.start_restart(first.id, &plan, plan.not_before, &[worker(first.worker)])?);
     store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
     store.request_operation(first.id, stop, OperationKind::Stop)?;
     let current = store.find_instance("retry")?;
@@ -148,7 +141,7 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
         Phase::Backoff { .. }
     ));
     store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
-    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[worker(first.worker)])?);
+    assert!(store.start_restart(first.id, &plan, plan.not_before, &[worker(first.worker)])?);
     assert_eq!(store.list_attempts("retry")?[0].observed, unknown);
     Ok(())
 }
@@ -230,7 +223,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
     previous.observed = failed.clone();
     let plan = schedule(&mut store, &previous)?;
     // The worker has not reported that the failed VM ended.
-    assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[worker(node)])?);
+    assert!(!store.start_restart(first.id, &plan, plan.not_before, &[worker(node)])?);
     let mut observed = command.instance.clone();
     observed.observed = failed.clone();
     store.worker_observation(
@@ -257,17 +250,17 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
     // the worker gained since does not move it.
     assert!(
         store
-            .start_restart(first.id, &plan, &plan.not_before, &[])
+            .start_restart(first.id, &plan, plan.not_before, &[])
             .is_err()
     );
     assert!(
         store
-            .start_restart(first.id, &plan, &plan.not_before, &[worker(NodeId::new())])
+            .start_restart(first.id, &plan, plan.not_before, &[worker(NodeId::new())])
             .is_err()
     );
     let tainted = labelled(node, "", "pool=x")?;
-    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[tainted])?);
-    assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[worker(node)])?);
+    assert!(store.start_restart(first.id, &plan, plan.not_before, &[tainted])?);
+    assert!(!store.start_restart(first.id, &plan, plan.not_before, &[worker(node)])?);
     let next = store.find_instance("remote")?;
     assert_ne!(next.attempt, first.attempt);
     assert_eq!(next.worker, node);
@@ -296,18 +289,18 @@ fn test_a_restart_moves_an_instance_off_a_lost_worker() -> Result {
     let plan = schedule(&mut store, &failed)?;
     assert!(
         store
-            .start_restart(first.id, &plan, &plan.not_before, &[worker(lost)])
+            .start_restart(first.id, &plan, plan.not_before, &[worker(lost)])
             .is_err()
     );
     // The rules it was placed with still choose its next worker.
     let elsewhere = labelled(NodeId::new(), "zone=a", "")?;
     assert!(
         store
-            .start_restart(first.id, &plan, &plan.not_before, &[elsewhere])
+            .start_restart(first.id, &plan, plan.not_before, &[elsewhere])
             .is_err()
     );
     let placed = labelled(other, "zone=b", "")?;
-    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[placed])?);
+    assert!(store.start_restart(first.id, &plan, plan.not_before, &[placed])?);
     let next = store.find_instance("remote")?;
     assert_eq!(next.worker, other);
     assert_ne!(next.attempt, first.attempt);

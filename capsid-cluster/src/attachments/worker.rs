@@ -1,23 +1,28 @@
 use std::{
-    collections::BTreeMap, fs, num::NonZeroU16, os::unix::net::UnixStream, path::PathBuf, thread,
-    time::Duration,
+    collections::BTreeMap,
+    fs,
+    num::NonZeroU16,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
 };
 
 use capsid_attachment::{
-    self as attachment, AttachmentPoll, Failure, MAX_DATA_STREAMS_PER_NODE, Operation, Ticket,
-    direct::Handshake,
+    self as attachment, AttachmentPoll, Failure, MAX_DATA_STREAMS_PER_NODE, MAX_LOG_WAIT,
+    Operation, Ticket, direct::Handshake,
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::Claim;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated};
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateRoot,
+    AttemptDir, StateRoot,
     net::{self, write_frame},
 };
-use capsid_membership::load_membership;
+use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, RequestId, TicketId, Validate,
+    AttemptId, DesiredState, Instance, ObservedState, RequestId, TicketId, Validate,
     cluster::{Role, WorkerSession},
     logs::RetainedLog,
     management as remote,
@@ -43,7 +48,11 @@ use crate::{
     polling::{SessionPoller, SessionWork},
 };
 
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
+// How long the loop waits after an error.
+const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+// How often a read that waits looks at the log.
+const LOG_INTERVAL: Duration = Duration::from_millis(50);
 
 const IMAGE_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -53,19 +62,22 @@ const GUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Attachments {
     poller: SessionPoller<WorkerSession>,
+    link: MemberLink,
 }
 
 impl Attachments {
-    pub fn start(root: StateRoot, management: ManagementHandle) -> Self {
+    pub fn start(root: StateRoot, link: MemberLink, management: ManagementHandle) -> Self {
         let work = Tickets {
             root,
+            link: link.clone(),
             management,
             channels: JoinSet::new(),
             active: BTreeMap::new(),
             poll_error: Repeated::default(),
         };
         Self {
-            poller: SessionPoller::start("worker attachment poll", POLL_INTERVAL, work),
+            poller: SessionPoller::start("worker attachment poll", work),
+            link,
         }
     }
 
@@ -73,6 +85,7 @@ impl Attachments {
         direct_worker::Context {
             current: self.poller.subscribe(),
             management,
+            link: self.link.clone(),
         }
     }
 
@@ -87,6 +100,7 @@ impl Attachments {
 
 struct Tickets {
     root: StateRoot,
+    link: MemberLink,
     management: ManagementHandle,
     channels: JoinSet<TicketId>,
     // Ticket identifiers in flight, mapped to whether each one moves data.
@@ -133,20 +147,15 @@ impl SessionWork<WorkerSession> for Tickets {
             }
         }
 
-        let result = async {
-            let member = load_membership(&self.root, Role::Worker)?;
-            capsid_cluster_protocol::call(
-                &self.root,
-                &member.cluster,
-                Some(member.credentials()),
-                &AttachmentPoll { session },
-            )
-            .await
-        }
-        .await;
+        let result = self.link.call(&AttachmentPoll { session }).await;
         self.report(&result);
-        for ticket in result.into_iter().flatten() {
-            self.serve(session, ticket);
+        match result {
+            Ok(tickets) => {
+                for ticket in tickets {
+                    self.serve(session, ticket);
+                }
+            }
+            Err(_) => time::sleep(RETRY_INTERVAL).await,
         }
     }
 
@@ -166,6 +175,19 @@ pub enum Prepared {
     WorkspaceData(UnixStream),
     Result(Vec<u8>),
     Stream(UnixStream),
+}
+
+fn ended(directory: &AttemptDir) -> Result<bool> {
+    let snapshot: Option<Snapshot> = capsid_host::read_json_optional(&directory.status())?;
+    Ok(snapshot.is_some_and(|snapshot| {
+        matches!(
+            snapshot.observed,
+            ObservedState::Stopped { .. }
+                | ObservedState::Failed { .. }
+                | ObservedState::Unknown { .. }
+                | ObservedState::Removed
+        )
+    }))
 }
 
 fn validate_workspace_action(action: &capsid_protocol::GuestAction) -> Result<()> {
@@ -209,13 +231,28 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
     }
 
     let directory = root.attempt(ticket.target.attempt);
-    if let Operation::Logs { offset, stream } = ticket.operation {
-        // An attempt that has not started its application has no output yet.
-        let log =
-            capsid_host::read_json_optional::<RetainedLog>(&directory.join(stream.file_name()))?
-                .unwrap_or_default();
-        log.validate()?;
-        return framed(&log.chunk(offset));
+    if let Operation::Logs {
+        offset,
+        stream,
+        wait_ms,
+    } = ticket.operation
+    {
+        let deadline = Instant::now() + Duration::from_millis(wait_ms).min(MAX_LOG_WAIT);
+        loop {
+            // Read before the log, so an attempt that ends has all its output.
+            let ended = ended(&directory)?;
+            // An attempt that has not started its application has no output yet.
+            let log = capsid_host::read_json_optional::<RetainedLog>(
+                &directory.join(stream.file_name()),
+            )?
+            .unwrap_or_default();
+            log.validate()?;
+            if log.end > offset || ended || Instant::now() >= deadline {
+                return framed(&log.chunk(offset));
+            }
+
+            thread::sleep(LOG_INTERVAL);
+        }
     }
 
     if let Operation::Result { offset } = ticket.operation {
@@ -620,9 +657,11 @@ mod tests {
             operation: Operation::Logs {
                 offset: 0,
                 stream: LogStream::Application,
+                wait_ms: 0,
             },
         };
         let crossed = ticket(Target {
+            project: capsid_model::ProjectId::DEFAULT,
             node: session.node,
             instance: accepted[0].id,
             attempt: accepted[1].attempt,
@@ -637,6 +676,7 @@ mod tests {
             "{refused}"
         );
         let elsewhere = ticket(Target {
+            project: capsid_model::ProjectId::DEFAULT,
             node: NodeId::new(),
             instance: accepted[0].id,
             attempt: accepted[0].attempt,
@@ -649,6 +689,7 @@ mod tests {
             root,
             session,
             &ticket(Target {
+                project: capsid_model::ProjectId::DEFAULT,
                 node: session.node,
                 instance: accepted[0].id,
                 attempt: accepted[0].attempt,

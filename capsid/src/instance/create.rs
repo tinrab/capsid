@@ -680,7 +680,8 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
     let path = route::run(request);
     let mut observed = wait::Observed::new(client, path, response);
     let mut previous = None;
-    wait::until(
+    wait::until_changed(
+        client,
         RUN_TIMEOUT,
         async || {
             let intent = match observed.next().await? {
@@ -723,7 +724,8 @@ fn stage_name(stage: RunStage) -> &'static str {
 
 async fn wait_removed(client: &Client, instance: InstanceId) -> Result<()> {
     let path = route::instance(instance);
-    wait::until(
+    wait::until_changed(
+        client,
         REMOVAL_TIMEOUT,
         async || {
             let current: Instance = client.get(&path).await?;

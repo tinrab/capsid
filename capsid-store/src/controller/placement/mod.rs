@@ -48,7 +48,9 @@ const RELEASE: &str = "DELETE FROM placement_holds WHERE request = ?1 OR expires
 
 const WORKLOAD_ID: &str = "SELECT id FROM workloads WHERE project = ?1 AND name = ?2";
 
-const LIST_INSTANCES: &str = "SELECT record FROM instances";
+const LIVE_INSTANCES: &str = "SELECT record FROM instances WHERE state <> 'removed'";
+
+const WORKER_IMAGES: &str = "SELECT DISTINCT worker, image FROM instances";
 
 // Room on a worker kept for the instance that preempted others there, so that
 // no other placement takes it while the victims stop.
@@ -500,21 +502,12 @@ fn gather<'a>(
         })
         .collect::<Result<Vec<_>>>()?;
     let on_candidate = |worker: NodeId| nodes.iter().any(|node| node.candidate.node == worker);
-    let instances: Vec<Instance> = records::list(connection, LIST_INSTANCES, [])?;
+    let instances: Vec<Instance> = records::list(connection, LIVE_INSTANCES, [])?;
     let mut residents = Vec::new();
     let mut spare = BTreeMap::new();
-    let mut images: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for instance in instances {
         let worker = instance.worker;
         if !on_candidate(worker) {
-            continue;
-        }
-
-        images
-            .entry(worker)
-            .or_default()
-            .insert(instance.spec.image.clone());
-        if instance.observed == ObservedState::Removed {
             continue;
         }
 
@@ -533,6 +526,14 @@ fn gather<'a>(
             standing,
             demand: Demand::from(&instance.spec),
         });
+    }
+
+    // Removed instances count here: their images are likely still there.
+    let mut images: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for (worker, image) in records::rows(connection, WORKER_IMAGES, [], |row| {
+        Ok((row.get::<_, NodeId>(0)?, row.get(1)?))
+    })? {
+        images.entry(worker).or_default().insert(image);
     }
 
     let holds: Vec<Hold> = records::list(connection, HOLDS, [UnixMillis::now()])?;

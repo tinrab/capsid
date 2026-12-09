@@ -14,7 +14,7 @@ use capsid_model::{
     cluster::{Labels, Role, WorkerSession},
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
 };
 use capsid_placement::{
     Candidate,
@@ -104,11 +104,6 @@ pub fn small_spec(name: impl Into<String>) -> InstanceSpec {
         },
         ..spec(name)
     }
-}
-
-// The host's boot time now, for store methods that stamp the current boot.
-pub fn boot() -> BootTime {
-    capsid_host::boot_time().unwrap_or_else(|error| panic!("cannot read the boot time: {error}"))
 }
 
 // A controller store in its own temporary directory, for tests that never reopen it.

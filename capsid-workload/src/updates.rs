@@ -83,7 +83,7 @@ impl Update<'_> {
     }
 
     fn start(&self, context: &mut Context<'_>) -> Result<()> {
-        let deadline = context.boot.after(self.rollout.settings.ready_timeout_ms);
+        let deadline = context.wall.after(self.rollout.settings.ready_timeout_ms);
         let phase = UpdatePhase::Starting {
             deadline,
             ready_since: None,
@@ -150,7 +150,7 @@ fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
 
             let candidate =
                 candidate.ok_or_else(|| Error::internal("candidate instance disappeared"))?;
-            if ready_since.is_none() && deadline.expired_by(&context.boot) {
+            if ready_since.is_none() && deadline.reached_by(context.wall) {
                 return Err(Error::timed_out(format!(
                     "candidate startup/readiness deadline expired; {}",
                     candidate.observed
@@ -164,11 +164,11 @@ fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
                     None if healthy_ms > 0 => {
                         let phase = UpdatePhase::Starting {
                             deadline: deadline.clone(),
-                            ready_since: Some(context.boot.clone()),
+                            ready_since: Some(context.wall),
                         };
                         return update.enter(context, phase, None);
                     }
-                    Some(since) if !since.after(healthy_ms).expired_by(&context.boot) => {
+                    Some(since) if !since.after(healthy_ms).reached_by(context.wall) => {
                         return Ok(());
                     }
                     _ => {}
@@ -339,7 +339,7 @@ fn switch(
     }
 
     if matches!(rollout.phase, UpdatePhase::Switching) {
-        let deadline = context.boot.after(rollout.settings.drain_timeout_ms);
+        let deadline = context.wall.after(rollout.settings.drain_timeout_ms);
         update.enter(context, UpdatePhase::Draining { deadline }, None)
     } else {
         update.enter(context, UpdatePhase::Retiring, None)
@@ -380,7 +380,7 @@ fn traffic_moved(
     }
 
     let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline }
-        if !deadline.expired_by(&context.boot));
+        if !deadline.reached_by(context.wall));
     let connected = publication
         .connections
         .get(&old.attempt)

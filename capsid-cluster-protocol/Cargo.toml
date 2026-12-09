@@ -24,7 +24,7 @@ capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper = { workspace = true, features = ["client", "server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true

@@ -28,7 +28,7 @@ use crate::{
 const WORKLOAD_OWNER: &str = "
     SELECT w.record, i.creation_request FROM instances i
     JOIN workload_launches l ON l.request = i.creation_request
-    JOIN workloads w ON w.id = l.workload
+    JOIN workload_records w ON w.id = l.workload
     WHERE i.id = ?1";
 
 const ATTACHED_INSTANCES: &str = "

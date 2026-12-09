@@ -40,6 +40,8 @@ pub enum Route {
     Heartbeat,
     Disconnect,
     Execution,
+    Observations,
+    Image,
     Artifact,
     Upload,
     Egress,
@@ -105,7 +107,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 31] = [
+    const ALL: [Self; 33] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -124,6 +126,8 @@ impl Route {
         Self::Heartbeat,
         Self::Disconnect,
         Self::Execution,
+        Self::Observations,
+        Self::Image,
         Self::Artifact,
         Self::Upload,
         Self::Egress,
@@ -173,6 +177,8 @@ impl Route {
             Self::Heartbeat => leader("/worker/v1/heartbeat"),
             Self::Disconnect => leader("/worker/v1/disconnect"),
             Self::Execution => execution("/worker/v1/execution"),
+            Self::Observations => execution("/worker/v1/observations"),
+            Self::Image => execution("/worker/v1/image"),
             Self::Artifact => Attributes {
                 response_limit: EXECUTION_BODY_LIMIT,
                 ..post("/worker/v1/artifact", Leader, Bulk, BODY_LIMIT)

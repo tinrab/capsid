@@ -5,8 +5,7 @@ use capsid_model::cluster::Role;
 use serde::{Serialize, Serializer, de::DeserializeOwned};
 
 use crate::{
-    BindRequest, Binding, Check, Enrollment, HostEnrollment, Renewal, Route,
-    client::request,
+    BindRequest, Binding, Check, Enrollment, HostEnrollment, Link, Renewal, Route,
     relay::{RelayAssignment, RelayPoll},
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
 };
@@ -58,7 +57,7 @@ pub async fn call<C: Call>(
     credentials: Option<Credentials<'_>>,
     call: &C,
 ) -> Result<C::Reply> {
-    request(root, info, credentials, call.route(), call).await
+    Link::new(root.clone()).call(info, credentials, call).await
 }
 
 macro_rules! calls {

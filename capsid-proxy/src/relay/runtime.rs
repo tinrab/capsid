@@ -26,7 +26,7 @@ use capsid_host::{
 };
 use capsid_identity::private_read;
 use capsid_membership::{
-    self as membership, Renewer,
+    self as membership, MemberLink, Renewer,
     p2p::{self, Network, PeerTraffic},
 };
 use capsid_model::{AgentTag, NodeId, ProcessIdentity, cluster::Role, time::BootId, versions};
@@ -372,6 +372,7 @@ impl Endpoint {
 
 struct Relay<'a> {
     root: &'a StateRoot,
+    link: MemberLink,
     renewer: Renewer,
     journal: WorkerJournal,
     agent: AgentTag,
@@ -411,6 +412,7 @@ impl<'a> Relay<'a> {
         };
         let relay = Self {
             root,
+            link: MemberLink::new(root.to_owned(), Role::Proxy),
             renewer,
             journal,
             agent: tag,
@@ -437,13 +439,7 @@ impl<'a> Relay<'a> {
             destination: self.status.destination,
             workers: self.acknowledged.clone(),
         });
-        let response = capsid_cluster_protocol::call(
-            self.root,
-            &member.cluster,
-            Some(member.credentials()),
-            request,
-        )
-        .await;
+        let response = self.link.call_as(member, request).await;
         match response {
             Ok(snapshot) => self.apply(snapshot)?,
             Err(error) if agent::fatal(&error) => return Err(error),

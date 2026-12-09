@@ -2,7 +2,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, StartupStage,
     failure::{self, Loss, LostWorker, Phase, WORKER_LOST},
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
     volume::{self, Volume, backup},
 };
 use rusqlite::{Connection, params};
@@ -11,7 +11,8 @@ use crate::controller::{ControllerStore, volumes::update_volume};
 
 const LOST: &str = "SELECT record FROM lost_workers WHERE node = ?1";
 
-const ON_WORKER: &str = "SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";
+const ON_WORKER: &str = "
+    SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const VOLUMES_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state != 'removed' ORDER BY rowid";
@@ -221,7 +222,7 @@ impl ControllerStore {
     pub fn observe_worker_availability(
         &mut self,
         epoch: u64,
-        boot: &BootTime,
+        now: UnixMillis,
         workers: &[WorkerPresence],
     ) -> Result<()> {
         let tx = self.connection.write()?;
@@ -243,9 +244,7 @@ impl ControllerStore {
 
             let mut next = match &current {
                 Some(value)
-                    if value.phase == Phase::Unavailable
-                        || value.controller_epoch == epoch
-                            && value.deadline.boot_id == boot.boot_id =>
+                    if value.phase == Phase::Unavailable || value.controller_epoch == epoch =>
                 {
                     value.clone()
                 }
@@ -253,11 +252,11 @@ impl ControllerStore {
                     node: worker.node,
                     incident: RequestId::new(),
                     controller_epoch: epoch,
-                    deadline: boot.after(failure::GRACE_MS),
+                    deadline: now.after(failure::GRACE_MS),
                     phase: Phase::Suspected,
                 },
             };
-            if next.phase == Phase::Suspected && next.deadline.reached_by(boot) {
+            if next.phase == Phase::Suspected && next.deadline.reached_by(now) {
                 next.phase = Phase::Unavailable;
             }
             if current.as_ref() != Some(&next) {

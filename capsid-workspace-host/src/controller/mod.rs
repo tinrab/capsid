@@ -75,7 +75,7 @@ impl Controller {
         self.grants.poll(context)?;
         self.mounts.poll(context)?;
         self.collect(context)?;
-        let values = context.store.list_workspaces()?;
+        let values = context.store.list_changing_workspaces()?;
         if values.is_empty() {
             return Ok(());
         }
@@ -191,11 +191,7 @@ fn select_target(
         Side::Client => (Access::WorkspaceClient, Capability::WorkspaceData),
     };
     let node = instance.worker;
-    let target = Target {
-        node,
-        instance: instance.id,
-        attempt: instance.attempt,
-    };
+    let target = Target::of(instance);
     attachment::check(store, &target, access, now)?;
     require_online_worker(root, store, node, &[Capability::Attachments, capability])?;
     Ok(target)

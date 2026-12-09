@@ -29,6 +29,8 @@ from registry_fixture import RegistryFixture
 
 COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
 HOST_TAINT = "host=controller"
+CLOCK_OFFSETS_MS = (0, 3000, -3000)
+MIN_HEALTHY_MS = 30000
 TICK = "n=0; while :; do n=$((n+1)); echo $n > /tmp/ticks; sleep 1; done"
 LOOP = "while :; do sleep 1; done"
 # Two candidates are left when a leader dies, so this many elections without the
@@ -73,6 +75,9 @@ def main():
             state = root / f"c{index}"
             state.mkdir(mode=0o700)
             (state / "faults").mkdir(mode=0o700)
+            # Three hosts' clocks never agree exactly.
+            offset = CLOCK_OFFSETS_MS[index]
+            (state / "faults" / "clock_offset_ms").write_text(str(offset))
             logs = args.report_dir / f"c{index}"
             logs.mkdir(mode=0o700)
             api = free_endpoint()
@@ -200,15 +205,17 @@ def main():
                     return entry["controller_epoch"]
             return None
 
-        def fail_over(seam):
-            """Kill the leader once it reaches `seam`, then return the new leader."""
+        def fail_over(seam=None):
+            """Kill the leader, once it reaches `seam` if given, then return the new one."""
             old = leader()
-            reached = old.root / "faults" / f"{seam}.reached"
-            old.wait(reached.exists, 120)
+            if seam:
+                reached = old.root / "faults" / f"{seam}.reached"
+                old.wait(reached.exists, 120)
             before = node_epoch(old)
             term = status(old)["term"]
             old.crash_daemon()
-            release(seam)
+            if seam:
+                release(seam)
             new = leader(excluding=old)
             assert status(new)["term"] > term
             # The replicated registry shows the old session until the worker
@@ -452,6 +459,50 @@ def main():
         assert live_vmms() == 1
         report.check("rollout_survives_leader_loss_with_one_candidate_and_old_removed")
 
+        # The candidate has been ready for part of `min_healthy_ms` when its
+        # leader dies, and the next leader counts on from there.
+        settled = after["workload"]["revision"]
+        current.command(
+            "deploy",
+            "-d",
+            definition(
+                "service",
+                "echo v3; " + LOOP,
+                kind="service",
+                tables=f"[update]\nmin_healthy_ms = {MIN_HEALTHY_MS}\n",
+            ),
+        )
+
+        def healthy_since(controller):
+            replica = inspect(controller, "service")["workload"]["replicas"][0]
+            phase = (replica.get("rollout") or {}).get("phase", {})
+            if phase.get("kind") != "starting" or not phase.get("ready_since"):
+                return None
+            return {key: phase[key] for key in ("ready_since", "deadline")}
+
+        since = current.wait(lambda: healthy_since(current), 120)
+        old, current = fail_over()
+        assert current.wait(lambda: healthy_since(current), 60) == since
+        before = {"workload": {"revision": settled}}
+        current.wait(rolled, 120)
+        remember(execution, identities, ("attempts",))
+        current.wait(lambda: live_vmms() == 1, 60)
+        rejoin(old, current)
+        report.check("a_rollout_keeps_its_healthy_time_and_deadline_under_a_new_leader")
+
+        # The only worker that may run the service drains, so the drain waits.
+        current.command("cluster", "drain", node, "--timeout", "600s", "-d")
+        draining = current.json("cluster", "drain-status", node)
+        assert draining["phase"] != "drained", draining
+        old, current = fail_over()
+        continued = current.json("cluster", "drain-status", node)
+        assert continued["policy"] == draining["policy"], (draining, continued)
+        assert continued["phase"] != "drained", continued
+        current.command("cluster", "resume", node)
+        assert inspect(current, "service")["instance"]["observed"]["kind"] == "running"
+        rejoin(old, current)
+        report.check("a_drain_keeps_its_deadline_under_a_new_leader")
+
         pause("workload_deleting")
         removal = subprocess.Popen(
             [
@@ -552,8 +603,8 @@ def main():
         rooms = root / "rooms.toml"
         rooms.write_text(
             'name = "rooms"\nimage = "prepared"\nport = 8080\nidle_ms = 15000\n'
-            f'node = "{node}"\negress = "none"\n'
-            'argv = ["/bin/sh", "-c", "sleep 600"]\n'
+            'egress = "none"\nargv = ["/bin/sh", "-c", "sleep 600"]\n'
+            f'[placement]\nnode = "{node}"\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
         )
         current.json("durable", "class", "create", rooms)

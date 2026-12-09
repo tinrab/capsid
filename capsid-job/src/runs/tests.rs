@@ -59,7 +59,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     ));
     preparation["state"] = prepared;
     catalog.update_preparation(id, &preparation)?;
-    poll(&mut core.context()?)?;
+    poll(&mut core.context()?, true)?;
     let retained = core
         .store
         .get_run_intent(request)?
@@ -90,7 +90,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         RunResponse::Pending(_)
     ));
     online_worker(root, &core.store, candidate(node()).report)?;
-    poll(&mut core.context()?)?;
+    poll(&mut core.context()?, true)?;
     if target.is_some() {
         assert!(
             core.store.get_creation(request)?.is_none(),
@@ -104,7 +104,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         assert_eq!(retained.source, RunSource::Preparation { preparation: id });
         assert!(core.store.get_creation(cancelled)?.is_none());
         cancel(&mut core.store, request)?;
-        poll(&mut core.context()?)?;
+        poll(&mut core.context()?, true)?;
         assert_eq!(
             core.store.list_instances()?,
             [] as [capsid_model::Instance; 0]
@@ -175,9 +175,9 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
         },
     )?;
     // No worker is online.
-    poll(&mut core.context()?)?;
+    poll(&mut core.context()?, true)?;
     testing::reopen_store(&mut core)?;
-    poll(&mut core.context()?)?;
+    poll(&mut core.context()?, true)?;
     let intent = core
         .store
         .get_run_intent(request)?

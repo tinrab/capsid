@@ -36,7 +36,7 @@ pub fn ready(context: &Context<'_>, instance: &Instance) -> Result<bool> {
     };
     Ok(snapshot.schema_version == versions::STATE_RECORD
         && snapshot.attempt == instance.attempt
-        && snapshot.host_boot_id == context.boot.boot_id
+        && snapshot.host_boot_id == capsid_host::boot_id()?
         && capsid_host::process_is_live(&snapshot.supervisor)?
         && capsid_host::process_is_live(process)?
         && snapshot
@@ -73,7 +73,7 @@ pub fn commit_claim(context: &mut Context<'_>, claim: Claim) -> Result<Claim> {
         return Ok(claim);
     };
     let request = claim.request.request_id;
-    if selection.deadline.expired_by(&context.boot) {
+    if selection.expires_at.reached_by(context.wall) {
         return Ok(context.store.end_pool_claim(request, End::Expired, None)?);
     }
 
@@ -206,14 +206,14 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, member: &mut Member) ->
     }
 
     if member.ready_deadline.is_none() {
-        let deadline = context.boot.after(record.spec.ready_timeout_ms);
+        let deadline = context.wall.after(record.spec.ready_timeout_ms);
         *member = context.store.pool_readiness_deadline(member, deadline)?;
     }
 
     let expired = member
         .ready_deadline
         .as_ref()
-        .is_some_and(|deadline| deadline.expired_by(&context.boot));
+        .is_some_and(|deadline| deadline.reached_by(context.wall));
     if expired
         || member.state == MemberState::Ready
         || !matches!(
@@ -237,9 +237,7 @@ fn poll_claim(context: &mut Context<'_>, record: &Pool, claim: Claim) -> Result<
                 .end_pool_claim(request, End::Unavailable, None)?;
         }
         ClaimState::Waiting { .. } => {
-            let assigned = context
-                .store
-                .assign_pool_claim(request, &context.boot, context.wall)?;
+            let assigned = context.store.assign_pool_claim(request, context.wall)?;
             commit_claim(context, assigned)?;
         }
         ClaimState::Reserved { .. } => {
@@ -253,7 +251,7 @@ fn poll_claim(context: &mut Context<'_>, record: &Pool, claim: Claim) -> Result<
                 || matches!(current.observed, ObservedState::Unknown { .. })
             {
                 Some(End::Uncertain)
-            } else if selection.deadline.expired_by(&context.boot) {
+            } else if selection.expires_at.reached_by(context.wall) {
                 Some(End::Expired)
             } else {
                 matches!(
@@ -292,7 +290,7 @@ fn finish(context: &mut Context<'_>, record: &Pool) -> Result<()> {
     } else if current.state == State::Active {
         context
             .store
-            .allocate_pool_member(record.id, &context.boot)?;
+            .allocate_pool_member(record.id, context.wall)?;
     }
     Ok(())
 }
@@ -305,7 +303,7 @@ fn fail_member(context: &mut Context<'_>, record: &Pool, member: &Member) -> Res
     let mut next = current.clone();
     next.failures = next.failures.saturating_add(1);
     let delay = REPLENISH_BACKOFF.delay_ms(next.failures.saturating_add(1));
-    next.retry_at = Some(context.boot.after(delay));
+    next.retry_at = Some(context.wall.after(delay));
     next.blocked = Some(if next.failures >= MAX_REPLENISH_FAILURES {
         format!("replenishment stopped after {MAX_REPLENISH_FAILURES} failures; resume to retry")
     } else {

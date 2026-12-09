@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    AttemptId, InstanceId, NodeId, RequestId, VolumeId,
-    time::{BootTime, UnixMillis},
-};
+use crate::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, time::UnixMillis};
 
 pub const GRACE_MS: u64 = 30_000;
 
@@ -23,7 +20,7 @@ pub struct Loss {
 
     pub controller_epoch: u64,
 
-    pub deadline: BootTime,
+    pub deadline: UnixMillis,
 
     pub phase: Phase,
 }

@@ -2,6 +2,7 @@ mod binding;
 mod call;
 mod client;
 mod connection;
+mod link;
 mod messages;
 pub mod relay;
 mod route;
@@ -15,6 +16,7 @@ pub use client::{any_controller, attachment_connect, connect_tls, connect_worker
 pub use connection::{
     Controller, HttpError, connect, connect_destination, control_destination, node_role,
 };
+pub use link::{HTTP2, Link};
 pub use messages::{
     Claim, Enrollment, Grant, HostEnrollment, InitRequest, RecoveryCertificate, RecoveryRequest,
     RelayConnectivity, Renewal, TokenRequest,
@@ -31,7 +33,8 @@ pub const EGRESS_RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 
 pub const CHUNK_BYTES: usize = 1024 * 1024;
 
-pub const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
+// The commands or the observations of a worker that travel together.
+pub const EXECUTION_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 // A loaded script version: its modules, escaped in JSON, with its vars and
 // secrets.
@@ -53,6 +56,9 @@ pub const PRIVATE_SERVICE_ALPN: &[u8] = b"capsid-private-service-v1";
 pub const ATTACHMENT_PROTOCOL: &str = "capsid-worker-attachment-v1";
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+// How long the leader holds a poll that it has nothing to answer with.
+pub const HOLD_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const LEADER_HEADER: &str = "x-capsid-leader";
 

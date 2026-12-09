@@ -3,7 +3,7 @@ use capsid_model::{
     Name, PoolId, ProjectId, RequestId, RunSpec,
     pool::{self, Member, MemberState, State},
     run::RunSource,
-    time::BootTime,
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 
@@ -99,7 +99,7 @@ impl ControllerStore {
     pub fn allocate_pool_member(
         &mut self,
         pool: PoolId,
-        boot: &BootTime,
+        now: UnixMillis,
     ) -> Result<Option<Member>> {
         let tx = self.connection.write()?;
         let record = find(&tx, pool)?;
@@ -108,7 +108,7 @@ impl ControllerStore {
             || record
                 .retry_at
                 .as_ref()
-                .is_some_and(|at| at.boot_id == boot.boot_id && !at.reached_by(boot))
+                .is_some_and(|at| !at.reached_by(now))
         {
             return Ok(None);
         }
@@ -165,7 +165,11 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn pool_readiness_deadline(&mut self, old: &Member, deadline: BootTime) -> Result<Member> {
+    pub fn pool_readiness_deadline(
+        &mut self,
+        old: &Member,
+        deadline: UnixMillis,
+    ) -> Result<Member> {
         let mut next = old.clone();
         if next.ready_deadline.is_none() {
             next.ready_deadline = Some(deadline);

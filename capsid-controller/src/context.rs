@@ -2,11 +2,9 @@ use std::time::Instant;
 
 use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{StateRoot, secret::Keyring};
-use capsid_model::{
-    InstanceSpec, PullPolicy, RequestId, RunSpec,
-    time::{BootTime, UnixMillis},
-};
+use capsid_model::{InstanceSpec, PullPolicy, RequestId, RunSpec, time::UnixMillis};
 use capsid_preparation::{
     self as preparation,
     acquisition::{self, Selection},
@@ -44,8 +42,7 @@ impl Core {
             failures: &mut self.failures,
             keyring: &self.keyring,
             now: Instant::now(),
-            wall: UnixMillis::now(),
-            boot: capsid_host::boot_time()?,
+            wall: fault::wall_clock(&self.root),
         })
     }
 }
@@ -62,7 +59,6 @@ pub struct Context<'a> {
     pub keyring: &'a Keyring,
     pub now: Instant,
     pub wall: UnixMillis,
-    pub boot: BootTime,
 }
 
 impl Context<'_> {
@@ -70,9 +66,15 @@ impl Context<'_> {
         // An unreadable owner must never leave a previously smaller budget usable.
         self.admission.reserve_images(None);
         self.admission
-            .reserve_acquisitions(self.pulls.reservations());
-        self.admission
             .reserve_publications(self.store.publication_memory_mib()?);
+        self.refresh_images()
+    }
+
+    // Pulls and builds use the host without a commit that says so.
+    pub fn refresh_images(&mut self) -> Result<()> {
+        self.admission.reserve_images(None);
+        self.admission
+            .reserve_acquisitions(self.pulls.reservations());
         self.admission
             .reserve_images(Some(self.images.reservations()?));
         Ok(())

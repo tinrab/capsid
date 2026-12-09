@@ -10,11 +10,13 @@ mod rollout;
 pub(crate) mod scaling;
 pub(crate) mod system;
 
+use std::collections::BTreeMap;
+
 use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
-    WorkloadId,
+    Instance, InstanceId, JobRunId, Operation, OperationKind, ReplicaId, RequestId, RevisionId,
+    VolumeId, WorkloadId,
     autoscale::{Action, queue},
     publication::Http,
     restart::Origin,
@@ -43,13 +45,13 @@ pub(crate) use self::{
 };
 
 const OWNER: &str = "
-    SELECT w.record FROM workloads w
+    SELECT w.record FROM workload_records w
     JOIN workload_launches l ON l.workload = w.id
     JOIN instances i ON i.creation_request = l.request
     WHERE i.id = ?1";
 
 const LAUNCH_OWNER: &str = "
-    SELECT w.record FROM workloads w
+    SELECT w.record FROM workload_records w
     JOIN workload_launches l ON l.workload = w.id
     WHERE l.request = ?1";
 
@@ -70,6 +72,14 @@ const UPDATE_WORKLOAD: &str = "
     UPDATE workloads SET name = ?2, state = json_extract(?5, '$.state.kind'), revision = ?3,
         job = ?4, record = ?5
     WHERE id = ?1";
+
+const REPLICAS: &str = "SELECT id, position, record FROM workload_replicas WHERE workload = ?1";
+
+const PUT_REPLICA: &str = "
+    INSERT INTO workload_replicas (id, workload, position, record) VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(id) DO UPDATE SET position = excluded.position, record = excluded.record";
+
+const DELETE_REPLICA: &str = "DELETE FROM workload_replicas WHERE id = ?1";
 
 const INSTANCES: &str = "
     SELECT i.record FROM workload_launches l
@@ -92,7 +102,7 @@ const WORKLOAD_LAUNCH_EXISTS_BY_REQUEST: &str =
     "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)";
 
 const LIST_WORKLOADS: &str = concat!(
-    "SELECT record FROM workloads
+    "SELECT record FROM workload_records
             WHERE name IS NOT NULL
                 AND (",
     in_scope!("?1"),
@@ -107,7 +117,7 @@ impl Named for Workload {
 
     const BY_ID: &'static str = concat!(
         "
-        SELECT record FROM workloads
+        SELECT record FROM workload_records
         WHERE id = ?1
             AND (",
         in_scope!("?2"),
@@ -116,7 +126,7 @@ impl Named for Workload {
 
     const BY_NAME: &'static str = concat!(
         "
-        SELECT record FROM workloads
+        SELECT record FROM workload_records
         WHERE name = ?1
             AND (",
         in_scope!("?2"),
@@ -187,7 +197,14 @@ pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revisi
     )
 }
 
+// The replicas have rows of their own, which `workload_records` puts back, so a
+// change to one of them writes only that one.
 fn write(connection: &Connection, sql: &str, workload: &Workload) -> Result<()> {
+    let mut record = serde_json::to_value(workload)?;
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("replicas");
+    }
+
     records::execute(
         connection,
         sql,
@@ -196,9 +213,42 @@ fn write(connection: &Connection, sql: &str, workload: &Workload) -> Result<()> 
             (workload.state != Lifecycle::Removed).then_some(&workload.name),
             workload.revision,
             workload.job,
-            records::encode(workload)?,
+            records::encode(&record)?,
         ],
     )?;
+    write_replicas(connection, workload)
+}
+
+fn write_replicas(connection: &Connection, workload: &Workload) -> Result<()> {
+    let stored = records::rows(connection, REPLICAS, [workload.id], |row| {
+        Ok((
+            row.get::<_, ReplicaId>(0)?,
+            (row.get::<_, i64>(1)?, row.get::<_, String>(2)?),
+        ))
+    })?;
+    let mut stored: BTreeMap<_, _> = stored.into_iter().collect();
+    let mut last = -1;
+    for replica in &workload.replicas {
+        let record = records::encode(replica)?;
+        let old = stored.remove(&replica.id);
+        // Replicas keep their positions, unless they changed places.
+        let position = match &old {
+            Some((position, _)) if *position > last => *position,
+            _ => last + 1,
+        };
+        last = position;
+        if old.as_ref() != Some(&(position, record.clone())) {
+            records::execute(
+                connection,
+                PUT_REPLICA,
+                params![replica.id, workload.id, position, record],
+            )?;
+        }
+    }
+
+    for id in stored.keys() {
+        records::execute(connection, DELETE_REPLICA, [id])?;
+    }
     Ok(())
 }
 

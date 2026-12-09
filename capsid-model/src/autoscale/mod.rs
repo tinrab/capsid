@@ -9,7 +9,7 @@ use crate::{
     ObserverId, ProcessIdentity, RequestId, Validate, WorkloadId,
     error::{Error, Result},
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
-    time::BootTime,
+    time::UnixMillis,
 };
 
 pub(crate) const REPLICA_BOUNDS: &str = "autoscale replica bounds require 0 <= min_replicas <= max_replicas and 1 <= max_replicas <= 16";
@@ -160,7 +160,7 @@ pub struct ConnectionDemand {
 
     pub route_generation: u64,
 
-    pub collected_at: BootTime,
+    pub collected_at: UnixMillis,
 
     pub serving_connections: u64,
 
@@ -180,7 +180,7 @@ pub struct HttpDemand {
 
     pub policy_generation: u64,
 
-    pub collected_at: BootTime,
+    pub collected_at: UnixMillis,
 
     pub waiting: u32,
 
@@ -198,11 +198,11 @@ pub enum Demand {
 }
 
 impl Demand {
-    pub fn collected_at(&self) -> &BootTime {
+    pub fn collected_at(&self) -> UnixMillis {
         match self {
-            Self::Connections(sample) => &sample.collected_at,
-            Self::Http(sample) => &sample.collected_at,
-            Self::Queue(sample) => &sample.received_at,
+            Self::Connections(sample) => sample.collected_at,
+            Self::Http(sample) => sample.collected_at,
+            Self::Queue(sample) => sample.received_at,
         }
     }
 }
@@ -212,7 +212,7 @@ impl Demand {
 pub struct Window {
     pub direction: Direction,
 
-    pub since: BootTime,
+    pub since: UnixMillis,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,7 +252,7 @@ impl fmt::Display for Progress {
 pub struct Decision {
     pub request_id: RequestId,
 
-    pub accepted_at: BootTime,
+    pub accepted_at: UnixMillis,
 
     pub policy_generation: u64,
 
@@ -282,7 +282,7 @@ pub struct Control {
 
     pub window: Option<Window>,
 
-    pub cooldown_until: Option<BootTime>,
+    pub cooldown_until: Option<UnixMillis>,
 
     pub last_decision: Option<Decision>,
 
@@ -290,7 +290,7 @@ pub struct Control {
 
     pub observer: Option<ObserverId>,
 
-    pub observer_started: Option<BootTime>,
+    pub observer_started: Option<UnixMillis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,7 +357,7 @@ impl Inspection {
     pub fn new(
         control: Control,
         queue: Option<queue::State>,
-        boot: &BootTime,
+        now: UnixMillis,
         queue_lifecycle: Option<ExecutionLifecycle>,
     ) -> Self {
         let sample_age_ms = control
@@ -368,10 +368,10 @@ impl Inspection {
                 queue
                     .as_ref()
                     .and_then(|state| state.observation.as_ref())
-                    .map(|sample| &sample.received_at)
+                    .map(|sample| sample.received_at)
             })
-            .filter(|collected_at| collected_at.reached_by(boot))
-            .map(|collected_at| boot.ms - collected_at.ms);
+            .filter(|collected_at| collected_at.reached_by(now))
+            .map(|collected_at| now.as_ms() - collected_at.as_ms());
         let sample_max_age_ms = match control.policy.source {
             Source::Queue { report_ttl_ms, .. } => report_ttl_ms,
             Source::Connections { .. } | Source::Http { .. } => SAMPLE_MAX_AGE_MS,

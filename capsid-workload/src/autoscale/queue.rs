@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use capsid_error::Error;
 use capsid_model::{
     autoscale::queue::{Observation, Phase, Retirement, State},
-    time::BootTime,
+    time::UnixMillis,
     workload::Workload,
 };
 use capsid_store::ControllerStore;
@@ -16,7 +16,7 @@ pub(crate) fn observe(
     store: &mut ControllerStore,
     workload: &Workload,
     control: &mut Control,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<Option<u16>, Blocked> {
     let Source::Queue {
         capacity_per_replica,
@@ -27,7 +27,7 @@ pub(crate) fn observe(
         return Err(Error::internal("queue policy no longer selected").into());
     };
     let state = store.autoscale_queue(workload.id)?;
-    let sample = current_sample(store, workload, control, &state, report_ttl_ms, boot)?;
+    let sample = current_sample(store, workload, control, &state, report_ttl_ms, now)?;
     if demand_changed(control.demand.as_ref(), sample, report_ttl_ms) {
         control.window = None;
     }
@@ -61,11 +61,11 @@ pub(crate) fn observe(
         control,
         workload.desired_replicas,
         direction,
-        &sample.received_at,
-        boot,
+        sample.received_at,
+        now,
     );
     if target.is_some() && direction == Direction::Down {
-        begin_retirement(store, workload, control, sample, boot)?;
+        begin_retirement(store, workload, control, sample, now)?;
         return Ok(None);
     }
     Ok(target)
@@ -77,7 +77,7 @@ fn current_sample<'a>(
     control: &Control,
     state: &'a State,
     report_ttl_ms: u64,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<&'a Observation, Blocked> {
     let sample = state
         .observation
@@ -86,8 +86,8 @@ fn current_sample<'a>(
     if state.authority.as_ref() != Some(&sample.report.authority)
         || sample.report.authority.policy_generation != control.generation
         || Some(sample.observer) != control.observer
-        || !sample.received_at.reached_by(boot)
-        || boot.ms - sample.received_at.ms > report_ttl_ms
+        || !sample.received_at.reached_by(now)
+        || sample.received_at.after(report_ttl_ms) < now
     {
         return Err(waiting(
             "queue report unavailable, expired, or from a previous controller or reporter",
@@ -120,7 +120,7 @@ fn begin_retirement(
     workload: &Workload,
     control: &mut Control,
     sample: &Observation,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<(), Blocked> {
     let worker = sample
         .report
@@ -128,7 +128,7 @@ fn begin_retirement(
         .iter()
         .min_by_key(|worker| worker.active)
         .ok_or_else(|| Error::internal("no current worker is eligible for retirement"))?;
-    store.begin_queue_retirement(control, workload, &worker.target, boot)?;
+    store.begin_queue_retirement(control, workload, &worker.target, now)?;
     control.window = None;
     control.progress = Progress::Blocked {
         reason: "waiting for selected worker to acknowledge idle".into(),
@@ -152,8 +152,7 @@ fn demand_changed(old: Option<&Demand>, sample: &Observation, report_ttl_ms: u64
                 .iter()
                 .any(|worker| worker.target == old_worker.target)
         })
-        || old.received_at.boot_id != sample.received_at.boot_id
-        || sample.received_at.ms.saturating_sub(old.received_at.ms) > report_ttl_ms
+        || old.received_at.after(report_ttl_ms) < sample.received_at
 }
 
 fn balanced(control: &Control, sample: &Observation, capacity_per_replica: u32) -> Progress {

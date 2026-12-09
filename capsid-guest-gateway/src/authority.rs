@@ -9,7 +9,7 @@ use capsid_model::{
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     ledger::LedgerReply,
     script::Claimed,
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
 };
 use capsid_protocol::{
     identity::{CertificateRequest, TokenRequest},
@@ -27,7 +27,6 @@ pub fn execute(
     node: NodeId,
     call: &GuestCall,
     now: UnixMillis,
-    boot: &BootTime,
 ) -> Result<GuestReply> {
     let instance = store.find_instance(call.instance)?;
     if instance.worker != node
@@ -50,7 +49,7 @@ pub fn execute(
             .map(GuestReply::Ledger)
             .map_err(Error::from),
         GuestOperation::Child(operation) => {
-            children::execute(root, store, &instance, operation, now, boot)
+            children::execute(root, store, &instance, operation, now)
         }
         GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
         GuestOperation::Script(operation) => script(store, keyring, &instance, operation, now),

@@ -6,7 +6,7 @@ use capsid_host::{
     ServiceTask, StateRoot,
     net::{self, Upgrade},
 };
-use capsid_identity::{ControlTransport, Credentials, Info};
+use capsid_identity::{Credentials, Info};
 use capsid_model::{
     NodeId,
     api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER},
@@ -16,18 +16,18 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
     client::conn::http1::{self, Connection, SendRequest},
-    header::{CONNECTION, CONTENT_TYPE, HOST},
+    header::{CONTENT_TYPE, HOST},
     http::{HeaderMap, Request, StatusCode},
     upgrade::Upgraded,
 };
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use crate::{
-    ATTACHMENT_PROTOCOL, CLUSTER_HOST, Claim, Controller, HttpError, LEADER_HEADER,
+    ATTACHMENT_PROTOCOL, CLUSTER_HOST, Claim, Controller, HttpError, LEADER_HEADER, Link,
     REQUEST_TIMEOUT, Route, Traffic, connect,
 };
 
@@ -38,7 +38,7 @@ type Exchange = (
 
 const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(3);
 
-const MAX_ATTEMPTS: usize = 8;
+pub(crate) const MAX_ATTEMPTS: usize = 8;
 
 // Opens the node's transport to a controller and its TLS session, which names
 // the controller by the address it is known at.
@@ -48,10 +48,12 @@ pub async fn connect_tls(
     target: Controller,
     traffic: Traffic,
     credentials: Option<Credentials<'_>>,
+    protocols: &[&[u8]],
 ) -> Result<TlsStream<Attachment>> {
-    let config = Arc::new(capsid_identity::client(info, credentials)?);
+    let mut config = capsid_identity::client(info, credentials)?;
+    config.alpn_protocols = protocols.iter().map(|name| name.to_vec()).collect();
     let stream = connect(root, info, target, traffic).await?;
-    Ok(TlsConnector::from(config)
+    Ok(TlsConnector::from(Arc::new(config))
         .connect(target.server_name()?, stream)
         .await?)
 }
@@ -63,7 +65,7 @@ async fn handshake(
     route: Route,
     credentials: Option<Credentials<'_>>,
 ) -> Result<Exchange> {
-    let stream = connect_tls(root, info, target, route.traffic(), credentials).await?;
+    let stream = connect_tls(root, info, target, route.traffic(), credentials, &[]).await?;
     Ok(http1::handshake(TokioIo::new(stream))
         .await
         .map_err(HttpError::from)?)
@@ -137,18 +139,8 @@ async fn attachment_once(
     .await?
 }
 
-pub(crate) async fn request<T: DeserializeOwned>(
-    root: &StateRoot,
-    info: &Info,
-    credentials: Option<Credentials<'_>>,
-    route: Route,
-    body: &impl Serialize,
-) -> Result<T> {
-    let bytes = request_bytes(root, info, credentials, route, body).await?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| Error::internal("invalid cluster response").with_source(error))
-}
-
+// One request on a connection of its own, for a command or a node that sends
+// few; a running node keeps a `Link`.
 pub async fn request_bytes(
     root: &StateRoot,
     info: &Info,
@@ -156,44 +148,12 @@ pub async fn request_bytes(
     route: Route,
     body: &impl Serialize,
 ) -> Result<Vec<u8>> {
-    let body = serde_json::to_vec(body)?;
-    if body.len() > route.request_limit() {
-        return Err(Error::invalid("cluster request exceeds its size limit"));
-    }
-
-    // Tried from the end: the node's own controller first. libp2p control
-    // reaches the single controller by its peer identity.
-    let mut pending = Controller::known(root, info)?;
-    if info.control_transport == ControlTransport::Libp2p {
-        pending.truncate(1);
-    }
-
-    pending.reverse();
-    let mut tried = Vec::new();
-    let mut last = None;
-    while let Some(target) = pending.pop() {
-        if tried.contains(&target) {
-            continue;
-        }
-
-        tried.push(target);
-        match request_once(root, info, target, credentials, route, &body).await {
-            Err(error) if not_executed(&error) && tried.len() < MAX_ATTEMPTS => {
-                if let Some(leader) = leader_hint(&error)
-                    && info.control_transport == ControlTransport::Tcp
-                {
-                    pending.push(Controller::Remote(leader));
-                }
-
-                last = Some(error);
-            }
-            result => return result,
-        }
-    }
-    Err(last.unwrap_or_else(|| Error::busy("no controller is reachable")))
+    Link::new(root.clone())
+        .request_bytes(info, credentials, route, body)
+        .await
 }
 
-fn not_executed(error: &Error) -> bool {
+pub(crate) fn not_executed(error: &Error) -> bool {
     error.leader().is_some()
         || error.io().is_some_and(|error| {
             // A stopped daemon leaves its socket behind or removes it.
@@ -204,64 +164,56 @@ fn not_executed(error: &Error) -> bool {
         })
 }
 
-fn leader_hint(error: &Error) -> Option<Endpoint> {
+pub(crate) fn leader_hint(error: &Error) -> Option<Endpoint> {
     let address: SocketAddr = error.leader()??.parse().ok()?;
     Endpoint::try_from(address).ok()
 }
 
-async fn request_once(
-    root: &StateRoot,
+// Sends one request. The outer error is the transport's, and the inner result
+// is what the controller answered.
+pub(crate) async fn exchange(
+    link: &Link,
     info: &Info,
     target: Controller,
     credentials: Option<Credentials<'_>>,
     route: Route,
-    body: &[u8],
-) -> Result<Vec<u8>> {
-    let body = Bytes::copy_from_slice(body);
+    body: Bytes,
+) -> Result<Result<Vec<u8>>> {
     let exchange = async {
-        let (mut sender, connection) = handshake(root, info, target, route, credentials).await?;
-        let operation = async {
-            let request = Request::builder()
-                .method(route.method())
-                .uri(route.path())
-                .header(HOST, CLUSTER_HOST)
-                .header(CONNECTION, "close")
-                .header(CONTENT_TYPE, "application/json")
-                .body(Full::new(body))
-                .map_err(HttpError::from)?;
-            let response = sender
-                .send_request(request)
-                .await
-                .map_err(HttpError::from)?;
-            drop(sender);
-            let status = response.status();
-            let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
-            if route == Route::EgressCredential
-                && status == StatusCode::OK
-                && (header(response.headers(), CONTENT_TYPE.as_str())
-                    != Some("application/octet-stream")
-                    || header(response.headers(), CREDENTIAL_VERSION_HEADER)
-                        != Some(CREDENTIAL_VERSION))
-            {
-                return Err(Error::internal("invalid enrolled credential response"));
-            }
+        let request = Request::builder()
+            .method(route.method())
+            .uri(format!("https://{CLUSTER_HOST}{}", route.path()))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Full::new(body))
+            .map_err(HttpError::from)?;
+        let response = link
+            .send(info, target, route.traffic(), credentials, request)
+            .await?;
+        let status = response.status();
+        let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
+        if route == Route::EgressCredential
+            && status == StatusCode::OK
+            && (header(response.headers(), CONTENT_TYPE.as_str())
+                != Some("application/octet-stream")
+                || header(response.headers(), CREDENTIAL_VERSION_HEADER)
+                    != Some(CREDENTIAL_VERSION))
+        {
+            return Err(Error::internal("invalid enrolled credential response"));
+        }
 
-            let bytes = Limited::new(response.into_body(), route.response_limit())
-                .collect()
-                .await
-                .map_err(HttpError::Body)?
-                .to_bytes();
-            if status == StatusCode::MISDIRECTED_REQUEST {
-                return Err(Error::not_leader(leader));
-            }
+        let bytes = Limited::new(response.into_body(), route.response_limit())
+            .collect()
+            .await
+            .map_err(HttpError::Body)?
+            .to_bytes();
+        if status == StatusCode::MISDIRECTED_REQUEST {
+            return Ok(Err(Error::not_leader(leader)));
+        }
 
-            if status != StatusCode::OK {
-                return Err(Error::response(status, &bytes));
-            }
-            Ok(bytes.to_vec())
-        };
-        let (_, result) = tokio::join!(connection, operation);
-        result
+        if status != StatusCode::OK {
+            return Ok(Err(Error::response(status, &bytes)));
+        }
+        Ok(Ok(bytes.to_vec()))
     };
     capsid_host::with_deadline(
         REQUEST_TIMEOUT,

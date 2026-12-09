@@ -189,7 +189,8 @@ async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCod
 
 async fn export(client: &Client, target: &Selector, output: Output) -> Result<ExitCode> {
     let record: Checkpoint = client.post_empty(&route::checkpoint_export(target)).await?;
-    let record = wait::until(
+    let record = wait::until_changed(
+        client,
         EXPORT_TIMEOUT,
         async || {
             let record: Checkpoint = client.get(&route::checkpoint(record.id)).await?;
@@ -233,7 +234,8 @@ async fn settle(
 ) -> Result<Checkpoint> {
     let path = route::checkpoint(record.id);
     let mut observed = wait::Observed::new(client, path, record);
-    wait::until(
+    wait::until_changed(
+        client,
         timeout,
         async || {
             let record: Checkpoint = observed.next().await?;
@@ -254,7 +256,8 @@ async fn restore(client: &Client, args: RestoreArgs, output: Output) -> Result<E
     let checkpoint = route::checkpoint(first.checkpoint.id);
     let operation = route::operation(first.operation.id);
     let mut current = Some(first);
-    let restored = wait::until(
+    let restored = wait::until_changed(
+        client,
         RESTORE_TIMEOUT,
         async || {
             let reply = match current.take() {

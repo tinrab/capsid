@@ -289,7 +289,11 @@ impl Broker {
         let id = delegation.ticket.id;
         let mut entries = sync::lock(&self.entries);
         if self.stop.is_cancelled()
-            || at_capacity(&entries, plan.worker, &delegation.ticket.operation)
+            || at_capacity(
+                &entries,
+                &delegation.ticket.target,
+                &delegation.ticket.operation,
+            )
         {
             return Err(Error::busy("remote attachment capacity is unavailable"));
         }
@@ -303,6 +307,7 @@ impl Broker {
                 ticket: retained,
                 session: None,
                 deadline: Instant::now() + pending,
+                offered: None,
                 claimed: false,
                 response: None,
                 cancel: self.stop.child_token(),

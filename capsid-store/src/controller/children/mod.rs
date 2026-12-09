@@ -21,7 +21,7 @@ use crate::{
 
 const CHILDREN: &str = "
     SELECT c.name, w.record FROM guest_children c
-    JOIN workloads w ON w.id = c.workload
+    JOIN workload_records w ON w.id = c.workload
     WHERE c.parent = ?1
     ORDER BY c.name";
 
@@ -29,7 +29,7 @@ const ACTIVE_CHILDREN: &str = "
     SELECT c.workload, i.record FROM guest_children c
     JOIN workloads w ON w.id = c.workload
     LEFT JOIN instances i ON i.id = c.parent
-    WHERE json_extract(w.record, '$.state.kind') = 'active'";
+    WHERE w.state = 'active'";
 
 const PARENT: &str = "SELECT parent FROM guest_children WHERE workload = ?1";
 

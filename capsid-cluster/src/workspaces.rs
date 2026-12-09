@@ -53,7 +53,7 @@ async fn connect(root: &StateRoot, session: WorkerSession, source: Source) -> Re
     let (info, credentials) = (&member.cluster, member.credentials());
     any_controller(root, info, |target| async move {
         let route = Route::WorkspaceData;
-        let tls = connect_tls(root, info, target, route.traffic(), Some(credentials)).await?;
+        let tls = connect_tls(root, info, target, route.traffic(), Some(credentials), &[]).await?;
         data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source }).await
     })
     .await

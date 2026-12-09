@@ -37,6 +37,7 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
         current_storage_attempt: storage.attempt,
         issued_storage_attempt: storage.attempt,
         target: Target {
+            project: capsid_model::ProjectId::DEFAULT,
             node: storage.worker,
             instance: storage.id,
             attempt: storage.attempt,

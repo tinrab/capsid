@@ -10,7 +10,7 @@ use capsid_model::{
     AttemptId, Instance, RequestId,
     job::State,
     logs::LogStream,
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
     workload::{Inspection, Workload},
 };
 use capsid_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
@@ -47,7 +47,6 @@ pub fn execute(
     parent: &Instance,
     operation: &ChildOperation,
     now: UnixMillis,
-    boot: &BootTime,
 ) -> Result<GuestReply> {
     match operation {
         ChildOperation::Spawn { request, spec } => {
@@ -74,7 +73,7 @@ pub fn execute(
             offset,
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
-            child_logs(root, store, &instance, *attempt, *offset, *stream, boot)
+            child_logs(root, store, &instance, *attempt, *offset, *stream, now)
         }
         ChildOperation::Exec {
             name,
@@ -91,7 +90,7 @@ pub fn execute(
                 *attempt,
                 *request,
                 argv.as_deref(),
-                boot,
+                now,
             )
         }
         ChildOperation::Result {
@@ -101,11 +100,11 @@ pub fn execute(
             offset,
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
-            child_result(root, store, &instance, *attempt, *offset, boot)
+            child_result(root, store, &instance, *attempt, *offset, now)
         }
         ChildOperation::Remove { request, name } => {
             let workload = store.find_child(parent.id, name)?;
-            let workload = store.remove_workload(workload.id, *request, false, now, boot)?;
+            let workload = store.remove_workload(workload.id, *request, false, now)?;
             describe(root, store, name, workload)
         }
     }
@@ -118,10 +117,10 @@ fn child_logs(
     attempt: Option<AttemptId>,
     offset: u64,
     stream: LogStream,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<GuestReply> {
     let purpose = Purpose::Logs { offset, stream };
-    match select(root, store, instance.id, attempt, purpose, boot)? {
+    match select(root, store, instance.id, attempt, purpose, now)? {
         Selection::Complete { result } => logs(result, attempt.unwrap_or(instance.attempt)),
         Selection::Worker { target } => Ok(GuestReply::Attach(Box::new(Attachment::Logs {
             target,
@@ -137,9 +136,9 @@ fn child_result(
     instance: &Instance,
     attempt: Option<AttemptId>,
     offset: u64,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<GuestReply> {
-    match select(root, store, instance.id, attempt, Purpose::Result, boot)? {
+    match select(root, store, instance.id, attempt, Purpose::Result, now)? {
         Selection::Worker { target } => Ok(GuestReply::Attach(Box::new(Attachment::Result {
             target,
             offset,
@@ -155,7 +154,7 @@ fn child_exec(
     attempt: Option<AttemptId>,
     request: RequestId,
     argv: Option<&[String]>,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<GuestReply> {
     let expected = attempt.unwrap_or(instance.attempt);
     let selection = select(
@@ -164,7 +163,7 @@ fn child_exec(
         instance.id,
         Some(expected),
         Purpose::Command,
-        boot,
+        now,
     )?;
     let Selection::Worker { target } = selection else {
         return Err(Error::conflict("child replica is not running"));
@@ -196,7 +195,14 @@ pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Gues
         } => {
             let attempt = target.attempt;
             let reply = broker
-                .request(target, Operation::Logs { offset, stream })
+                .request(
+                    target,
+                    Operation::Logs {
+                        offset,
+                        stream,
+                        wait_ms: 0,
+                    },
+                )
                 .await?;
             logs(reply, attempt)
         }
@@ -361,9 +367,9 @@ fn describe_child(
     })
 }
 
-pub fn reap(store: &mut ControllerStore, wall: UnixMillis, boot: &BootTime) -> Result<()> {
+pub fn reap(store: &mut ControllerStore, wall: UnixMillis) -> Result<()> {
     for workload in store.list_orphaned_children()? {
-        store.remove_workload(workload, RequestId::new(), false, wall, boot)?;
+        store.remove_workload(workload, RequestId::new(), false, wall)?;
     }
     Ok(())
 }

@@ -11,11 +11,8 @@ use capsid_store::testing::new_instance;
 
 use super::*;
 
-fn time(millis: u64) -> BootTime {
-    BootTime {
-        boot_id: "boot".into(),
-        ms: millis,
-    }
+fn time(millis: u64) -> UnixMillis {
+    UnixMillis::from_ms(millis)
 }
 
 fn sample(millis: u64, connections: u64, replicas: u16) -> ConnectionDemand {
@@ -52,21 +49,21 @@ fn control() -> Control {
 #[test]
 fn test_upscale_requires_fresh_sustained_samples_and_respects_bound() {
     let mut control = control();
-    assert_eq!(evaluate(&mut control, 1, sample(0, 9, 1), &time(0)), None);
+    assert_eq!(evaluate(&mut control, 1, sample(0, 9, 1), time(0)), None);
     assert_eq!(
-        evaluate(&mut control, 1, sample(0, 9, 1), &time(10_000)),
+        evaluate(&mut control, 1, sample(0, 9, 1), time(10_000)),
         None
     );
     assert_eq!(
-        evaluate(&mut control, 1, sample(2_500, 9, 1), &time(2_500)),
+        evaluate(&mut control, 1, sample(2_500, 9, 1), time(2_500)),
         None
     );
     assert_eq!(
-        evaluate(&mut control, 1, sample(5_000, 9, 1), &time(5_000)),
+        evaluate(&mut control, 1, sample(5_000, 9, 1), time(5_000)),
         Some(2)
     );
     assert_eq!(
-        evaluate(&mut control, 2, sample(6_000, 100, 2), &time(6_000)),
+        evaluate(&mut control, 2, sample(6_000, 100, 2), time(6_000)),
         None
     );
     assert_eq!(
@@ -82,18 +79,18 @@ fn test_downscale_requires_longer_window_and_cooldown() {
     let mut control = control();
     control.cooldown_until = Some(time(10_000));
     assert_eq!(
-        evaluate(&mut control, 2, sample(9_000, 0, 2), &time(9_000)),
+        evaluate(&mut control, 2, sample(9_000, 0, 2), time(9_000)),
         None
     );
     assert_eq!(control.progress, Progress::Cooldown);
     for millis in (10_000..70_000).step_by(1_000) {
         assert_eq!(
-            evaluate(&mut control, 2, sample(millis, 0, 2), &time(millis)),
+            evaluate(&mut control, 2, sample(millis, 0, 2), time(millis)),
             None
         );
     }
     assert_eq!(
-        evaluate(&mut control, 2, sample(70_000, 0, 2), &time(70_000)),
+        evaluate(&mut control, 2, sample(70_000, 0, 2), time(70_000)),
         Some(1)
     );
 }
@@ -101,21 +98,21 @@ fn test_downscale_requires_longer_window_and_cooldown() {
 #[test]
 fn test_route_owner_change_and_sample_gap_reset_observation_window() {
     let mut control = control();
-    let _ = evaluate(&mut control, 1, sample(0, 9, 1), &time(0));
+    let _ = evaluate(&mut control, 1, sample(0, 9, 1), time(0));
     let mut changed = sample(4_000, 9, 1);
     changed.publisher.start_ticks = 2;
     assert_eq!(
-        evaluate(&mut control, 1, changed.clone(), &time(4_000)),
+        evaluate(&mut control, 1, changed.clone(), time(4_000)),
         None
     );
     assert_eq!(
-        control.window.as_ref().map(|window| window.since.ms),
+        control.window.as_ref().map(|window| window.since.as_ms()),
         Some(4_000)
     );
     changed.collected_at = time(10_000);
-    assert_eq!(evaluate(&mut control, 1, changed, &time(10_000)), None);
+    assert_eq!(evaluate(&mut control, 1, changed, time(10_000)), None);
     assert_eq!(
-        control.window.as_ref().map(|window| window.since.ms),
+        control.window.as_ref().map(|window| window.since.as_ms()),
         Some(10_000)
     );
 }
@@ -185,7 +182,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     }
     let observe = |runtime: &Controller, store: &mut ControllerStore, millis| -> Result {
         let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-        runtime.scale(&state, store, control, UnixMillis::now(), &time(millis))?;
+        runtime.scale(&state, store, control, time(millis))?;
         Ok(())
     };
     let runtime = Controller::new();
@@ -199,7 +196,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
                     reporter: ReporterId::new(),
                 },
             },
-            &time(0),
+            time(0),
         )?
         .authority
         .ok_or("missing reporter")?;
@@ -211,7 +208,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         oldest_waiting_ms: None,
         workers: workers[..1].to_vec(),
     };
-    store.report_autoscale_queue("workers", &report, &time(1))?;
+    store.report_autoscale_queue("workers", &report, time(1))?;
     observe(&runtime, &mut store, 1)?;
     assert!(matches!(
         store
@@ -222,7 +219,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     ));
     report.sequence += 1;
     report.workers = workers;
-    store.report_autoscale_queue("workers", &report, &time(10))?;
+    store.report_autoscale_queue("workers", &report, time(10))?;
     observe(&runtime, &mut store, 10)?;
     observe(&runtime, &mut store, 3000)?;
     assert!(matches!(
@@ -233,7 +230,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         Progress::Blocked { .. }
     ));
     report.sequence += 1;
-    store.report_autoscale_queue("workers", &report, &time(3000))?;
+    store.report_autoscale_queue("workers", &report, time(3000))?;
     observe(&runtime, &mut store, 3000)?;
     let restarted = Controller::new();
     observe(&restarted, &mut store, 4000)?;
@@ -244,7 +241,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
             .progress,
         Progress::Blocked { .. }
     ));
-    store.report_autoscale_queue("workers", &report, &time(4001))?;
+    store.report_autoscale_queue("workers", &report, time(4001))?;
     observe(&restarted, &mut store, 4001)?;
     assert!(matches!(
         store
@@ -256,7 +253,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     for millis in (5000..=9000).step_by(1000) {
         report.sequence += 1;
         report.workers.reverse();
-        store.report_autoscale_queue("workers", &report, &time(millis))?;
+        store.report_autoscale_queue("workers", &report, time(millis))?;
         observe(&restarted, &mut store, millis)?;
         assert_eq!(store.find_workload("workers")?.desired_replicas, 2);
     }

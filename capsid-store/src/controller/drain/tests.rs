@@ -3,7 +3,7 @@ use std::fs;
 
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
-use capsid_host::{StateRoot, boot_time};
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, NamedCreation, OperationKind, Valid,
     job::{self, Outcome, RetryRequest},
@@ -262,8 +262,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
                 request_id: RequestId::new(),
                 allow_unknown: false,
             },
-            UnixMillis::now(),
-            &boot_time()?
+            UnixMillis::now()
         ),
         Err(ref error) if error.is_busy()
     ));

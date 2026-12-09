@@ -9,24 +9,26 @@ use capsid_attachment::{
 use capsid_cluster_protocol::{Call, Route};
 use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_controller::{Context, Request};
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, VolumeId,
+    AttemptId, BackupId, CheckpointId, InstanceId, NodeId, VolumeId,
     cluster::{Role, WorkerSession},
-    execution::{Delivery, Observation, Receipt},
+    execution::{Command, Observation, Receipt},
     private_network::Network,
     volume::remote::{self, Snapshot},
 };
-use capsid_placement::node::{Capability, Report};
+use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, reason};
 use capsid_proxy::routes::{self as proxy_routes, Close, Released, RoutePoll};
-use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Step};
 use capsid_workspace_host::data;
 use serde::{Deserialize, Serialize};
+
+pub(crate) use chunks::{ArtifactSource, UploadTarget};
 
 use crate::{
     egress_authority::{self, EgressCall},
@@ -34,21 +36,85 @@ use crate::{
     workspaces::{self, WorkspaceDataRequest},
 };
 
-#[derive(Serialize, Deserialize)]
+// Asks for what the worker doesn't have yet. The leader holds the poll until
+// there is something.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerPoll {
+    pub session: WorkerSession,
+    // The last command the worker accepted.
+    pub receipt: Option<Receipt>,
+    // Digests of what the worker holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<remote::Report>,
+    pub volumes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub management_image: Option<AttemptId>,
-    // The digest of the private routes the worker holds, so the reply
-    // carries new ones only when they changed.
+    pub private_networks: Option<ContentDigest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<ContentDigest>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Polled {
     pub session: WorkerSession,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<Command>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumes: Option<Snapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_networks: Option<Vec<Network>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_routes: Option<RouteTable>,
+    // Why the worker keeps the routes it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_routes_error: Option<String>,
+    // Instances the worker runs that a restored controller never made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strays: Vec<InstanceId>,
+
+    // Asks the worker to report every instance again, after a restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resend: bool,
+}
+
+impl Polled {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.commands.is_empty()
+            && self.volumes.is_none()
+            && self.private_networks.is_none()
+            && self.private_routes.is_none()
+            && self.strays.is_empty()
+            && !self.resend
+    }
+}
+
+// An answer, and whether a change of routes may put something in it.
+pub(crate) struct Held {
+    pub polled: Polled,
+    pub routed: bool,
+}
+
+// What changed on the worker, sent as soon as it does.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkerReport {
+    pub session: WorkerSession,
+    // Observations may follow a command whose receipt no poll has carried yet.
     pub receipt: Option<Receipt>,
-    pub observation: Option<Observation>,
-    pub image: Option<InstanceId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observations: Vec<Observation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumes: Option<remote::Report>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reported {
+    pub session: WorkerSession,
+    pub acknowledged: Vec<ObservationAck>,
+    // Observations the controller refused, which don't hold up the others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<Refusal>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,27 +127,20 @@ pub(crate) struct ObservationAck {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Polled {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_networks: Option<Vec<Network>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_routes: Option<RouteTable>,
-    // Why the worker keeps the routes it has.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_routes_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<Snapshot>,
-    pub session: WorkerSession,
-    pub acknowledged: Option<ObservationAck>,
-    pub delivery: Option<Delivery>,
-    pub image: Option<Image>,
-    // Instances the worker runs that a restored controller never made.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub strays: Vec<InstanceId>,
+pub(crate) struct Refusal {
+    pub instance: InstanceId,
+    pub reason: String,
+}
 
-    // Asks the worker to report every instance again, after a restore.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub resend: bool,
+// Asks for the manifest of an instance's image, or of the image that a
+// management grant runs.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageRequest {
+    pub session: WorkerSession,
+    pub instance: InstanceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management: Option<AttemptId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -133,9 +192,23 @@ pub(crate) struct Upload {
     pub step: Step,
 }
 
+// What a step of an upload needs from the controller's records: where it goes
+// and, once the files are complete, their record as finished.
+pub(crate) struct UploadCheck {
+    pub session: WorkerSession,
+    pub subject: Subject,
+    pub progress: Progress,
+}
+
+pub(crate) enum Progress {
+    Receiving,
+    Complete,
+    Failed { reason: String },
+}
+
 // What a worker uploads: a checkpoint the controllers asked to export, or a
 // volume or backup it moves.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Subject {
     Checkpoint { id: CheckpointId },
@@ -194,55 +267,71 @@ impl<C: WorkerCall> Request for WorkerRequest<C> {
             epoch: self.caller.epoch,
             now: Moment {
                 wall: context.wall,
-                boot_ms: context.boot.ms,
+                boot_ms: capsid_host::boot_time()?.ms,
             },
         };
         self.call.execute(worker, context.keyring)
     }
 }
 
-impl Call for WorkerPoll {
-    type Reply = Polled;
+macro_rules! worker_calls {
+    ($($request:ty => $reply:ty, $route:ident;)*) => {
+        $(
+            impl Call for $request {
+                type Reply = $reply;
 
-    fn route(&self) -> Route {
-        Route::Execution
-    }
+                fn route(&self) -> Route {
+                    Route::$route
+                }
+            }
+        )*
+    };
 }
 
-impl Call for Upload {
-    type Reply = bool;
-
-    fn route(&self) -> Route {
-        Route::Upload
-    }
+worker_calls! {
+    WorkerPoll => Polled, Execution;
+    WorkerReport => Reported, Observations;
+    ImageRequest => Option<Image>, Image;
+    Upload => bool, Upload;
 }
 
 impl WorkerCall for WorkerPoll {
-    type Reply = Polled;
+    type Reply = Held;
 
-    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Polled> {
-        poll(worker, self)
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Held> {
+        poll(worker, &self)
+    }
+}
+
+impl WorkerCall for WorkerReport {
+    type Reply = Reported;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Reported> {
+        report(worker, &self)
+    }
+}
+
+impl WorkerCall for ImageRequest {
+    type Reply = Option<Image>;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Option<Image>> {
+        chunks::image(worker, &self)
     }
 }
 
 impl WorkerCall for Artifact {
-    type Reply = Vec<u8>;
+    type Reply = ArtifactSource;
 
-    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Vec<u8>> {
-        match self {
-            Self::Image(request) => chunks::asset(worker, &request),
-            Self::Bundle(request) => chunks::bundle(worker, &request),
-            Self::Checkpoint(request) => chunks::checkpoint(worker, &request),
-            Self::Volume(request) => chunks::volume(worker, &request),
-        }
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<ArtifactSource> {
+        chunks::source(worker, self)
     }
 }
 
-impl WorkerCall for Upload {
-    type Reply = bool;
+impl WorkerCall for UploadCheck {
+    type Reply = UploadTarget;
 
-    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<bool> {
-        chunks::upload(worker, self)
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<UploadTarget> {
+        chunks::upload(worker, &self)
     }
 }
 
@@ -358,7 +447,6 @@ fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Re
         epoch,
         now,
     } = worker;
-    let boot = capsid_host::boot_time()?;
     registry.with_execution(peer, request.session, epoch, now, |_| {
         guest::execute(
             root,
@@ -367,7 +455,6 @@ fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Re
             request.session.node,
             &request.call,
             now.wall,
-            &boot,
         )
     })
 }
@@ -409,100 +496,98 @@ fn direct_attachment(
     )
 }
 
-fn poll(worker: Worker<'_>, request: WorkerPoll) -> Result<Polled> {
+fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
     let Worker {
-        root,
         registry,
         store,
         peer,
         epoch,
         now,
+        ..
     } = worker;
     let node = request.session.node;
     let cluster = registry.identity.info.id;
     let nodes = registry.nodes(epoch, now.boot_ms)?;
     registry.with_execution(peer, request.session, epoch, now, |report| {
-        let volumes = match &request.volumes {
-            Some(facts) => volume_snapshot(store, cluster, node, report, facts)?,
-            None => None,
+        let mut polled = Polled {
+            session: request.session,
+            commands: store.worker_commands(node, request.receipt.as_ref())?,
+            volumes: None,
+            private_networks: None,
+            private_routes: None,
+            private_routes_error: None,
+            strays: store.worker_strays(node)?,
+            resend: store.take_worker_resend(node)?,
         };
-        let delivery = store.worker_command(node, request.receipt.as_ref())?;
-        let acknowledged = match &request.observation {
-            Some(observation) => {
-                store.worker_observation(node, observation)?;
-                Some(ObservationAck {
-                    instance: observation.instance.id,
-                    attempt: observation.instance.attempt,
-                    sequence: observation.sequence,
-                })
-            }
-            None => None,
-        };
-        let running = request.image.or_else(|| {
-            delivery
-                .as_ref()
-                .filter(|delivery| delivery.instance.desired == DesiredState::Running)
-                .map(|delivery| delivery.instance.id)
-        });
-        let image = match (request.management_image, running) {
-            (Some(_), _) if request.image.is_some() => {
-                return Err(Error::invalid("image poll selects two roles"));
-            }
-            (Some(id), _) => Some(chunks::management_image(
-                root, store, node, report, id, now.wall,
-            )?),
-            (None, Some(id)) => chunks::instance_image(root, store, node, id)?,
-            (None, None) => None,
-        };
-        let delivery = delivery.map(|command| Delivery {
-            session: WorkerSession {
-                cluster,
-                node,
-                agent: request.session.agent,
-                controller_epoch: epoch,
-            },
-            command,
-        });
-        let (mut private_networks, mut private_routes) = (None, None);
-        let mut private_routes_error = None;
+        if report.has(Capability::Volumes) {
+            let snapshot = store.volume_snapshot(cluster, node)?;
+            let held = request.volumes.as_deref() == Some(remote::digest(&snapshot)?.as_str());
+            polled.volumes = (!held).then_some(snapshot);
+        }
+
+        let mut routed = false;
         if report.has(Capability::PrivateNetworks) {
-            private_networks = Some(store.list_private_networks()?);
+            let networks = store.list_private_networks()?;
+            let held = request.private_networks.as_ref() == Some(&networks_digest(&networks)?);
+            routed = !networks.is_empty();
+            polled.private_networks = (!held).then_some(networks);
             let routes = RouteTable::compile(store, &nodes, node)?;
             match routes.digest() {
                 Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
-                Ok(_) => private_routes = Some(routes),
-                Err(error) => private_routes_error = Some(reason::of(&error)),
+                Ok(_) => polled.private_routes = Some(routes),
+                Err(error) => polled.private_routes_error = Some(reason::of(&error)),
             }
         }
-        Ok(Polled {
-            private_networks,
-            private_routes,
-            private_routes_error,
-            volumes,
-            session: request.session,
-            acknowledged,
-            delivery,
-            image,
-            strays: store.worker_strays(node)?,
-            resend: store.take_worker_resend(node)?,
-        })
+        Ok(Held { polled, routed })
     })
 }
 
-fn volume_snapshot(
-    store: &mut ControllerStore,
-    cluster: ClusterId,
-    node: NodeId,
-    report: &Report,
-    facts: &remote::Report,
-) -> Result<Option<Snapshot>> {
-    if !report.has(Capability::Volumes) {
-        return Err(Error::denied("worker has no volume capability"));
-    }
+pub(crate) fn networks_digest(networks: &[Network]) -> Result<ContentDigest> {
+    Ok(ContentDigest::of(&serde_json::to_vec(networks)?))
+}
 
-    let snapshot = store.volume_snapshot(cluster, node)?;
-    store.observe_volumes(&snapshot, facts)?;
-    let snapshot = store.volume_snapshot(cluster, node)?;
-    let current = remote::digest(&snapshot)?;
-    Ok((facts.digest.as_deref() != Some(current.as_str())).then_some(snapshot))
+fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
+    let Worker {
+        registry,
+        store,
+        peer,
+        epoch,
+        now,
+        ..
+    } = worker;
+    let node = request.session.node;
+    let cluster = registry.identity.info.id;
+    registry.with_execution(peer, request.session, epoch, now, |report| {
+        store.worker_receipt(node, request.receipt.as_ref())?;
+        let (mut acknowledged, mut refused) = (Vec::new(), Vec::new());
+        for observation in &request.observations {
+            match store.worker_observation(node, observation) {
+                Ok(()) => acknowledged.push(ObservationAck {
+                    instance: observation.instance.id,
+                    attempt: observation.instance.attempt,
+                    sequence: observation.sequence,
+                }),
+                // A controller that can't write says nothing about the observation.
+                Err(error) if error.category() == Category::Busy => return Err(error.into()),
+                Err(error) => refused.push(Refusal {
+                    instance: observation.instance.id,
+                    reason: reason::of(&error),
+                }),
+            }
+        }
+
+        if let Some(facts) = &request.volumes {
+            if !report.has(Capability::Volumes) {
+                return Err(Error::denied("worker has no volume capability"));
+            }
+
+            let snapshot = store.volume_snapshot(cluster, node)?;
+            store.observe_volumes(&snapshot, facts)?;
+        }
+        Ok(Reported {
+            session: request.session,
+            acknowledged,
+            refused,
+        })
+    })
 }

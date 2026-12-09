@@ -18,6 +18,11 @@ use capsid_store::ControllerStore;
 use super::*;
 use crate::Service;
 
+fn client_state(root: &StateRoot) -> Result<ClientState> {
+    let link = MemberLink::new(root.clone(), Role::Worker);
+    Ok(ClientState::open(root, link)?)
+}
+
 async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot, Report)> {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
@@ -100,7 +105,7 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
         overhead_mib: 128,
         public_egress_mib: 0,
     });
-    let mut client = ClientState::open(&worker)?;
+    let mut client = client_state(&worker)?;
     client.tick(report.clone()).await?;
     let store = ControllerStore::open(service.authority())?;
     require_worker(&state, &store, report.id, &[Capability::Execution])?;
@@ -123,7 +128,7 @@ async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enroll
     }
     let enrolled = load_membership(&worker, Role::Worker)?.cluster.controllers;
     assert_eq!(enrolled.len(), 1);
-    let mut client = ClientState::open(&worker)?;
+    let mut client = client_state(&worker)?;
     client.tick(report).await?;
     assert_eq!(
         load_membership(&worker, Role::Worker)?.cluster.controllers,
@@ -140,7 +145,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     let state = StateRoot::new(root.path());
     let before = load_membership(&worker, Role::Worker)?;
     let old_key = ContentDigest::of(before.key.as_bytes());
-    let mut client = ClientState::open(&worker)?;
+    let mut client = client_state(&worker)?;
     let first = client.tick(report.clone()).await?;
     let after = load_membership(&worker, Role::Worker)?;
     assert_eq!(first.session.node, report.id);
@@ -159,7 +164,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     assert!(second.session.controller_epoch > first.session.controller_epoch);
     assert_eq!(second.session.agent, first.session.agent);
     drop(client);
-    let mut newer = ClientState::open(&worker)?;
+    let mut newer = client_state(&worker)?;
     let third = newer.tick(report.clone()).await?;
     assert!(third.session.agent.generation > second.session.agent.generation);
     let delayed = Heartbeat {
@@ -216,7 +221,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
             .duration_since(UnixMillis::now())
             > RENEW_BEFORE
     );
-    let mut client = ClientState::open(&worker)?;
+    let mut client = client_state(&worker)?;
     client.tick(report).await?;
     let after = load_membership(&worker, Role::Worker)?;
     assert_eq!(
@@ -244,7 +249,7 @@ async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_sess
 -> Result {
     let (_root, service, worker, report) = fixture(Duration::from_hours(48)).await?;
     let original = fs::read(worker.membership())?;
-    let mut client = ClientState::open(&worker)?;
+    let mut client = client_state(&worker)?;
     assert_eq!(
         client
             .tick(report)

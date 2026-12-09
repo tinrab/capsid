@@ -1,4 +1,6 @@
 mod attachments;
+mod polls;
+mod transfers;
 mod workspaces;
 
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
@@ -38,7 +40,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     controllers::{self, artifacts, keyring},
-    dispatch::{Artifact, Caller, DirectCall, Upload, WorkerCall, WorkerPoll, WorkerRequest},
+    dispatch::{Caller, DirectCall, ImageRequest, WorkerCall, WorkerReport, WorkerRequest},
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
     transport::{Connection, require_peer},
 };
@@ -101,23 +103,22 @@ pub(crate) async fn handle(
         Route::WorkspaceData => workspaces::open(request, peer, connection.clone())
             .await
             .unwrap_or_else(|error| failure(&error)),
-        Route::Attachments | Route::Attachment => {
-            attachments::serve(request, route, peer, connection.clone())
-                .await
-                .unwrap_or_else(|error| failure(&error))
-        }
+        Route::Attachments => json_reply(polls::attachments(request, peer, connection).await),
+        Route::Attachment => attachments::serve(request, peer, connection.clone())
+            .await
+            .unwrap_or_else(|error| failure(&error)),
         Route::Egress | Route::EgressCredential => egress(request, route, peer, connection).await,
-        Route::Execution => {
-            worker_call::<WorkerPoll>(request, route, peer, connection, "invalid execution poll")
+        Route::Execution => json_reply(polls::execution(request, peer, connection).await),
+        Route::Observations => {
+            worker_call::<WorkerReport>(request, route, peer, connection, "invalid worker report")
                 .await
         }
-        Route::Artifact => reply(
-            worker::<Artifact>(request, route, peer, connection, "invalid artifact request").await,
-            BINARY,
-        ),
-        Route::Upload => {
-            worker_call::<Upload>(request, route, peer, connection, "invalid upload request").await
+        Route::Image => {
+            worker_call::<ImageRequest>(request, route, peer, connection, "invalid image request")
+                .await
         }
+        Route::Artifact => reply(transfers::artifact(request, peer, connection).await, BINARY),
+        Route::Upload => json_reply(transfers::upload(request, peer, connection).await),
         Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
         Route::ProxyRoutes | Route::ProxyOutbound => {
             worker_call::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll")
@@ -581,7 +582,7 @@ fn respond(status: StatusCode, body: Bytes, content_type: &'static str) -> Respo
 
 // Every refusal is the JSON error body with the status of its category,
 // except a follower's, which names the leader when it knows one.
-fn failure(error: &Error) -> Response<Full<Bytes>> {
+pub(crate) fn failure(error: &Error) -> Response<Full<Bytes>> {
     let body =
         serde_json::to_vec(error).unwrap_or_else(|_| error.report().to_string().into_bytes());
     let Some(leader) = error.leader() else {

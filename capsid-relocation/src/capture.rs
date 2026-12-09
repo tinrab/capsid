@@ -18,7 +18,7 @@ use capsid_worker_journal::WorkerJournal;
 // The worker that ran the source captures and deletes its checkpoint files
 // (`poll_worker`) and reports through its observations.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    for record in context.store.list_checkpoints()? {
+    for record in context.store.list_settling_checkpoints()? {
         let mut next = record.clone();
         match &record.state {
             State::Captured => {

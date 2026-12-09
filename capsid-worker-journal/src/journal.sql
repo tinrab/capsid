@@ -37,7 +37,12 @@ CREATE TABLE IF NOT EXISTS execution_attempts (
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS execution_attempts_instance ON execution_attempts(instance);
-CREATE TABLE IF NOT EXISTS execution_outbox (instance TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS execution_outbox (
+    instance TEXT PRIMARY KEY,
+    position INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS execution_outbox_position ON execution_outbox(position);
 CREATE TABLE IF NOT EXISTS execution_retired_attempts (
     attempt TEXT PRIMARY KEY,
     instance TEXT NOT NULL

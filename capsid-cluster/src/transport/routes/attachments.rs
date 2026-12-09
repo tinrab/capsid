@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use capsid_attachment::{Access, AttachmentPoll, Claimed, PREPARE_TTL, Target, direct::Handshake};
+use capsid_attachment::{Access, Claimed, PREPARE_TTL, Target, direct::Handshake};
 use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
 use capsid_cluster_registry::Moment;
 use capsid_core::{ErrorReport, diagnostic};
@@ -11,7 +11,7 @@ use capsid_model::cluster::WorkerSession;
 use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
-    http::{Request, Response, StatusCode},
+    http::{Request, Response},
     upgrade::{self, OnUpgrade, Upgraded},
 };
 use hyper_util::rt::TokioIo;
@@ -24,50 +24,41 @@ use crate::{
     dispatch::AttachmentCheck,
     transport::{
         Connection,
-        routes::{CHECK_INTERVAL, JSON, UPGRADE_TIMEOUT, body, json, parse, respond},
+        routes::{CHECK_INTERVAL, UPGRADE_TIMEOUT, body, parse},
     },
 };
 
 pub(crate) async fn serve(
     mut request: Request<Incoming>,
-    route: Route,
     peer: Option<PeerDigest>,
     connection: Connection,
 ) -> Result<Response<Full<Bytes>>> {
-    let peer = connection.admit(route, peer).await?;
+    let peer = connection.admit(Route::Attachment, peer).await?;
     let upgrade = upgrade::on(&mut request);
     let upgrading = hop::requests_upgrade(request.headers(), ATTACHMENT_PROTOCOL);
-    let bytes = body(request, route).await?;
-    let (session, claim) = if route == Route::Attachments {
-        let poll: AttachmentPoll = parse(&bytes, "invalid attachment poll")?;
-        (poll.session, None)
-    } else {
-        let claim: Claim = parse(&bytes, "invalid attachment claim")?;
-        if !upgrading {
-            return Err(Error::invalid(
-                "attachment requires the worker upgrade protocol",
-            ));
-        }
-        (claim.session, Some(claim))
-    };
+    let claim: Claim = parse(
+        &body(request, Route::Attachment).await?,
+        "invalid attachment claim",
+    )?;
+    if !upgrading {
+        return Err(Error::invalid(
+            "attachment requires the worker upgrade protocol",
+        ));
+    }
+
+    let session = claim.session;
     let (certificate, broker, epoch) = (
         peer.clone(),
         Arc::clone(&connection.attachments),
         connection.epoch,
     );
-    let (tickets, claimed) = connection
+    let claimed = connection
         .registry(move |registry| {
-            registry.with_execution(&certificate, session, epoch, Moment::now()?, |report| {
-                match claim {
-                    Some(claim) => Ok((Vec::new(), Some(broker.claim(claim)?))),
-                    None => Ok((broker.poll(session, report)?, None)),
-                }
+            registry.with_execution(&certificate, session, epoch, Moment::now()?, |_| {
+                broker.claim(claim)
             })
         })
         .await?;
-    let Some(claimed) = claimed else {
-        return Ok(respond(StatusCode::OK, Bytes::from(json(&tickets)?), JSON));
-    };
     let tasks = connection.attachments.tasks.clone();
     let attachment = Attachment {
         connection,

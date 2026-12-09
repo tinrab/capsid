@@ -1,6 +1,6 @@
 use capsid_error::{Error, Result};
-use capsid_host::AttemptDir;
-use capsid_model::{AttemptId, time::BootTime, versions};
+use capsid_host::{AttemptDir, BootTime};
+use capsid_model::{AttemptId, versions};
 use serde::{Deserialize, Serialize};
 
 use crate::snapshot::Use;

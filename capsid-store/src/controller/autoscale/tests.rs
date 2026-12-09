@@ -24,10 +24,7 @@ fn demand() -> Demand {
             start_ticks: 1,
         },
         route_generation: 1,
-        collected_at: BootTime {
-            boot_id: "boot".into(),
-            ms: 1,
-        },
+        collected_at: UnixMillis::from_ms(1),
         serving_connections: 9,
         draining_connections: 0,
         ready_replicas: 1,
@@ -69,7 +66,6 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
         original.generation,
         stale,
         Some(2),
-        UnixMillis::now(),
         demand().collected_at()
     )?);
     assert_eq!(store.find_workload("web")?.desired_replicas, 1);
@@ -98,7 +94,6 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() 
         original.generation,
         observed,
         Some(2),
-        UnixMillis::now(),
         demand().collected_at(),
     )?;
     let selected = store.find_workload("web")?;
@@ -186,13 +181,7 @@ fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
         action: Action::Pause,
     };
     store.put_autoscale("web", &pause)?;
-    let deleting = store.remove_workload(
-        "web",
-        RequestId::new(),
-        false,
-        UnixMillis::now(),
-        &testing::boot(),
-    )?;
+    let deleting = store.remove_workload("web", RequestId::new(), false, UnixMillis::now())?;
     for replica in &deleting.replicas {
         store.observe_replica(
             original.id,
@@ -269,7 +258,6 @@ fn test_a_replica_ceiling_refuses_deploys_and_scales_and_holds_the_autoscaler() 
         original.generation,
         observed,
         Some(2),
-        UnixMillis::now(),
         demand().collected_at(),
     )?);
     assert_eq!(store.find_workload("web")?.desired_replicas, 1);

@@ -1,0 +1,193 @@
+use std::{collections::BTreeSet, io::Read};
+
+use capsid_database::{Result, records};
+use capsid_model::{InstanceId, NodeId, WorkloadId};
+use rusqlite::{
+    Connection, Row,
+    fallible_streaming_iterator::FallibleStreamingIterator as _,
+    hooks::Action,
+    session::{ChangesetItem, ChangesetIter},
+};
+
+use crate::commits::Commits;
+
+const INSTANCE_WORKER: &str = "SELECT id, worker FROM instances WHERE id = ?1";
+
+const ENDED: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM instances WHERE id = ?1 AND state IN ('stopped', 'failed', 'removed')
+    )";
+
+const VOLUME_WORKER: &str = "SELECT worker FROM volumes WHERE id = ?1";
+
+// The tables whose rows belong to an instance and decide the next command its
+// worker gets, with the instance and worker of one row.
+const OWNED: [(&str, &str); 4] = [
+    ("instances", INSTANCE_WORKER),
+    (
+        "attempt_history",
+        "SELECT id, worker FROM instances
+         WHERE id = (SELECT instance FROM attempt_history WHERE id = ?1)",
+    ),
+    (
+        "remote_management",
+        "SELECT id, worker FROM instances
+         WHERE id = (SELECT instance FROM remote_management WHERE id = ?1)",
+    ),
+    (
+        "checkpoints",
+        "SELECT id, worker FROM instances
+         WHERE id = (SELECT instance FROM checkpoints WHERE id = ?1)",
+    ),
+];
+
+// The tables that routes to services and between private networks come from.
+const ROUTED: [&str; 6] = [
+    "instances",
+    "workloads",
+    "workload_replicas",
+    "workload_revisions",
+    "private_networks",
+    "private_service_addresses",
+];
+
+// The tables that decide the next step of a workload, with the workloads that
+// one row concerns.
+const STEPPED: [(&str, &str); 9] = [
+    ("workloads", "SELECT id FROM workloads WHERE id = ?1"),
+    (
+        "workload_replicas",
+        "SELECT workload FROM workload_replicas WHERE id = ?1",
+    ),
+    (
+        "workload_sources",
+        "SELECT workload FROM workload_revisions WHERE id = ?1",
+    ),
+    ("job_runs", "SELECT workload FROM job_runs WHERE id = ?1"),
+    (
+        "job_groups",
+        "SELECT workload FROM job_group_members WHERE group_id = ?1",
+    ),
+    (
+        "job_group_members",
+        "SELECT workload FROM job_group_members WHERE workload = ?1",
+    ),
+    (
+        "autoscale_policies",
+        "SELECT workload FROM autoscale_policies WHERE workload = ?1",
+    ),
+    (
+        "run_intents",
+        "SELECT workload FROM workload_launches WHERE request = ?1",
+    ),
+    (
+        "instances",
+        "SELECT l.workload FROM workload_launches l
+         JOIN instances i ON i.creation_request = l.request
+         WHERE i.id = ?1",
+    ),
+];
+
+// The tables that decide where every workload may run.
+const SHARED: [&str; 3] = ["node_policies", "lost_workers", "worker_losses"];
+
+// The records of one kind that changed since someone last looked, or all of
+// them when nobody knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changed<T> {
+    All,
+
+    Only(BTreeSet<T>),
+}
+
+impl<T> Default for Changed<T> {
+    fn default() -> Self {
+        Self::Only(BTreeSet::new())
+    }
+}
+
+impl<T: Ord> Changed<T> {
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Only(changed) if changed.is_empty())
+    }
+
+    pub fn contains(&self, id: &T) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(changed) => changed.contains(id),
+        }
+    }
+
+    pub fn add(&mut self, id: T) {
+        if let Self::Only(changed) = self {
+            changed.insert(id);
+        }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (Self::Only(own), Self::Only(other)) => own.extend(other),
+            _ => *self = Self::All,
+        }
+    }
+}
+
+// Tells the workers, workloads, and routes that a committed change concerns. The rows are
+// read after the commit, so a row that is gone concerns nobody.
+pub(crate) fn publish(connection: &Connection, commits: &Commits, changeset: &[u8]) -> Result<()> {
+    let mut input = changeset;
+    let reader: &mut dyn Read = &mut input;
+    let mut changes = ChangesetIter::start_strm(&reader)?;
+    let mut routed = false;
+    while let Some(change) = changes.next()? {
+        let operation = change.op()?;
+        let table = operation.table_name();
+        routed |= ROUTED.contains(&table);
+        if SHARED.contains(&table) {
+            commits.workloads_changed(Changed::All);
+            commits.room_made();
+        } else if let Some((_, concerned)) = STEPPED.iter().find(|(name, _)| *name == table)
+            && let Some(key) = key(change)?
+        {
+            let workloads = records::values::<WorkloadId>(connection, concerned, [key])?;
+            commits.workloads_changed(Changed::Only(workloads.into_iter().collect()));
+        }
+
+        if let Some((_, owner)) = OWNED.iter().find(|(name, _)| *name == table) {
+            let Some(key) = key(change)? else {
+                continue;
+            };
+            if let Some((instance, node)) = records::row(connection, owner, [&key], owned)? {
+                commits.instance_changed(node, instance);
+            }
+
+            if table == "instances" && records::exists(connection, ENDED, [&key])? {
+                commits.room_made();
+            }
+        } else if table == "volumes"
+            && let Some(key) = key(change)?
+            && let Some(node) = records::value::<NodeId>(connection, VOLUME_WORKER, [key])?
+        {
+            commits.worker_changed(node);
+        }
+    }
+
+    if routed {
+        commits.routes_changed();
+    }
+    Ok(())
+}
+
+fn owned(row: &Row<'_>) -> rusqlite::Result<(InstanceId, NodeId)> {
+    Ok((row.get(0)?, row.get(1)?))
+}
+
+// The first column, which is the primary key of every table read here.
+fn key(change: &ChangesetItem) -> Result<Option<String>> {
+    let value = match change.op()?.code() {
+        Action::SQLITE_INSERT => change.new_value(0)?,
+        Action::SQLITE_UPDATE => change.old_value(0)?,
+        _ => return Ok(None),
+    };
+    Ok(value.as_str().ok().map(str::to_owned))
+}

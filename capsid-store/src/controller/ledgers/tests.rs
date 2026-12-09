@@ -374,7 +374,7 @@ fn test_an_accepted_append_signals_its_ledger_and_every_change_watch() -> Result
     let other = store
         .create_ledger(RequestId::new(), Valid::create(spec("other"))?)?
         .id;
-    let commits = store.ledger_commits();
+    let commits = store.commits();
     let (appended, untouched) = (commits.ledger(tasks), commits.ledger(other));
     let mut changes = commits.changes();
     changes.mark_unchanged();

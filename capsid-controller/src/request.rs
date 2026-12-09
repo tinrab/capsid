@@ -99,7 +99,7 @@ fn check_instance_access(context: &mut Context<'_>, target: InstanceUse<'_>) -> 
     let store = &mut *context.store;
     let (target, access) = match target {
         InstanceUse::Lifecycle(target) => (target, PoolAccess::Lifecycle),
-        InstanceUse::Lease(target) => (target, PoolAccess::Lease(&context.boot)),
+        InstanceUse::Lease(target) => (target, PoolAccess::Lease(context.wall)),
     };
     let instance = store.find_instance(target)?;
     store.pool_access(instance.id, access)?;

@@ -925,6 +925,7 @@ dependencies = [
  "capsid-worker-journal",
  "capsid-workload",
  "capsid-workspace-host",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -997,6 +998,7 @@ dependencies = [
  "capsid-cluster-registry",
  "capsid-core",
  "capsid-error",
+ "capsid-fault",
  "capsid-host",
  "capsid-membership",
  "capsid-model",
@@ -1604,6 +1606,7 @@ dependencies = [
 name = "capsid-publication"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-attempt",
  "capsid-client",
  "capsid-core",
  "capsid-error",

@@ -31,6 +31,13 @@ const LIVE: &str = "
     WHERE w.name IS NOT NULL
     ORDER BY s.rowid";
 
+const ACQUIRING: &str = "
+    SELECT s.record FROM workload_sources s
+    JOIN workload_revisions r ON r.id = s.revision
+    JOIN workloads w ON w.id = r.workload
+    WHERE w.state = 'active' AND s.state IN ('queued', 'acquiring')
+    ORDER BY s.rowid";
+
 const WORKLOAD_SOURCE_BY_REVISION: &str = "SELECT record FROM workload_sources WHERE revision = ?1";
 
 const UPDATE_WORKLOAD_SOURCE: &str = "
@@ -152,6 +159,11 @@ impl ControllerStore {
 
         tx.commit()?;
         Ok(())
+    }
+
+    // The sources whose image still has to be pulled or prepared.
+    pub fn list_acquiring_sources(&self) -> Result<Vec<Acquisition>> {
+        records::list(&self.connection, ACQUIRING, [])
     }
 
     pub fn list_revision_sources(&self) -> Result<Vec<Acquisition>> {

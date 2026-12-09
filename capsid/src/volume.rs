@@ -381,7 +381,8 @@ async fn run_backup(command: BackupCommand, client: &Client, output: Output) -> 
 
 async fn wait_for_backup(client: &Client, backup: &Backup) -> Result<Backup> {
     let path = route::backup(backup.id);
-    wait::until(
+    wait::until_changed(
+        client,
         TIMEOUT,
         async || {
             let backup: Backup = client.get(&path).await?;
@@ -402,7 +403,8 @@ async fn wait_for(client: &Client, volume: &Volume, goal: Goal) -> Result<Volume
     }
 
     let path = route::volume(volume.id);
-    wait::until(
+    wait::until_changed(
+        client,
         TIMEOUT,
         async || {
             let inspection: Inspection = client.get(&path).await?;

@@ -18,10 +18,14 @@ use crate::{
 };
 
 fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<Instance> {
+    running(store, node, spec(name))
+}
+
+fn running(store: &mut ControllerStore, node: NodeId, spec: InstanceSpec) -> Result<Instance> {
     let spec = InstanceSpec {
         argv: vec!["/app/session".into()],
         restart: Policy::UnlessStopped,
-        ..spec(name)
+        ..spec
     };
     let instance = store
         .create_instance(NewInstance {
@@ -209,6 +213,43 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
     };
     assert!(store.advance_relocation(&record, &failed)?);
     assert_eq!(store.drain_moves()?, []);
+    Ok(())
+}
+
+#[test]
+fn test_a_pinned_sandbox_moves_only_to_a_named_worker() -> Result {
+    let mut store = testing::store()?;
+    let node = NodeId::new();
+    let mut pinned = spec("session");
+    pinned.placement.node = Some(node);
+    let source = running(&mut store, node, pinned)?;
+    store.drain_node(
+        node,
+        DrainRequest {
+            request_id: RequestId::new(),
+            timeout_ms: 60_000,
+        },
+        UnixMillis::now(),
+    )?;
+    assert_eq!(store.drain_moves()?, []);
+    let inspection = store.node_drain(node, UnixMillis::now())?;
+    assert_eq!(inspection.phase, drain::Phase::Blocked);
+    assert!(matches!(
+        inspection.blockers[..],
+        [drain::Blocker::Pinned { instance }] if instance == source.id
+    ));
+
+    let mut request = MoveRequest {
+        request_id: RequestId::new(),
+        node: None,
+        force: false,
+    };
+    assert!(matches!(
+        store.create_relocation(source.id.to_string(), &request, None),
+        Err(error) if error.to_string().contains("--node")
+    ));
+    request.node = Some(NodeId::new());
+    store.create_relocation(source.id.to_string(), &request, None)?;
     Ok(())
 }
 

@@ -4,6 +4,7 @@ use capsid_error::{Error, Result};
 #[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
 use capsid_host::{ServiceTask, StateRoot, net};
+use capsid_membership::MemberLink;
 use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
@@ -132,12 +133,12 @@ impl Drop for Detached {
 }
 
 impl Authority {
-    pub fn start(root: StateRoot) -> Result<Self> {
+    pub fn start(root: StateRoot, link: MemberLink) -> Result<Self> {
         let path = root.egress_socket();
         let listener = net::bind_owned_socket(&path)?;
         let inode = fs::metadata(&path)?.ino();
         let (sender, jobs) = mpsc::channel::<Job>(MAX_JOBS);
-        let source = Source::new(root, sender);
+        let source = Source::new(root, link, sender);
         let serving = source.clone();
         let task = ServiceTask::spawn("worker network authority", move |stop| async move {
             let connections = net::serve_connections(

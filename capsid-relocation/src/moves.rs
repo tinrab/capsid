@@ -4,7 +4,7 @@ use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, Instance, NodeId, ObservedState, OperationKind, RequestId,
+    DesiredState, Instance, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     checkpoint::{self, Checkpoint},
     drain::Mode,
     relocation::{MoveRequest, Relocation, Restored, State, VolumeMove},
@@ -246,6 +246,7 @@ fn replace(
         .collect();
     let mut spec = manifest.spec.clone();
     spec.name = source.spec.name.clone();
+    repin(&mut spec, record);
     let new = NewInstance::new(record.replacement_request, spec)
         .fork(checkpoint.id)
         .replaces(source.id);
@@ -265,6 +266,13 @@ fn replace(
         store.create_instance(new.scheduled(&candidates))?
     };
     Ok(creation.instance)
+}
+
+// A sandbox pinned to its old worker is pinned to the one it moves to.
+fn repin(spec: &mut InstanceSpec, record: &Relocation) {
+    if spec.placement.node.is_some() {
+        spec.placement.node = record.node;
+    }
 }
 
 // Removes the move's checkpoint and answers whether it is gone.
@@ -433,6 +441,7 @@ fn start(
             .ok_or_else(|| Error::internal("a mounted volume did not move"))?;
     }
 
+    repin(&mut spec, record);
     let candidates = placement_candidates(root, store)?;
     let new = NewInstance::new(record.replacement_request, spec)
         .replaces(source.id)

@@ -80,6 +80,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
         workspace,
         attempt: instance.attempt,
         target: Target {
+            project: capsid_model::ProjectId::DEFAULT,
             node: instance.worker,
             instance: instance.id,
             attempt: instance.attempt,

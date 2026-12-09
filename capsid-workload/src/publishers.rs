@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_authority::Changed;
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, diagnostic};
@@ -41,12 +42,15 @@ impl Publishers {
         })
     }
 
-    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub fn poll(&mut self, context: &mut Context<'_>, due: &Changed<WorkloadId>) -> Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let workloads = context.store.list_workloads()?;
-        self.retries
-            .retain(|id, _| workloads.iter().any(|w| w.id == *id));
+        let workloads = context.store.dispatch_workloads(due)?;
+        if matches!(due, Changed::All) {
+            self.retries
+                .retain(|id, _| workloads.iter().any(|w| w.id == *id));
+        }
+
         for workload in workloads {
             if !workload.managed_publications() {
                 continue;

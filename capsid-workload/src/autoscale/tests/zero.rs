@@ -13,18 +13,15 @@ use capsid_model::{
         },
     },
     publication::PublicationTarget,
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
     workload::{self, Spec, State},
 };
 use capsid_store::{ControllerStore, testing};
 
 use crate::{autoscale::Controller, controller::queue_lifecycle};
 
-fn time(millis: u64) -> BootTime {
-    BootTime {
-        boot_id: "boot".into(),
-        ms: millis,
-    }
+fn time(millis: u64) -> UnixMillis {
+    UnixMillis::from_ms(millis)
 }
 
 fn setup(replicas: u16) -> Result<(tempfile::TempDir, ControllerStore, Controller, Authority)> {
@@ -62,7 +59,7 @@ fn register(
                 request_id: RequestId::new(),
                 operation,
             },
-            &time(millis),
+            time(millis),
         )?
         .authority
         .ok_or("missing reporter authority")?)
@@ -76,7 +73,7 @@ fn observe(
 ) -> Result {
     let workload = store.find_workload("workers")?;
     let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-    runtime.scale(root, store, control, UnixMillis::now(), &time(millis))?;
+    runtime.scale(root, store, control, time(millis))?;
     Ok(())
 }
 
@@ -92,7 +89,7 @@ fn report(authority: &Authority, sequence: u64, queued: u64, workers: &[Activity
 }
 
 fn submit(store: &mut ControllerStore, value: &Report, millis: u64) -> Result {
-    store.report_autoscale_queue("workers", value, &time(millis))?;
+    store.report_autoscale_queue("workers", value, time(millis))?;
     Ok(())
 }
 
@@ -237,7 +234,7 @@ fn acknowledge(
             request_id: RequestId::new(),
             operation,
         },
-        &time(millis),
+        time(millis),
     )?;
     Ok(())
 }
@@ -321,7 +318,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
         )?;
     }
     store.reconcile_workload(workload.id, UnixMillis::now())?;
-    store.reconcile_queue_retirements(&time(5004))?;
+    store.reconcile_queue_retirements(time(5004))?;
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Asleep);
     for (sequence, millis) in [(8, 6004), (9, 7005)] {
         submit(&mut store, &report(&authority, sequence, 1, &[]), millis)?;

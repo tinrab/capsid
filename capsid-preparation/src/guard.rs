@@ -10,11 +10,9 @@ use std::{
 use capsid_attempt::ProcessState;
 use capsid_core::{IgnoreNotFound, millis};
 use capsid_error::{Error, Result};
-use capsid_host::{Entries, PreparationDir, StateRoot};
+use capsid_host::{BootTime, Entries, PreparationDir, StateRoot};
 use capsid_model::{
-    AttemptId, PreparationId, ProcessIdentity, RuntimeMode,
-    time::{BootId, BootTime},
-    versions,
+    AttemptId, PreparationId, ProcessIdentity, RuntimeMode, time::BootId, versions,
 };
 use capsid_protocol::image::{FailureCategory, ImageFailure};
 use capsid_task::{Invocation, Task};

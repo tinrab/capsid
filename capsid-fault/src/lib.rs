@@ -1,9 +1,18 @@
-use std::{fmt::Display, fs::File, path::PathBuf, process, str, thread, time::Duration};
+use std::{
+    fmt::Display,
+    fs::{self, File},
+    path::PathBuf,
+    process, str, thread,
+    time::Duration,
+};
 
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId};
+use capsid_model::{
+    AttemptId, ProcessIdentity, RequestId, TransferId, WorkloadId,
+    time::{BootId, UnixMillis},
+};
 use serde::Serialize;
 use tokio::task;
 
@@ -166,16 +175,6 @@ pub fn admit(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     )
 }
 
-pub fn restart_capacity(root: &StateRoot, attempt: AttemptId) -> Result<()> {
-    inject(
-        root,
-        "restart_capacity_busy",
-        attempt.record(),
-        Category::Busy,
-        "injected restart capacity pressure",
-    )
-}
-
 pub fn service_capacity(root: &StateRoot, request: RequestId) -> Result<()> {
     inject(
         root,
@@ -192,6 +191,21 @@ pub fn restart_delay(root: &StateRoot, normal: Duration) -> Duration {
     } else {
         normal
     }
+}
+
+// The time this controller stamps its records with, off by the milliseconds in
+// `clock_offset_ms`, so that one machine can stand in for several.
+pub fn wall_clock(root: &StateRoot) -> UnixMillis {
+    let now = UnixMillis::now();
+    if !ENABLED {
+        return now;
+    }
+
+    let offset = fs::read_to_string(root.fault("clock_offset_ms"))
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or_default();
+    UnixMillis::from_ms(now.as_ms().saturating_add_signed(offset))
 }
 
 pub async fn reply(root: &StateRoot, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {

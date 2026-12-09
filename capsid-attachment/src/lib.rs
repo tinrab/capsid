@@ -14,11 +14,17 @@ pub use broker::{Broker, Claimed};
 pub(crate) use broker::{ClaimState, Delegated, Entry, at_capacity};
 pub use channel::Channel;
 pub(crate) use channel::Registration;
-pub use ticket::{Access, AttachmentPoll, Failure, MAX_TICKET_BYTES, Operation, Target, Ticket};
+pub use ticket::{
+    Access, AttachmentPoll, Failure, MAX_LOG_WAIT, MAX_TICKET_BYTES, Operation, Target, Ticket,
+};
 
-pub const MAX_STREAMS: usize = 32;
+// Open attachments, such as commands and log streams, in the whole cluster.
+pub const MAX_STREAMS: usize = 2048;
 
-pub const MAX_STREAMS_PER_NODE: usize = 8;
+pub const MAX_STREAMS_PER_NODE: usize = 256;
+
+// One project leaves room on each worker for the others.
+pub const MAX_STREAMS_PER_PROJECT: usize = MAX_STREAMS_PER_NODE / 2;
 
 // Workspace data streams have their own limits so bulk transfers cannot starve
 // control attachments.
@@ -28,9 +34,13 @@ pub const MAX_DATA_STREAMS_PER_NODE: usize = 64;
 
 // Draining tickets hold no capacity, so this bounds how many can wait for
 // their TLS tail at once.
-const MAX_ENTRIES: usize = 512;
+const MAX_ENTRIES: usize = 4096;
 
 const PENDING_TTL: Duration = Duration::from_secs(4);
+
+// How long a worker has to claim a ticket before it's offered again, in case
+// the answer that carried it was lost.
+pub const OFFER_INTERVAL: Duration = Duration::from_secs(1);
 
 pub const PREPARE_TTL: Duration = Duration::from_secs(30);
 

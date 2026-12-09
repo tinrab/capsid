@@ -7,7 +7,7 @@ use capsid_model::{
     RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
 };
 use rusqlite::{Connection, types::FromSql};
 use uuid::Uuid;
@@ -91,16 +91,12 @@ impl ControllerStore {
     // an order that lets each removal's own checks pass, and removes a project
     // once nothing is left in it. A removal the store refuses is asked for
     // again on the next pass. Returns the projects removed.
-    pub fn advance_project_removals(
-        &mut self,
-        now: UnixMillis,
-        boot: &BootTime,
-    ) -> Result<Vec<Project>> {
+    pub fn advance_project_removals(&mut self, now: UnixMillis) -> Result<Vec<Project>> {
         let scope = self.scope;
         let mut removed = Vec::new();
         for project in self.list_removing_projects()? {
             self.set_scope(Scope::Project(project.id));
-            let advanced = self.advance_removal(&project, now, boot);
+            let advanced = self.advance_removal(&project, now);
             self.set_scope(scope);
             if let Some(project) = advanced? {
                 removed.push(project);
@@ -109,12 +105,7 @@ impl ControllerStore {
         Ok(removed)
     }
 
-    fn advance_removal(
-        &mut self,
-        project: &Project,
-        now: UnixMillis,
-        boot: &BootTime,
-    ) -> Result<Option<Project>> {
+    fn advance_removal(&mut self, project: &Project, now: UnixMillis) -> Result<Option<Project>> {
         let Some(removal) = &project.removal else {
             return Ok(None);
         };
@@ -154,7 +145,7 @@ impl ControllerStore {
             let request = step("workload", &workload, "remove");
             refusals.note(
                 format_args!("workload {workload}"),
-                self.remove_workload(workload, request, false, now, boot),
+                self.remove_workload(workload, request, false, now),
             );
         }
 

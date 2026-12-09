@@ -63,30 +63,22 @@ pub struct Ack {
 
     pub sequence: NonZeroU64,
 
-    pub volumes: bool,
-
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Endpoint>,
 }
 
 impl Ack {
-    pub fn new(
-        session: WorkerSession,
-        sequence: NonZeroU64,
-        volumes: bool,
-        controllers: Vec<Endpoint>,
-    ) -> Self {
+    pub fn new(session: WorkerSession, sequence: NonZeroU64, controllers: Vec<Endpoint>) -> Self {
         Self {
             protocol: versions::CLUSTER_PROTOCOL,
             session,
             sequence,
-            volumes,
             controllers,
         }
     }
 
     pub fn closed(session: WorkerSession, sequence: NonZeroU64) -> Self {
-        Self::new(session, sequence, false, Vec::new())
+        Self::new(session, sequence, Vec::new())
     }
 }
 

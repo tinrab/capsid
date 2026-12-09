@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_attachment::{Broker, MAX_STREAMS_PER_NODE, Operation, Target, direct::*};
+use capsid_attachment::{Broker, MAX_STREAMS_PER_PROJECT, Operation, Target, direct::*};
 use capsid_cluster_protocol::{Binding, relay::Plan};
 use capsid_core::{Category, testing::Result};
 use capsid_host::net::{read_frame, write_frame};
@@ -141,6 +141,7 @@ impl Fixture {
             &self.cluster.identity,
             self.plan.clone(),
             Target {
+                project: capsid_model::ProjectId::DEFAULT,
                 node: self.plan.worker,
                 instance: InstanceId::new(),
                 attempt: AttemptId::new(),
@@ -344,11 +345,10 @@ async fn test_unclaimed_expiry_and_controller_shutdown_release_management_scopes
 }
 
 #[tokio::test]
-async fn test_direct_and_controller_channels_share_one_global_and_per_worker_capacity_bound()
--> Result {
+async fn test_direct_and_controller_channels_share_one_project_bound_on_a_worker() -> Result {
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
-    for _ in 0..MAX_STREAMS_PER_NODE {
+    for _ in 0..MAX_STREAMS_PER_PROJECT {
         fixture.delegate(&broker, Box::new(()))?;
     }
     assert_eq!(
@@ -363,18 +363,20 @@ async fn test_direct_and_controller_channels_share_one_global_and_per_worker_cap
         broker
             .open(
                 Target {
+                    project: capsid_model::ProjectId::DEFAULT,
                     node: fixture.plan.worker,
                     instance: InstanceId::new(),
                     attempt: AttemptId::new()
                 },
                 Operation::Logs {
                     offset: 0,
-                    stream: LogStream::Application
+                    stream: LogStream::Application,
+                    wait_ms: 0
                 }
             )
             .await
             .err()
-            .ok_or("legacy channel exceeded shared capacity")?
+            .ok_or("a controller channel exceeded the shared capacity")?
             .category(),
         Category::Busy
     );
@@ -386,7 +388,7 @@ async fn test_direct_and_controller_channels_share_one_global_and_per_worker_cap
 async fn test_draining_tickets_give_their_worker_capacity_to_the_next_operation() -> Result {
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
-    for _ in 0..MAX_STREAMS_PER_NODE {
+    for _ in 0..MAX_STREAMS_PER_PROJECT {
         let value = fixture.delegate(&broker, Box::new(()))?;
         let mut request = fixture.request(&value)?;
         assert!(broker.direct_apply(&request, true)?.ready);
@@ -394,7 +396,7 @@ async fn test_draining_tickets_give_their_worker_capacity_to_the_next_operation(
         broker.direct_apply(&request, true)?;
     }
     let usage = broker.usage();
-    assert_eq!((usage.active, usage.draining), (0, MAX_STREAMS_PER_NODE));
+    assert_eq!((usage.active, usage.draining), (0, MAX_STREAMS_PER_PROJECT));
     fixture.delegate(&broker, Box::new(()))?;
     broker.shutdown().await;
     Ok(())

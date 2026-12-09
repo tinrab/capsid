@@ -22,13 +22,20 @@ Pulling an image, formatting a disk, and booting a VM run on other threads or in
 
 ## What happens on each pass
 
-Every 50 milliseconds, the loop stops taking requests for a moment and walks through everything it's responsible for.
+Every 50 milliseconds, the loop first answers the requests that are waiting, and then moves its own work along.
 In rough order:
 
 1. Move image pulls and conversions along.
-2. Try again to start runs that are waiting for an image or for room.
+2. Try to start runs that are waiting for an image, and those waiting for room if some may have become free.
 3. Move deploys, jobs, checkpoints, and sandbox moves one step further.
 4. Look at autoscaling, restarts, usage, and budgets.
+
+A cluster can have thousands of workloads, and most of them just run.
+So a pass only looks at the ones that something happened to.
+After each write to the database, the loop knows which rows changed, and from them which workloads are concerned.
+
+Some things happen without a write: a deadline passes, or a worker stops reporting.
+For those, the loop goes through everything once a second.
 
 The loop never starts or stops an instance itself.
 It writes down what should run, and the [workers](/docs/architecture/workers) ask for that and report back, the one in this daemon included.

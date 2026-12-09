@@ -219,10 +219,9 @@ impl Request for JobRetry {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let workload =
-            context
-                .store
-                .retry_job(&self.target, &self.request, context.wall, &context.boot)?;
+        let workload = context
+            .store
+            .retry_job(&self.target, &self.request, context.wall)?;
         let mut inspection = inspect(context.root, context.store, workload)?;
         inspection.job_submission =
             job_submission(context.store, &inspection, self.request.request_id)?;
@@ -418,7 +417,7 @@ impl Request for QueueMutate {
     fn run(self, context: Context<'_>) -> Result<queue::State> {
         Ok(context
             .store
-            .put_autoscale_queue(&self.target, &self.mutation, &context.boot)?)
+            .put_autoscale_queue(&self.target, &self.mutation, context.wall)?)
     }
 }
 
@@ -434,7 +433,7 @@ impl Request for QueueReport {
     fn run(self, context: Context<'_>) -> Result<queue::State> {
         Ok(context
             .store
-            .report_autoscale_queue(&self.target, &self.report, &context.boot)?)
+            .report_autoscale_queue(&self.target, &self.report, context.wall)?)
     }
 }
 
@@ -457,7 +456,6 @@ impl Request for Remove {
             self.request.request_id,
             self.request.volumes,
             context.wall,
-            &context.boot,
         )?;
         inspect(context.root, context.store, workload)
     }

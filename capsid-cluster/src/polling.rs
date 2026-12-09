@@ -1,11 +1,11 @@
-use std::time::Duration;
-
 use capsid_error::{Error, Result};
 use capsid_host::ServiceTask;
-use tokio::{sync::watch, time};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-// One worker-side loop that polls the controller for the current session.
+// One worker-side loop that talks to the leader for as long as a session
+// lasts. A poll waits for its own next turn, and is dropped where it waits
+// when the session ends.
 pub(crate) trait SessionWork<S>: Send + 'static {
     fn poll(&mut self, session: S) -> impl Future<Output = ()> + Send;
 
@@ -19,9 +19,9 @@ pub(crate) struct SessionPoller<S> {
 }
 
 impl<S: Copy + PartialEq + Send + Sync + 'static> SessionPoller<S> {
-    pub(crate) fn start(name: &'static str, interval: Duration, work: impl SessionWork<S>) -> Self {
+    pub(crate) fn start(name: &'static str, work: impl SessionWork<S>) -> Self {
         let (session, current) = watch::channel(None);
-        let task = ServiceTask::spawn(name, move |stop| run(work, current, interval, stop));
+        let task = ServiceTask::spawn(name, move |stop| run(work, current, stop));
         Self { session, task }
     }
 
@@ -42,45 +42,28 @@ impl<S: Copy + PartialEq + Send + Sync + 'static> SessionPoller<S> {
     }
 }
 
-enum Wake {
-    Stopped,
-    Changed,
-    Ready,
-}
-
 async fn run<S: Copy + Send + Sync, W: SessionWork<S>>(
     mut work: W,
     mut current: watch::Receiver<Option<S>>,
-    interval: Duration,
     stop: CancellationToken,
 ) -> Result<()> {
     loop {
         let selected = *current.borrow_and_update();
-        if let Some(session) = selected {
-            let wake = tokio::select! {
-                () = stop.cancelled() => Wake::Stopped,
-                _ = current.changed() => Wake::Changed,
-                () = work.poll(session) => Wake::Ready,
-            };
-            match wake {
-                Wake::Stopped => break,
-                Wake::Changed => {
-                    work.reset().await;
-                    continue;
-                }
-                Wake::Ready => {}
+        let polling = async {
+            match selected {
+                Some(session) => work.poll(session).await,
+                None => std::future::pending().await,
             }
-        }
-
-        let wake = tokio::select! {
-            () = stop.cancelled() => Wake::Stopped,
-            _ = current.changed() => Wake::Changed,
-            () = time::sleep(interval) => Wake::Ready,
         };
-        match wake {
-            Wake::Stopped => break,
-            Wake::Changed => work.reset().await,
-            Wake::Ready => {}
+        tokio::select! {
+            () = stop.cancelled() => break,
+            changed = current.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                work.reset().await;
+            }
+            () = polling => {}
         }
     }
 

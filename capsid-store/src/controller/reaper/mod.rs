@@ -96,7 +96,7 @@ const KINDS: [Kind; 18] = [
     Kind {
         expired: "
             SELECT r.id FROM workload_revisions r
-            JOIN workloads w ON w.id = r.workload
+            JOIN workload_records w ON w.id = r.workload
             WHERE w.state <> 'removed'
                 AND (SELECT COUNT(*) FROM workload_revisions newer
                     WHERE newer.workload = r.workload AND newer.number > r.number) >= 16
@@ -121,6 +121,7 @@ const KINDS: [Kind; 18] = [
             "DELETE FROM publication_routes WHERE workload = ?1",
             "DELETE FROM guest_children WHERE workload = ?1",
             "DELETE FROM workload_launches WHERE workload = ?1",
+            "DELETE FROM workload_replicas WHERE workload = ?1",
             "DELETE FROM job_runs WHERE workload = ?1",
             "DELETE FROM workload_sources
             WHERE revision IN (SELECT id FROM workload_revisions WHERE workload = ?1)",
@@ -190,9 +191,9 @@ const KINDS: [Kind; 18] = [
             "DELETE FROM workload_launches
             WHERE request = (SELECT creation_request FROM instances WHERE id = ?1)
                 AND NOT EXISTS (
-                    SELECT 1 FROM workloads w, json_each(w.record, '$.replicas') r
-                    WHERE w.id = workload_launches.workload
-                        AND json_extract(r.value, '$.run_request') = workload_launches.request)",
+                    SELECT 1 FROM workload_replicas r
+                    WHERE r.workload = workload_launches.workload
+                        AND json_extract(r.record, '$.run_request') = workload_launches.request)",
         ],
         parent: "DELETE FROM instances WHERE id = ?1",
     },

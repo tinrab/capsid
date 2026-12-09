@@ -23,6 +23,7 @@ impl Fixture {
         let (sender, jobs) = mpsc::channel(4);
         Self {
             source: Source {
+                link: MemberLink::new(StateRoot::new("/unused"), Role::Worker),
                 root: StateRoot::new("/unused"),
                 sender,
                 shared: Arc::new(Mutex::new(State {

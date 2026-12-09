@@ -5,7 +5,7 @@ use capsid_cluster_protocol::Claim;
 use capsid_core::{Category, sync, testing::Result};
 use capsid_error::{self as error, Error};
 use capsid_model::{
-    AttemptId, InstanceId, NodeId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
+    AttemptId, InstanceId, NodeId, ProjectId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
     cluster::WorkerSession,
     logs::LogStream,
     management::{Observation, State},
@@ -23,9 +23,11 @@ use tokio::{
 };
 
 use super::*;
+use crate::ticket::MAX_OFFER_BYTES;
 
 fn target() -> Target {
     Target {
+        project: ProjectId::DEFAULT,
         node: NodeId::new(),
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
@@ -53,6 +55,7 @@ async fn queued(broker: &Arc<Broker>, target: Target) -> task::JoinHandle<error:
                 Operation::Logs {
                     offset: 0,
                     stream: LogStream::Application,
+                    wait_ms: 0,
                 },
             )
             .await
@@ -153,11 +156,11 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
         }));
     }
     task::yield_now().await;
-    for _ in 0..MAX_STREAMS_PER_NODE {
+    for _ in 0..MAX_STREAMS_PER_PROJECT {
         tasks.push(queued(&broker, destination.clone()).await);
     }
     assert_eq!(broker.usage().workspace_data, MAX_DATA_STREAMS_PER_NODE);
-    assert_eq!(broker.usage().pending, MAX_STREAMS_PER_NODE);
+    assert_eq!(broker.usage().pending, MAX_STREAMS_PER_PROJECT);
     let control = broker.poll(
         selected,
         &reporting(&[
@@ -166,7 +169,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             Capability::WorkspaceStorage,
         ]),
     )?;
-    assert_eq!(control.len(), MAX_STREAMS_PER_NODE);
+    assert_eq!(control.len(), MAX_STREAMS_PER_PROJECT);
     assert!(control.iter().all(|ticket| !ticket.operation.is_data()));
     let tickets = broker.poll(
         selected,
@@ -177,15 +180,10 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             Capability::WorkspaceData,
         ]),
     )?;
-    assert!(serde_json::to_vec(&tickets)?.len() <= MAX_TICKET_BYTES);
-    assert!(tickets.iter().any(|ticket| ticket.operation.is_data()));
-    assert_eq!(
-        tickets
-            .iter()
-            .filter(|ticket| !ticket.operation.is_data())
-            .count(),
-        MAX_STREAMS_PER_NODE
-    );
+    assert!(serde_json::to_vec(&tickets)?.len() <= MAX_OFFER_BYTES);
+    // The worker has the control tickets from the first poll, and claims them.
+    assert!(!tickets.is_empty());
+    assert!(tickets.iter().all(|ticket| ticket.operation.is_data()));
     for task in tasks {
         task.abort();
         let _ = task.await;
@@ -338,30 +336,39 @@ async fn test_tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Re
     Ok(())
 }
 
+async fn refusal(broker: &Arc<Broker>, target: Target) -> Result<Category> {
+    let logs = Operation::Logs {
+        offset: 0,
+        stream: LogStream::Application,
+        wait_ms: 0,
+    };
+    let error = broker
+        .open(target, logs)
+        .await
+        .err()
+        .ok_or("expected capacity")?;
+    Ok(error.category())
+}
+
 #[tokio::test]
 async fn test_pending_and_active_limits_release_on_cancellation_and_failure_without_affecting_other_nodes()
 -> Result {
     let broker = Arc::new(Broker::default());
     let one = target();
     let mut tasks = Vec::new();
-    for _ in 0..MAX_STREAMS_PER_NODE {
-        tasks.push(queued(&broker, one.clone()).await);
+    let project = || Target {
+        project: ProjectId::new(),
+        ..one.clone()
+    };
+    // Two projects fill the worker, each up to its own limit.
+    for target in [one.clone(), project()] {
+        for _ in 0..MAX_STREAMS_PER_PROJECT {
+            tasks.push(queued(&broker, target.clone()).await);
+        }
+        assert_eq!(refusal(&broker, target).await?, Category::Busy);
     }
-    assert_eq!(
-        broker
-            .open(
-                one.clone(),
-                Operation::Logs {
-                    offset: 0,
-                    stream: LogStream::Application
-                }
-            )
-            .await
-            .err()
-            .ok_or("expected capacity")?
-            .category(),
-        Category::Busy
-    );
+    assert_eq!(broker.usage().pending, MAX_STREAMS_PER_NODE);
+    assert_eq!(refusal(&broker, project()).await?, Category::Busy);
     let other = queued(&broker, target()).await;
     let selected = session(one.node);
     let tickets = broker.poll(
@@ -389,7 +396,8 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
                 one,
                 Operation::Logs {
                     offset: 0,
-                    stream: LogStream::Application
+                    stream: LogStream::Application,
+                    wait_ms: 0
                 }
             )
             .await
@@ -418,6 +426,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
         },
     )?;
     let target = Target {
+        project: ProjectId::DEFAULT,
         node,
         instance: instance.id,
         attempt: instance.attempt,
@@ -427,6 +436,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
         check(
             &store,
             &Target {
+                project: ProjectId::DEFAULT,
                 node: NodeId::new(),
                 ..target.clone()
             },
@@ -439,6 +449,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
         check(
             &store,
             &Target {
+                project: ProjectId::DEFAULT,
                 attempt: AttemptId::new(),
                 ..target.clone()
             },
@@ -477,6 +488,7 @@ fn test_attempt_checks_reject_an_attempt_of_another_instance() -> Result {
         running.push(instance);
     }
     let crossed = Target {
+        project: ProjectId::DEFAULT,
         node,
         instance: running[0].id,
         attempt: running[1].attempt,
@@ -505,6 +517,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
         },
     )?;
     let target = Target {
+        project: ProjectId::DEFAULT,
         node,
         instance: instance.id,
         attempt: instance.attempt,
@@ -536,6 +549,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
             Operation::Logs {
                 offset: 0,
                 stream: LogStream::Application,
+                wait_ms: 0,
             },
         )
         .await
@@ -737,6 +751,7 @@ fn test_management_channel_requires_a_live_grant_and_never_authorizes_applicatio
     request.now = now;
     let lease = f.source.begin_management(&request, &f.report)?;
     let target = Target {
+        project: ProjectId::DEFAULT,
         node: lease.node,
         instance: lease.intent.instance,
         attempt: lease.intent.id,
@@ -750,6 +765,7 @@ fn test_management_channel_requires_a_live_grant_and_never_authorizes_applicatio
         check(
             &f.source,
             &Target {
+                project: ProjectId::DEFAULT,
                 node: NodeId::new(),
                 ..target.clone()
             },

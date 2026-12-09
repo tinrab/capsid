@@ -1,6 +1,13 @@
-use std::{fmt::Display, io::Write, process::ExitCode};
+use std::{
+    fmt::Display,
+    io::Write,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
+use capsid_attachment::MAX_LOG_WAIT as FOLLOW_WAIT;
 use capsid_client::Client;
+use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Attempt, AttemptId, Instance, InstanceId, ObservedState, RequestId, Selector, api::route,
@@ -67,7 +74,15 @@ pub(crate) async fn run(args: LogsArgs, client: &Client) -> Result<ExitCode> {
     let mut offset = args.offset;
     let mut read = 0;
     while read < LOG_RETENTION_BYTES {
-        let page = print(client, instance.id, offset, args.serial, attempt).await?;
+        let page = print(
+            client,
+            instance.id,
+            offset,
+            args.serial,
+            attempt,
+            Duration::ZERO,
+        )
+        .await?;
         if page.count == 0 {
             break;
         }
@@ -84,11 +99,13 @@ async fn print(
     offset: u64,
     serial: bool,
     attempt: AttemptId,
+    wait: Duration,
 ) -> Result<Page> {
     let result: GuestResult = client
         .get(&format!(
-            "{}?offset={offset}&serial={serial}&attempt={attempt}",
-            route::instance_logs(instance)
+            "{}?offset={offset}&serial={serial}&attempt={attempt}&wait_ms={}",
+            route::instance_logs(instance),
+            millis(wait)
         ))
         .await?;
     let GuestResult::Logs {
@@ -126,9 +143,37 @@ pub(crate) async fn follow(
     let mut offset = options.offset;
     let mut interrupt = signal(SignalKind::interrupt())?;
     loop {
-        offset = print(client, instance.id, offset, options.serial, attempt)
-            .await?
-            .next;
+        // The worker answers when there is more output or the attempt ends.
+        let started = Instant::now();
+        let reading = print(
+            client,
+            instance.id,
+            offset,
+            options.serial,
+            attempt,
+            FOLLOW_WAIT,
+        );
+        let page = tokio::select! {
+            page = reading => Some(page?),
+            _ = interrupt.recv() => None,
+        };
+        let Some(page) = page else {
+            if !options.stop_on_interrupt {
+                return Ok(ExitCode::SUCCESS);
+            }
+
+            change(
+                client,
+                instance.id,
+                Change::Stop,
+                RequestId::new(),
+                Some(attempt),
+                options.output,
+            )
+            .await?;
+            continue;
+        };
+        offset = page.next;
         let record: Attempt = client
             .get(&route::instance_attempt(instance.id, attempt))
             .await?;
@@ -155,23 +200,10 @@ pub(crate) async fn follow(
             _ => {}
         }
 
-        tokio::select! {
-            () = time::sleep(wait::INTERVAL) => continue,
-            _ = interrupt.recv() => {}
+        // The controller hears of the end a moment after the worker.
+        if page.count == 0 && started.elapsed() < FOLLOW_WAIT {
+            time::sleep(wait::INTERVAL).await;
         }
-        if !options.stop_on_interrupt {
-            return Ok(ExitCode::SUCCESS);
-        }
-
-        change(
-            client,
-            instance.id,
-            Change::Stop,
-            RequestId::new(),
-            Some(attempt),
-            options.output,
-        )
-        .await?;
     }
 }
 
@@ -183,7 +215,7 @@ async fn drain(
     attempt: AttemptId,
 ) -> Result<()> {
     loop {
-        let page = print(client, instance, offset, serial, attempt).await?;
+        let page = print(client, instance, offset, serial, attempt, Duration::ZERO).await?;
         if page.next == offset || page.count == 0 {
             return Ok(());
         }

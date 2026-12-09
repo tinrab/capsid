@@ -39,6 +39,11 @@ pub enum Blocker {
         instance: InstanceId,
     },
 
+    // An instance that was created with a `node` rule for this worker.
+    Pinned {
+        instance: InstanceId,
+    },
+
     // A standalone sandbox the drain moves to another worker.
     Moving {
         instance: InstanceId,
@@ -89,6 +94,7 @@ impl Blocker {
         matches!(
             self,
             Self::DirectInstance { .. }
+                | Self::Pinned { .. }
                 | Self::Volume { .. }
                 | Self::Service {
                     progressing: false,

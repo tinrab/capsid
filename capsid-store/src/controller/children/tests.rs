@@ -187,7 +187,6 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
         RequestId::new(),
         false,
         UnixMillis::now(),
-        &testing::boot(),
     )?;
     assert_eq!(store.list_orphaned_children()?, []);
     Ok(())
@@ -267,7 +266,6 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
         RequestId::new(),
         false,
         UnixMillis::now(),
-        &testing::boot(),
     )?;
     assert!(store.list_orphaned_children()?.contains(&worker.id));
     Ok(())

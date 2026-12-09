@@ -4,6 +4,7 @@ use std::{
     num::NonZeroU64,
 };
 
+use capsid_authority::Changed;
 use capsid_core::is_default;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -28,6 +29,11 @@ use crate::{
     },
     conversion::to_i64,
 };
+
+// What one poll carries to a worker.
+const MAX_PENDING_COMMANDS: usize = 64;
+
+const MAX_PENDING_BYTES: usize = 2 * 1024 * 1024;
 
 const REFERENCED_IMAGES: &str = "
     SELECT json_extract(record, '$.spec.image') FROM instances
@@ -76,7 +82,11 @@ const ATTEMPT_HISTORY_BY_ID: &str =
 #[serde(deny_unknown_fields)]
 struct Channel {
     accepted: Option<Receipt>,
-    pending: Option<Command>,
+
+    // Commands the worker hasn't accepted yet, in the order of their
+    // sequence, which follows `accepted` without a gap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<Command>,
 
     // Set by a restore: the next poll takes the worker's receipt as accepted,
     // since the worker may have accepted commands after the snapshot.
@@ -286,8 +296,7 @@ impl ControllerStore {
     // Whether the worker should report every instance again; a restored
     // channel asks once.
     pub fn take_worker_resend(&mut self, node: NodeId) -> Result<bool> {
-        let tx = self.connection.write()?;
-        let Some(mut channel) = channel(&tx, node)? else {
+        let Some(mut channel) = channel(&self.connection, node)? else {
             return Ok(false);
         };
         if !channel.resend || channel.adopt {
@@ -295,57 +304,91 @@ impl ControllerStore {
         }
 
         channel.resend = false;
-        records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
+        let tx = self.connection.write()?;
+        put_channel(&tx, node, &channel)?;
         tx.commit()?;
         Ok(true)
     }
 
+    // The commands a worker has yet to accept, with new ones for the instances
+    // that changed since the last call.
+    pub fn worker_commands(
+        &mut self,
+        node: NodeId,
+        received: Option<&Receipt>,
+    ) -> Result<Vec<Command>> {
+        let commits = self.connection.commits();
+        let work = commits.take_work(node);
+        match self.advance_channel(node, received, work) {
+            Ok((pending, rest)) => {
+                commits.return_work(node, rest);
+                Ok(pending)
+            }
+            Err(error) => {
+                commits.return_work(node, Changed::All);
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
     pub fn worker_command(
         &mut self,
         node: NodeId,
         received: Option<&Receipt>,
     ) -> Result<Option<Command>> {
+        Ok(self.worker_commands(node, received)?.into_iter().next())
+    }
+
+    // Records the commands a worker accepted, which its reports refer to.
+    pub fn worker_receipt(&mut self, node: NodeId, received: Option<&Receipt>) -> Result<()> {
+        let mut current = channel(&self.connection, node)?.unwrap_or_default();
+        if current.adopt || !current.receive(received)? {
+            return Ok(());
+        }
+
         let tx = self.connection.write()?;
-        let mut channel = channel(&tx, node)?.unwrap_or_default();
-        if channel.adopt {
-            if let Some(received) = received {
-                adopt(&tx, node, received.sequence)?;
-                channel.accepted = Some(received.clone());
-            }
+        put_channel(&tx, node, &current)?;
+        tx.commit()
+    }
 
-            channel.pending = None;
-            channel.adopt = false;
-        }
-
-        if let Some(pending) = &channel.pending {
-            let receipt = pending.receipt()?;
-            if received == Some(&receipt) {
-                channel.accepted = Some(receipt);
-                channel.pending = None;
-            } else if received != channel.accepted.as_ref() {
-                return Err(StoreError::conflict(
-                    "worker execution receipt differs from accepted controller history; reconcile before dispatch",
-                ));
-            }
-        } else if received != channel.accepted.as_ref() {
-            return Err(StoreError::conflict(
-                "worker execution receipt differs from accepted controller history; reconcile before dispatch",
-            ));
-        }
-
-        if channel.pending.is_none() {
-            let instances: Vec<Instance> = records::list(&tx, NODE_INSTANCES, [node])?;
-            for instance in instances {
-                if let Some(command) = next_command(&tx, &channel, instance)? {
-                    channel.pending = Some(command);
-                    break;
+    fn advance_channel(
+        &mut self,
+        node: NodeId,
+        received: Option<&Receipt>,
+        work: Changed<InstanceId>,
+    ) -> Result<(Vec<Command>, Changed<InstanceId>)> {
+        let mut current = channel(&self.connection, node)?.unwrap_or_default();
+        let adopted = current.adopt;
+        let accepted = if adopted {
+            current.pending.clear();
+            current.adopt = false;
+            match received {
+                Some(_) => current.accepted = received.cloned(),
+                None => {
+                    current.receive(None)?;
                 }
             }
+            true
+        } else {
+            current.receive(received)?
+        };
+        let work = if adopted { Changed::All } else { work };
+        if !accepted && work.is_empty() {
+            return Ok((current.pending, work));
         }
 
-        records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
-        tx.commit()?;
-        Ok(channel.pending)
+        let tx = self.connection.write()?;
+        if adopted && let Some(received) = received {
+            adopt(&tx, node, received.sequence)?;
+        }
+
+        let (issued, rest) = issue(&tx, node, &mut current, work)?;
+        if accepted || issued {
+            put_channel(&tx, node, &current)?;
+            tx.commit()?;
+        }
+        Ok((current.pending, rest))
     }
 
     pub fn worker_observation(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
@@ -440,7 +483,7 @@ impl ControllerStore {
         };
         if changed {
             let tx = self.connection.write()?;
-            records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
+            put_channel(&tx, node, &channel)?;
             tx.commit()?;
         }
         Ok(())
@@ -632,7 +675,93 @@ pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result
         }))
 }
 
-fn next_command(tx: &Connection, channel: &Channel, instance: Instance) -> Result<Option<Command>> {
+impl Channel {
+    // Takes the worker's newest receipt, which covers every command before
+    // it. Returns whether it accepted anything new.
+    fn receive(&mut self, received: Option<&Receipt>) -> Result<bool> {
+        if received == self.accepted.as_ref() {
+            return Ok(false);
+        }
+
+        for (index, command) in self.pending.iter().enumerate() {
+            if received == Some(&command.receipt()?) {
+                self.accepted = received.cloned();
+                self.pending.drain(..=index);
+                return Ok(true);
+            }
+        }
+        Err(StoreError::conflict(
+            "worker execution receipt differs from accepted controller history; reconcile before dispatch",
+        ))
+    }
+
+    fn last_sequence(&self) -> u64 {
+        self.pending
+            .last()
+            .map(|command| command.sequence)
+            .or(self.accepted.as_ref().map(|accepted| accepted.sequence))
+            .map_or(0, NonZeroU64::get)
+    }
+}
+
+fn put_channel(connection: &Connection, node: NodeId, channel: &Channel) -> Result<()> {
+    records::execute(
+        connection,
+        PUT_CHANNEL,
+        params![node, records::encode(channel)?],
+    )?;
+    Ok(())
+}
+
+// Adds a command for each changed instance, up to what one poll carries.
+// Returns whether it added any, and the instances left for a later poll.
+fn issue(
+    tx: &Connection,
+    node: NodeId,
+    channel: &mut Channel,
+    work: Changed<InstanceId>,
+) -> Result<(bool, Changed<InstanceId>)> {
+    let instances: Vec<Instance> = match work {
+        Changed::All => records::list(tx, NODE_INSTANCES, [node])?,
+        Changed::Only(changed) => {
+            let mut instances = Vec::with_capacity(changed.len());
+            for id in changed {
+                instances
+                    .extend(instances::get(tx, id)?.filter(|instance| instance.worker == node));
+            }
+            instances
+        }
+    };
+    let mut bytes = 0;
+    for command in &channel.pending {
+        bytes += serde_json::to_vec(command)?.len();
+    }
+
+    let (mut issued, mut rest) = (false, Changed::default());
+    for instance in instances {
+        // A worker accepts one command of an instance before it gets the next.
+        let waiting = channel
+            .pending
+            .iter()
+            .any(|command| command.instance.id == instance.id);
+        if waiting
+            || channel.pending.len() >= MAX_PENDING_COMMANDS
+            || bytes + MAX_COMMAND_BYTES > MAX_PENDING_BYTES
+        {
+            rest.add(instance.id);
+            continue;
+        }
+
+        if let Some(command) = next_command(tx, channel.last_sequence(), instance)? {
+            bytes += serde_json::to_vec(&command)?.len();
+            channel.pending.push(command);
+            issued = true;
+        }
+    }
+    Ok((issued, rest))
+}
+
+fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option<Command>> {
     let old = assignment(tx, instance.id)?;
     let mut attempts: Vec<Attempt> = records::list(tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
     attempts.push(Attempt {
@@ -664,8 +793,7 @@ fn next_command(tx: &Connection, channel: &Channel, instance: Instance) -> Resul
         return Ok(None);
     }
 
-    let accepted = channel.accepted.as_ref().map_or(0, |v| v.sequence.get());
-    let sequence = NonZeroU64::new(records::next_sequence(accepted, "worker command sequence")?)
+    let sequence = NonZeroU64::new(records::next_sequence(last, "worker command sequence")?)
         .ok_or_else(|| StoreError::corrupt("stored worker command sequence is corrupt"))?;
     let collection = old
         .as_ref()

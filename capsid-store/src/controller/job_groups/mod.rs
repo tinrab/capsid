@@ -2,6 +2,7 @@ mod dispatch;
 mod manage;
 mod submit;
 
+use capsid_authority::Changed;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
@@ -125,9 +126,10 @@ const MEMBER_RECEIPTS: &str = "
     WHERE kind = ?1 AND json_extract(record, '$.workload') = ?2 AND created >= ?3";
 
 const DISPATCH_ORDER: &str = "
-    SELECT w.record FROM workloads w
+    SELECT w.record FROM workload_records w
     LEFT JOIN job_group_members m ON m.workload = w.id
     WHERE w.name IS NOT NULL
+        AND (?1 IS NULL OR w.id IN (SELECT value FROM json_each(?1)))
     ORDER BY
         CASE
             WHEN m.workload IS NULL THEN 0
@@ -374,8 +376,14 @@ fn next_order(connection: &Connection) -> Result<u64> {
 }
 
 impl ControllerStore {
-    pub fn dispatch_workloads(&self) -> Result<Vec<Workload>> {
-        records::list(&self.connection, DISPATCH_ORDER, [])
+    // The given workloads that still exist, in the order they start.
+    pub fn dispatch_workloads(&self, due: &Changed<WorkloadId>) -> Result<Vec<Workload>> {
+        let due = match due {
+            Changed::All => None,
+            Changed::Only(due) if due.is_empty() => return Ok(Vec::new()),
+            Changed::Only(due) => Some(records::encode(due)?),
+        };
+        records::list(&self.connection, DISPATCH_ORDER, [due])
     }
 
     pub fn list_group_memberships(&self) -> Result<Vec<Membership>> {

@@ -55,13 +55,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     );
     store.observe_revision_source(&selected, AcquisitionState::Queued)?;
     assert_eq!(store.find_revision_source(revision.id)?, selected);
-    store.remove_workload(
-        "web",
-        RequestId::new(),
-        false,
-        UnixMillis::now(),
-        &testing::boot(),
-    )?;
+    store.remove_workload("web", RequestId::new(), false, UnixMillis::now())?;
     store.finish_workload_removal(workload.id, UnixMillis::now())?;
     assert_eq!(store.list_workload_images()?, []);
     assert_eq!(store.find_revision_source(revision.id)?, selected);
@@ -79,13 +73,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
     )?;
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
-    store.remove_workload(
-        "web",
-        RequestId::new(),
-        false,
-        UnixMillis::now(),
-        &testing::boot(),
-    )?;
+    store.remove_workload("web", RequestId::new(), false, UnixMillis::now())?;
     let pin = ready(&revision)?;
     store.observe_revision_source(&source, pin.clone())?;
     assert_eq!(store.find_revision_source(revision.id)?, source);

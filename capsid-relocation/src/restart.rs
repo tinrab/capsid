@@ -9,14 +9,20 @@ use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, ObservedState, RequestId,
     restart::{Control, Decision, Phase, Plan, RESET_AFTER_MS, Waiting, decision, delay_ms},
-    time::BootTime,
+    time::UnixMillis,
 };
 use capsid_placement::{Candidate, node::Capability};
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
 
-pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    let instances = context.store.all_instances()?;
+// Looks at the instances that ended, and in a sweep also at the running ones,
+// whose failures are forgotten after a while.
+pub fn poll(context: &mut Context<'_>, sweep: bool) -> Result<()> {
+    let instances = if sweep {
+        context.store.all_instances()?
+    } else {
+        context.store.list_ended_instances()?
+    };
     for instance in &instances {
         if instance.spec.restart.is_never() || instance.desired == DesiredState::Absent {
             continue;
@@ -78,12 +84,7 @@ fn wait(
 fn advance(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
     match &instance.restart.phase {
         Phase::Watching { running_since } => {
-            let control = watch(
-                context.root,
-                instance,
-                running_since.as_ref(),
-                &context.boot,
-            );
+            let control = watch(context.root, instance, *running_since, context.wall);
             save(context.store, instance, control)
         }
         Phase::Backoff { plan, .. } => back_off(context, instance, plan),
@@ -96,8 +97,8 @@ const UNKNOWN_OUTCOME: &str = "application outcome is unknown; on-failure does n
 fn watch(
     root: &StateRoot,
     instance: &Instance,
-    running_since: Option<&BootTime>,
-    boot: &BootTime,
+    running_since: Option<UnixMillis>,
+    now: UnixMillis,
 ) -> Control {
     let mut control = instance.restart.clone();
     match decision(instance.spec.restart, &instance.observed) {
@@ -110,8 +111,7 @@ fn watch(
                 previous: instance.observed.clone(),
                 stop_request: RequestId::internal(),
                 start_request: RequestId::internal(),
-                delay_ms,
-                not_before: boot.after(delay_ms),
+                not_before: now.after(delay_ms),
             };
             control.phase = Phase::Backoff {
                 plan: Box::new(plan),
@@ -126,16 +126,13 @@ fn watch(
         Decision::Finish => control.phase = Phase::Finished,
         Decision::Keep if matches!(instance.observed, ObservedState::Running { .. }) => {
             match running_since {
-                Some(since)
-                    if since.boot_id == boot.boot_id
-                        && boot.ms.saturating_sub(since.ms) >= RESET_AFTER_MS =>
-                {
+                Some(since) if since.after(RESET_AFTER_MS).reached_by(now) => {
                     control.consecutive = 0;
                 }
-                Some(since) if since.boot_id == boot.boot_id => {}
-                _ => {
+                Some(_) => {}
+                None => {
                     control.phase = Phase::Watching {
-                        running_since: Some(boot.clone()),
+                        running_since: Some(now),
                     };
                 }
             }
@@ -150,18 +147,6 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
         return Ok(());
     }
 
-    if let Some(not_before) = plan.not_before.rebased(&context.boot, plan.delay_ms) {
-        let mut control = instance.restart.clone();
-        control.phase = Phase::Backoff {
-            plan: Box::new(Plan {
-                not_before,
-                ..plan.clone()
-            }),
-            waiting: None,
-        };
-        return save(context.store, instance, control);
-    }
-
     if matches!(instance.observed, ObservedState::Unknown { .. })
         && instance.desired == DesiredState::Running
         && !context.store.restart_ready(instance)?
@@ -170,7 +155,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
         return Ok(());
     }
 
-    if !plan.not_before.reached_by(&context.boot) {
+    if !plan.not_before.reached_by(context.wall) {
         return Ok(());
     }
 
@@ -191,7 +176,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
 
     let placed = context
         .store
-        .start_restart(instance.id, plan, &context.boot, &candidates);
+        .start_restart(instance.id, plan, context.wall, &candidates);
     match placed {
         Ok(_) => Ok(()),
         // Placement on the instance's worker can be full, or the worker draining.

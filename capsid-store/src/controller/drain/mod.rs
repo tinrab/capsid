@@ -40,7 +40,8 @@ const PUT_POLICY: &str = "
     INSERT INTO node_policies (node, record) VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
-const ON_WORKER: &str = "SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";
+const ON_WORKER: &str = "
+    SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const VOLUMES_ON_WORKER: &str = "
     SELECT record FROM volumes WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
@@ -267,6 +268,12 @@ impl ControllerStore {
                     instance: instance.id,
                 });
             }
+            if instance.spec.placement.node == Some(instance.worker) {
+                return Ok(Blocker::Pinned {
+                    instance: instance.id,
+                });
+            }
+
             return Ok(Blocker::DirectInstance {
                 instance: instance.id,
             });

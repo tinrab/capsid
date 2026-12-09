@@ -11,7 +11,7 @@ use crate::{
     error::{Error, Result},
     placement::Rules,
     run::RunIntent,
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
 };
 
 pub const MAX_POOLS: u64 = 32;
@@ -171,7 +171,7 @@ pub struct Pool {
 
     pub failures: u32,
 
-    pub retry_at: Option<BootTime>,
+    pub retry_at: Option<UnixMillis>,
 
     pub blocked: Option<String>,
 }
@@ -222,7 +222,7 @@ pub struct Member {
 
     pub state: MemberState,
 
-    pub ready_deadline: Option<BootTime>,
+    pub ready_deadline: Option<UnixMillis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,8 +232,6 @@ pub struct Selection {
     pub instance: InstanceId,
 
     pub attempt: AttemptId,
-
-    pub deadline: BootTime,
 
     pub expires_at: UnixMillis,
 }
@@ -256,7 +254,7 @@ named_enum! {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClaimState {
     Waiting {
-        deadline: BootTime,
+        deadline: UnixMillis,
     },
 
     Reserved {

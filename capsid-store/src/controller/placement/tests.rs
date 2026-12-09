@@ -179,7 +179,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
         .pop()
         .ok_or("missing member")?;
     let run = store.find_job_run("member", workload.job.ok_or("missing run")?)?;
-    let boot = capsid_host::boot_time()?;
+    let now = UnixMillis::now();
     store.reconcile_job_groups(
         &[Observation {
             member,
@@ -187,7 +187,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             instance: None,
             terminated: true,
         }],
-        &boot,
+        now,
     )?;
     let replica = workload.job_replica().ok_or("missing replica")?;
     let (named, spec) = input("first")?;
@@ -248,7 +248,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             instance: Some(instance.clone()),
             terminated: false,
         }],
-        &boot,
+        now,
     )?;
     assert!(matches!(
         select_worker(
@@ -270,7 +270,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             instance: Some(instance),
             terminated: true,
         }],
-        &boot,
+        now,
     )?;
     assert_eq!(
         select_worker(

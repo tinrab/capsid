@@ -9,26 +9,15 @@ use capsid_model::{
     image::PreparedRecord,
     run::RunStage,
     volume::Volume,
-    workload::{Acquisition, AcquisitionState, Lifecycle, Replica, Revision, Workload},
+    workload::{Acquisition, AcquisitionState, Replica, Revision, Workload},
 };
 use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::{ContentDigest, reason};
 use capsid_store::{ClaimVolumes, ControllerStore, NewInstance};
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    for source in context.store.list_revision_sources()? {
-        if !matches!(
-            source.state,
-            AcquisitionState::Queued | AcquisitionState::Acquiring { .. }
-        ) {
-            continue;
-        }
-
+    for source in context.store.list_acquiring_sources()? {
         let revision = context.store.find_workload_revision(source.revision)?;
-        if context.store.find_workload(revision.workload)?.state != Lifecycle::Active {
-            continue;
-        }
-
         if !context.store.group_launch_admitted(revision.workload)? {
             continue;
         }

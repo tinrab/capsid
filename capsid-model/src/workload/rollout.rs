@@ -5,7 +5,7 @@ use crate::{
     InstanceId, NodeId, RequestId, RevisionId, Validate,
     error::{Error, Result},
     publication::{SPLIT_PERCENT, Split},
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
     workload::MAX_REPLICAS,
 };
 
@@ -261,18 +261,18 @@ pub enum UpdatePhase {
     },
 
     Starting {
-        deadline: BootTime,
+        deadline: UnixMillis,
 
         // When the candidate first answered ready, while it must stay ready
         // for `min_healthy_ms`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ready_since: Option<BootTime>,
+        ready_since: Option<UnixMillis>,
     },
 
     Switching,
 
     Draining {
-        deadline: BootTime,
+        deadline: UnixMillis,
     },
 
     Retiring,

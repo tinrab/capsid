@@ -6,7 +6,7 @@ use capsid_model::{
         queue::{Authority, Mutation, Observation, Operation, Phase, Report, Retirement, State},
     },
     publication::PublicationTarget,
-    time::BootTime,
+    time::UnixMillis,
     workload::{self, Lifecycle, MAX_REPLICAS, Workload},
 };
 use rusqlite::{Connection, params};
@@ -148,7 +148,7 @@ fn apply(
     workload: &Workload,
     state: &mut State,
     operation: &Operation,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<()> {
     match operation {
         Operation::Register { reporter } | Operation::Replace { reporter, .. } => {
@@ -199,7 +199,7 @@ fn apply(
             *retirement,
             authority,
             target,
-            boot,
+            now,
         )?,
         Operation::Cancel { retirement } => cancel(state, *retirement)?,
         Operation::AcknowledgeCancellation {
@@ -229,7 +229,7 @@ fn acknowledge_idle(
     retirement: RequestId,
     authority: &Authority,
     target: &PublicationTarget,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Result<()> {
     let control = queue_control(connection, workload)?;
     if control.mode != Mode::Active
@@ -252,9 +252,7 @@ fn acknowledge_idle(
     }
 
     match &operation.phase {
-        Phase::Quiescing { deadline }
-            if deadline.boot_id == boot.boot_id && !deadline.reached_by(boot) =>
-        {
+        Phase::Quiescing { deadline } if !deadline.reached_by(now) => {
             operation.phase = Phase::Idle;
         }
         Phase::Idle => {}
@@ -290,12 +288,12 @@ fn cancel(state: &mut State, retirement: RequestId) -> Result<()> {
 }
 
 impl ControllerStore {
-    pub fn reconcile_queue_retirements(&mut self, boot: &BootTime) -> Result<()> {
+    pub fn reconcile_queue_retirements(&mut self, now: UnixMillis) -> Result<()> {
         let pending: Vec<WorkloadId> = records::values(&self.connection, PENDING, [])?;
         for id in pending {
             let workload = self.find_workload(id)?;
             let control = self.get_autoscale(workload.id)?;
-            self.reconcile_queue_retirement(&workload, control.as_ref(), boot)?;
+            self.reconcile_queue_retirement(&workload, control.as_ref(), now)?;
         }
         Ok(())
     }
@@ -315,7 +313,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         mutation: &Mutation,
-        boot: &BootTime,
+        now: UnixMillis,
     ) -> Result<State> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -325,7 +323,7 @@ impl ControllerStore {
 
         let workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         let mut state = state(&tx, workload.id)?;
-        apply(&tx, &workload, &mut state, &mutation.operation, boot)?;
+        apply(&tx, &workload, &mut state, &mutation.operation, now)?;
         put(&tx, workload.id, &state)?;
         receipts::insert(
             &tx,
@@ -347,7 +345,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         report: &Report,
-        boot: &BootTime,
+        now: UnixMillis,
     ) -> Result<State> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -399,7 +397,7 @@ impl ControllerStore {
         })?;
         state.observation = Some(Observation {
             report: report.clone(),
-            received_at: boot.clone(),
+            received_at: now,
             observer,
         });
         put(&tx, workload.id, &state)?;
@@ -412,7 +410,7 @@ impl ControllerStore {
         control: &Control,
         workload: &Workload,
         target: &PublicationTarget,
-        boot: &BootTime,
+        now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let current = workloads::find(&tx, workload.id)?;
@@ -448,7 +446,7 @@ impl ControllerStore {
             workload_generation: current.generation,
             authority,
             phase: Phase::Quiescing {
-                deadline: boot.after(idle_timeout_ms),
+                deadline: now.after(idle_timeout_ms),
             },
         });
         put(&tx, current.id, &state)?;
@@ -460,16 +458,14 @@ impl ControllerStore {
         &mut self,
         workload: &Workload,
         control: Option<&Control>,
-        boot: &BootTime,
+        now: UnixMillis,
     ) -> Result<State> {
         let tx = self.connection.write()?;
         let mut state = state(&tx, workload.id)?;
         let old = state.clone();
         if let Some(operation) = &mut state.retirement {
             match &operation.phase {
-                Phase::Quiescing { deadline }
-                    if deadline.boot_id != boot.boot_id || deadline.reached_by(boot) =>
-                {
+                Phase::Quiescing { deadline } if deadline.reached_by(now) => {
                     operation.phase = Phase::Cancelling {
                         reason: "idle acknowledgement deadline expired; worker preserved".into(),
                     }

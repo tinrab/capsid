@@ -4,7 +4,7 @@ use capsid_model::{
     pool::{
         self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State,
     },
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 
@@ -103,21 +103,21 @@ fn update_claim(connection: &Connection, claim: &Claim) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum PoolAccess<'a> {
+pub enum PoolAccess {
     Lifecycle,
 
-    Lease(&'a BootTime),
+    Lease(UnixMillis),
 }
 
 pub(crate) fn access(
     connection: &Connection,
     instance: InstanceId,
-    access: PoolAccess<'_>,
+    access: PoolAccess,
 ) -> Result<()> {
     let Some(owned) = records::get::<Member>(connection, OWNING_MEMBER, [instance])? else {
         return Ok(());
     };
-    let PoolAccess::Lease(boot) = access else {
+    let PoolAccess::Lease(now) = access else {
         return Err(StoreError::conflict(
             "pool owns instance lifecycle; release its lease or remove the pool",
         ));
@@ -136,7 +136,7 @@ pub(crate) fn access(
             && current.desired == DesiredState::Running
             && matches!(current.observed, ObservedState::Running { .. })
         {
-            if boot.boot_id != selection.deadline.boot_id || selection.deadline.reached_by(boot) {
+            if selection.expires_at.reached_by(now) {
                 return Err(StoreError::conflict("pool lease has expired"));
             }
             return Ok(());
@@ -147,12 +147,7 @@ pub(crate) fn access(
     ))
 }
 
-fn assign(
-    connection: &Connection,
-    value: &mut Claim,
-    boot: &BootTime,
-    wall: UnixMillis,
-) -> Result<bool> {
+fn assign(connection: &Connection, value: &mut Claim, wall: UnixMillis) -> Result<bool> {
     let record = find(connection, value.pool)?;
     if record.state != State::Active {
         return Ok(false);
@@ -185,7 +180,6 @@ fn assign(
             member: owned.run_request,
             instance: instance.id,
             attempt: instance.attempt,
-            deadline: boot.after(value.lease_ms),
             expires_at: wall.after(value.lease_ms),
         };
         owned.state = MemberState::Assigned {
@@ -225,7 +219,6 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<PoolId>>,
         request: ClaimRequest,
-        boot: &BootTime,
         wall: UnixMillis,
     ) -> Result<Claim> {
         let target = target.into();
@@ -273,11 +266,11 @@ impl ControllerStore {
             pool: record.id,
             lease_ms,
             state: ClaimState::Waiting {
-                deadline: boot.after(request.wait_ms),
+                deadline: wall.after(request.wait_ms),
             },
             request,
         };
-        if !assign(&tx, &mut value, boot, wall)? {
+        if !assign(&tx, &mut value, wall)? {
             if value.request.wait_ms == 0 {
                 return Err(StoreError::busy("pool has no ready member"));
             }
@@ -305,22 +298,17 @@ impl ControllerStore {
         Ok(value)
     }
 
-    pub fn assign_pool_claim(
-        &mut self,
-        request: RequestId,
-        boot: &BootTime,
-        wall: UnixMillis,
-    ) -> Result<Claim> {
+    pub fn assign_pool_claim(&mut self, request: RequestId, wall: UnixMillis) -> Result<Claim> {
         let tx = self.connection.write()?;
         let mut value = find_claim(&tx, self.scope, request.into())?;
         if let ClaimState::Waiting { ref deadline } = value.state {
-            if deadline.boot_id != boot.boot_id || deadline.reached_by(boot) {
+            if deadline.reached_by(wall) {
                 value.state = ClaimState::Ended {
                     selection: None,
                     reason: End::TimedOut,
                 };
             } else {
-                assign(&tx, &mut value, boot, wall)?;
+                assign(&tx, &mut value, wall)?;
             }
 
             update_claim(&tx, &value)?;
@@ -434,7 +422,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn pool_access(&self, instance: InstanceId, access: PoolAccess<'_>) -> Result<()> {
+    pub fn pool_access(&self, instance: InstanceId, access: PoolAccess) -> Result<()> {
         self::access(&self.connection, instance, access)
     }
 }

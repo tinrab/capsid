@@ -1,32 +1,40 @@
 use std::{
+    collections::HashMap,
     convert::Infallible,
     fs, future, io,
     net::SocketAddr,
     num::NonZeroU64,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 use capsid_attachment::{Broker, direct};
-use capsid_authority::{Authority, Leadership, ReplicatedConnection};
+use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_client::Stream;
-use capsid_cluster_protocol::{HttpError, INGRESS_ALPN, PRIVATE_SERVICE_ALPN};
+use capsid_cluster_protocol::{
+    HTTP2, HttpError, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, REQUEST_TIMEOUT,
+};
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
-use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, sync};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net, secret::Keyring, with_deadline};
 use capsid_identity::{ControlTransport, Identity, PeerDigest};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
 use capsid_network::protection;
-use capsid_p2p::Incoming;
 use capsid_protocol::forwarding;
-use hyper::{http::StatusCode, server::conn::http1, service::service_fn};
-use hyper_util::rt::{TokioIo, TokioTimer};
+use http_body_util::Full;
+use hyper::{
+    body::{self, Bytes},
+    http::{Request, Response, StatusCode},
+    server::conn::{http1, http2},
+    service::service_fn,
+};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio::{
     net::{TcpListener, TcpStream, UnixListener, UnixStream},
     sync::{OwnedSemaphorePermit, Semaphore},
@@ -38,10 +46,28 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     controllers::{self, artifacts},
-    transport::{Connection, Operations, control, hello, routes::handle},
+    transport::{
+        Connection, Lead, Operations, control, hello,
+        routes::{failure, handle},
+    },
 };
 
-const MAX_CLIENTS: usize = 256;
+// Connections of nodes and of other controllers.
+const MAX_CLIENTS: usize = 4096;
+
+// Connections over that limit, which are only told so.
+const MAX_REFUSED: usize = 64;
+
+// A node has one connection for control and one for bulk traffic, more for a
+// moment while it replaces one, and one for each stream it opens.
+const MAX_CLIENTS_PER_NODE: usize = 512;
+
+const MAX_REQUESTS_PER_CLIENT: u32 = 128;
+
+// A node that is gone without closing its connection is noticed by these.
+const PING_INTERVAL: Duration = Duration::from_secs(5);
+
+const PING_TIMEOUT: Duration = Duration::from_secs(10);
 
 // What a connection for the worker on this host asks for.
 const WORKER_PROTOCOLS: [&[u8]; 3] = [INGRESS_ALPN, PRIVATE_SERVICE_ALPN, direct::ALPN];
@@ -62,12 +88,17 @@ pub(crate) struct Listener {
 struct Accepting {
     connection: Connection,
     acceptor: TlsAcceptor,
-    leadership: Leadership,
-    epoch: AtomicU64,
-    leading: AtomicBool,
     permits: Arc<Semaphore>,
+    refused: Arc<Semaphore>,
     ingress: Arc<Semaphore>,
 }
+
+const HTTP1: &[u8] = b"http/1.1";
+
+// Why a connection gets no service.
+const FULL: &str = "this controller serves as many connections as it can; retry later";
+
+const NODE_FULL: &str = "this node has too many connections to its controller; retry later";
 
 impl Listener {
     pub(crate) async fn start(
@@ -89,10 +120,7 @@ impl Listener {
 
         protection::publish(&root, [], None)?;
         let network = Network::start(&root, &identity.info, PeerTraffic::Control)?;
-        let acceptor = TlsAcceptor::from(Arc::new(capsid_identity::server(
-            &identity,
-            UnixMillis::now(),
-        )?));
+        let acceptor = acceptor(&identity)?;
         let tcp = match identity.endpoint {
             Some(endpoint) if identity.info.control_transport == ControlTransport::Tcp => {
                 Some(TcpListener::bind(endpoint.address()).await?)
@@ -125,9 +153,17 @@ impl Listener {
                 Ok(())
             })
         };
-        let accepting = Accepting {
+        let lead = Lead {
             leading: AtomicBool::new(leadership.is_leader()),
+            epoch: AtomicU64::new(epoch.get()),
+            leadership,
+        };
+        let accepting = Accepting {
             connection: Connection {
+                lead: Arc::new(lead),
+                uploads: Arc::default(),
+                clients: Arc::default(),
+                refusal: None,
                 root,
                 authority,
                 identity,
@@ -143,9 +179,8 @@ impl Listener {
                 leader: None,
             },
             acceptor,
-            leadership,
-            epoch: AtomicU64::new(epoch.get()),
             permits: Arc::new(Semaphore::new(MAX_CLIENTS)),
+            refused: Arc::new(Semaphore::new(MAX_REFUSED)),
             ingress: Arc::new(Semaphore::new(MAX_INGRESS)),
         };
         let task = ServiceTask::spawn("cluster listener", move |stop| {
@@ -199,10 +234,11 @@ impl Accepting {
         stop: CancellationToken,
     ) -> Result<()> {
         let mut clients = JoinSet::new();
-        let mut changes = self.leadership.changes();
+        let lead = Arc::clone(&self.connection.lead);
+        let mut changes = lead.leadership.changes();
         let mut wanted = *changes.borrow_and_update();
         loop {
-            let leading = self.leading.load(Ordering::Acquire);
+            let leading = lead.leading();
             tokio::select! {
                 () = stop.cancelled() => break,
                 changed = changes.changed() => {
@@ -211,7 +247,7 @@ impl Accepting {
                     }
                     wanted = *changes.borrow_and_update();
                     if !wanted {
-                        self.leading.store(false, Ordering::Release);
+                        lead.leading.store(false, Ordering::Release);
                     }
                 }
                 // A new leader fences the previous leader's worker sessions;
@@ -256,15 +292,21 @@ impl Accepting {
             .await
         {
             Ok(epoch) => {
-                self.epoch.store(epoch.get(), Ordering::Release);
-                self.leading.store(true, Ordering::Release);
+                // The last leader's commits never passed through here.
+                if let Some(execution) = self.connection.execution.get() {
+                    execution.commits.forget();
+                }
+
+                let lead = &self.connection.lead;
+                lead.epoch.store(epoch.get(), Ordering::Release);
+                lead.leading.store(true, Ordering::Release);
             }
             Err(error) if error.leader().is_some() => {}
             Err(error) => diagnostic::error!("controller leadership: {}", error.report()),
         }
     }
 
-    fn serve_peer(&self, clients: &mut JoinSet<()>, incoming: Incoming) {
+    fn serve_peer(&self, clients: &mut JoinSet<()>, incoming: capsid_p2p::Incoming) {
         if !incoming.management {
             return;
         }
@@ -280,10 +322,9 @@ impl Accepting {
 
     // Other hosts reach the cluster and the worker on this host at one address.
     fn serve_tcp(&self, clients: &mut JoinSet<()>, stream: TcpStream) {
-        let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
+        let Some((connection, permit)) = self.admit() else {
             return;
         };
-        let connection = self.connection();
         let (acceptor, ingress) = (self.acceptor.clone(), Arc::clone(&self.ingress));
         clients.spawn(async move {
             let Ok(Ok(hello)) = with_deadline(
@@ -315,10 +356,9 @@ impl Accepting {
         stream: T,
         peer: Option<(control::Peer, &'static str)>,
     ) {
-        let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
+        let Some((mut connection, permit)) = self.admit() else {
             return;
         };
-        let mut connection = self.connection();
         if let Some((peer, protocol)) = peer {
             connection.transport_peer = Some(peer);
             connection.transport_protocol = Some(protocol);
@@ -327,13 +367,15 @@ impl Accepting {
         clients.spawn(client(stream, self.acceptor.clone(), connection, permit));
     }
 
-    fn connection(&self) -> Connection {
+    fn admit(&self) -> Option<(Connection, OwnedSemaphorePermit)> {
         let mut connection = self.connection.clone();
-        connection.leading = self.leading.load(Ordering::Acquire);
-        connection.leader = self.leadership.leader_address();
-        connection.epoch =
-            NonZeroU64::new(self.epoch.load(Ordering::Acquire)).unwrap_or(NonZeroU64::MIN);
-        connection
+        if let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() {
+            return Some((connection, permit));
+        }
+
+        connection.refusal = Some(FULL);
+        let permit = Arc::clone(&self.refused).try_acquire_owned().ok()?;
+        Some((connection, permit))
     }
 }
 
@@ -368,47 +410,130 @@ async fn accept_tcp(listener: Option<&TcpListener>) -> io::Result<(TcpStream, So
     }
 }
 
+// Nodes share an HTTP/2 connection between their requests. Streams that take
+// a connection over, and the controllers' Raft traffic, use HTTP/1.1.
+pub(crate) fn acceptor(identity: &Identity) -> Result<TlsAcceptor> {
+    let mut config = capsid_identity::server(identity, UnixMillis::now())?;
+    config.alpn_protocols = vec![HTTP2.to_vec(), HTTP1.to_vec()];
+    Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+// Counts the connections of one certificate while it lives.
+struct NodeClient {
+    clients: Arc<Mutex<HashMap<PeerDigest, usize>>>,
+    peer: PeerDigest,
+}
+
+impl NodeClient {
+    fn admit(connection: &Connection, peer: &PeerDigest) -> Option<Self> {
+        let mut clients = sync::lock(&connection.clients);
+        let count = clients.entry(peer.clone()).or_default();
+        if *count >= MAX_CLIENTS_PER_NODE {
+            return None;
+        }
+
+        *count += 1;
+        Some(Self {
+            clients: Arc::clone(&connection.clients),
+            peer: peer.clone(),
+        })
+    }
+}
+
+impl Drop for NodeClient {
+    fn drop(&mut self) {
+        let mut clients = sync::lock(&self.clients);
+        if let Some(count) = clients.get_mut(&self.peer) {
+            *count -= 1;
+            if *count == 0 {
+                clients.remove(&self.peer);
+            }
+        }
+    }
+}
+
+// Serves a connection until it closes, and answers whether a request took it
+// over.
 pub(crate) async fn serve_connection<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
-    connection: Connection,
+    mut connection: Connection,
 ) -> Result<bool> {
-    let stream = acceptor.accept(stream).await?;
-    let leaf = stream
-        .get_ref()
-        .1
+    let stream = with_deadline(REQUEST_TIMEOUT, "TLS handshake", acceptor.accept(stream)).await??;
+    let session = stream.get_ref().1;
+    let leaf = session
         .peer_certificates()
         .and_then(|values| values.first());
+    let shared = session.alpn_protocol() == Some(HTTP2);
     let peer = leaf.map(|value| PeerDigest::of(value));
-    let mut connection = connection;
     connection.certificate = leaf.map(|value| Arc::new(value.to_vec()));
-    // Only controllers reuse a connection, for their Raft and artifact
-    // traffic; an idle one closes when no request header arrives in time.
+    // Only controllers reuse an HTTP/1.1 connection, for their Raft and
+    // artifact traffic; an idle one closes when no request header arrives.
     let controller =
         leaf.is_some_and(|value| controllers::authorize(&connection.identity, value).is_ok());
+    let client = match &peer {
+        Some(peer) => {
+            let client = NodeClient::admit(&connection, peer);
+            if client.is_none() {
+                connection.refusal = connection.refusal.or(Some(NODE_FULL));
+            }
+            client
+        }
+        None => None,
+    };
     let upgraded = Arc::new(AtomicBool::new(false));
     let switched = Arc::clone(&upgraded);
-    http1::Builder::new()
-        .keep_alive(controller)
-        .timer(TokioTimer::new())
-        .header_read_timeout(CONTROLLER_IDLE)
-        .serve_connection(
-            TokioIo::new(stream),
-            service_fn(move |request| {
-                let peer = peer.clone();
-                let connection = connection.clone();
-                let switched = Arc::clone(&switched);
-                async move {
-                    let response = handle(request, peer, connection).await;
-                    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-                        switched.store(true, Ordering::Release);
-                    }
-                    Ok::<_, Infallible>(response)
-                }
-            }),
-        )
-        .with_upgrades()
-        .await
-        .map_err(HttpError::from)?;
+    let service = service_fn(move |request| {
+        let (peer, connection) = (peer.clone(), connection.current());
+        let switched = Arc::clone(&switched);
+        async move {
+            let response = respond_within(request, peer, connection).await;
+            if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+                switched.store(true, Ordering::Release);
+            }
+            Ok::<_, Infallible>(response)
+        }
+    });
+    let stream = TokioIo::new(stream);
+    if shared {
+        http2::Builder::new(TokioExecutor::new())
+            .timer(TokioTimer::new())
+            .keep_alive_interval(PING_INTERVAL)
+            .keep_alive_timeout(PING_TIMEOUT)
+            .max_concurrent_streams(MAX_REQUESTS_PER_CLIENT)
+            .adaptive_window(true)
+            .serve_connection(stream, service)
+            .await
+            .map_err(HttpError::from)?;
+    } else {
+        http1::Builder::new()
+            .keep_alive(controller)
+            .timer(TokioTimer::new())
+            .header_read_timeout(CONTROLLER_IDLE)
+            .serve_connection(stream, service)
+            .with_upgrades()
+            .await
+            .map_err(HttpError::from)?;
+    }
+
+    drop(client);
     Ok(upgraded.load(Ordering::Acquire))
+}
+
+async fn respond_within(
+    request: Request<body::Incoming>,
+    peer: Option<PeerDigest>,
+    connection: Connection,
+) -> Response<Full<Bytes>> {
+    if let Some(reason) = connection.refusal {
+        return failure(&Error::busy(reason));
+    }
+
+    with_deadline(
+        REQUEST_TIMEOUT,
+        "management request",
+        handle(request, peer, connection),
+    )
+    .await
+    .unwrap_or_else(|error| failure(&error.into()))
 }

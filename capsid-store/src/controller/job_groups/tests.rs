@@ -72,9 +72,9 @@ fn test_per_group_limits_and_stale_dispatch_snapshots_preserve_one_owner() -> Re
     submit(&mut store, &first, 8)?;
     submit(&mut store, &second, 8)?;
     let snapshot = observations(&store, true)?;
-    let boot = capsid_host::boot_time()?;
-    store.reconcile_job_groups(&snapshot, &boot)?;
-    store.reconcile_job_groups(&snapshot, &boot)?;
+    let now = UnixMillis::now();
+    store.reconcile_job_groups(&snapshot, now)?;
+    store.reconcile_job_groups(&snapshot, now)?;
     assert_eq!(store.inspect_job_group("first")?.occupied, 2);
     assert_eq!(store.inspect_job_group("second")?.occupied, 3);
     for group in [first, second] {
@@ -102,7 +102,7 @@ fn test_dispatch_is_bounded_and_round_robin_across_groups() -> Result {
         let group = store.create_job_group(RequestId::new(), Valid::create(configuration)?)?;
         submit(&mut store, &group, 8)?;
     }
-    store.reconcile_job_groups(&observations(&store, true)?, &capsid_host::boot_time()?)?;
+    store.reconcile_job_groups(&observations(&store, true)?, UnixMillis::now())?;
     assert_eq!(store.inspect_job_group("first")?.occupied, 4);
     assert_eq!(store.inspect_job_group("second")?.occupied, 4);
     Ok(())
@@ -113,8 +113,8 @@ fn test_release_requires_fresh_termination_evidence() -> Result {
     let mut store = testing::store()?;
     let group = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     submit(&mut store, &group, 6)?;
-    let boot = capsid_host::boot_time()?;
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    let now = UnixMillis::now();
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     let stale = observations(&store, true)?;
     let first = &stale[0];
     let mut finished = first.run.clone();
@@ -126,21 +126,21 @@ fn test_release_requires_fresh_termination_evidence() -> Result {
         },
     };
     assert!(store.observe_job(&first.run, &finished)?);
-    store.reconcile_job_groups(&stale, &boot)?;
+    store.reconcile_job_groups(&stale, now)?;
     assert!(
         membership(&store.connection, first.member.workload)?
             .ok_or("missing member")?
             .slot
             .is_some()
     );
-    store.reconcile_job_groups(&observations(&store, false)?, &boot)?;
+    store.reconcile_job_groups(&observations(&store, false)?, now)?;
     assert!(
         membership(&store.connection, first.member.workload)?
             .ok_or("missing member")?
             .slot
             .is_some()
     );
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     assert!(
         membership(&store.connection, first.member.workload)?
             .ok_or("missing member")?
@@ -154,7 +154,7 @@ fn test_release_requires_fresh_termination_evidence() -> Result {
             .slot
             .is_some()
     );
-    store.reconcile_job_groups(&stale, &boot)?;
+    store.reconcile_job_groups(&stale, now)?;
     assert_eq!(store.inspect_job_group("batch")?.occupied, 4);
     Ok(())
 }
@@ -164,8 +164,8 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
     let mut store = testing::store()?;
     let group = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     submit(&mut store, &group, 6)?;
-    let boot = capsid_host::boot_time()?;
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    let now = UnixMillis::now();
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     assert!(store.remove_job_group("batch", RequestId::new()).is_err());
     let cancel = RequestId::new();
     store.cancel_job_group("batch", cancel, UnixMillis::now())?;
@@ -189,7 +189,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
         ));
         assert!(!store.group_launch_admitted(member.workload)?);
     }
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     assert_eq!(store.find_job_group("batch")?.state, State::Cancelled);
     let remove = RequestId::new();
     store.remove_job_group("batch", remove)?;
@@ -199,7 +199,6 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
             member.remove,
             false,
             UnixMillis::now(),
-            &testing::boot(),
         )?;
         let replica = workload.job_replica().ok_or("missing replica")?;
         store.observe_replica(
@@ -211,7 +210,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
         )?;
         store.finish_workload_removal(workload.id, UnixMillis::now())?;
     }
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     let replacement = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     assert_ne!(replacement.id, group.id);
     assert_eq!(
@@ -306,11 +305,11 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
         Valid::create(job("member")?)?,
         UnixMillis::now(),
     )?;
-    let boot = capsid_host::boot_time()?;
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    let now = UnixMillis::now();
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     let retired = store.create_job_group(RequestId::new(), Valid::create(spec("retired")?)?)?;
     store.remove_job_group("retired", RequestId::new())?;
-    store.reconcile_job_groups(&[], &boot)?;
+    store.reconcile_job_groups(&[], now)?;
     assert_eq!(store.find_job_group(retired.id)?.state, State::Removed);
     let tx = store.connection.write()?;
     let count = receipts::count(&tx, RequestKind::JobGroup, Scope::All)?;
@@ -355,7 +354,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     assert_eq!(store.inspect_job_group("batch")?.occupied, 1);
     let cancel = RequestId::new();
     store.cancel_job_group("batch", cancel, UnixMillis::now())?;
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     assert_eq!(store.find_job_group("batch")?.state, State::Cancelled);
     assert!(
         store
@@ -370,7 +369,6 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
             member.remove,
             false,
             UnixMillis::now(),
-            &testing::boot(),
         )?;
         let replica = workload.job_replica().ok_or("missing replica")?;
         store.observe_replica(
@@ -382,7 +380,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
         )?;
         store.finish_workload_removal(workload.id, UnixMillis::now())?;
     }
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     assert_eq!(store.find_job_group(group.id)?.state, State::Removed);
     assert_eq!(
         store
@@ -429,20 +427,13 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
         .is_none()
     );
     let first = RequestId::new();
-    store.remove_workload(
-        workload.id.to_string(),
-        first,
-        false,
-        UnixMillis::now(),
-        &testing::boot(),
-    )?;
+    store.remove_workload(workload.id.to_string(), first, false, UnixMillis::now())?;
     for _ in 2..group::MAX_MEMBER_REQUESTS {
         store.remove_workload(
             workload.id.to_string(),
             RequestId::new(),
             false,
             UnixMillis::now(),
-            &testing::boot(),
         )?;
     }
     assert!(
@@ -451,18 +442,12 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
                 workload.id.to_string(),
                 RequestId::new(),
                 false,
-                UnixMillis::now(),
-                &testing::boot()
+                UnixMillis::now()
             )
             .is_err()
     );
-    let deleting = store.remove_workload(
-        workload.id.to_string(),
-        first,
-        false,
-        UnixMillis::now(),
-        &testing::boot(),
-    )?;
+    let deleting =
+        store.remove_workload(workload.id.to_string(), first, false, UnixMillis::now())?;
     let replica = deleting.job_replica().ok_or("missing replica")?;
     store.observe_replica(
         deleting.id,
@@ -473,7 +458,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     )?;
     store.finish_workload_removal(deleting.id, UnixMillis::now())?;
     store.remove_job_group("batch", RequestId::new())?;
-    store.reconcile_job_groups(&observations(&store, true)?, &capsid_host::boot_time()?)?;
+    store.reconcile_job_groups(&observations(&store, true)?, UnixMillis::now())?;
     assert_eq!(store.find_job_group(group.id)?.state, State::Removed);
     assert_eq!(
         records::count(
@@ -548,8 +533,8 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
         Valid::create(job("member")?)?,
         UnixMillis::now(),
     )?;
-    let boot = capsid_host::boot_time()?;
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    let now = UnixMillis::now();
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     let delayed = observations(&store, true)?;
     assert_eq!(store.inspect_job_group("batch")?.occupied, 1);
     let revision = store.find_workload_revision(workload.revision)?;
@@ -568,9 +553,9 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
             .is_err()
     );
     assert_eq!(store.list_instances()?, []);
-    store.reconcile_job_groups(&delayed, &boot)?;
+    store.reconcile_job_groups(&delayed, now)?;
     assert_eq!(store.inspect_job_group("batch")?.occupied, 1);
-    store.reconcile_job_groups(&observations(&store, true)?, &boot)?;
+    store.reconcile_job_groups(&observations(&store, true)?, now)?;
     assert_eq!(
         store.inspect_job_group("batch")?.group.state,
         State::Cancelled

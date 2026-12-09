@@ -9,11 +9,16 @@ CREATE TABLE IF NOT EXISTS instances (
     creation_request TEXT UNIQUE NOT NULL,
     worker TEXT NOT NULL,
     attempt TEXT NOT NULL,
+    image TEXT NOT NULL,
     state TEXT NOT NULL,
     record TEXT NOT NULL,
     removed_at INTEGER,
     UNIQUE(project, name)
 );
+CREATE INDEX IF NOT EXISTS instances_live ON instances(worker, state) WHERE state <> 'removed';
+CREATE INDEX IF NOT EXISTS instances_ended ON instances(state)
+    WHERE state IN ('stopped', 'failed', 'unknown');
+CREATE INDEX IF NOT EXISTS instances_image ON instances(worker, image);
 CREATE INDEX IF NOT EXISTS instances_removed ON instances(removed_at) WHERE removed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS instances_project ON instances(project);
 CREATE INDEX IF NOT EXISTS instances_attempt ON instances(attempt);
@@ -102,6 +107,21 @@ CREATE TABLE IF NOT EXISTS workloads (
 );
 CREATE INDEX IF NOT EXISTS workloads_removed ON workloads(removed_at) WHERE removed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS workloads_project ON workloads(project);
+CREATE TABLE IF NOT EXISTS workload_replicas (
+    id TEXT PRIMARY KEY,
+    workload TEXT NOT NULL REFERENCES workloads(id),
+    position INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workload_replicas_workload ON workload_replicas(workload, position);
+CREATE VIEW IF NOT EXISTS workload_records AS
+SELECT w.rowid AS rowid, w.id, w.project, w.name, w.state, w.revision, w.job, w.removed_at,
+    json_set(w.record, '$.replicas', json((
+        SELECT json_group_array(json(r.record)) FROM (
+            SELECT record FROM workload_replicas WHERE workload = w.id ORDER BY position
+        ) r
+    ))) AS record
+FROM workloads w;
 CREATE TABLE IF NOT EXISTS workload_revisions (
     id TEXT PRIMARY KEY,
     workload TEXT NOT NULL REFERENCES workloads(id),

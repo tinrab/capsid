@@ -14,7 +14,7 @@ use crate::{
     error::{Error, Result},
     failure::Uncertainty,
     placement::Blocked,
-    time::{Backoff, BootTime},
+    time::{Backoff, UnixMillis},
 };
 
 const MAX_RETRY_DELAY_MS: u64 = MINUTE_MS;
@@ -169,9 +169,7 @@ pub struct RetryPlan {
 
     pub start: RequestId,
 
-    pub delay_ms: u64,
-
-    pub not_before: BootTime,
+    pub not_before: UnixMillis,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,7 +184,7 @@ pub enum State {
     Watching {
         attempt: AttemptId,
 
-        started: BootTime,
+        started: UnixMillis,
     },
 
     Unknown {
@@ -194,7 +192,7 @@ pub enum State {
 
         reason: String,
 
-        started: BootTime,
+        started: UnixMillis,
     },
 
     Stopping {

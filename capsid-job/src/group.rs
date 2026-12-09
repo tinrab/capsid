@@ -1,15 +1,38 @@
+use std::collections::BTreeSet;
+
+use capsid_authority::Changed;
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Instance, ObservedState,
+    Instance, ObservedState, WorkloadId,
     job::group::State,
     workload::{Lifecycle, Workload},
 };
 use capsid_store::Observation;
 
-pub fn poll(context: &mut Context<'_>) -> Result<()> {
+// Looks at each group with a member that is due, and at all its members, since
+// one that ends makes room for another.
+pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>) -> Result<()> {
+    if due.is_empty() {
+        return Ok(());
+    }
+
+    let members = context.store.list_group_memberships()?;
+    let groups: BTreeSet<_> = members
+        .iter()
+        .filter(|member| due.contains(&member.workload))
+        .map(|member| member.group)
+        .collect();
+    if groups.is_empty() {
+        return Ok(());
+    }
+
     let mut observations = Vec::new();
-    for member in context.store.list_group_memberships()? {
+    for member in members {
+        if !groups.contains(&member.group) {
+            continue;
+        }
+
         let mut workload = context.store.find_workload(member.workload)?;
         if context.store.find_job_group(member.group)?.state == State::Removing
             && workload.state == Lifecycle::Active
@@ -19,7 +42,6 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
                 member.remove,
                 false,
                 context.wall,
-                &context.boot,
             )?;
         }
 
@@ -47,7 +69,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 
     context
         .store
-        .reconcile_job_groups(&observations, &context.boot)?;
+        .reconcile_job_groups(&observations, context.wall)?;
     Ok(())
 }
 

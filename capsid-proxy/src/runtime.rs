@@ -5,7 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::{Membership, private_read};
 use capsid_membership::{
-    self as membership, Renewer,
+    self as membership, MemberLink, Renewer,
     p2p::{Network, PeerTraffic},
 };
 use capsid_model::{
@@ -197,6 +197,7 @@ impl Definition {
 struct ServiceProxy<'a> {
     root: &'a StateRoot,
     definition: Definition,
+    link: MemberLink,
     renewer: Renewer,
     journal: WorkerJournal,
     agent: AgentTag,
@@ -254,6 +255,7 @@ impl<'a> ServiceProxy<'a> {
         let proxy = Self {
             root,
             definition,
+            link: MemberLink::new(root.to_owned(), Role::Proxy),
             renewer,
             journal,
             agent: tag,
@@ -349,13 +351,7 @@ impl<'a> ServiceProxy<'a> {
             ports: self.definition.ports.clone(),
             observation: self.observation.clone(),
         });
-        capsid_cluster_protocol::call(
-            self.root,
-            &self.renewer.membership().cluster,
-            Some(self.renewer.membership().credentials()),
-            request,
-        )
-        .await
+        self.link.call_as(self.renewer.membership(), request).await
     }
 
     fn accept(&mut self, snapshot: RouteAssignment) -> Result<Next> {
@@ -462,20 +458,16 @@ impl<'a> ServiceProxy<'a> {
                 agent: self.agent,
                 workload: Some(snapshot.workload),
             };
-            capsid_cluster_protocol::call(
-                self.root,
-                &self.renewer.membership().cluster,
-                Some(self.renewer.membership().credentials()),
-                &close,
-            )
-            .await
-            .map_err(|error| {
-                Error::failure(
-                    error.category(),
-                    "proxy listeners stopped; controller release remains pending",
-                )
-                .with_source(error)
-            })?;
+            self.link
+                .call_as(self.renewer.membership(), &close)
+                .await
+                .map_err(|error| {
+                    Error::failure(
+                        error.category(),
+                        "proxy listeners stopped; controller release remains pending",
+                    )
+                    .with_source(error)
+                })?;
         }
         result
     }

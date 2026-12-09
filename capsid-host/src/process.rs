@@ -6,10 +6,7 @@ use std::{
 };
 
 use capsid_core::{IgnoreNotFound, millis, procfs};
-use capsid_model::{
-    ProcessIdentity,
-    time::{BootId, BootTime},
-};
+use capsid_model::{ProcessIdentity, time::BootId};
 use rustix::{
     io::Errno,
     process::{self, Pid, PidfdFlags, Resource, Rlimit, Signal},
@@ -17,6 +14,7 @@ use rustix::{
 };
 
 use crate::{
+    boot_time::BootTime,
     conversion::to_i32,
     error::{Error, Result},
 };

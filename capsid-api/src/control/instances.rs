@@ -324,7 +324,7 @@ impl Request for Select {
             &self.target,
             self.attempt,
             self.purpose,
-            &context.boot,
+            context.wall,
         )
     }
 }
@@ -342,11 +342,7 @@ fn tcp_attach(context: &Context<'_>, target: &str, port: NonZeroU16) -> Result<T
             "guest port is not declared for this instance; publish or expose it when creating it",
         ));
     }
-    Ok(Target {
-        node: instance.worker,
-        instance: instance.id,
-        attempt: instance.attempt,
-    })
+    Ok(Target::of(&instance))
 }
 
 fn run(mut context: Context<'_>, request: RunRequest) -> Result<RunResponse> {
@@ -506,11 +502,7 @@ fn copy_target(
         instance.worker,
         &[Capability::Attachments, Capability::RemoteCopy],
     )?;
-    let target = Target {
-        node: instance.worker,
-        instance: instance.id,
-        attempt: instance.attempt,
-    };
+    let target = Target::of(&instance);
     attachment::check(context.store, &target, Access::Application, context.wall)?;
     if matches!(request.action, copy::Action::Upload { .. }) {
         context
@@ -570,9 +562,8 @@ fn stopped_copy_target(
     )?;
     Ok(CopyTarget::Managed {
         target: Target {
-            node,
-            instance: instance.id,
             attempt: lease.intent.id,
+            ..Target::of(&instance)
         },
     })
 }

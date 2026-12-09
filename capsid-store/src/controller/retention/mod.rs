@@ -31,31 +31,6 @@ const REMOTE_CANDIDATES: &str = "
     ORDER BY h.rowid
     LIMIT ?5";
 
-const HISTORY_CANDIDATES: &str = "
-    SELECT h.record FROM attempt_history h
-    JOIN instances i ON i.id = h.instance
-    WHERE json_extract(i.record, '$.desired') != 'absent'
-        AND h.id != i.attempt
-        AND h.id IS NOT json_extract(i.record, '$.previous_attempt')
-        AND NOT EXISTS(
-            SELECT 1 FROM workspace_attachments w
-            WHERE (
-                json_extract(w.record, '$.execution.attempt') = h.id
-                    AND json_extract(w.record, '$.execution.mount.kind') != 'detached'
-            )
-                OR json_extract(w.record, '$.execution.grant.storage_attempt') = h.id
-        )
-        AND (
-            SELECT COUNT(*) FROM attempt_history newer
-            WHERE newer.instance = h.instance AND newer.rowid > h.rowid
-        ) >= ?1
-    ORDER BY h.instance <= ?3, h.instance, h.rowid
-    LIMIT ?2";
-
-const RETAINS_ATTEMPT: &str = "
-    SELECT EXISTS(SELECT 1 FROM attempt_history WHERE id = ?1)
-        OR EXISTS(SELECT 1 FROM instances WHERE attempt = ?1)";
-
 const PRUNABLE_OPERATIONS: &str = "
     SELECT record FROM operations
     WHERE instance = ?1
@@ -98,22 +73,6 @@ impl ControllerStore {
 
     pub fn history_has_capacity(&self, id: InstanceId) -> Result<bool> {
         Ok(history_count(&self.connection, id)? < HISTORY_CAPACITY)
-    }
-
-    pub fn list_history_candidates(&self, after: Option<InstanceId>) -> Result<Vec<Attempt>> {
-        records::list(
-            &self.connection,
-            HISTORY_CANDIDATES,
-            params![HISTORY_CAPACITY - 1, COLLECTION_BATCH, after],
-        )
-    }
-
-    pub fn retains_attempt(&self, id: AttemptId) -> Result<bool> {
-        let tx = self.connection.snapshot()?;
-        Ok(
-            workspaces::references_attempt(&tx, id)?
-                || records::exists(&tx, RETAINS_ATTEMPT, [id])?,
-        )
     }
 
     pub fn prune_attempt(&mut self, attempt: &Attempt) -> Result<()> {

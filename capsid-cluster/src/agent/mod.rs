@@ -9,7 +9,7 @@ use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
 };
 use capsid_membership::{
-    self as membership, Renewer,
+    self as membership, MemberLink, Renewer,
     p2p::{Network, PeerTraffic},
     renew_locked,
 };
@@ -34,10 +34,8 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    attachments::worker::Attachments,
-    delivery::{Assignment, Delivery},
-    enrolled::Enrolled,
-    ingress_server, private_services, workspaces,
+    attachments::worker::Attachments, delivery::Delivery, enrolled::Enrolled, ingress_server,
+    private_services, workspaces,
 };
 
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -118,10 +116,10 @@ struct ClientState {
 }
 
 impl ClientState {
-    fn open(root: &StateRoot) -> Result<Self> {
+    fn open(root: &StateRoot, link: MemberLink) -> Result<Self> {
         Ok(Self {
             renewer: Renewer::load(root, Role::Worker)?,
-            heartbeats: Heartbeats::open(root)?,
+            heartbeats: Heartbeats::open(root, link)?,
         })
     }
 
@@ -142,7 +140,7 @@ impl ClientState {
 }
 
 struct Heartbeats {
-    root: StateRoot,
+    link: MemberLink,
     journal: WorkerJournal,
     tag: AgentTag,
     last_epoch: u64,
@@ -152,11 +150,11 @@ struct Heartbeats {
 }
 
 impl Heartbeats {
-    fn open(root: &StateRoot) -> Result<Self> {
+    fn open(root: &StateRoot, link: MemberLink) -> Result<Self> {
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_agent()?;
         Ok(Self {
-            root: root.to_owned(),
+            link,
             journal,
             tag: started.tag,
             last_epoch: started.controller_epoch,
@@ -187,14 +185,7 @@ impl Heartbeats {
             .pending
             .as_ref()
             .ok_or_else(|| Error::internal("worker report was not prepared"))?;
-        let ack: Ack = match capsid_cluster_protocol::call(
-            &self.root,
-            &membership.cluster,
-            Some(membership.credentials()),
-            pending,
-        )
-        .await
-        {
+        let ack: Ack = match self.link.call_as(membership, pending).await {
             Ok(ack) => ack,
             Err(error) => {
                 self.session = None;
@@ -226,13 +217,7 @@ impl Heartbeats {
             boot_id: report.boot_id.clone(),
             last_controller_epoch: self.last_epoch,
         };
-        let connected: Connected = capsid_cluster_protocol::call(
-            &self.root,
-            &membership.cluster,
-            Some(membership.credentials()),
-            &request,
-        )
-        .await?;
+        let connected: Connected = self.link.call_as(membership, &request).await?;
         if connected.protocol != versions::CLUSTER_PROTOCOL
             || connected.session.node != report.id
             || connected.session.agent != self.tag
@@ -276,16 +261,7 @@ impl Heartbeats {
             session,
             sequence,
         };
-        let _ = time::timeout(
-            DISCONNECT_TIMEOUT,
-            capsid_cluster_protocol::call(
-                &self.root,
-                &membership.cluster,
-                Some(membership.credentials()),
-                &request,
-            ),
-        )
-        .await;
+        let _ = time::timeout(DISCONNECT_TIMEOUT, self.link.call_as(membership, &request)).await;
     }
 }
 
@@ -405,9 +381,10 @@ pub async fn serve(mut host: Host, settings: Settings, connectivity: Connectivit
     }
 
     let reach = Reach::Configured(connectivity);
-    let mut agent = Agent::start(&root, reach, settings)?;
+    let link = MemberLink::new(root.clone(), Role::Worker);
+    let mut agent = Agent::start(&root, link.clone(), reach, settings)?;
     let started = match offered(&mut host.drivers) {
-        Ok(()) => Services::start(host, reach, network, None).await,
+        Ok(()) => Services::start(host, link, reach, network, None).await,
         Err(error) => Err(error),
     };
     let services = match started {
@@ -445,8 +422,8 @@ struct Agent {
 }
 
 impl Agent {
-    fn start(root: &StateRoot, reach: Reach, settings: Settings) -> Result<Self> {
-        let client = ClientState::open(root)?;
+    fn start(root: &StateRoot, link: MemberLink, reach: Reach, settings: Settings) -> Result<Self> {
+        let client = ClientState::open(root, link)?;
         let membership = client.renewer.membership();
         let record = Record {
             cluster: membership.cluster.id,
@@ -566,6 +543,7 @@ impl Agent {
 
 // The worker's long-running services, each following the current controller session.
 struct Services {
+    link: MemberLink,
     worker: Enrolled,
     egress: capsid_egress_authority::Authority,
     workspace_gateway: workspace::Service,
@@ -580,15 +558,16 @@ struct Services {
 impl Services {
     async fn start(
         host: Host,
+        link: MemberLink,
         reach: Reach,
         network: Option<Network>,
         budget: Option<HostBudget>,
     ) -> Result<Self> {
         let (root, mode) = (host.root.clone(), host.mode);
-        let egress = capsid_egress_authority::Authority::start(root.clone())?;
+        let egress = capsid_egress_authority::Authority::start(root.clone(), link.clone())?;
         let workspace_gateway =
             workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
-        let guest_gateway = guest::Service::start(root.clone(), mode);
+        let guest_gateway = guest::Service::start(root.clone(), mode, link.clone());
         let worker = Worker::open(WorkerConfig {
             workspace_gateway: Some(workspace_gateway.handle()),
             guest_gateway: Some(guest_gateway.handle()),
@@ -599,8 +578,13 @@ impl Services {
         })?;
 
         let worker = Enrolled::start(worker)?;
-        let delivery = Delivery::start(root.clone(), matches!(reach, Reach::Controller))?;
-        let attachments = Attachments::start(root.clone(), worker.management());
+        let delivery = Delivery::start(
+            &root,
+            &link,
+            worker.signals(),
+            matches!(reach, Reach::Controller),
+        )?;
+        let attachments = Attachments::start(root.clone(), link.clone(), worker.management());
         let private = if reach.ingress() {
             Some(private_services::Gateway::start(root.clone())?)
         } else {
@@ -622,6 +606,7 @@ impl Services {
             })
             .transpose()?;
         Ok(Self {
+            link,
             worker,
             egress,
             workspace_gateway,
@@ -651,10 +636,7 @@ impl Services {
 
     fn update(&self, ack: Option<&Ack>) {
         let session = ack.map(|ack| ack.session);
-        self.delivery.update(ack.map(|ack| Assignment {
-            session: ack.session,
-            volumes: ack.volumes,
-        }));
+        self.delivery.update(session);
         self.attachments.update(session);
         self.egress.source().update(session);
         self.workspace_gateway.update(session);

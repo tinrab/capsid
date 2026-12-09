@@ -175,8 +175,8 @@ impl ControllerStore {
         self.connection.authority()
     }
 
-    pub fn ledger_commits(&self) -> Arc<Commits> {
-        self.connection.ledger_commits()
+    pub fn commits(&self) -> Arc<Commits> {
+        self.connection.commits()
     }
 
     pub fn peer_addresses(&self) -> Vec<String> {

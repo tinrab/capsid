@@ -12,7 +12,7 @@ use capsid_model::{
     DesiredState, ObserverId,
     autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
-    time::{BootTime, UnixMillis},
+    time::UnixMillis,
     workload::{State, Workload},
 };
 use capsid_protocol::reason;
@@ -77,15 +77,9 @@ impl Controller {
         }
 
         self.last_poll = Some(context.now);
-        context.store.reconcile_queue_retirements(&context.boot)?;
+        context.store.reconcile_queue_retirements(context.wall)?;
         for control in context.store.list_autoscale_controls()? {
-            if let Err(error) = self.scale(
-                context.root,
-                context.store,
-                control,
-                context.wall,
-                &context.boot,
-            ) {
+            if let Err(error) = self.scale(context.root, context.store, control, context.wall) {
                 diagnostic::error!("service autoscaling: {}", error.report());
             }
         }
@@ -98,21 +92,13 @@ impl Controller {
         store: &mut ControllerStore,
         mut control: Control,
         wall: UnixMillis,
-        boot: &BootTime,
     ) -> Result<()> {
         let workload = store.find_workload(control.workload)?;
         if control.observer != Some(self.observer) {
             control.observer = Some(self.observer);
-            control.observer_started = Some(boot.clone());
+            control.observer_started = Some(wall);
             control.window = None;
             control.demand = None;
-            if control
-                .cooldown_until
-                .as_ref()
-                .is_some_and(|until| until.boot_id != boot.boot_id)
-            {
-                control.cooldown_until = Some(boot.after(control.policy.cooldown_ms));
-            }
         }
 
         let target = if matches!(control.mode, Mode::Paused { .. }) {
@@ -121,21 +107,17 @@ impl Controller {
             control.progress = Progress::Paused;
             None
         } else {
-            let floor = control
-                .observer_started
-                .as_ref()
-                .ok_or_else(|| {
-                    Error::internal("autoscale observation owner has no sample boundary")
-                })?
-                .clone();
+            let floor = control.observer_started.ok_or_else(|| {
+                Error::internal("autoscale observation owner has no sample boundary")
+            })?;
             let result = match control.policy.source {
-                Source::Queue { .. } => queue::observe(store, &workload, &mut control, boot),
+                Source::Queue { .. } => queue::observe(store, &workload, &mut control, wall),
                 Source::Http { .. } => {
-                    http::observe(root, store, &workload, &mut control, floor, boot)
+                    http::observe(root, store, &workload, &mut control, floor, wall)
                 }
                 Source::Connections { .. } => {
-                    connection_demand(root, store, &workload, &floor, boot).map(|sample| {
-                        evaluate(&mut control, workload.desired_replicas, sample, boot)
+                    connection_demand(root, store, &workload, floor, wall).map(|sample| {
+                        evaluate(&mut control, workload.desired_replicas, sample, wall)
                     })
                 }
             };
@@ -151,7 +133,7 @@ impl Controller {
                 }
             }
         };
-        store.observe_autoscale(workload.generation, control, target, wall, boot)?;
+        store.observe_autoscale(workload.generation, control, target, wall)?;
         Ok(())
     }
 }
@@ -166,8 +148,8 @@ fn connection_demand(
     root: &StateRoot,
     store: &ControllerStore,
     workload: &Workload,
-    floor: &BootTime,
-    boot: &BootTime,
+    floor: UnixMillis,
+    now: UnixMillis,
 ) -> Result<ConnectionDemand, Blocked> {
     let targets = ready_targets(store, workload)?;
     if targets.is_empty() {
@@ -176,7 +158,7 @@ fn connection_demand(
         ));
     }
 
-    let sample = publication::connection_sample(root, workload.id, floor, boot)?;
+    let sample = publication::connection_sample(root, workload.id, floor, now)?;
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
     {
@@ -270,7 +252,7 @@ fn evaluate(
     control: &mut Control,
     replicas: u16,
     sample: ConnectionDemand,
-    boot: &BootTime,
+    now: UnixMillis,
 ) -> Option<u16> {
     let changed_owner = control.demand.as_ref().is_none_or(|old| {
         let Demand::Connections(old) = old else {
@@ -279,9 +261,8 @@ fn evaluate(
         old.publisher != sample.publisher
             || old.route_generation != sample.route_generation
             || old.ready_replicas != sample.ready_replicas
-            || old.collected_at.boot_id != sample.collected_at.boot_id
-            || old.collected_at.ms > sample.collected_at.ms
-            || sample.collected_at.ms.saturating_sub(old.collected_at.ms) > SAMPLE_MAX_AGE_MS
+            || old.collected_at > sample.collected_at
+            || old.collected_at.after(SAMPLE_MAX_AGE_MS) < sample.collected_at
     });
     if changed_owner {
         control.window = None;
@@ -306,20 +287,20 @@ fn evaluate(
         control.progress = Progress::Balanced;
         return None;
     };
-    step(control, replicas, direction, &sample.collected_at, boot)
+    step(control, replicas, direction, sample.collected_at, now)
 }
 
 fn step(
     control: &mut Control,
     replicas: u16,
     direction: Direction,
-    collected_at: &BootTime,
-    boot: &BootTime,
+    collected_at: UnixMillis,
+    now: UnixMillis,
 ) -> Option<u16> {
     if control
         .cooldown_until
         .as_ref()
-        .is_some_and(|until| !until.reached_by(boot))
+        .is_some_and(|until| !until.reached_by(now))
     {
         control.window = None;
         control.progress = Progress::Cooldown;
@@ -336,12 +317,12 @@ fn step(
 
     let window = control.window.get_or_insert_with(|| Window {
         direction,
-        since: collected_at.clone(),
+        since: collected_at,
     });
     if window.direction != direction {
         *window = Window {
             direction,
-            since: collected_at.clone(),
+            since: collected_at,
         };
     }
 

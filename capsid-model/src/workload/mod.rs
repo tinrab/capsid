@@ -31,7 +31,7 @@ use crate::{
     job::{Settings, schedule},
     placement::Blocked,
     publication::Http,
-    time::BootTime,
+    time::UnixMillis,
     volume::{Claim, Owner},
 };
 
@@ -515,7 +515,7 @@ impl State {
 pub enum RetirementPhase {
     Withdrawing,
 
-    Draining { deadline: BootTime },
+    Draining { deadline: UnixMillis },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

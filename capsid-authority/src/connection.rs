@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use capsid_core::sync;
+use capsid_core::{ErrorReport as _, diagnostic, sync};
 use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema};
 use capsid_model::LedgerId;
 use capsid_raft::{BasicNode, ChangeMembers, MemberId, replicated_tables};
@@ -24,6 +24,7 @@ use crate::{
     database::Database,
     group::Proposal,
     replica::{Authority, Leadership, Replica},
+    work,
 };
 
 const HISTORY_EXISTS: &str = "
@@ -240,7 +241,7 @@ impl ReplicatedConnection {
         })
     }
 
-    pub fn ledger_commits(&self) -> Arc<Commits> {
+    pub fn commits(&self) -> Arc<Commits> {
         Arc::clone(&self.replica.commits)
     }
 
@@ -343,6 +344,7 @@ impl Transaction<'_> {
         // The group's state machine applies the accepted changeset through its
         // own connection, so the local transaction must not hold the write lock.
         transaction.rollback()?;
+        let changeset = payload.clone();
         let outcome = match replica.group.propose(database.as_str(), payload) {
             Ok(Proposal::Applied) => Ok(()),
             // Only the leader accepts changes; nothing changed, so the
@@ -357,6 +359,13 @@ impl Transaction<'_> {
         };
         if outcome.is_ok() {
             replica.commits.changed();
+            if database == Database::Controller
+                && let Err(error) = work::publish(projection, &replica.commits, &changeset)
+            {
+                diagnostic::error!("changes for workers: {}", error.report());
+                replica.commits.forget();
+            }
+
             for ledger in appended.into_inner() {
                 replica.commits.committed(ledger);
             }

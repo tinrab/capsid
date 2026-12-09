@@ -116,8 +116,9 @@ def main():
         session.command(
             "run",
             "-d",
-            "--node",
-            nodes[0],
+            # A sandbox pinned with --node would wait for its worker.
+            "--label",
+            "pool=compute",
             "--name",
             "held",
             "--restart",
@@ -174,9 +175,9 @@ def main():
         rooms = root / "rooms.toml"
         rooms.write_text(
             'name = "rooms"\nimage = "busybox"\nport = 8080\nidle_ms = 600000\n'
-            f'node = "{nodes[0]}"\negress = "none"\n'
-            'argv = ["/bin/busybox", "sleep", "3600"]\n'
+            'egress = "none"\nargv = ["/bin/busybox", "sleep", "3600"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+            '[placement.labels]\npool = "compute"\n'
             '[volume]\nsize_mib = 32\npath = "/data"\n'
         )
         session.json("durable", "class", "create", rooms)

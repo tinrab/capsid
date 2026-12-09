@@ -77,11 +77,7 @@ impl Request for Source {
             ));
         }
 
-        let target = Target {
-            node: instance.worker,
-            instance: instance.id,
-            attempt: instance.attempt,
-        };
+        let target = Target::of(&instance);
         require_online_worker(
             context.root,
             context.store,
