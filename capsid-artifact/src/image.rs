@@ -11,7 +11,7 @@ use capsid_error::{ImageError, Result};
 use capsid_host::{IMAGE_MANIFEST, StateLayout};
 use capsid_model::{ARCHITECTURE, Runtime, image::ObjectSpec};
 use capsid_protocol::{ContentDigest, ProcessSettings, read_bounded, validate_process_input};
-use capsid_runtime::{Artifact, ContainerImage, ManagementRuntime, firecracker};
+use capsid_runtime::{Artifact, ManagementRuntime, docker::ContainerImage, firecracker};
 use serde::{Deserialize, Serialize};
 
 use crate::{ManifestSpec, Writer};

@@ -168,7 +168,7 @@ fn test_networked_containers_join_a_runc_holder_that_has_no_capabilities() -> Re
         assert_eq!(host.network_mode, Some(format!("container:{holder}")));
         assert_eq!(host.runtime.as_deref(), Some("runsc"));
 
-        let body = holder_spec(state, &config, &docker, "sha256:abc");
+        let body = holder_spec(state, &config, &docker, "sha256:abc")?;
         assert_eq!(body.cmd, Some(vec!["hold".to_owned()]));
         let labels = body.labels.ok_or("missing labels")?;
         assert_eq!(labels.get(HOLDER_LABEL), Some(&config.instance.to_string()));

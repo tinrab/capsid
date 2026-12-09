@@ -2,7 +2,10 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use capsid_model::{Isolation, Runtime};
 
-use crate::{Docker, Error, Firecracker, Host, Result, RuntimeConfig, docker::Engine};
+use crate::{
+    Error, Firecracker, Host, Result, RuntimeConfig,
+    docker::{Docker, Engine},
+};
 
 // The runtimes this process can drive and the executable it starts helpers from.
 #[derive(Clone)]

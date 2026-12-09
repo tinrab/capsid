@@ -23,7 +23,7 @@ use bollard::{
         RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
-use capsid_core::{ErrorReport, IgnoreNotFound, files, units::mib};
+use capsid_core::{Category, ErrorReport, IgnoreNotFound, files, units::mib};
 use capsid_host::{IMAGE_MANIFEST, StateLayout};
 use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId};
 use capsid_protocol::{
@@ -35,7 +35,10 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;
 
-use crate::{DiskSource, Error, Exit, LaunchSpec, Result, boot_config};
+use crate::{
+    DiskSource, Error, Exit, LaunchSpec, Result, boot_config,
+    conversion::{to_i32, to_i64, to_u32},
+};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const AGENT: &str = "/.capsid/agent";
@@ -63,6 +66,9 @@ pub(crate) const ROOT_LABEL: &str = "capsid.root";
 const VOLUME_LABEL: &str = "capsid.volume";
 
 const HOLDER_LABEL: &str = "capsid.network";
+
+const MISSING_CONTAINER: &str =
+    "retained instance container is missing; refusing to create an empty replacement";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -161,12 +167,14 @@ impl Engine {
         let archive = image.archive.clone();
         let manifest = image.manifest.clone();
         let mut body = spec(state, launch, docker, &reference, &channel)?;
-        let holder = (launch.network != Network::Isolated).then(|| {
-            (
+        let holder = if launch.network == Network::Isolated {
+            None
+        } else {
+            Some((
                 holder_name(launch.instance),
-                holder_spec(state, launch, docker, &reference),
-            )
-        });
+                holder_spec(state, launch, docker, &reference)?,
+            ))
+        };
         let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
         let gpus = usize::from(launch.spec.resources.gpus);
         let available = docker.gpus.clone();
@@ -179,254 +187,44 @@ impl Engine {
             None
         };
         self.call(move |client| async move {
-        if let Some(existing) = inspect(&client, &name).await? {
-            if existing.running {
-                return Err(Error::internal(
-                    "container is still running from an earlier attempt",
-                ));
-            }
-            return Ok(());
-        }
-
-        if require_existing {
-            return Err(Error::internal(
-                "retained instance container is missing; refusing to create an empty replacement",
-            ));
-        }
-
-        if client.inspect_image(&reference).await.is_err() {
-            load_archive(&client, &archive, &manifest).await?;
-        }
-
-        if gpus > 0 {
-            assign_gpus(&client, &owner, available, gpus, &mut body).await?;
-        }
-
-        if let Some((holder, holder_body)) = holder {
-            create_holder(&client, holder, holder_body).await?;
-        }
-
-        client
-            .create_container(
-                Some(CreateContainerOptions {
-                    name: Some(name),
-                    ..Default::default()
-                }),
-                body,
-            )
-            .await
-            ?;
-        Ok(())
-    })
-    }
-}
-
-// Replaces any holder that an interrupted prepare left without the instance's
-// container.
-async fn create_holder(client: &Client, name: String, body: ContainerCreateBody) -> Result<()> {
-    match client
-        .remove_container(
-            &name,
-            Some(RemoveContainerOptions {
-                force: true,
-                ..Default::default()
-            }),
-        )
-        .await
-    {
-        Ok(()) => {}
-        Err(error) if not_found(&error) => {}
-        Err(error) => return Err(error.into()),
-    }
-
-    client
-        .create_container(
-            Some(CreateContainerOptions {
-                name: Some(name),
-                ..Default::default()
-            }),
-            body,
-        )
-        .await?;
-    Ok(())
-}
-
-pub(crate) fn reset_channel(state: &Path, instance: InstanceId) -> Result<PathBuf> {
-    let channel = channel_directory(state, instance);
-    files::private_directory(&channel)?;
-    for entry in fs::read_dir(&channel)? {
-        let entry = entry?;
-        if entry.file_type()?.is_socket() || entry.file_name() == BOOT_FILE {
-            fs::remove_file(entry.path())?;
-        }
-    }
-    Ok(channel)
-}
-
-// The caller holds the GPU lock.
-async fn assign_gpus(
-    client: &Client,
-    owner: &str,
-    available: Vec<String>,
-    gpus: usize,
-    body: &mut ContainerCreateBody,
-) -> Result<()> {
-    let assigned = assigned_gpus(client, owner).await?;
-    let free: Vec<_> = available
-        .into_iter()
-        .filter(|device| !assigned.contains(device))
-        .take(gpus)
-        .collect();
-    if free.len() < gpus {
-        return Err(Error::from(PendingReason::GpuCapacity));
-    }
-
-    if let Some(host) = &mut body.host_config {
-        host.device_requests = Some(vec![DeviceRequest {
-            driver: Some("cdi".to_owned()),
-            device_ids: Some(free),
-            ..Default::default()
-        }]);
-    }
-    Ok(())
-}
-
-pub(crate) fn spec(
-    state: &Path,
-    launch: &LaunchSpec<'_>,
-    docker: &Docker,
-    image: &str,
-    channel: &Path,
-) -> Result<ContainerCreateBody> {
-    let bind = |source: &Path, target: &str, read_only: bool| Mount {
-        target: Some(target.to_owned()),
-        source: Some(source.to_string_lossy().into_owned()),
-        typ: Some(MountType::BIND),
-        read_only: Some(read_only),
-        ..Default::default()
-    };
-    let resources = &launch.spec.resources;
-    let memory = i64::try_from(mib(resources.memory_mib.into()))
-        .map_err(|_| Error::invalid("memory limit is out of range"))?;
-    let unsupported = |message| Error::unsupported(message);
-    let runtime = match (launch.spec.isolation, resources.gpus) {
-        (Isolation::Standard, _) => None,
-        (Isolation::Gvisor, 0) => Some(
-            docker
-                .gvisor
-                .clone()
-                .ok_or_else(|| unsupported("this worker has no working gvisor runtime"))?,
-        ),
-        (Isolation::Gvisor, _) => Some(
-            docker
-                .gvisor_gpu
-                .clone()
-                .ok_or_else(|| unsupported("this worker has no working gvisor GPU runtime"))?,
-        ),
-    };
-    Ok(ContainerCreateBody {
-        image: Some(image.to_owned()),
-        entrypoint: Some(vec![AGENT.to_owned()]),
-        cmd: Some(Vec::new()),
-        user: Some("0:0".to_owned()),
-        working_dir: Some("/".to_owned()),
-        env: Some(Vec::new()),
-        labels: Some(HashMap::from([
-            (INSTANCE_LABEL.to_owned(), launch.instance.to_string()),
-            (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
-        ])),
-        host_config: Some(HostConfig {
-            mounts: Some(
-                vec![
-                    bind(&docker.agent, AGENT, true),
-                    bind(channel, CONTAINER_CHANNEL, false),
-                    Mount {
-                        target: Some(CONTAINER_DATA.to_owned()),
-                        typ: Some(MountType::VOLUME),
-                        ..Default::default()
-                    },
-                ]
-                .into_iter()
-                .chain(launch.spec.mounts.iter().map(|mount| Mount {
-                    target: Some(mount.target.clone()),
-                    source: Some(volume_name(mount.volume)),
-                    typ: Some(MountType::VOLUME),
-                    read_only: Some(mount.read_only),
-                    ..Default::default()
-                }))
-                .collect(),
-            ),
-            // Sockets, identity files, and up to 16 secret files of 64 KiB, as
-            // the guest agent mounts it in a VM.
-            tmpfs: Some(HashMap::from([(
-                RUN_DIRECTORY.to_owned(),
-                "mode=0755,size=2m,nodev,nosuid,noexec".to_owned(),
-            )])),
-            network_mode: Some(match launch.network {
-                Network::Isolated => "none".to_owned(),
-                Network::Egress | Network::Private => {
-                    format!("container:{}", holder_name(launch.instance))
+            if let Some(existing) = inspect(&client, &name).await? {
+                if existing.running {
+                    return Err(Error::internal(
+                        "container is still running from an earlier attempt",
+                    ));
                 }
-            }),
-            nano_cpus: Some(i64::from(resources.vcpus) * 1_000_000_000),
-            memory: Some(memory),
-            memory_swap: Some(memory),
-            pids_limit: Some(PIDS_LIMIT),
-            cap_drop: Some(vec!["NET_RAW".to_owned()]),
-            security_opt: Some(vec!["no-new-privileges".to_owned()]),
-            init: Some(false),
-            runtime,
-            ..Default::default()
-        }),
-        ..Default::default()
-    })
-}
+                return Ok(());
+            }
 
-// The holder's image is the instance's, which is already loaded; it runs only
-// the bind-mounted agent, with no capabilities and a read-only root.
-fn holder_spec(
-    state: &Path,
-    launch: &LaunchSpec<'_>,
-    docker: &Docker,
-    image: &str,
-) -> ContainerCreateBody {
-    let memory = i64::try_from(mib(HOLDER_MEMORY_MIB)).unwrap_or(i64::MAX);
-    ContainerCreateBody {
-        image: Some(image.to_owned()),
-        entrypoint: Some(vec![AGENT.to_owned()]),
-        cmd: Some(vec!["hold".to_owned()]),
-        user: Some("0:0".to_owned()),
-        working_dir: Some("/".to_owned()),
-        env: Some(Vec::new()),
-        labels: Some(HashMap::from([
-            (HOLDER_LABEL.to_owned(), launch.instance.to_string()),
-            (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
-        ])),
-        host_config: Some(HostConfig {
-            mounts: Some(vec![Mount {
-                target: Some(AGENT.to_owned()),
-                source: Some(docker.agent.to_string_lossy().into_owned()),
-                typ: Some(MountType::BIND),
-                read_only: Some(true),
-                ..Default::default()
-            }]),
-            network_mode: Some("none".to_owned()),
-            dns: Some(vec![HOST_ADDRESS.to_owned()]),
-            memory: Some(memory),
-            memory_swap: Some(memory),
-            pids_limit: Some(HOLDER_PIDS_LIMIT),
-            cap_drop: Some(vec!["ALL".to_owned()]),
-            security_opt: Some(vec!["no-new-privileges".to_owned()]),
-            readonly_rootfs: Some(true),
-            init: Some(false),
-            runtime: Some(HOLDER_RUNTIME.to_owned()),
-            ..Default::default()
-        }),
-        ..Default::default()
+            if require_existing {
+                return Err(Error::internal(MISSING_CONTAINER));
+            }
+
+            if client.inspect_image(&reference).await.is_err() {
+                load_archive(&client, &archive, &manifest).await?;
+            }
+
+            if gpus > 0 {
+                assign_gpus(&client, &owner, available, gpus, &mut body).await?;
+            }
+
+            if let Some((holder, holder_body)) = holder {
+                create_holder(&client, holder, holder_body).await?;
+            }
+
+            client
+                .create_container(
+                    Some(CreateContainerOptions {
+                        name: Some(name),
+                        ..Default::default()
+                    }),
+                    body,
+                )
+                .await?;
+            Ok(())
+        })
     }
-}
 
-impl Engine {
     // Starts the holder with a fresh namespace for this attempt and returns its
     // process ID. A holder that still runs from an earlier attempt is killed
     // first: its namespace lost its interface when that attempt ended.
@@ -474,7 +272,7 @@ impl Engine {
         let names = [container_name(instance), holder_name(instance)];
         self.call(move |client| async move {
             for name in names {
-                match client
+                client
                     .remove_container(
                         &name,
                         Some(RemoveContainerOptions {
@@ -484,11 +282,8 @@ impl Engine {
                         }),
                     )
                     .await
-                {
-                    Ok(()) => {}
-                    Err(error) if not_found(&error) => {}
-                    Err(error) => return Err(error.into()),
-                }
+                    .map_err(Error::from)
+                    .ignore_not_found()?;
             }
             Ok(())
         })
@@ -512,41 +307,7 @@ impl Engine {
             Ok(gpus)
         })
     }
-}
 
-async fn assigned_gpus(client: &Client, owner: &str) -> Result<Vec<String>> {
-    let containers = client
-        .list_containers(Some(ListContainersOptions {
-            all: true,
-            filters: Some(HashMap::from([(
-                "label".to_owned(),
-                vec![owner.to_owned()],
-            )])),
-            ..Default::default()
-        }))
-        .await?;
-    let mut assigned = Vec::new();
-    for container in containers {
-        let Some(id) = container.id else { continue };
-        let details = match client.inspect_container(&id, None).await {
-            Ok(details) => details,
-            Err(error) if not_found(&error) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        assigned.extend(
-            details
-                .host_config
-                .and_then(|host| host.device_requests)
-                .into_iter()
-                .flatten()
-                .filter(|request| request.driver.as_deref() == Some("cdi"))
-                .flat_map(|request| request.device_ids.unwrap_or_default()),
-        );
-    }
-    Ok(assigned)
-}
-
-impl Engine {
     pub fn instances(&self, state: &Path) -> Result<Vec<InstanceId>> {
         let owner = format!("{ROOT_LABEL}={}", state.to_string_lossy());
         self.call(move |client| async move {
@@ -566,32 +327,7 @@ impl Engine {
                 .collect())
         })
     }
-}
 
-async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest) -> Result<()> {
-    let reference = manifest.to_string();
-    let file = tokio::fs::File::open(archive).await?;
-    let mut progress =
-        client.import_image_stream(ImportImageOptions::default(), ReaderStream::new(file), None);
-    while let Some(item) = progress.next().await {
-        let info = item?;
-        if let Some(error) = info.error_detail.and_then(|detail| detail.message) {
-            return Err(Error::internal(format!(
-                "docker image load failed: {error}"
-            )));
-        }
-    }
-
-    client.inspect_image(&reference).await.map_err(|error| {
-        Error::internal(format!(
-            "docker did not load the expected manifest {reference}: {}",
-            error.report()
-        ))
-    })?;
-    Ok(())
-}
-
-impl Engine {
     pub fn gvisor_arguments(&self, runtime: &str, gpu: bool) -> Result<String> {
         let runtime = runtime.to_owned();
         let host_driver = if gpu { Some(nvidia_driver()?) } else { None };
@@ -673,15 +409,11 @@ impl Engine {
                 let manifest: ContentDigest = fs::read_to_string(entry.path())?.parse()?;
                 let reference = manifest.to_string();
                 self.call(move |client| async move {
-                    match client
+                    let removed = client
                         .remove_image(&reference, None::<RemoveImageOptions>, None)
                         .await
-                    {
-                        Ok(_) => Ok(true),
-                        Err(error) if not_found(&error) => Ok(true),
-                        Err(error) if conflict(&error) => Ok(false),
-                        Err(error) => Err(error.into()),
-                    }
+                        .map(drop);
+                    unless_in_use(removed)
                 })?
             };
             if removed {
@@ -709,26 +441,23 @@ impl Engine {
     pub fn remove_volume(&self, id: VolumeId) -> Result<bool> {
         let name = volume_name(id);
         self.call(move |client| async move {
-            match client
-                .remove_volume(&name, None::<RemoveVolumeOptions>)
-                .await
-            {
-                Ok(()) => Ok(true),
-                Err(error) if not_found(&error) => Ok(true),
-                Err(error) if conflict(&error) => Ok(false),
-                Err(error) => Err(error.into()),
-            }
+            unless_in_use(
+                client
+                    .remove_volume(&name, None::<RemoveVolumeOptions>)
+                    .await,
+            )
         })
     }
 
     pub fn volume_exists(&self, id: VolumeId) -> Result<bool> {
         let name = volume_name(id);
         self.call(move |client| async move {
-            match client.inspect_volume(&name).await {
-                Ok(_) => Ok(true),
-                Err(error) if not_found(&error) => Ok(false),
-                Err(error) => Err(error.into()),
-            }
+            Ok(client
+                .inspect_volume(&name)
+                .await
+                .map_err(Error::from)
+                .ignore_not_found()?
+                .is_some())
         })
     }
 
@@ -738,6 +467,269 @@ impl Engine {
             Ok(())
         })
     }
+}
+
+// Replaces any holder that an interrupted prepare left without the instance's
+// container.
+async fn create_holder(client: &Client, name: String, body: ContainerCreateBody) -> Result<()> {
+    client
+        .remove_container(
+            &name,
+            Some(RemoveContainerOptions {
+                force: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .map_err(Error::from)
+        .ignore_not_found()?;
+
+    client
+        .create_container(
+            Some(CreateContainerOptions {
+                name: Some(name),
+                ..Default::default()
+            }),
+            body,
+        )
+        .await?;
+    Ok(())
+}
+
+pub(crate) fn reset_channel(state: &Path, instance: InstanceId) -> Result<PathBuf> {
+    let channel = channel_directory(state, instance);
+    files::private_directory(&channel)?;
+    for entry in fs::read_dir(&channel)? {
+        let entry = entry?;
+        if entry.file_type()?.is_socket() || entry.file_name() == BOOT_FILE {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(channel)
+}
+
+// The caller holds the GPU lock.
+async fn assign_gpus(
+    client: &Client,
+    owner: &str,
+    available: Vec<String>,
+    gpus: usize,
+    body: &mut ContainerCreateBody,
+) -> Result<()> {
+    let assigned = assigned_gpus(client, owner).await?;
+    let free: Vec<_> = available
+        .into_iter()
+        .filter(|device| !assigned.contains(device))
+        .take(gpus)
+        .collect();
+    if free.len() < gpus {
+        return Err(Error::from(PendingReason::GpuCapacity));
+    }
+
+    if let Some(host) = &mut body.host_config {
+        host.device_requests = Some(vec![DeviceRequest {
+            driver: Some("cdi".to_owned()),
+            device_ids: Some(free),
+            ..Default::default()
+        }]);
+    }
+    Ok(())
+}
+
+pub(crate) fn spec(
+    state: &Path,
+    launch: &LaunchSpec<'_>,
+    docker: &Docker,
+    image: &str,
+    channel: &Path,
+) -> Result<ContainerCreateBody> {
+    let resources = &launch.spec.resources;
+    let memory = to_i64(mib(resources.memory_mib.into()), "memory limit")?;
+    Ok(ContainerCreateBody {
+        image: Some(image.to_owned()),
+        entrypoint: Some(vec![AGENT.to_owned()]),
+        cmd: Some(Vec::new()),
+        user: Some("0:0".to_owned()),
+        working_dir: Some("/".to_owned()),
+        env: Some(Vec::new()),
+        labels: Some(HashMap::from([
+            (INSTANCE_LABEL.to_owned(), launch.instance.to_string()),
+            (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
+        ])),
+        host_config: Some(HostConfig {
+            mounts: Some(mounts(launch, docker, channel)),
+            // Sockets, identity files, and up to 16 secret files of 64 KiB, as
+            // the guest agent mounts it in a VM.
+            tmpfs: Some(HashMap::from([(
+                RUN_DIRECTORY.to_owned(),
+                "mode=0755,size=2m,nodev,nosuid,noexec".to_owned(),
+            )])),
+            network_mode: Some(match launch.network {
+                Network::Isolated => "none".to_owned(),
+                Network::Egress | Network::Private => {
+                    format!("container:{}", holder_name(launch.instance))
+                }
+            }),
+            nano_cpus: Some(i64::from(resources.vcpus) * 1_000_000_000),
+            memory: Some(memory),
+            memory_swap: Some(memory),
+            pids_limit: Some(PIDS_LIMIT),
+            cap_drop: Some(vec!["NET_RAW".to_owned()]),
+            security_opt: Some(vec!["no-new-privileges".to_owned()]),
+            init: Some(false),
+            runtime: container_runtime(launch, docker)?,
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+fn mounts(launch: &LaunchSpec<'_>, docker: &Docker, channel: &Path) -> Vec<Mount> {
+    let bind = |source: &Path, target: &str, read_only: bool| Mount {
+        target: Some(target.to_owned()),
+        source: Some(source.to_string_lossy().into_owned()),
+        typ: Some(MountType::BIND),
+        read_only: Some(read_only),
+        ..Default::default()
+    };
+    let volumes = launch.spec.mounts.iter().map(|mount| Mount {
+        target: Some(mount.target.clone()),
+        source: Some(volume_name(mount.volume)),
+        typ: Some(MountType::VOLUME),
+        read_only: Some(mount.read_only),
+        ..Default::default()
+    });
+    [
+        bind(&docker.agent, AGENT, true),
+        bind(channel, CONTAINER_CHANNEL, false),
+        Mount {
+            target: Some(CONTAINER_DATA.to_owned()),
+            typ: Some(MountType::VOLUME),
+            ..Default::default()
+        },
+    ]
+    .into_iter()
+    .chain(volumes)
+    .collect()
+}
+
+// The OCI runtime Docker starts the container under; `None` is Docker's
+// default, runc.
+fn container_runtime(launch: &LaunchSpec<'_>, docker: &Docker) -> Result<Option<String>> {
+    let runtime = match (launch.spec.isolation, launch.spec.resources.gpus) {
+        (Isolation::Standard, _) => return Ok(None),
+        (Isolation::Gvisor, 0) => docker
+            .gvisor
+            .clone()
+            .ok_or_else(|| Error::unsupported("this worker has no working gvisor runtime"))?,
+        (Isolation::Gvisor, _) => docker
+            .gvisor_gpu
+            .clone()
+            .ok_or_else(|| Error::unsupported("this worker has no working gvisor GPU runtime"))?,
+    };
+    Ok(Some(runtime))
+}
+
+// The holder's image is the instance's, which is already loaded; it runs only
+// the bind-mounted agent, with no capabilities and a read-only root.
+fn holder_spec(
+    state: &Path,
+    launch: &LaunchSpec<'_>,
+    docker: &Docker,
+    image: &str,
+) -> Result<ContainerCreateBody> {
+    let memory = to_i64(mib(HOLDER_MEMORY_MIB), "holder memory limit")?;
+    Ok(ContainerCreateBody {
+        image: Some(image.to_owned()),
+        entrypoint: Some(vec![AGENT.to_owned()]),
+        cmd: Some(vec!["hold".to_owned()]),
+        user: Some("0:0".to_owned()),
+        working_dir: Some("/".to_owned()),
+        env: Some(Vec::new()),
+        labels: Some(HashMap::from([
+            (HOLDER_LABEL.to_owned(), launch.instance.to_string()),
+            (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
+        ])),
+        host_config: Some(HostConfig {
+            mounts: Some(vec![Mount {
+                target: Some(AGENT.to_owned()),
+                source: Some(docker.agent.to_string_lossy().into_owned()),
+                typ: Some(MountType::BIND),
+                read_only: Some(true),
+                ..Default::default()
+            }]),
+            network_mode: Some("none".to_owned()),
+            dns: Some(vec![HOST_ADDRESS.to_owned()]),
+            memory: Some(memory),
+            memory_swap: Some(memory),
+            pids_limit: Some(HOLDER_PIDS_LIMIT),
+            cap_drop: Some(vec!["ALL".to_owned()]),
+            security_opt: Some(vec!["no-new-privileges".to_owned()]),
+            readonly_rootfs: Some(true),
+            init: Some(false),
+            runtime: Some(HOLDER_RUNTIME.to_owned()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+async fn assigned_gpus(client: &Client, owner: &str) -> Result<Vec<String>> {
+    let containers = client
+        .list_containers(Some(ListContainersOptions {
+            all: true,
+            filters: Some(HashMap::from([(
+                "label".to_owned(),
+                vec![owner.to_owned()],
+            )])),
+            ..Default::default()
+        }))
+        .await?;
+    let mut assigned = Vec::new();
+    for container in containers {
+        let Some(id) = container.id else { continue };
+        let Some(details) = client
+            .inspect_container(&id, None)
+            .await
+            .map_err(Error::from)
+            .ignore_not_found()?
+        else {
+            continue;
+        };
+        assigned.extend(
+            details
+                .host_config
+                .and_then(|host| host.device_requests)
+                .into_iter()
+                .flatten()
+                .filter(|request| request.driver.as_deref() == Some("cdi"))
+                .flat_map(|request| request.device_ids.unwrap_or_default()),
+        );
+    }
+    Ok(assigned)
+}
+
+async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest) -> Result<()> {
+    let reference = manifest.to_string();
+    let file = tokio::fs::File::open(archive).await?;
+    let mut progress =
+        client.import_image_stream(ImportImageOptions::default(), ReaderStream::new(file), None);
+    while let Some(item) = progress.next().await {
+        let info = item?;
+        if let Some(error) = info.error_detail.and_then(|detail| detail.message) {
+            return Err(Error::internal(format!(
+                "docker image load failed: {error}"
+            )));
+        }
+    }
+
+    client.inspect_image(&reference).await.map_err(|error| {
+        Error::internal(format!(
+            "docker did not load the expected manifest {reference}: {}",
+            error.report()
+        ))
+    })?;
+    Ok(())
 }
 
 fn nvidia_driver() -> Result<String> {
@@ -770,19 +762,15 @@ pub fn forget_image(state: &Path, id: &ContentDigest, manifest: &ContentDigest) 
 // A container that is gone or already stopped needs no kill.
 fn kill_container(engine: &Engine, name: String) -> Result<()> {
     engine.call(move |client| async move {
-        match client
+        let killed = client
             .kill_container(
                 &name,
                 Some(KillContainerOptions {
                     signal: "SIGKILL".to_owned(),
                 }),
             )
-            .await
-        {
-            Ok(()) => Ok(()),
-            Err(error) if not_found(&error) || conflict(&error) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+            .await;
+        unless_in_use(killed).map(drop)
     })
 }
 
@@ -847,41 +835,35 @@ struct State {
 }
 
 async fn inspect(client: &Client, name: &str) -> Result<Option<State>> {
-    match client.inspect_container(name, None).await {
-        Ok(response) => {
-            let state = response.state.unwrap_or_default();
-            Ok(Some(State {
-                running: state.running.unwrap_or(false),
-                pid: state
-                    .pid
-                    .and_then(|pid| u32::try_from(pid).ok())
-                    .unwrap_or(0),
-                exit_code: state.exit_code.and_then(|code| i32::try_from(code).ok()),
-            }))
-        }
-        Err(error) if not_found(&error) => Ok(None),
-        Err(error) => Err(error.into()),
+    let Some(response) = client
+        .inspect_container(name, None)
+        .await
+        .map_err(Error::from)
+        .ignore_not_found()?
+    else {
+        return Ok(None);
+    };
+    let state = response.state.unwrap_or_default();
+    Ok(Some(State {
+        running: state.running.unwrap_or(false),
+        pid: state
+            .pid
+            .map_or(Ok(0), |pid| to_u32(pid, "container PID"))?,
+        exit_code: state
+            .exit_code
+            .map(|code| to_i32(code, "container exit code"))
+            .transpose()?,
+    }))
+}
+
+// Whether a removal happened: a missing object counts as removed, and one that
+// Docker refuses as still in use, or a container already stopped, as kept.
+fn unless_in_use(result: Result<(), DockerError>) -> Result<bool> {
+    match result.map_err(Error::from).ignore_not_found() {
+        Ok(_) => Ok(true),
+        Err(error) if error.category() == Category::Conflict => Ok(false),
+        Err(error) => Err(error),
     }
-}
-
-fn not_found(error: &DockerError) -> bool {
-    matches!(
-        error,
-        DockerError::DockerResponseServerError {
-            status_code: 404,
-            ..
-        }
-    )
-}
-
-fn conflict(error: &DockerError) -> bool {
-    matches!(
-        error,
-        DockerError::DockerResponseServerError {
-            status_code: 409,
-            ..
-        }
-    )
 }
 
 // The engine's own runtime. Docker calls come from synchronous worker and

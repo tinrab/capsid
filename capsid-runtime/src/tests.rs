@@ -20,7 +20,7 @@ fn test_management_artifacts_copy_across_filesystems_and_reject_changed_bytes() 
     let asset = Artifact {
         path: path.clone(),
         digest: ContentDigest::of(&bytes),
-        size_bytes: bytes.len() as u64,
+        size_bytes: capsid_core::len_u64(bytes.len()),
     };
     asset.install(&output.path().join("verified"))?;
     assert_eq!(fs::read(output.path().join("verified"))?, bytes);

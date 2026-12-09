@@ -17,7 +17,7 @@ use capsid_model::{
     cluster::{Endpoint, Labels},
 };
 use capsid_preparation::{self as preparation, BuilderConcurrency, pull};
-use capsid_runtime::{Docker, Drivers, Host as HostRuntime};
+use capsid_runtime::{Drivers, Host as HostRuntime, docker::Docker};
 use capsid_worker::Host;
 use clap::Args;
 
