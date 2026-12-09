@@ -5,12 +5,14 @@ use rcgen::{
     CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair,
     KeyUsagePurpose, SanType,
 };
-use rustls::{ClientConfig, ServerConfig, crypto::aws_lc_rs, server::WebPkiClientVerifier};
+use rustls::{
+    ClientConfig, RootCertStore, ServerConfig, crypto::aws_lc_rs, server::WebPkiClientVerifier,
+};
 
 use crate::{
     authority::{CLOCK_SKEW, certificate_time, issuer},
     cluster::{Identity, Info},
-    error::Result,
+    error::{Error, Result},
     names::controller_name,
     pem::{certificates, key, roots},
 };
@@ -111,6 +113,27 @@ pub fn api_client(ca_certificate: &str) -> Result<ClientConfig> {
     let mut config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots(ca_certificate)?)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+// A client of HTTPS servers outside the cluster, trusting the host's roots.
+pub fn public_client() -> Result<ClientConfig> {
+    let mut roots = RootCertStore::empty();
+    for certificate in rustls_native_certs::load_native_certs().certs {
+        roots
+            .add(certificate)
+            .map_err(|error| Error::invalid("invalid host TLS trust root").with_source(error))?;
+    }
+
+    if roots.is_empty() {
+        return Err(Error::unsupported("the host has no TLS trust roots"));
+    }
+
+    let mut config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)

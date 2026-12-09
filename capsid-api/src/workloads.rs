@@ -40,26 +40,16 @@ async fn deploy(
         &state,
         Operation::Deploy,
         request.request_id,
-        Some(name),
+        name,
         request.spec,
-        true,
     )
-    .await?
-    .spec;
+    .await?;
     state.reply(control::Deploy { request }).await
 }
 
 // A plan meets the hooks a deploy would, and records nothing.
 async fn plan(state: ApiState, Json(mut request): Json<PlanRequest>) -> Result<Json<DeployPlan>> {
-    let admitted = admission::admit(
-        &state,
-        Operation::Deploy,
-        RequestId::new(),
-        None,
-        request.spec,
-        false,
-    )
-    .await?;
+    let admitted = admission::preview(&state, Operation::Deploy, request.spec).await?;
     request.spec = admitted.spec;
     let mut plan = state.call(control::Plan { request }).await?;
     plan.admission = admitted.outcomes;

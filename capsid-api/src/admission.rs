@@ -41,18 +41,26 @@ pub(crate) struct Admission<T> {
     pub outcomes: Vec<Outcome>,
 }
 
-// Runs the hooks a request meets and returns the spec they admitted, or the
-// refusal of the first that refused. A request whose ID the hooks admitted
-// before takes that spec without calling them again. With `record` unset,
-// as for a plan, nothing is stored.
+// What the hooks a request meets answered, in order, up to the first refusal.
+struct Decided {
+    spec: serde_json::Value,
+
+    outcomes: Vec<(HookId, Outcome)>,
+
+    refusal: Option<Outcome>,
+}
+
+// Runs the hooks a request meets, records their outcomes, and returns the
+// spec they admitted, or the refusal of the first that refused. A request
+// whose ID the hooks admitted before takes that spec without calling them
+// again.
 pub(crate) async fn admit<T: Serialize + DeserializeOwned>(
     state: &ApiState,
     operation: Operation,
     request_id: RequestId,
-    name: Option<String>,
+    name: String,
     spec: T,
-    record: bool,
-) -> Result<Admission<T>> {
+) -> Result<T> {
     let Prepared {
         prior,
         project,
@@ -60,7 +68,7 @@ pub(crate) async fn admit<T: Serialize + DeserializeOwned>(
     } = state
         .call(Prepare {
             operation,
-            request_id: record.then_some(request_id),
+            request_id: Some(request_id),
         })
         .await?;
     let submitted = serde_json::to_value(&spec)?;
@@ -72,12 +80,45 @@ pub(crate) async fn admit<T: Serialize + DeserializeOwned>(
             ));
         }
 
-        return Ok(Admission {
-            spec: serde_json::from_value(prior.spec)?,
-            outcomes: Vec::new(),
-        });
+        return Ok(serde_json::from_value(prior.spec)?);
     }
 
+    if hooks.is_empty() {
+        return Ok(spec);
+    }
+
+    let decided = decide::<T>(state, operation, request_id, project, hooks, submitted).await?;
+    let admitted = decided.refusal.is_none().then(|| Admitted {
+        operation,
+        submitted: digest,
+        spec: decided.spec.clone(),
+    });
+    state
+        .call(Record {
+            request_id,
+            name: Some(name),
+            admitted,
+            outcomes: decided.outcomes,
+        })
+        .await?;
+    match decided.refusal {
+        Some(refusal) => Err(refused(refusal)),
+        None => Ok(serde_json::from_value(decided.spec)?),
+    }
+}
+
+// Runs the hooks a request would meet and records nothing, as for a plan.
+pub(crate) async fn preview<T: Serialize + DeserializeOwned>(
+    state: &ApiState,
+    operation: Operation,
+    spec: T,
+) -> Result<Admission<T>> {
+    let Prepared { project, hooks, .. } = state
+        .call(Prepare {
+            operation,
+            request_id: None,
+        })
+        .await?;
     if hooks.is_empty() {
         return Ok(Admission {
             spec,
@@ -85,10 +126,41 @@ pub(crate) async fn admit<T: Serialize + DeserializeOwned>(
         });
     }
 
+    let submitted = serde_json::to_value(&spec)?;
+    let decided = decide::<T>(
+        state,
+        operation,
+        RequestId::new(),
+        project,
+        hooks,
+        submitted,
+    )
+    .await?;
+    if let Some(refusal) = decided.refusal {
+        return Err(refused(refusal));
+    }
+
+    Ok(Admission {
+        spec: serde_json::from_value(decided.spec)?,
+        outcomes: decided
+            .outcomes
+            .into_iter()
+            .map(|(_, outcome)| outcome)
+            .collect(),
+    })
+}
+
+async fn decide<T: DeserializeOwned>(
+    state: &ApiState,
+    operation: Operation,
+    request_id: RequestId,
+    project: String,
+    hooks: Vec<Planned>,
+    submitted: serde_json::Value,
+) -> Result<Decided> {
     let principal = state.caller()?.principal.to_string();
     let mut current = submitted;
     let mut outcomes: Vec<(HookId, Outcome)> = Vec::with_capacity(hooks.len());
-    let mut refusal = None;
     for Planned { entry, host } in hooks {
         let hook = &entry.hook;
         let request = HookRequest {
@@ -142,47 +214,31 @@ pub(crate) async fn admit<T: Serialize + DeserializeOwned>(
             project: entry.project.clone(),
             decision,
         };
+        outcomes.push((hook.id, outcome.clone()));
         if stop {
-            refusal = Some(outcome.clone());
+            return Ok(Decided {
+                spec: current,
+                outcomes,
+                refusal: Some(outcome),
+            });
         }
-
-        outcomes.push((hook.id, outcome));
-        if stop {
-            break;
-        }
     }
-
-    if record {
-        let admitted = refusal.is_none().then(|| Admitted {
-            operation,
-            submitted: digest,
-            spec: current.clone(),
-        });
-        state
-            .call(Record {
-                request_id,
-                name,
-                admitted,
-                outcomes: outcomes.clone(),
-            })
-            .await?;
-    }
-
-    if let Some(refusal) = refusal {
-        let reason = match refusal.decision {
-            Decision::Refused { reason } | Decision::Failed { reason, .. } => reason,
-            Decision::Allowed | Decision::Changed { .. } => String::new(),
-        };
-        return Err(Error::denied(format!(
-            "admission hook {} of project {} refused the request: {reason}",
-            refusal.hook, refusal.project
-        )));
-    }
-
-    Ok(Admission {
-        spec: serde_json::from_value(current)?,
-        outcomes: outcomes.into_iter().map(|(_, outcome)| outcome).collect(),
+    Ok(Decided {
+        spec: current,
+        outcomes,
+        refusal: None,
     })
+}
+
+fn refused(refusal: Outcome) -> Error {
+    let reason = match refusal.decision {
+        Decision::Refused { reason } | Decision::Failed { reason, .. } => reason,
+        Decision::Allowed | Decision::Changed { .. } => String::new(),
+    };
+    Error::denied(format!(
+        "admission hook {} of project {} refused the request: {reason}",
+        refusal.hook, refusal.project
+    ))
 }
 
 fn failed(policy: Failure, reason: &str) -> Decision {
@@ -225,7 +281,8 @@ async fn call(
             let stream = TcpStream::connect(address).await?;
             let name = ServerName::try_from(host.clone())
                 .map_err(|error| Error::invalid("invalid hook host").with_source(error))?;
-            let stream = connector()?.connect(name, stream).await?;
+            let connector = TlsConnector::from(Arc::new(capsid_identity::public_client()?));
+            let stream = connector.connect(name, stream).await?;
             let path = match url.query() {
                 Some(query) => format!("{}?{query}", url.path()),
                 None => url.path().to_owned(),
@@ -248,25 +305,6 @@ async fn public_address(host: &str, port: u16) -> Result<SocketAddr> {
     Err(Error::denied(
         "the hook's host resolves only to blocked addresses",
     ))
-}
-
-fn connector() -> Result<TlsConnector> {
-    let mut roots = rustls::RootCertStore::empty();
-    for certificate in rustls_native_certs::load_native_certs().certs {
-        roots
-            .add(certificate)
-            .map_err(|error| Error::internal("invalid hook TLS trust roots").with_source(error))?;
-    }
-
-    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|error| Error::internal("hook TLS configuration failed").with_source(error))?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(TlsConnector::from(Arc::new(config)))
 }
 
 // One POST of `body`; a status other than 200, including a redirect, is a

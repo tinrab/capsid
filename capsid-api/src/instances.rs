@@ -67,12 +67,10 @@ async fn create(
         &state,
         AdmissionOperation::Create,
         request.request_id,
-        Some(name),
+        name,
         request.spec,
-        true,
     )
-    .await?
-    .spec;
+    .await?;
     state
         .reply(control::Create {
             request,
@@ -95,12 +93,10 @@ async fn run(state: ApiState, Json(mut request): Json<RunRequest>) -> Result<Jso
         &state,
         AdmissionOperation::Run,
         request.request_id,
-        Some(name),
+        name,
         request.run,
-        true,
     )
-    .await?
-    .spec;
+    .await?;
     state.reply(control::Run { request }).await
 }
 
