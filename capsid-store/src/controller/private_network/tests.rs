@@ -34,7 +34,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
             "resources":capsid_model::Resources::default(),"private_network":revision.spec.launch.private_network
         }))?;
         let source = store.request_revision_source(revision.id)?;
-        let manifest = capsid_protocol::ContentDigest::read(b"private rollout".as_slice())?;
+        let manifest = ContentDigest::read(b"private rollout".as_slice())?;
         store.observe_revision_source(
             &source,
             AcquisitionState::Ready {
@@ -587,6 +587,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         published_ports: vec![],
         exposed_ports: Vec::new(),
         script_host: false,
+        events: Default::default(),
         name: valid_name("db"),
         image: testing::image_id('a'),
         argv: vec!["postgres".into()],
@@ -693,5 +694,67 @@ fn test_an_ordinal_name_reaches_only_the_replica_with_that_ordinal() -> Result {
         assert_eq!(backends(address)?, [instance.id]);
     }
     assert_eq!(backends(service.address)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn test_a_caller_sees_how_many_backends_are_ready_and_nothing_it_may_not_call() -> Result {
+    let mut store = testing::store()?;
+    let network = store.create_private_network(
+        RequestId::new(),
+        Valid::create(NetworkSpec {
+            services: vec!["db:5432".parse()?, "cache:6379".parse()?],
+            ordinals: [("db".parse()?, 2)].into(),
+            ..spec()?
+        })?,
+    )?;
+    let caller = store
+        .create_instance(NewInstance::new(
+            RequestId::new(),
+            attached(
+                network.id,
+                "caller",
+                serde_json::json!({"allow":["db:5432"]}),
+            )?,
+        ))?
+        .instance;
+    let mut backends = Vec::new();
+    for name in ["first", "second"] {
+        let backend = store
+            .create_instance(NewInstance::new(
+                RequestId::new(),
+                attached(network.id, name, serde_json::json!({"provide":["db:5432"]}))?,
+            ))?
+            .instance;
+        backends.push(backend);
+    }
+    let running = ObservedState::Running {
+        readiness: None,
+        application_ready: true,
+        sidecars: Vec::new(),
+    };
+    store.observe_instance(backends[0].id, backends[0].attempt, running.clone())?;
+
+    let one = store.private_service_view(caller.id, "db")?;
+    assert_eq!(one.ready, 1);
+    assert_eq!(one.ports, [5432.try_into()?]);
+    // Ordinal names reach only replicas of a workload, which these are not.
+    assert_eq!(one.ordinals.len(), 2);
+    assert!(one.ordinals.iter().all(|ordinal| !ordinal.ready));
+
+    store.observe_instance(backends[1].id, backends[1].attempt, running)?;
+    let two = store.private_service_view(caller.id, "db")?;
+    assert_eq!(two.ready, 2);
+    assert_ne!(two.version, one.version);
+    assert_eq!(store.private_service_view(caller.id, "db")?, two);
+
+    // A declared service the caller does not allow reads as missing.
+    for name in ["cache", "absent"] {
+        let error = store
+            .private_service_view(caller.id, name)
+            .err()
+            .ok_or("expected an error")?;
+        assert_eq!(error.category(), capsid_model::Category::NotFound, "{name}");
+    }
     Ok(())
 }

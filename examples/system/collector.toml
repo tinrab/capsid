@@ -14,7 +14,7 @@ argv = ["/bin/sh", "-c", "while true; do date >> /var/log/collector.log; sleep 1
 
 [resources]
 vcpus = 1
-memory_mib = 64
+memory_mib = 128
 writable_mib = 64
 
 [placement]

@@ -170,6 +170,13 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
         ));
     }
 
+    // A child reads no event kind its parent cannot.
+    if !spec.template.launch.events.is_subset(&parent.spec.events) {
+        return Err(StoreError::denied(
+            "a child can read only event kinds its parent reads",
+        ));
+    }
+
     // A child may mount only bundles its parent has, such as the code it runs.
     if !spec.template.launch.bundles.iter().all(|mount| {
         parent

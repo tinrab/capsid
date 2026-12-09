@@ -1,5 +1,6 @@
 mod brokers;
 mod children;
+mod events;
 mod identity;
 mod ledgers;
 mod secrets;

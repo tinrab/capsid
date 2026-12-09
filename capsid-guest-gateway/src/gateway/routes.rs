@@ -12,12 +12,14 @@ use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, ChildBudget, EgressPolicy, InstanceId, LeaseToken, NodeId, RequestId, Resources,
+    event::{Page as EventPage, Query as EventQuery},
     ledger::{
         Access, AppendRequest, Binding, Lease, LeaseRequest, LedgerOperation, LedgerReply,
         MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_SNAPSHOT_BYTES, Page, Query as LedgerQuery,
         SnapshotRequest,
     },
     logs::LogStream,
+    private_network::ServiceView,
     run::MAX_RESULT_BYTES,
     script::{Claimed, CronClaim, HostView, LoadedVersion, MeterReport, Validation},
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, Spec, WORKLOAD_ENVIRONMENT},
@@ -116,6 +118,8 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route(credentials::PATH, post(issued_credentials))
         .route("/result", post(result))
         .route("/brokers", get(brokers))
+        .route("/events", get(events))
+        .route("/services/{name}", get(service))
         .route("/scripts", get(scripts))
         .route("/script-versions/{version}", get(script_version))
         .route(
@@ -258,6 +262,61 @@ async fn brokers(State(context): State<Arc<Context>>) -> Reply<Vec<Broker>> {
     match authority(&context, GuestOperation::Brokers).await? {
         GuestReply::Brokers(brokers) => Ok(Json(brokers)),
         _ => Err(unexpected()),
+    }
+}
+
+// The project's events the spec lets the guest read. One decision waits for
+// a commit at most `MAX_DECISION_WAIT`, so a longer `wait_ms` loops.
+async fn events(
+    State(context): State<Arc<Context>>,
+    query: Parameters<EventQuery>,
+) -> Reply<EventPage> {
+    let query = parameters(query)?;
+    let deadline = deadline(query.wait_ms, Duration::ZERO);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let operation = GuestOperation::Events(EventQuery {
+            wait_ms: Some(remaining.min(MAX_DECISION_WAIT).as_millis() as u64),
+            ..query.clone()
+        });
+        let GuestReply::Events(page) = authority(&context, operation).await? else {
+            return Err(unexpected());
+        };
+        if !page.events.is_empty() || Instant::now() >= deadline {
+            return Ok(Json(page));
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceParameters {
+    after: Option<String>,
+    wait_ms: Option<u64>,
+}
+
+// A private service the attachment allows, waiting while its version is
+// still `after`.
+async fn service(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    query: Parameters<ServiceParameters>,
+) -> Reply<ServiceView> {
+    let query = parameters(query)?;
+    let deadline = deadline(query.wait_ms, Duration::ZERO);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let operation = GuestOperation::Service {
+            name: name.clone(),
+            after: query.after.clone(),
+            wait_ms: remaining.min(MAX_DECISION_WAIT).as_millis() as u64,
+        };
+        let GuestReply::Service(view) = authority(&context, operation).await? else {
+            return Err(unexpected());
+        };
+        if query.after.as_ref() != Some(&view.version) || Instant::now() >= deadline {
+            return Ok(Json(view));
+        }
     }
 }
 

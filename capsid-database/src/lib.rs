@@ -246,6 +246,8 @@ pub enum Resource {
 
     PrivateNetwork,
 
+    PrivateService,
+
     EgressGrant,
 
     EgressRevision,
@@ -290,6 +292,7 @@ impl fmt::Display for Resource {
             Self::Durable => "durable class or sandbox",
             Self::Script => "script",
             Self::PrivateNetwork => "private network",
+            Self::PrivateService => "private service",
             Self::EgressGrant => "network grant",
             Self::EgressRevision => "network policy revision",
             Self::ManagementIntent => "management intent",

@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import subprocess
+import threading
 import traceback
 import uuid
 from pathlib import Path
@@ -787,6 +788,11 @@ def lab(args):
             f'[private_network]\nnetwork = "{named["id"]}"\n'
             'provide = ["echo:8080"]\nallow = ["echo:8080"]\n'
         )
+        manifest.write_text(
+            manifest.read_text().replace(
+                'egress = "none"\n', 'egress = "none"\nevents = ["workload"]\n'
+            )
+        )
         replicas = session.json("deploy", manifest, timeout=300)["replicas"]
         caller = replicas[0]["instance"]["id"]
         for ordinal, address in enumerate(ordinals):
@@ -796,9 +802,46 @@ def lab(args):
                 assert answer == f"{ordinal}\n", answer
         answers = {probe(caller, "http", "echo:8080") for _ in range(16)}
         assert answers == {"0\n", "1\n"}, answers
+        checked("an_ordinal_name_reaches_only_the_replica_with_that_ordinal")
+
+        def api(path):
+            status, _, body = probe(caller, "api", path).partition(" ")
+            return int(status), json.loads(body or "null")
+
+        assert probe(caller, "srv", "_echo._tcp.echo").split("\n")[:2] == [
+            "0.echo 8080",
+            "1.echo 8080",
+        ]
+        status, view = api("/services/echo")
+        assert status == 200, view
+        assert view["address"] == named["services"][0]["address"], view
+        assert (view["ports"], view["ready"]) == ([8080], 2), view
+        assert [o["ready"] for o in view["ordinals"]] == [True, True], view
+        assert api("/services/absent")[0] == 404
+        status, page = api("/events?kinds=workload,instance")
+        assert status == 200, page
+        assert page["events"], page
+        assert {event["kind"] for event in page["events"]} == {"workload"}, page
+        # A read past the end waits for the next commit; scaling down to one
+        # replica changes the ready set the waiting caller sees.
+        waiting = {}
+
+        def follow():
+            waiting["reply"] = api(
+                f"/services/echo?after={view['version']}&wait_ms=30000"
+            )
+
+        follower = threading.Thread(target=follow)
+        follower.start()
+        session.command("scale", "named", "--replicas", "1", timeout=300)
+        follower.join(timeout=60)
+        status, changed = waiting["reply"]
+        assert status == 200, changed
+        assert changed["version"] != view["version"], changed
+        assert changed["ready"] == 1, changed
+        checked("a_guest_discovers_its_services_and_reads_its_projects_events")
         session.command("workload", "rm", "named", timeout=300)
         session.command("network", "rm", "named")
-        checked("an_ordinal_name_reaches_only_the_replica_with_that_ordinal")
         command("ip", "link", "add", "wan0", "type", "dummy")
         command("ip", "addr", "add", "192.0.2.1/24", "dev", "wan0")
         command("ip", "link", "set", "wan0", "up")

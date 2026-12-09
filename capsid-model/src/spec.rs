@@ -18,7 +18,7 @@ use crate::{
     VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     cluster::Labels,
     error::{Error, Result},
-    is_default,
+    event, is_default,
     ledger::Binding,
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},
@@ -168,6 +168,10 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "is_default")]
     pub script_host: bool,
 
+    // The kinds of its project's events the guest may read.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub events: BTreeSet<event::Kind>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,
 
@@ -240,6 +244,7 @@ impl Launch {
             published_ports: Vec::new(),
             exposed_ports: Vec::new(),
             script_host: false,
+            events: BTreeSet::new(),
             private_network: None,
             egress: EgressPolicy::default(),
             ledgers: Vec::new(),
@@ -415,6 +420,7 @@ impl RunSpec {
             published_ports: launch.published_ports.clone(),
             exposed_ports: launch.exposed_ports.clone(),
             script_host: launch.script_host,
+            events: launch.events.clone(),
             private_network: launch.private_network.clone(),
             egress: launch.egress,
             ledgers: launch.ledgers.clone(),
@@ -496,6 +502,10 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub script_host: bool,
+
+    // The kinds of its project's events the guest may read.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub events: BTreeSet<event::Kind>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,

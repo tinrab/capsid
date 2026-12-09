@@ -14,8 +14,10 @@ use capsid_error::{Error, Result};
 use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId,
+    event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     ledger::{LedgerOperation, LedgerReply},
     logs::LogStream,
+    private_network::ServiceView,
     script::{Claimed, CronClaim, HostView, LoadedVersion, MeterReport, Validation},
     time::UnixMillis,
     workload::Spec,
@@ -26,7 +28,7 @@ use capsid_protocol::{
     network::PROXY_ADDRESS,
     secrets::{CredentialValues, CredentialsRequest, SecretValues, SecretsRequest},
 };
-use capsid_store::{ControllerStore, Scope};
+use capsid_store::{ControllerStore, EventFilter, Scope};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
@@ -70,6 +72,21 @@ pub enum GuestOperation {
 
     // The credentials issuers create for the attempt.
     Credentials(CredentialsRequest),
+
+    // The events of the instance's project, of the kinds its spec reads.
+    Events(event::Query),
+
+    // A private service the instance's attachment allows, and how many of
+    // its backends are ready; waits while the version is still `after`.
+    Service {
+        name: String,
+
+        #[serde(default)]
+        after: Option<String>,
+
+        #[serde(default)]
+        wait_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +126,10 @@ impl GuestOperation {
             Self::Credentials(request) => {
                 Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT)
             }
+            Self::Events(query) => {
+                Duration::from_millis(query.wait_ms.unwrap_or(0)).min(MAX_DECISION_WAIT)
+            }
+            Self::Service { wait_ms, .. } => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
             _ => Duration::ZERO,
         }
     }
@@ -146,6 +167,10 @@ pub enum GuestReply {
     Secrets(SecretValues),
 
     Credentials(CredentialValues),
+
+    Events(event::Page),
+
+    Service(ServiceView),
 
     Done,
 }
@@ -277,6 +302,11 @@ pub fn execute(
             .deliver_credentials(keyring, &instance, now)
             .map(GuestReply::Credentials)
             .map_err(Error::from),
+        GuestOperation::Events(query) => events(store, &instance, query).map(GuestReply::Events),
+        GuestOperation::Service { name, .. } => store
+            .private_service_view(instance.id, name)
+            .map(GuestReply::Service)
+            .map_err(Error::from),
     };
     store.set_scope(previous);
     reply
@@ -298,6 +328,8 @@ where
             GuestOperation::Ledger { ledger, .. } => commits.ledger(ledger),
             // An issued credential wakes the secrets' waiters too.
             GuestOperation::Secrets(_) | GuestOperation::Credentials(_) => commits.secrets(),
+            // Any commit may add an event or change which backends are ready.
+            GuestOperation::Events(_) | GuestOperation::Service { .. } => commits.changes(),
             _ => return decide().await,
         };
         let reply = decide().await?;
@@ -307,6 +339,11 @@ where
             }
             GuestReply::Secrets(secrets) => secrets.values.is_empty(),
             GuestReply::Credentials(credentials) => credentials.pending.is_some(),
+            GuestReply::Events(page) => page.events.is_empty(),
+            GuestReply::Service(view) => match &call.operation {
+                GuestOperation::Service { after, .. } => after.as_ref() == Some(&view.version),
+                _ => false,
+            },
             _ => false,
         };
         if !unchanged || Instant::now() >= deadline {
@@ -368,6 +405,33 @@ fn script(
             GuestReply::Done
         }
     })
+}
+
+// The events of the instance's own project, narrowed to the kinds its spec
+// declares; a guest that declares none reads none.
+fn events(
+    store: &ControllerStore,
+    instance: &Instance,
+    query: &event::Query,
+) -> Result<event::Page> {
+    if instance.spec.events.is_empty() {
+        return Err(Error::denied(
+            "this instance's launch declares no events to read",
+        ));
+    }
+
+    let filter = EventFilter {
+        scope: Scope::Project(instance.project),
+        after: query.after,
+        kinds: query
+            .kinds()?
+            .into_iter()
+            .filter(|kind| instance.spec.events.contains(kind))
+            .collect(),
+        name: query.name.clone(),
+        limit: query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
+    };
+    Ok(store.list_events(&filter)?)
 }
 
 fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Result<Vec<Broker>> {

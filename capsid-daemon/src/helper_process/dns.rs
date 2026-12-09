@@ -72,6 +72,27 @@ pub(crate) fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
                         service.name
                     ));
                 }
+
+                // `_SERVICE._tcp.SERVICE` lists each allowed port, at the
+                // service name or at each ordinal name.
+                let name = &service.name;
+                for binding in context
+                    .attachment
+                    .allow
+                    .iter()
+                    .filter(|binding| binding.service == *name)
+                {
+                    let port = binding.port;
+                    if service.ordinals.is_empty() {
+                        command.arg(format!("--srv-host=_{name}._tcp.{name},{name},{port}"));
+                    }
+
+                    for ordinal in 0..service.ordinals.len() {
+                        command.arg(format!(
+                            "--srv-host=_{name}._tcp.{name},{ordinal}.{name},{port}"
+                        ));
+                    }
+                }
             }
         }
     }

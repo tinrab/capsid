@@ -2,17 +2,18 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, NetworkId, NodeId, ObservedState, ProjectId, RequestId, RevisionId,
-    ServiceId, Valid,
+    DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId, RequestId,
+    RevisionId, ServiceId, Valid,
     private_network::{
         self, Addressed, Attachment, CallRoute, Canary, ConnectRequest, ConnectionStatus, Denial,
-        Endpoint, HttpRule, Identity, Inspection, Member, Network, NetworkSpec, Routes, ServeRoute,
-        Service, ServicePort,
+        Endpoint, HttpRule, Identity, Inspection, Member, Network, NetworkSpec, OrdinalView,
+        Routes, ServeRoute, Service, ServicePort, ServiceView,
     },
     project::Limit,
     publication::{self, Split},
     workload::{Lifecycle, State, UpdatePhase, UpdateStatus, Workload},
 };
+use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -486,6 +487,67 @@ impl ControllerStore {
                 "private service has no ready backend on this host",
             )),
         }
+    }
+
+    // The private service `name` as the instance `caller` sees it, by the
+    // same checks as its routes; a service the caller may not use reads as
+    // missing.
+    pub fn private_service_view(&self, caller: InstanceId, name: &str) -> Result<ServiceView> {
+        let missing = || StoreError::not_found(Resource::PrivateService, name.to_owned());
+        let caller = self.party(self.find_instance(caller)?)?;
+        let attachment = caller.attachment().ok_or_else(missing)?;
+        let network = self.find_private_network(attachment.network)?;
+        let service = network
+            .services
+            .iter()
+            .find(|service| service.name.as_str() == name)
+            .ok_or_else(missing)?;
+        let bindings: Vec<ServicePort> = attachment
+            .allow
+            .iter()
+            .filter(|binding| binding.service == service.name)
+            .cloned()
+            .collect();
+        if bindings.is_empty() {
+            return Err(missing());
+        }
+
+        let parties = self.parties()?;
+        let ready: Vec<&Party> = parties
+            .iter()
+            .filter(|backend| {
+                backend.serving()
+                    && backend.refusal(&caller).is_none()
+                    && bindings
+                        .iter()
+                        .any(|binding| backend.provides(network.id, binding))
+            })
+            .collect();
+        let ordinals: Vec<OrdinalView> = service
+            .addresses()
+            .filter_map(|(address, addressed)| match addressed {
+                Addressed::Ordinal(ordinal) => Some(OrdinalView {
+                    ordinal,
+                    address,
+                    ready: ready.iter().any(|backend| backend.addressed(addressed)),
+                }),
+                Addressed::Service => None,
+            })
+            .collect();
+        let mut instances: Vec<String> = ready
+            .iter()
+            .map(|backend| backend.instance.id.to_string())
+            .collect();
+        instances.sort_unstable();
+        let version = ContentDigest::of(instances.join(",").as_bytes()).to_string();
+        Ok(ServiceView {
+            name: service.name.clone(),
+            address: service.address,
+            ports: bindings.iter().map(|binding| binding.port).collect(),
+            ready: u16::try_from(ready.len()).unwrap_or(u16::MAX),
+            ordinals,
+            version,
+        })
     }
 
     // A worker's routes: for each caller on it, the backends behind each
