@@ -47,7 +47,7 @@ const IN_PROJECT: &str = concat!(
 
 const COUNT: &str = "SELECT COUNT(*) FROM relationships";
 
-const UPSERT: &str = "
+const PUT_RELATIONSHIP: &str = "
     INSERT INTO relationships
         (object_kind, object_id, project, role, subject_kind, subject_id, expires_at, record)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -435,7 +435,7 @@ pub(crate) fn insert(
     })?;
     records::execute(
         connection,
-        UPSERT,
+        PUT_RELATIONSHIP,
         params![
             relationship.object.kind.as_str(),
             relationship.object.id,

@@ -1,7 +1,7 @@
 mod prunes;
 mod pulls;
 
-use std::path::Path;
+use std::{fmt::Display, path::Path};
 
 use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
 use capsid_host::StateLayout;
@@ -10,62 +10,45 @@ use capsid_model::{
     project::{Lineage, Share},
 };
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub use prunes::PruneJournal;
 pub use pulls::PullJournal;
 
-const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS preparations (
-        id TEXT PRIMARY KEY,
-        cache_key TEXT NOT NULL,
-        record TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS preparation_cache ON preparations(cache_key);
-    CREATE TABLE IF NOT EXISTS imports (
-        request TEXT PRIMARY KEY,
-        spec TEXT NOT NULL,
-        preparation TEXT NOT NULL REFERENCES preparations(id)
-    );
-    CREATE TABLE IF NOT EXISTS image_names (
-        project TEXT NOT NULL,
-        name TEXT NOT NULL,
-        runtime TEXT NOT NULL,
-        preparation TEXT NOT NULL REFERENCES preparations(id),
-        share TEXT NOT NULL DEFAULT 'private',
-        PRIMARY KEY(project, name, runtime)
-    );
-    CREATE INDEX IF NOT EXISTS image_names_preparation ON image_names(preparation);";
+const SCHEMA: &str = include_str!("images.sql");
 
-const PREPARATION: &str = "SELECT record FROM preparations WHERE id=?1";
+const PREPARATION_BY_ID: &str = "SELECT record FROM preparations WHERE id = ?1";
 
-const PREPARATIONS: &str = "SELECT record FROM preparations ORDER BY rowid";
+const LIST_PREPARATIONS: &str = "SELECT record FROM preparations ORDER BY rowid";
+
+const KEYED_PREPARATIONS: &str = "SELECT id, record FROM preparations";
 
 const REUSABLE: &str = "
-    SELECT record FROM preparations WHERE cache_key=?1 AND
-        json_extract(record,'$.state.kind')!='failed' AND
-        COALESCE(json_extract(record,'$.availability'),'available')='available'
+    SELECT record FROM preparations
+    WHERE cache_key = ?1
+        AND json_extract(record, '$.state.kind') != 'failed'
+        AND COALESCE(json_extract(record, '$.availability'), 'available') = 'available'
     ORDER BY rowid LIMIT 1";
 
-const INSERT_PREPARATION: &str = "INSERT INTO preparations(id,cache_key,record) VALUES(?1,?2,?3)";
+const INSERT_PREPARATION: &str =
+    "INSERT INTO preparations (id, cache_key, record) VALUES (?1, ?2, ?3)";
 
-const UPDATE_PREPARATION: &str = "UPDATE preparations SET record=?1 WHERE id=?2";
+const UPDATE_PREPARATION: &str = "UPDATE preparations SET record = ?1 WHERE id = ?2";
 
-const IMPORT: &str = "SELECT spec,preparation FROM imports WHERE request=?1";
+const IMPORT_BY_REQUEST: &str = "SELECT spec, preparation FROM imports WHERE request = ?1";
 
-const INSERT_IMPORT: &str = "INSERT INTO imports(request,spec,preparation) VALUES(?1,?2,?3)";
+const INSERT_IMPORT: &str = "INSERT INTO imports (request, spec, preparation) VALUES (?1, ?2, ?3)";
 
 const PUT_NAME: &str = "
-    INSERT INTO image_names(project,name,runtime,preparation)
-    VALUES(?1,?2,?3,?4) ON CONFLICT(project,name,runtime)
-    DO UPDATE SET preparation=excluded.preparation";
+    INSERT INTO image_names (project, name, runtime, preparation) VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(project, name, runtime) DO UPDATE SET preparation = excluded.preparation";
 
 const NAME_OWNER: &str = "
     SELECT preparation FROM image_names
-    WHERE project=?1 AND name=?2 AND runtime=?3";
+    WHERE project = ?1 AND name = ?2 AND runtime = ?3";
 
-const REMOVE_NAMES: &str = "DELETE FROM image_names WHERE preparation=?1";
+const DELETE_NAMES: &str = "DELETE FROM image_names WHERE preparation = ?1";
 
 // Prefixes `$query` with `seen`, the names a project sees: its own (?1),
 // those its ancestors, listed nearest first as a JSON array in ?2, share with
@@ -74,13 +57,15 @@ const REMOVE_NAMES: &str = "DELETE FROM image_names WHERE preparation=?1";
 macro_rules! with_seen {
     ($query:literal) => {
         concat!(
-            "WITH seen AS (SELECT n.project,n.name,n.runtime,n.preparation,CASE
-                WHEN n.project=?1 THEN 0
-                WHEN a.key IS NOT NULL AND n.share='subtree' THEN a.key+1
-                ELSE 1000 END AS rank
-            FROM image_names n LEFT JOIN json_each(?2) a ON a.value=n.project
-            WHERE n.project=?1 OR (a.key IS NOT NULL AND n.share='subtree')
-                OR n.share='cluster') ",
+            "
+    WITH seen AS (
+        SELECT n.project, n.name, n.runtime, n.preparation, CASE
+            WHEN n.project = ?1 THEN 0
+            WHEN a.key IS NOT NULL AND n.share = 'subtree' THEN a.key + 1
+            ELSE 1000 END AS rank
+        FROM image_names n LEFT JOIN json_each(?2) a ON a.value = n.project
+        WHERE n.project = ?1 OR (a.key IS NOT NULL AND n.share = 'subtree')
+            OR n.share = 'cluster')",
             $query
         )
     };
@@ -88,30 +73,35 @@ macro_rules! with_seen {
 
 // Every project's names, for a caller across every project.
 const CATALOG_ALL: &str = "
-    SELECT image_names.project,image_names.name,0,preparations.record
-    FROM image_names JOIN preparations ON preparations.id=image_names.preparation
+    SELECT image_names.project, image_names.name, 0, preparations.record
+    FROM image_names JOIN preparations ON preparations.id = image_names.preparation
     ORDER BY image_names.name, image_names.runtime";
 
 const CATALOG: &str = with_seen!(
-    "SELECT best.project,best.name,best.rank>0,preparations.record
-    FROM (SELECT project,name,runtime,preparation,MIN(rank) AS rank
-        FROM seen GROUP BY name,runtime) best
-    JOIN preparations ON preparations.id=best.preparation
+    "
+    SELECT best.project, best.name, best.rank > 0, preparations.record
+    FROM (SELECT project, name, runtime, preparation, MIN(rank) AS rank
+        FROM seen GROUP BY name, runtime) best
+    JOIN preparations ON preparations.id = best.preparation
     ORDER BY best.name, best.runtime"
 );
 
-const SHARE: &str = "UPDATE image_names SET share=?3 WHERE project=?1 AND name=?2";
+const UPDATE_SHARE: &str = "UPDATE image_names SET share = ?3 WHERE project = ?1 AND name = ?2";
 
 // The project's own name comes before a shared one, and a nearer project's
 // before a farther one's.
 const RESOLVE: &str = with_seen!(
-    "SELECT seen.project,seen.rank>0,preparations.record
-    FROM seen JOIN preparations ON preparations.id=seen.preparation
-    WHERE seen.name=?3 AND (?4 IS NULL OR seen.runtime=?4)
-    ORDER BY seen.rank, seen.runtime!='firecracker' LIMIT 1"
+    "
+    SELECT seen.project, seen.rank > 0, preparations.record
+    FROM seen JOIN preparations ON preparations.id = seen.preparation
+    WHERE seen.name = ?3 AND (?4 IS NULL OR seen.runtime = ?4)
+    ORDER BY seen.rank, seen.runtime != 'firecracker' LIMIT 1"
 );
 
-const HOLDS: &str = with_seen!("SELECT EXISTS(SELECT 1 FROM seen WHERE seen.preparation=?3)");
+const HOLDS: &str = with_seen!(
+    "
+    SELECT EXISTS(SELECT 1 FROM seen WHERE seen.preparation = ?3)"
+);
 
 pub struct CatalogName<T> {
     // The project that holds the name.
@@ -125,6 +115,9 @@ pub struct CatalogName<T> {
     pub record: T,
 }
 
+// The catalog stores capsid-preparation's records (preparations, import
+// specs, pulls, and prunes) as JSON and stays generic over them: their state
+// machines and validation belong with the code that drives them, a layer up.
 pub struct ImageCatalog {
     connection: Connection,
 }
@@ -141,11 +134,11 @@ impl ImageCatalog {
     }
 
     pub fn preparation<T: DeserializeOwned>(&self, id: PreparationId) -> Result<Option<T>> {
-        records::get(&self.connection, PREPARATION, [id])
+        records::get(&self.connection, PREPARATION_BY_ID, [id])
     }
 
     pub fn preparations<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
-        records::list(&self.connection, PREPARATIONS, [])
+        records::list(&self.connection, LIST_PREPARATIONS, [])
     }
 
     pub fn reusable<T: DeserializeOwned>(&self, cache_key: &ContentDigest) -> Result<Option<T>> {
@@ -160,13 +153,11 @@ impl ImageCatalog {
         &self,
         request: RequestId,
     ) -> Result<Option<(T, PreparationId)>> {
-        let row: Option<(String, PreparationId)> = self
-            .connection
-            .prepare_cached(IMPORT)?
-            .query_row([request], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
-        row.map(|(spec, preparation)| Ok((records::decode(&spec)?, preparation)))
-            .transpose()
+        records::row(&self.connection, IMPORT_BY_REQUEST, [request], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, PreparationId>(1)?))
+        })?
+        .map(|(spec, preparation)| Ok((records::decode(&spec)?, preparation)))
+        .transpose()
     }
 
     pub fn put_name(
@@ -184,7 +175,7 @@ impl ImageCatalog {
         &self,
         lineage: Option<&Lineage>,
     ) -> Result<Vec<CatalogName<T>>> {
-        let row = |row: &rusqlite::Row<'_>| {
+        let row = |row: &Row<'_>| {
             Ok((
                 row.get::<_, ProjectId>(0)?,
                 row.get::<_, String>(1)?,
@@ -193,16 +184,13 @@ impl ImageCatalog {
             ))
         };
         let rows = match lineage {
-            Some(lineage) => self
-                .connection
-                .prepare_cached(CATALOG)?
-                .query_map(params![lineage.project(), ancestors(lineage)?], row)?
-                .collect::<Result<Vec<_>, _>>()?,
-            None => self
-                .connection
-                .prepare_cached(CATALOG_ALL)?
-                .query_map([], row)?
-                .collect::<Result<Vec<_>, _>>()?,
+            Some(lineage) => records::rows(
+                &self.connection,
+                CATALOG,
+                params![lineage.project(), ancestors(lineage)?],
+                row,
+            )?,
+            None => records::rows(&self.connection, CATALOG_ALL, [], row)?,
         };
         rows.into_iter()
             .map(|(project, name, shared, record)| {
@@ -222,15 +210,19 @@ impl ImageCatalog {
         name: &str,
         runtime: Option<Runtime>,
     ) -> Result<Option<CatalogName<T>>> {
-        let row: Option<(ProjectId, bool, String)> = self
-            .connection
-            .prepare_cached(RESOLVE)?
-            .query_row(
-                params![lineage.project(), ancestors(lineage)?, name, runtime],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        row.map(|(project, shared, record)| {
+        records::row(
+            &self.connection,
+            RESOLVE,
+            params![lineage.project(), ancestors(lineage)?, name, runtime],
+            |row| {
+                Ok((
+                    row.get::<_, ProjectId>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )?
+        .map(|(project, shared, record)| {
             Ok(CatalogName {
                 project,
                 name: name.to_owned(),
@@ -252,11 +244,22 @@ impl ImageCatalog {
 
     // Sets who else sees a name of the project.
     pub fn share(&self, project: ProjectId, name: &str, share: Share) -> Result<bool> {
-        let changed = self
-            .connection
-            .execute(SHARE, params![project, name, share.as_str()])?;
+        let changed = records::execute(
+            &self.connection,
+            UPDATE_SHARE,
+            params![project, name, share.as_str()],
+        )?;
         Ok(changed > 0)
     }
+}
+
+// The preparations of a stopped host, for recovery.
+pub fn offline_preparations<T: DeserializeOwned, K: Display>(
+    root: &Path,
+    key: impl Fn(&T) -> K,
+) -> Result<Vec<T>> {
+    let connection = schema::open_offline(&root.images_db())?;
+    records::keyed(&connection, KEYED_PREPARATIONS, key)
 }
 
 // The ancestors of a lineage, nearest first, as the JSON array `seen` reads.
@@ -279,9 +282,8 @@ impl ImageTransaction<'_> {
         let Some(owner) = owner else {
             return Ok(None);
         };
-        let record = records::get(&self.0, PREPARATION, [owner])?.ok_or(StoreError::corrupt(
-            "image name refers to a missing preparation",
-        ))?;
+        let record = records::get(&self.0, PREPARATION_BY_ID, [owner])?
+            .ok_or_else(|| StoreError::corrupt("image name refers to a missing preparation"))?;
         Ok(Some((owner, record)))
     }
 
@@ -291,7 +293,8 @@ impl ImageTransaction<'_> {
         cache_key: &ContentDigest,
         record: &T,
     ) -> Result<()> {
-        self.0.execute(
+        records::execute(
+            &self.0,
             INSERT_PREPARATION,
             params![id, cache_key.hex(), records::encode(record)?],
         )?;
@@ -308,7 +311,8 @@ impl ImageTransaction<'_> {
         spec: &T,
         preparation: PreparationId,
     ) -> Result<()> {
-        self.0.execute(
+        records::execute(
+            &self.0,
             INSERT_IMPORT,
             params![request, records::encode(spec)?, preparation],
         )?;
@@ -326,7 +330,7 @@ impl ImageTransaction<'_> {
     }
 
     pub fn remove_names(&self, preparation: PreparationId) -> Result<()> {
-        self.0.execute(REMOVE_NAMES, [preparation])?;
+        records::execute(&self.0, DELETE_NAMES, [preparation])?;
         Ok(())
     }
 

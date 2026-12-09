@@ -105,6 +105,29 @@ pub fn count(connection: &Connection, sql: &str, params: impl Params) -> Result<
         .query_row(params, |row| row.get(0))?)
 }
 
+// Records read with the primary key beside them, for recovery, which refuses
+// a row whose record names another key.
+pub fn keyed<T: DeserializeOwned, K: Display>(
+    connection: &Connection,
+    sql: &str,
+    key: impl Fn(&T) -> K,
+) -> Result<Vec<T>> {
+    rows(connection, sql, [], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?
+    .into_iter()
+    .map(|(id, record)| {
+        let record: T = decode(&record)?;
+        if key(&record).to_string() != id {
+            return Err(StoreError::corrupt(
+                "recovery row identity does not match its primary key",
+            ));
+        }
+        Ok(record)
+    })
+    .collect()
+}
+
 // The value after `current` in a counter stored as an SQLite integer.
 pub fn next_sequence(current: u64, counter: &str) -> Result<u64> {
     current

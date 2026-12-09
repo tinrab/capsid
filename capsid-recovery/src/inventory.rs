@@ -14,6 +14,7 @@ use capsid_core::{IgnoreNotFound, units::MIB};
 use capsid_disk::{self as disk, Disk, RecoveryInventory};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateLayout};
+use capsid_image_catalog::offline_preparations;
 use capsid_model::{
     AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
     image::Preparation,
@@ -260,8 +261,7 @@ fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> 
                 reason: blocker.to_string(),
             }),
     );
-    let preparations = OfflineDatabase::open(&root.images_db())?
-        .preparations(|preparation: &Preparation| preparation.id)?;
+    let preparations = offline_preparations(root, |preparation: &Preparation| preparation.id)?;
     blockers.extend(
         preparations
             .into_iter()

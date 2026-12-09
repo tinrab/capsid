@@ -86,7 +86,9 @@ const ATTEMPT: &str = "SELECT record FROM attempts WHERE id = ?1";
 
 const ATTEMPTS: &str = "SELECT record FROM attempts ORDER BY id";
 
-const UPSERT_ATTEMPT: &str = "
+const KEYED_ATTEMPTS: &str = "SELECT id, record FROM attempts";
+
+const PUT_ATTEMPT: &str = "
     INSERT INTO attempts (id, record) VALUES (?1, ?2)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
@@ -157,7 +159,7 @@ impl WorkerJournal {
             return Ok(());
         }
 
-        records::execute(&tx, UPSERT_ATTEMPT, params![record.attempt, bytes])?;
+        records::execute(&tx, PUT_ATTEMPT, params![record.attempt, bytes])?;
         execution::ownership_changed(&tx, record)?;
         tx.commit()?;
         Ok(())
@@ -170,6 +172,14 @@ impl WorkerJournal {
     pub fn list(&self) -> Result<Vec<WorkerRecord>> {
         records::list(&self.connection, ATTEMPTS, [])
     }
+}
+
+// The attempts of a stopped worker, for recovery.
+pub fn offline_attempts(path: &Path) -> Result<Vec<WorkerRecord>> {
+    let connection = schema::open_offline(path)?;
+    records::keyed(&connection, KEYED_ATTEMPTS, |record: &WorkerRecord| {
+        record.attempt
+    })
 }
 
 pub(crate) fn get_attempt(connection: &Connection, id: AttemptId) -> Result<Option<WorkerRecord>> {

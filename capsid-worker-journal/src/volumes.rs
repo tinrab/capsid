@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 
 use crate::{WorkerJournal, agent, node};
 
-const UPSERT_WORKER_VOLUME: &str = "
+const PUT_WORKER_VOLUME: &str = "
     INSERT INTO worker_volumes (id, record) VALUES (?1, ?2)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
@@ -196,7 +196,7 @@ impl WorkerJournal {
             };
             records::execute(
                 &tx,
-                UPSERT_WORKER_VOLUME,
+                PUT_WORKER_VOLUME,
                 params![value.id, records::encode(&value)?],
             )?;
         }

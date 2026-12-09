@@ -29,11 +29,11 @@ const PROJECTION_TABLES: &str = "
         'execution_retired_attempts'
     )";
 
-const SAVE_INTENT: &str = "
+const PUT_INTENT: &str = "
     INSERT INTO execution_intents VALUES (?1, ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
-const SAVE_OUTBOX: &str = "
+const PUT_OUTBOX: &str = "
     INSERT INTO execution_outbox VALUES (?1, ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
@@ -134,11 +134,7 @@ fn owner(connection: &Connection, attempt: AttemptId) -> Result<Option<InstanceI
 
 pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
     let id = value.instance.id;
-    records::execute(
-        connection,
-        SAVE_INTENT,
-        params![id, records::encode(value)?],
-    )?;
+    records::execute(connection, PUT_INTENT, params![id, records::encode(value)?])?;
     let observation = Observation {
         management: management::worker_observations(connection, value.instance.id)?,
         checkpoints: value.checkpoints.clone(),
@@ -151,7 +147,7 @@ pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
     };
     records::execute(
         connection,
-        SAVE_OUTBOX,
+        PUT_OUTBOX,
         params![id, records::encode(&observation)?],
     )?;
     Ok(())

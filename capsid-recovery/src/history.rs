@@ -8,6 +8,7 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_store::OfflineDatabase;
+use capsid_worker_journal::offline_attempts;
 
 fn controller_attempts(root: &Path) -> Result<HashMap<AttemptId, InstanceId>> {
     let controller = OfflineDatabase::open(&root.controller_db())?;
@@ -56,7 +57,7 @@ pub(crate) fn worker_attempts(
     root: &Path,
 ) -> Result<(Vec<WorkerRecord>, HashMap<AttemptId, InstanceId>)> {
     let attempts = controller_attempts(root)?;
-    let workers = OfflineDatabase::open(&root.worker_db())?.worker_attempts()?;
+    let workers = offline_attempts(&root.worker_db())?;
     Ok((workers, attempts))
 }
 

@@ -27,7 +27,7 @@ const INSERT: &str = "
     INSERT INTO ledgers (id, name, record, project)
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
-const LOAD: &str = "SELECT record FROM ledgers WHERE id = ?1";
+const LEDGER_BY_ID: &str = "SELECT record FROM ledgers WHERE id = ?1";
 
 const LIST: &str = concat!(
     "
@@ -141,7 +141,7 @@ enum Receipt {
 }
 
 fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
-    records::find(connection, LOAD, [id], Resource::Ledger, id)
+    records::find(connection, LEDGER_BY_ID, [id], Resource::Ledger, id)
 }
 
 // A removed ledger keeps its record for receipts but is gone for every reader.

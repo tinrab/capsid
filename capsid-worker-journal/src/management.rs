@@ -36,7 +36,7 @@ const LOCAL: &str = "SELECT record FROM execution_management WHERE id = ?1";
 
 const DROP_LOCAL: &str = "DELETE FROM execution_management WHERE id = ?1";
 
-const SAVE_LOCAL: &str = "
+const PUT_LOCAL: &str = "
     INSERT INTO execution_management VALUES (?1, ?2, ?3)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
@@ -86,7 +86,7 @@ fn find_local(connection: &Connection, id: AttemptId) -> Result<Local> {
 fn save_local(connection: &Connection, value: &Local) -> Result<()> {
     records::execute(
         connection,
-        SAVE_LOCAL,
+        PUT_LOCAL,
         params![
             value.intent.id,
             value.intent.instance,

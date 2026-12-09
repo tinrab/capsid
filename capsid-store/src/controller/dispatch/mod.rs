@@ -46,11 +46,11 @@ const REFERENCED_IMAGES: &str = "
 const NODE_INSTANCES: &str = "
     SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";
 
-const SAVE_ASSIGNMENT: &str = "
+const PUT_ASSIGNMENT: &str = "
     INSERT INTO execution_assignments VALUES (?1, ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
-const SAVE_CHANNEL: &str = "
+const PUT_CHANNEL: &str = "
     INSERT INTO execution_channels VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
@@ -190,7 +190,7 @@ fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<
             entry.fingerprint.clear();
             records::execute(
                 connection,
-                SAVE_ASSIGNMENT,
+                PUT_ASSIGNMENT,
                 params![instance.id, records::encode(&entry)?],
             )?;
         }
@@ -296,7 +296,7 @@ impl ControllerStore {
         }
 
         channel.resend = false;
-        records::execute(&tx, SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+        records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
         tx.commit()?;
         Ok(true)
     }
@@ -344,7 +344,7 @@ impl ControllerStore {
             }
         }
 
-        records::execute(&tx, SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+        records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
         tx.commit()?;
         Ok(channel.pending)
     }
@@ -377,7 +377,7 @@ impl ControllerStore {
                 };
                 if changed {
                     let tx = self.connection.write()?;
-                    records::execute(&tx, SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
+                    records::execute(&tx, PUT_CHANNEL, params![node, records::encode(&channel)?])?;
                     tx.commit()?;
                 }
                 return Ok(());
@@ -647,7 +647,7 @@ fn next_command(
     };
     records::execute(
         tx,
-        SAVE_ASSIGNMENT,
+        PUT_ASSIGNMENT,
         params![instance.id, records::encode(&entry)?],
     )?;
     management::publish(tx, instance.id, sequence)?;

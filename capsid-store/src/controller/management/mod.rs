@@ -25,7 +25,7 @@ const LEASES: &str = "
     WHERE state <> 'released' AND (?1 IS NULL OR instance = ?1)
     ORDER BY rowid";
 
-const SAVE_LEASE: &str = "
+const PUT_LEASE: &str = "
     INSERT INTO remote_management (id, instance, request, state, record)
     VALUES (?1, ?2, json_extract(?3, '$.intent.request'), json_extract(?3, '$.state.kind'), ?3)
     ON CONFLICT(id) DO UPDATE SET
@@ -104,7 +104,7 @@ pub(crate) fn publish(
 fn put_lease(connection: &Transaction<'_>, lease: &ManagementLease) -> Result<()> {
     records::execute(
         connection,
-        SAVE_LEASE,
+        PUT_LEASE,
         params![
             lease.intent.id,
             lease.intent.instance,

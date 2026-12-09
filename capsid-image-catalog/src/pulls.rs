@@ -1,35 +1,29 @@
 use std::path::Path;
 
-use capsid_database::{Result, records, schema};
+use capsid_database::{Result, records, schema, sql::Transactions};
 use capsid_host::StateLayout;
 use capsid_model::{ProjectId, RequestId};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS pulls (request TEXT PRIMARY KEY, record TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS registry_names (
-        project TEXT NOT NULL,
-        name TEXT NOT NULL,
-        request TEXT NOT NULL REFERENCES pulls(request),
-        PRIMARY KEY(project, name)
-    );";
+const SCHEMA: &str = include_str!("pulls.sql");
 
-const SELECT: &str = "SELECT record FROM pulls WHERE request=?1";
+const PULL_BY_REQUEST: &str = "SELECT record FROM pulls WHERE request = ?1";
 
-const PENDING: &str = "
-    SELECT record FROM pulls WHERE json_extract(record,'$.state.kind') NOT
-        IN ('ready','failed') ORDER BY rowid";
+const PENDING_PULLS: &str = "
+    SELECT record FROM pulls
+    WHERE json_extract(record, '$.state.kind') NOT IN ('ready', 'failed')
+    ORDER BY rowid";
 
-const UPDATE: &str = "UPDATE pulls SET record=?1 WHERE request=?2";
+const UPDATE_PULL: &str = "UPDATE pulls SET record = ?1 WHERE request = ?2";
 
-const INSERT: &str = "INSERT INTO pulls(request,record) VALUES(?1,?2)";
+const INSERT_PULL: &str = "INSERT INTO pulls (request, record) VALUES (?1, ?2)";
 
-const CLAIM_NAME: &str = "
-    INSERT INTO registry_names(project,name,request) VALUES(?1,?2,?3)
-    ON CONFLICT(project,name) DO UPDATE SET request=excluded.request";
+const PUT_NAME: &str = "
+    INSERT INTO registry_names (project, name, request) VALUES (?1, ?2, ?3)
+    ON CONFLICT(project, name) DO UPDATE SET request = excluded.request";
 
-const NAME_OWNER: &str = "SELECT request FROM registry_names WHERE project=?1 AND name=?2";
+const NAME_OWNER: &str = "SELECT request FROM registry_names WHERE project = ?1 AND name = ?2";
 
 pub struct PullJournal {
     connection: Connection,
@@ -47,33 +41,33 @@ impl PullJournal {
     }
 
     pub fn get<T: DeserializeOwned>(&self, request: RequestId) -> Result<Option<T>> {
-        records::get(&self.connection, SELECT, [request])
+        records::get(&self.connection, PULL_BY_REQUEST, [request])
     }
 
     pub fn pending<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
-        records::list(&self.connection, PENDING, [])
+        records::list(&self.connection, PENDING_PULLS, [])
     }
 
     pub fn update<T: Serialize>(&self, request: RequestId, record: &T) -> Result<()> {
         records::execute(
             &self.connection,
-            UPDATE,
+            UPDATE_PULL,
             params![records::encode(record)?, request],
         )?;
         Ok(())
     }
 
     pub fn insert<T: Serialize>(
-        &self,
+        &mut self,
         request: RequestId,
         project: ProjectId,
         name: &str,
         record: &T,
     ) -> Result<()> {
-        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        records::execute(&tx, INSERT, params![request, records::encode(record)?])?;
+        let tx = self.connection.write()?;
+        records::execute(&tx, INSERT_PULL, params![request, records::encode(record)?])?;
         // Acceptance order fences mutable-name publication, including across crashes.
-        records::execute(&tx, CLAIM_NAME, params![project, name, request])?;
+        records::execute(&tx, PUT_NAME, params![project, name, request])?;
         tx.commit()?;
         Ok(())
     }
@@ -93,7 +87,7 @@ mod tests {
     #[test]
     fn test_a_registry_name_belongs_to_the_project_that_pulled_it() -> Result {
         let root = tempfile::tempdir()?;
-        let journal = PullJournal::open(root.path())?;
+        let mut journal = PullJournal::open(root.path())?;
         let (team, other) = (ProjectId::new(), ProjectId::new());
         let first = RequestId::new();
         journal.insert(first, team, "registry.example/app:1", &"first")?;
