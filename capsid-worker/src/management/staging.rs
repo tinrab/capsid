@@ -4,7 +4,7 @@ use capsid_artifact::{
     ArtifactCache, ManifestSpec, WriterKind,
     image::{self, PreparedImage},
 };
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::TransferId;
@@ -56,7 +56,7 @@ pub fn prepare(
         objects.clone(),
         Some(ManifestSpec {
             digest: id.clone(),
-            bytes: manifest.len() as u64,
+            bytes: len_u64(manifest.len()),
         }),
         WriterKind::Transfer,
     )?;

@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_artifact::{ArtifactCache, Writer};
-use capsid_core::thread::JoinExt as _;
+use capsid_core::{len_u64, thread::JoinExt as _};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::secret::Keyring;
@@ -103,8 +103,8 @@ impl Puller {
 
     pub fn reservations(&self) -> Reservations {
         Reservations {
-            memory_mib: ACQUISITION_RESERVATION.memory_mib * self.work.len() as u64,
-            disk_bytes: ACQUISITION_RESERVATION.disk_bytes * self.work.len() as u64,
+            memory_mib: ACQUISITION_RESERVATION.memory_mib * len_u64(self.work.len()),
+            disk_bytes: ACQUISITION_RESERVATION.disk_bytes * len_u64(self.work.len()),
         }
     }
 

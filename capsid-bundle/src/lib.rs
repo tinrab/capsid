@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{IgnoreNotFound, files, units::MIB};
+use capsid_core::{IgnoreNotFound, files, len_u64, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_file::{Snapshot, send_with_reply};
 use capsid_host::{Entries, STAGING_GRACE, StateLayout};
@@ -70,7 +70,7 @@ pub fn read_chunk(root: &Path, id: &ContentDigest, offset: u64, limit: usize) ->
 
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::with_capacity(limit);
-    file.take(limit as u64).read_to_end(&mut bytes)?;
+    file.take(len_u64(limit)).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 

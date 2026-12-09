@@ -203,7 +203,11 @@ async fn handle(
     lease.clock = Some(clock);
     let upload = tokio::time::timeout(
         limits.body_timeout(),
-        collect(request.body_mut(), limits.body_bytes, limits.header_bytes),
+        collect(
+            request.body_mut(),
+            lease.shared.sizes.body_bytes,
+            lease.shared.sizes.header_bytes,
+        ),
     )
     .await
     .map_err(|_| (StatusCode::REQUEST_TIMEOUT, Failure::BodyTimeout))?
@@ -273,8 +277,8 @@ async fn select_target(
 
 async fn collect(
     body: &mut Incoming,
-    maximum: u32,
-    header_bytes: u32,
+    maximum: usize,
+    header_bytes: usize,
 ) -> Result<Upload, StatusCode> {
     let mut bytes = Vec::new();
     let mut trailers = None;
@@ -282,7 +286,7 @@ async fn collect(
         let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
         match frame.into_data() {
             Ok(data) => {
-                if data.len() > (maximum as usize).saturating_sub(bytes.len()) {
+                if data.len() > maximum.saturating_sub(bytes.len()) {
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
 
@@ -294,7 +298,7 @@ async fn collect(
                     .iter()
                     .map(|(name, value)| name.as_str().len() + value.len() + 4)
                     .sum::<usize>()
-                    > header_bytes as usize
+                    > header_bytes
                 {
                     return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
                 }
@@ -336,7 +340,7 @@ async fn forward(
         .await
         .inspect_err(|error| lease.shared.stage_failure(Failure::GuestHandshake, error))?;
     let (mut client, driver) = http1::Builder::new()
-        .max_buf_size(lease.shared.limits.header_bytes as usize)
+        .max_buf_size(lease.shared.sizes.header_bytes)
         .handshake(TokioIo::new(Framed::from(stream)))
         .await
         .map_err(|error| Error::internal("upstream HTTP handshake failed").with_source(error))

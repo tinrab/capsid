@@ -6,6 +6,8 @@ use capsid_error::{Error, Result};
 use capsid_protocol::{GuestAction, GuestResult, GuestState, volume::Mount};
 use capsid_runtime::{Channel, RuntimeConfig, label};
 
+use crate::conversion::to_u8;
+
 // Bundles arrive before launch, so the application starts with its code.
 pub(crate) fn stage_bundles(
     channel: &Channel,
@@ -58,7 +60,7 @@ pub(crate) fn configure_volumes(channel: &Channel, config: &SupervisorConfig) ->
         .enumerate()
         .map(|(index, mount)| {
             Ok(Mount {
-                device: u8::try_from(index)?,
+                device: to_u8(index, "volume device index")?,
                 target: mount.target.clone(),
                 read_only: mount.read_only,
             })

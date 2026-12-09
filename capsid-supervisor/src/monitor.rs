@@ -244,7 +244,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             let grace = deadline
                 .saturating_duration_since(Instant::now())
                 .saturating_sub(STOP_MARGIN);
-            let grace_ms = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX);
+            let grace_ms = capsid_core::millis(grace);
             self.stop_sent = self
                 .request(limit, label::STOP, GuestAction::Stop { grace_ms })
                 .is_ok();
@@ -697,7 +697,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     next_offset,
                     bytes,
                     ..
-                }) if offset.checked_add(bytes.len() as u64) == Some(next_offset) => {
+                }) if offset.checked_add(capsid_core::len_u64(bytes.len()))
+                    == Some(next_offset) =>
+                {
                     if bytes.is_empty() {
                         return Ok(true);
                     }

@@ -6,6 +6,7 @@ use std::{
     path::Path,
 };
 
+use capsid_core::len_u64;
 use capsid_error::{ImageError, Result};
 use capsid_host::{IMAGE_MANIFEST, StateLayout};
 use capsid_model::{ARCHITECTURE, Runtime, image::ObjectSpec};
@@ -360,7 +361,7 @@ fn verify_prepared(manifest: &Prepared, directory: &Path) -> Result<(), ImageErr
 }
 
 fn transport_manifest(id: &ContentDigest, bytes: &[u8]) -> Result<Prepared, ImageError> {
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES || ContentDigest::of(bytes) != *id {
+    if len_u64(bytes.len()) > MAX_MANIFEST_BYTES || ContentDigest::of(bytes) != *id {
         return Err(ImageError::ManifestDigest);
     }
 
@@ -385,7 +386,7 @@ pub fn manifest_requirements(
         objects,
         ManifestSpec {
             digest: id.clone(),
-            bytes: bytes.len() as u64,
+            bytes: len_u64(bytes.len()),
         },
     ))
 }
@@ -445,7 +446,7 @@ mod tests {
         let cache = testing::configure(root.path(), None)?;
         let content = b"never written to the cache";
         let digest = ContentDigest::of(content);
-        let bytes = testing::manifest(digest.hex(), &digest, content.len() as u64, "/app")?;
+        let bytes = testing::manifest(digest.hex(), &digest, len_u64(content.len()), "/app")?;
         let id = ContentDigest::of(&bytes);
         let (objects, metadata) = manifest_requirements(&id, &bytes)?;
         let writer = cache.reserve(

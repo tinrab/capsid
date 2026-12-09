@@ -1,4 +1,5 @@
 mod boot;
+mod conversion;
 mod files;
 mod guest;
 pub mod host;

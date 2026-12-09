@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{TransferId, image::ObjectSpec};
@@ -87,7 +88,7 @@ impl Upload {
             capsid_host::with_deadline(STALL_TIMEOUT, "artifact upload chunk", body.next()).await?
         {
             let chunk = chunk?;
-            count += chunk.len() as u64;
+            count += len_u64(chunk.len());
             if count > length {
                 return Err(Error::invalid("artifact exceeds declared length"));
             }

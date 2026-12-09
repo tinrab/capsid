@@ -25,6 +25,7 @@ use capsid_transfer::{MANIFEST, open_file};
 
 use crate::{
     capture,
+    conversion::to_u64,
     manifest::{validate, verify_manifest},
 };
 
@@ -198,5 +199,5 @@ fn realtime_ns() -> Result<u64> {
     let elapsed = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_err(|_| Error::internal("host clock is before the epoch"))?;
-    u64::try_from(elapsed.as_nanos()).map_err(|_| Error::internal("host clock is out of range"))
+    to_u64(elapsed.as_nanos(), "host clock nanoseconds")
 }

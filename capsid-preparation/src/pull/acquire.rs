@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_artifact::{ArtifactCache, Writer, WriterKind, dedup_objects};
-use capsid_core::{IgnoreNotFound, units::MIB};
+use capsid_core::{IgnoreNotFound, len_u64, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateLayout;
@@ -131,7 +131,7 @@ async fn resolve(
 ) -> Result<(ResolvedImage, Pinned, Writer)> {
     let image = session.resolve().await?;
     let bytes = serde_json::to_vec(&image)?;
-    if bytes.len() as u64 > PLAN_LIMIT {
+    if len_u64(bytes.len()) > PLAN_LIMIT {
         return Err(Error::internal(format!(
             "registry resolution exceeds {} MiB",
             PLAN_LIMIT / MIB
@@ -140,7 +140,7 @@ async fn resolve(
 
     let plan = ObjectSpec {
         digest: ContentDigest::read(bytes.as_slice())?,
-        bytes: bytes.len() as u64,
+        bytes: len_u64(bytes.len()),
     };
     let objects = source_objects(&image)?;
     let mut reserved = objects.clone();
