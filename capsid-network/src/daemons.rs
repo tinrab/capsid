@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, StateLayout};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
@@ -160,9 +161,7 @@ impl Daemon {
 
     fn finish_log(&mut self) -> Result<()> {
         if let Some(log) = self.log.take() {
-            log.join().map_err(|_| {
-                Error::internal(format!("{} log capture failed", self.kind.as_str()))
-            })??;
+            log.join_named(format!("{} log capture", self.kind.as_str()))??;
         }
         Ok(())
     }

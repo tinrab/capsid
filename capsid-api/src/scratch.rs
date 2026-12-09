@@ -1,16 +1,9 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
-use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
+use capsid_core::{IgnoreNotFound, Scratch};
 use capsid_error::Result;
 use capsid_host::StateLayout;
 use uuid::Uuid;
-
-// The working directory of a commit or a push under the state's imports,
-// removed when the request ends however it ends.
-pub(crate) struct Scratch(PathBuf);
 
 // Removes what requests left when their daemon stopped.
 pub(crate) fn sweep(root: &Path) -> Result<()> {
@@ -18,28 +11,11 @@ pub(crate) fn sweep(root: &Path) -> Result<()> {
     Ok(())
 }
 
-impl Scratch {
-    pub(crate) fn create(root: &Path, kind: &str) -> Result<Self> {
-        let path = root
-            .imports()
-            .join(format!("{kind}-{}", Uuid::new_v4().simple()));
-        capsid_host::private_directory(&path)?;
-        Ok(Self(path))
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.0) {
-            diagnostic::warning!(
-                "scratch cleanup of {}: {}",
-                self.0.display(),
-                error.report()
-            );
-        }
-    }
+// The working directory of a commit or a push under the state's imports,
+// removed when the request ends however it ends.
+pub(crate) fn create(root: &Path, kind: &str) -> Result<Scratch> {
+    let name = format!("{kind}-{}", Uuid::new_v4().simple());
+    let scratch = Scratch::new(root.imports().join(name));
+    capsid_host::private_directory(scratch.path())?;
+    Ok(scratch)
 }

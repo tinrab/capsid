@@ -1,3 +1,4 @@
+use capsid_core::range;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId,
@@ -90,11 +91,7 @@ impl ControllerStore {
         if replayed.is_none() {
             let mode = match &input {
                 Mutation::Drain { timeout_ms, .. } => {
-                    if !(1000..=86_400_000).contains(timeout_ms) {
-                        return Err(StoreError::invalid(
-                            "drain timeout must be 1000..86400000 ms",
-                        ));
-                    }
+                    range::check("drain timeout_ms", *timeout_ms, 1000..=86_400_000)?;
                     Mode::Draining {
                         deadline: now.after(*timeout_ms),
                     }

@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, fmt};
 
+use capsid_core::range;
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -120,11 +121,11 @@ impl HookSpec {
             ));
         }
 
-        if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
-            return Err(Error::invalid(format!(
-                "a hook's timeout is between {MIN_TIMEOUT_MS} and {MAX_TIMEOUT_MS} ms"
-            )));
-        }
+        range::check(
+            "timeout_ms",
+            self.timeout_ms,
+            MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS,
+        )?;
 
         match &self.target {
             Target::Script { script } => NAME.validate(script),

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, thread::JoinExt as _};
 use nix::{
     sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags},
     unistd::{self, Gid, Uid},
@@ -95,9 +95,7 @@ fn mount_client(port: u32, target: &str, remote: &str, options: &str) -> io::Res
     child.wait()?;
     drop(input);
     let _ = stream.shutdown(Shutdown::Both);
-    let _ = sending
-        .join()
-        .map_err(|_| io::Error::other("fixture transport thread panicked"))?;
+    let _ = sending.join_named("fixture transport thread")?;
     result
 }
 

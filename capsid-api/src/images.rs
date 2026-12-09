@@ -29,7 +29,7 @@ use tokio_util::io::ReaderStream;
 use crate::{
     ApiState,
     control::{images as control, instances::ReserveUpload},
-    scratch::Scratch,
+    scratch,
     sessions::Permit,
 };
 
@@ -170,7 +170,7 @@ pub(crate) async fn push_image(
             reference: request.reference.clone(),
         })
         .await?;
-    let scratch = Scratch::create(&state.root, "push")?;
+    let scratch = scratch::create(&state.root, "push")?;
     let layout = scratch.path().join(LAYOUT_DIRECTORY);
     let archive = state.root.artifact(&source.archive.digest);
     let (reference, manifest) = (source.reference, source.manifest);

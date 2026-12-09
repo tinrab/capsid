@@ -33,8 +33,8 @@ pub use agent::{
 pub use digest::{ContentDigest, DigestError, Hasher, HashingReader, HashingWriter};
 pub use error::{Error, Result};
 pub use frame::{
-    FRAME_HEADER_BYTES, FrameDecoder, MAX_FRAME_BYTES, decode_frame, encode_frame, frame_length,
-    read_bounded, read_frame, read_frame_body, write_frame,
+    FrameDecoder, MAX_FRAME_BYTES, decode_frame, encode_frame, read_bounded, read_frame,
+    read_frame_body, write_frame,
 };
 pub use ids::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, CredentialId, DiskStagingId,

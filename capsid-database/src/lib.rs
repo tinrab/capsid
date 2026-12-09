@@ -342,3 +342,9 @@ impl From<capsid_core::UnknownName> for StoreError {
         Self::Model(error.into())
     }
 }
+
+impl From<capsid_core::range::OutOfRange> for StoreError {
+    fn from(error: capsid_core::range::OutOfRange) -> Self {
+        Self::Invalid(error.to_string().into())
+    }
+}

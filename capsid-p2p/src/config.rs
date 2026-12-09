@@ -4,7 +4,10 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::units::{HOUR_MS, MINUTE_MS};
+use capsid_core::{
+    range,
+    units::{HOUR_MS, MINUTE_MS},
+};
 use libp2p::{Multiaddr, PeerId, StreamProtocol, multiaddr::Protocol};
 use serde::{Deserialize, Serialize};
 
@@ -113,22 +116,35 @@ impl Limits {
     }
 
     fn validate(&self) -> Result<()> {
-        let valid = (1..=128).contains(&self.connections)
-            && (1..=256).contains(&self.streams)
-            && (1..=32).contains(&self.management_streams)
-            && self.management_reserved <= 32
-            && (1..=256).contains(&self.commands)
-            && (1..=1024).contains(&self.events)
-            && (1..=1024 * 1024).contains(&self.frame_bytes)
-            && (1..=MAX_STREAM_BYTES).contains(&self.stream_bytes)
-            && (50..=MAX_BYTES_PER_SECOND).contains(&self.bulk_bytes_per_second)
-            && (MIN_DURATION_MS..=MAX_DURATION_MS).contains(&self.operation_timeout_ms)
-            && (1..=64 * 1024).contains(&self.gossip_bytes)
-            && (1..=64).contains(&self.gossip_per_second)
-            && (1..=32).contains(&self.validations);
-        if !valid {
-            return Err(Error::Invalid("resource limit outside supported bounds"));
-        }
+        range::check("limits.connections", self.connections, 1..=128)?;
+        range::check("limits.streams", self.streams, 1..=256)?;
+        range::check("limits.management_streams", self.management_streams, 1..=32)?;
+        range::check(
+            "limits.management_reserved",
+            self.management_reserved,
+            0..=32,
+        )?;
+        range::check("limits.commands", self.commands, 1..=256)?;
+        range::check("limits.events", self.events, 1..=1024)?;
+        range::check("limits.frame_bytes", self.frame_bytes, 1..=1024 * 1024)?;
+        range::check(
+            "limits.stream_bytes",
+            self.stream_bytes,
+            1..=MAX_STREAM_BYTES,
+        )?;
+        range::check(
+            "limits.bulk_bytes_per_second",
+            self.bulk_bytes_per_second,
+            50..=MAX_BYTES_PER_SECOND,
+        )?;
+        range::check(
+            "limits.operation_timeout_ms",
+            self.operation_timeout_ms,
+            MIN_DURATION_MS..=MAX_DURATION_MS,
+        )?;
+        range::check("limits.gossip_bytes", self.gossip_bytes, 1..=64 * 1024)?;
+        range::check("limits.gossip_per_second", self.gossip_per_second, 1..=64)?;
+        range::check("limits.validations", self.validations, 1..=32)?;
         Ok(())
     }
 }
@@ -167,16 +183,33 @@ impl Default for RelayLimits {
 
 impl RelayLimits {
     fn validate(&self) -> Result<()> {
-        let valid = (1..=128).contains(&self.reservations)
-            && (MIN_RELAY_DURATION_MS..=MAX_DURATION_MS).contains(&self.reservation_lifetime_ms)
-            && (1..=128).contains(&self.circuits)
-            && (MIN_RELAY_DURATION_MS..=MAX_DURATION_MS).contains(&self.circuit_lifetime_ms)
-            && (1024..=MAX_STREAM_BYTES).contains(&self.circuit_bytes)
-            && (50..=MAX_BYTES_PER_SECOND).contains(&self.bytes_per_second)
-            && (MIN_DURATION_MS..=MAX_DURATION_MS).contains(&self.idle_timeout_ms);
-        if !valid {
-            return Err(Error::Invalid("relay limit outside supported bounds"));
-        }
+        range::check("relay_server.reservations", self.reservations, 1..=128)?;
+        range::check(
+            "relay_server.reservation_lifetime_ms",
+            self.reservation_lifetime_ms,
+            MIN_RELAY_DURATION_MS..=MAX_DURATION_MS,
+        )?;
+        range::check("relay_server.circuits", self.circuits, 1..=128)?;
+        range::check(
+            "relay_server.circuit_lifetime_ms",
+            self.circuit_lifetime_ms,
+            MIN_RELAY_DURATION_MS..=MAX_DURATION_MS,
+        )?;
+        range::check(
+            "relay_server.circuit_bytes",
+            self.circuit_bytes,
+            1024..=MAX_STREAM_BYTES,
+        )?;
+        range::check(
+            "relay_server.bytes_per_second",
+            self.bytes_per_second,
+            50..=MAX_BYTES_PER_SECOND,
+        )?;
+        range::check(
+            "relay_server.idle_timeout_ms",
+            self.idle_timeout_ms,
+            MIN_DURATION_MS..=MAX_DURATION_MS,
+        )?;
         Ok(())
     }
 }

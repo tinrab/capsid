@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::thread::JoinExt as _;
 use capsid_protocol::boot::{guest_socket, host_socket};
 
 use super::Transport;
@@ -24,9 +25,7 @@ fn test_unix_transport_listens_and_connects_by_port() -> Result<()> {
     let mut bytes = [0; 4];
     accepted.read_exact(&mut bytes)?;
     assert_eq!(&bytes, b"ping");
-    client
-        .join()
-        .map_err(|_| io::Error::other("client panicked"))??;
+    client.join_named("client")??;
 
     let host = UnixListener::bind(host_socket(directory.path(), 1033))?;
     transport.connect(1033)?.write_all(b"pong")?;

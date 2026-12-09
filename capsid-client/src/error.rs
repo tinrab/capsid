@@ -184,6 +184,12 @@ impl From<tokio::task::JoinError> for Error {
     }
 }
 
+impl From<capsid_core::thread::Panicked> for Error {
+    fn from(error: capsid_core::thread::Panicked) -> Self {
+        Self::internal(error.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;

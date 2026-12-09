@@ -9,7 +9,7 @@ use std::{
 use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint::{compatibility, guest};
 use capsid_core::{
-    IgnoreNotFound,
+    IgnoreNotFound, Scratch,
     units::{MIB, mib},
 };
 use capsid_error::{Error, Result};
@@ -217,16 +217,16 @@ pub(crate) fn claim(
             return Err(Error::invalid("snapshot disk size does not match"));
         }
 
-        let staging = disk.with_extension("snapshot.tmp");
-        fs::remove_file(&staging).ignore_not_found()?;
-        let output = capsid_host::create_private(&staging)?;
+        let staging = Scratch::new(disk.with_extension("snapshot.tmp"));
+        fs::remove_file(staging.path()).ignore_not_found()?;
+        let output = capsid_host::create_private(staging.path())?;
         capsid_host::clone_file(&input, &output)?;
         if config.mode == RuntimeMode::Jailed {
             capsid_host::fchown_nobody(&output)?;
         }
 
         output.sync_all()?;
-        capsid_host::rename_durable(&staging, disk)?;
+        capsid_host::rename_durable(staging.path(), disk)?;
         Ok(())
     })();
     if let Err(error) = result {
@@ -282,6 +282,7 @@ pub(crate) fn capture(
         Err(error) => return Err(Failure::Skipped(error.into())),
     }
 
+    let staging = Scratch::new(staging);
     let result = (|| {
         if published.try_exists()? {
             return Ok(false);
@@ -302,35 +303,32 @@ pub(crate) fn capture(
             capsid_host::chown_nobody(&stage)?;
         }
 
-        let mut manifest = freeze(config, vm, &stage, disk, &staging, compatibility)?;
+        let directory = staging.path();
+        let mut manifest = freeze(config, vm, &stage, disk, directory, compatibility)?;
         manifest.key = plan.key.clone();
         for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
-            fs::rename(stage.join(name), staging.join(name))?;
+            fs::rename(stage.join(name), directory.join(name))?;
         }
 
         fs::remove_dir(&stage)?;
         for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK] {
-            fs::set_permissions(staging.join(name), fs::Permissions::from_mode(0o400))?;
+            fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o400))?;
             if config.mode == RuntimeMode::Jailed {
-                capsid_host::chown_nobody(&staging.join(name))?;
+                capsid_host::chown_nobody(&directory.join(name))?;
             }
         }
 
-        capsid_host::atomic_json(&staging.join(MANIFEST), &manifest)?;
-        fs::rename(&staging, &published)?;
+        capsid_host::atomic_json(&directory.join(MANIFEST), &manifest)?;
         Ok(true)
     })();
     match result {
-        Ok(captured) => {
-            fs::remove_dir_all(&staging)
-                .ignore_not_found()
-                .map_err(Failure::skipped)?;
-            Ok(captured)
+        Ok(true) => {
+            staging.persist(&published)?;
+            Ok(true)
         }
+        Ok(false) => Ok(false),
         Err(failure) => {
-            // The capture failure is what the attempt reports; leftover
-            // staging is removed by the next capture or by the sweep.
-            let _ = fs::remove_dir_all(&staging);
+            // The capture failure is what the attempt reports.
             let _ = fs::remove_dir_all(vm.join(STAGE));
             Err(failure)
         }
@@ -343,12 +341,6 @@ pub(crate) enum Failure {
 
     // The guest may still be paused or stopped by its barrier.
     Fatal(Error),
-}
-
-impl Failure {
-    fn skipped(error: impl Into<Error>) -> Self {
-        Self::Skipped(error.into())
-    }
 }
 
 impl From<Error> for Failure {

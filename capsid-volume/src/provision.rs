@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{IgnoreNotFound, units::mib};
+use capsid_core::{IgnoreNotFound, thread::JoinExt as _, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -272,9 +272,7 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
         formatter.wait()?;
         return Err(capsid_host::timed_out("volume formatting").into());
     };
-    let diagnostic = reader
-        .join()
-        .map_err(|_| Error::internal("formatter diagnostic worker failed"))??;
+    let diagnostic = reader.join_named("formatter diagnostic worker")??;
     if !status.success() {
         return Err(Error::internal(format!(
             "volume formatting failed: {}",

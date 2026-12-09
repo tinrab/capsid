@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::thread::JoinExt as _;
 use capsid_file::{Durability, Root, Snapshot};
 use capsid_host::with_deadline;
 use capsid_model::{
@@ -351,9 +352,7 @@ async fn upload(stream: Attachment, drain: bool, snapshot: Snapshot) -> Result<R
                 cancel.cancel();
             }
 
-            let (sent, mut writer) = sending
-                .join()
-                .map_err(|_| Error::internal("copy sender stopped unexpectedly"))?;
+            let (sent, mut writer) = sending.join_named("copy sender")?;
             let receipt = match received {
                 Ok(reply) => response(reply)?,
                 Err(error) => {

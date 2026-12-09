@@ -462,3 +462,15 @@ impl From<capsid_core::UnknownName> for Error {
         Self::Model(error.into())
     }
 }
+
+impl From<capsid_core::thread::Panicked> for Error {
+    fn from(error: capsid_core::thread::Panicked) -> Self {
+        Self::internal(error.to_string())
+    }
+}
+
+impl From<capsid_core::range::OutOfRange> for Error {
+    fn from(error: capsid_core::range::OutOfRange) -> Self {
+        Self::invalid(error.to_string())
+    }
+}

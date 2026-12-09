@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_model::AttemptId;
 use capsid_protocol::{
     GuestAction, VERSION, boot::guest_socket, ports, read_frame_body, write_frame,
@@ -38,9 +38,7 @@ fn test_partial_progress_does_not_extend_a_guest_operation_deadline() -> Result 
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert!(started.elapsed() < Duration::from_millis(250));
     drop(stream);
-    writer
-        .join()
-        .map_err(|_| io::Error::other("peer writer panicked"))?;
+    writer.join_named("peer writer")?;
     Ok(())
 }
 
@@ -132,8 +130,6 @@ fn test_a_guest_on_another_protocol_version_is_refused_with_both_versions() -> R
         error.contains(&format!("this host speaks {VERSION}")),
         "{error}"
     );
-    guest
-        .join()
-        .map_err(|_| io::Error::other("fake guest panicked"))??;
+    guest.join_named("fake guest")??;
     Ok(())
 }

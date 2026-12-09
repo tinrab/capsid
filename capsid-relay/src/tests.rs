@@ -28,16 +28,11 @@ fn test_half_close_preserves_full_request_and_reverse_response() -> io::Result<(
     server.write_all(b"response after request EOF")?;
     server.shutdown(Shutdown::Write)?;
     assert_eq!(
-        producer
-            .join()
-            .map_err(|_| io::Error::other("producer panicked"))??,
+        producer.join_named("producer")??,
         b"response after request EOF"
     );
-    host.join()
-        .map_err(|_| io::Error::other("relay panicked"))??;
-    guest
-        .join()
-        .map_err(|_| io::Error::other("guest relay panicked"))??;
+    host.join_named("relay")??;
+    guest.join_named("guest relay")??;
     Ok(())
 }
 
@@ -52,9 +47,7 @@ fn test_cancellation_interrupts_two_idle_directions() -> io::Result<()> {
     assert!(!worker.is_finished());
     let started = Instant::now();
     stop.stop();
-    let result = worker
-        .join()
-        .map_err(|_| io::Error::other("relay panicked"))?;
+    let result = worker.join_named("relay")?;
     assert!(result.is_err());
     assert!(started.elapsed() < Duration::from_secs(2));
     Ok(())
@@ -77,9 +70,7 @@ fn test_partial_handshake_bytes_do_not_extend_absolute_deadline() -> io::Result<
     assert!(result.is_err());
     assert!(started.elapsed() < Duration::from_secs(3));
     drop(handshake);
-    writer
-        .join()
-        .map_err(|_| io::Error::other("writer panicked"))?;
+    writer.join_named("writer")?;
     Ok(())
 }
 

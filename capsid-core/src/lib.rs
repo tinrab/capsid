@@ -4,11 +4,15 @@ pub mod encoding;
 mod enums;
 mod error;
 mod files;
+pub mod frame;
 mod ids;
 mod poll;
+pub mod range;
 mod report;
+mod scratch;
 pub mod sync;
 pub mod testing;
+pub mod thread;
 pub mod units;
 
 #[cfg(feature = "sql")]
@@ -21,6 +25,7 @@ pub use error::{Categorized, Category, Failure, category_of, io_category};
 pub use files::IgnoreNotFound;
 pub use poll::poll_until;
 pub use report::{ErrorReport, Report, truncate};
+pub use scratch::Scratch;
 
 pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()

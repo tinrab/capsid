@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, thread::JoinExt as _};
 use capsid_error::{Error, Result};
 use capsid_file::{Snapshot, send_failure};
 use capsid_protocol::{
@@ -156,9 +156,7 @@ fn send_upload(
             let _ = guest.shutdown(Shutdown::Write);
         }
 
-        let sent = sending
-            .join()
-            .map_err(|_| Error::internal("managed copy sender stopped"))?;
+        let sent = sending.join_named("managed copy sender")?;
         Ok((sent, received))
     })?;
     let receipt = completed(received?, may_have_written)?;

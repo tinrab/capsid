@@ -1,3 +1,4 @@
+use capsid_core::range;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, Instance, LeaseToken, LedgerId, ProjectId, RequestId, Valid,
@@ -493,10 +494,8 @@ impl ControllerStore {
         request: LeaseRequest,
         now: UnixMillis,
     ) -> Result<Option<Lease>> {
-        if !request.release && !(1..=MAX_LEASE_MS).contains(&request.ttl_ms) {
-            return Err(StoreError::invalid(
-                "lease lifetime must be between 1 ms and 10 minutes",
-            ));
+        if !request.release {
+            range::check("ttl_ms", request.ttl_ms, 1..=MAX_LEASE_MS)?;
         }
 
         let tx = self.connection.write()?;

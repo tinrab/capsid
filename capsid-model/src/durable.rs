@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
 use capsid_core::{
-    named_enum,
+    named_enum, range,
     units::{DAY_MS, SECOND_MS},
 };
 use capsid_protocol::{ContentDigest, Probe};
@@ -114,17 +114,12 @@ impl Validate for ClassSpec {
             )));
         }
 
-        if !(MIN_IDLE_MS..=MAX_IDLE_MS).contains(&self.idle_ms) {
-            return Err(Error::invalid(format!(
-                "idle_ms must be between {MIN_IDLE_MS} and {MAX_IDLE_MS}"
-            )));
-        }
-
-        if !(MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS).contains(&self.ready_timeout_ms) {
-            return Err(Error::invalid(format!(
-                "ready_timeout_ms must be between {MIN_READY_TIMEOUT_MS} and {MAX_READY_TIMEOUT_MS}"
-            )));
-        }
+        range::check("idle_ms", self.idle_ms, MIN_IDLE_MS..=MAX_IDLE_MS)?;
+        range::check(
+            "ready_timeout_ms",
+            self.ready_timeout_ms,
+            MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS,
+        )?;
 
         if let Some(volume) = &self.volume {
             volume.validate()?;

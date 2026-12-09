@@ -3,6 +3,7 @@ use std::{
     path::Path,
 };
 
+use capsid_core::frame;
 use capsid_database::{AuthorityEpoch, Result, StoreError};
 use capsid_host::secret::{Context, MAX_SECRET_BYTES, SealingKey};
 use capsid_model::{
@@ -21,12 +22,12 @@ use crate::{
 
 const MAGIC: &[u8; 8] = b"CAPSIDS1";
 
-const MAX_HEADER_BYTES: u32 = 64 * 1024;
+const MAX_HEADER_BYTES: usize = 64 * 1024;
 
 const MAX_IDENTITY_BYTES: u64 = 1024 * 1024;
 
 // A sealed chunk: one plaintext chunk and the envelope around it.
-const MAX_CHUNK_BYTES: u32 = MAX_SECRET_BYTES as u32 + 64;
+const MAX_CHUNK_BYTES: usize = MAX_SECRET_BYTES + 64;
 
 // Generations are counted within an era in the low 32 bits; a restore starts
 // the next era, so every generation it hands out is above any a worker saw
@@ -97,10 +98,9 @@ pub fn write_snapshot(
     header.data_key = root.seal_key(Context::snapshot_key(header.authority, header.id)?, &key)?;
     let encoded = serde_json::to_vec(&header)?;
     out.write_all(MAGIC)?;
-    out.write_all(&frame_length(encoded.len(), MAX_HEADER_BYTES)?)?;
-    out.write_all(&encoded)?;
+    frame::write_prefixed(out, &encoded, MAX_HEADER_BYTES)?;
     let inner = serde_json::to_vec(&authenticated(&header))?;
-    let inner_length = frame_length(inner.len(), MAX_HEADER_BYTES)?;
+    let inner_length = frame::header(inner.len(), MAX_HEADER_BYTES)?;
     let length = u64::try_from(identity.len())
         .ok()
         .filter(|length| *length <= MAX_IDENTITY_BYTES)
@@ -120,8 +120,7 @@ pub fn write_snapshot(
         let context = Context::snapshot_chunk(header.authority, header.id, index, last)?;
         let sealed = key.seal(context, &chunk)?;
         out.write_all(&[u8::from(last)])?;
-        out.write_all(&frame_length(sealed.len(), MAX_CHUNK_BYTES)?)?;
-        out.write_all(&sealed)?;
+        frame::write_prefixed(out, &sealed, MAX_CHUNK_BYTES)?;
         if last {
             break;
         }
@@ -142,13 +141,12 @@ fn authenticated(header: &SnapshotHeader) -> SnapshotHeader {
     }
 }
 
-// The big-endian length of a frame the reader accepts, at most `max`.
-fn frame_length(length: usize, max: u32) -> Result<[u8; 4]> {
-    u32::try_from(length)
-        .ok()
-        .filter(|length| *length <= max)
-        .map(u32::to_be_bytes)
-        .ok_or_else(|| invalid("a frame is too large"))
+fn read_frame(input: &mut impl Read, max: usize) -> Result<Vec<u8>> {
+    frame::read_prefixed(input, max).map_err(|error| match error.kind() {
+        io::ErrorKind::UnexpectedEof => invalid("truncated"),
+        io::ErrorKind::InvalidData => invalid("a frame is empty or too large"),
+        _ => error.into(),
+    })
 }
 
 fn read_chunk(input: &mut impl Read) -> Result<Vec<u8>> {
@@ -172,15 +170,7 @@ pub fn read_header(input: &mut impl Read) -> Result<SnapshotHeader> {
         return Err(invalid("not a Capsid snapshot"));
     }
 
-    let mut length = [0; 4];
-    input.read_exact(&mut length)?;
-    let length = u32::from_be_bytes(length);
-    if length > MAX_HEADER_BYTES {
-        return Err(invalid("header is too large"));
-    }
-
-    let mut encoded = vec![0; length as usize];
-    input.read_exact(&mut encoded)?;
+    let encoded = read_frame(input, MAX_HEADER_BYTES)?;
     let header: SnapshotHeader = serde_json::from_slice(&encoded)?;
     if header.format != SNAPSHOT_FORMAT {
         return Err(invalid("unknown format version"));
@@ -205,19 +195,7 @@ impl<R: Read> Payload<'_, R> {
         self.input
             .read_exact(&mut last)
             .map_err(|_| invalid("truncated"))?;
-        let mut length = [0; 4];
-        self.input
-            .read_exact(&mut length)
-            .map_err(|_| invalid("truncated"))?;
-        let length = u32::from_be_bytes(length) as usize;
-        if length > MAX_CHUNK_BYTES as usize {
-            return Err(invalid("chunk is too large"));
-        }
-
-        let mut sealed = vec![0; length];
-        self.input
-            .read_exact(&mut sealed)
-            .map_err(|_| invalid("truncated"))?;
+        let sealed = read_frame(&mut self.input, MAX_CHUNK_BYTES)?;
         let last = last[0] == 1;
         let context =
             Context::snapshot_chunk(self.header.authority, self.header.id, self.index, last)?;
@@ -285,15 +263,7 @@ pub fn restore_snapshot(
         position: 0,
         done: false,
     };
-    let mut inner_length = [0; 4];
-    payload.read_exact(&mut inner_length)?;
-    let inner_length = u32::from_be_bytes(inner_length);
-    if inner_length > MAX_HEADER_BYTES {
-        return Err(invalid("header is too large"));
-    }
-
-    let mut inner = vec![0; inner_length as usize];
-    payload.read_exact(&mut inner)?;
+    let inner = read_frame(&mut payload, MAX_HEADER_BYTES)?;
     let inner: SnapshotHeader = serde_json::from_slice(&inner)?;
     if inner != authenticated(&header) {
         return Err(invalid("the header was changed"));

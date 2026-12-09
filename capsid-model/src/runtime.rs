@@ -1,4 +1,4 @@
-use capsid_core::{is_default, named_enum};
+use capsid_core::{is_default, named_enum, range};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -178,14 +178,17 @@ impl Default for Resources {
 
 impl Resources {
     pub fn validate(&self) -> Result<()> {
-        if !(1..=MAX_VCPUS).contains(&self.vcpus)
-            || !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&self.memory_mib)
-            || !(MIN_WRITABLE_MIB..=MAX_WRITABLE_MIB).contains(&self.writable_mib)
-        {
-            return Err(Error::invalid(format!(
-                "invalid resources: vcpus 1..{MAX_VCPUS}, memory {MIN_MEMORY_MIB}..{MAX_MEMORY_MIB} MiB, writable disk {MIN_WRITABLE_MIB}..{MAX_WRITABLE_MIB} MiB"
-            )));
-        }
+        range::check("vcpus", self.vcpus, 1..=MAX_VCPUS)?;
+        range::check(
+            "memory_mib",
+            self.memory_mib,
+            MIN_MEMORY_MIB..=MAX_MEMORY_MIB,
+        )?;
+        range::check(
+            "writable_mib",
+            self.writable_mib,
+            MIN_WRITABLE_MIB..=MAX_WRITABLE_MIB,
+        )?;
         Ok(())
     }
 }

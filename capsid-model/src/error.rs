@@ -77,3 +77,9 @@ impl From<capsid_core::UnknownName> for Error {
         Self::Invalid(error.to_string().into())
     }
 }
+
+impl From<capsid_core::range::OutOfRange> for Error {
+    fn from(error: capsid_core::range::OutOfRange) -> Self {
+        Self::Invalid(error.to_string().into())
+    }
+}

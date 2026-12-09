@@ -15,6 +15,7 @@ use capsid_cluster::{
     controllers::{ControllerConnections, RaftPeers},
 };
 use capsid_controller::{Channel, Core};
+use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
 use capsid_host::{
@@ -307,9 +308,7 @@ async fn drain(
         .await
         .map_err(|_| Error::internal("upload admission stopped before shutdown drain"))?;
     let _ = fs::remove_file(socket);
-    actor
-        .join()
-        .map_err(|_| Error::internal("control worker panicked"))
+    Ok(actor.join_named("control worker")?)
 }
 
 fn lock_state(root: &Path) -> Result<FileLock> {

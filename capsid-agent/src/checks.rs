@@ -359,6 +359,7 @@ fn connect(port: u16, timeout: Duration) -> CheckResult {
 mod tests {
     use std::net::TcpListener;
 
+    use capsid_core::thread::JoinExt as _;
     use capsid_guest::Result;
     use capsid_protocol::HttpProbe;
 
@@ -412,9 +413,7 @@ mod tests {
         ] {
             let (port, worker) = server(bytes, false)?;
             assert_eq!(check(port, "/health", Duration::from_secs(1)), expected);
-            worker
-                .join()
-                .map_err(|_| io::Error::other("fixture panicked"))?;
+            worker.join_named("fixture")?;
         }
         assert_eq!(
             parse_headers(b"not-http\r\n\r\n"),
@@ -428,9 +427,7 @@ mod tests {
             check(port, "/", Duration::from_secs(1)),
             CheckResult::InvalidResponse
         );
-        worker
-            .join()
-            .map_err(|_| io::Error::other("fixture panicked"))?;
+        worker.join_named("fixture")?;
         Ok(())
     }
 
@@ -485,9 +482,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .map_err(io::Error::other)?;
         drop(monitor);
-        server
-            .join()
-            .map_err(|_| io::Error::other("fixture panicked"))?;
+        server.join_named("fixture")?;
         assert!(second.duration_since(first) >= Duration::from_millis(250));
         Ok(())
     }
@@ -501,9 +496,7 @@ mod tests {
             CheckResult::Timeout
         );
         assert!(start.elapsed() < Duration::from_millis(500));
-        worker
-            .join()
-            .map_err(|_| io::Error::other("fixture panicked"))?;
+        worker.join_named("fixture")?;
         Ok(())
     }
 

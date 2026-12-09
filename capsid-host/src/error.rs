@@ -128,3 +128,9 @@ impl From<rustix::io::Errno> for Error {
         Self::Io(error.into())
     }
 }
+
+impl From<capsid_core::thread::Panicked> for Error {
+    fn from(error: capsid_core::thread::Panicked) -> Self {
+        Self::internal(error.to_string())
+    }
+}

@@ -36,9 +36,6 @@ pub enum Error {
     #[error("peer socket path changed during its lifetime")]
     SocketReplaced,
 
-    #[error("frame is empty or exceeds the configured limit")]
-    FrameSize,
-
     #[error("peer stream byte budget exhausted")]
     StreamBudget,
 
@@ -83,6 +80,9 @@ pub enum Error {
 
     #[error(transparent)]
     Io(#[from] std::io::Error),
+
+    #[error(transparent)]
+    OutOfRange(#[from] capsid_core::range::OutOfRange),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

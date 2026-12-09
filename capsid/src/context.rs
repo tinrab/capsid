@@ -481,7 +481,7 @@ fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::testing::Result;
+    use capsid_core::{testing::Result, thread::JoinExt as _};
 
     use super::*;
 
@@ -505,9 +505,7 @@ mod tests {
                 }));
             }
             for handle in handles {
-                handle
-                    .join()
-                    .map_err(|_| Error::internal("context writer panicked"))??;
+                handle.join_named("context writer")??;
             }
             Ok(())
         })?;

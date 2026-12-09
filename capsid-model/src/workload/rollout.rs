@@ -1,4 +1,4 @@
-use capsid_core::{one, units::DAY_MS};
+use capsid_core::{one, range, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -78,17 +78,18 @@ impl Default for UpdateSettings {
 
 impl UpdateSettings {
     pub fn validate(&self) -> Result<()> {
-        if !(100..=600_000).contains(&self.ready_timeout_ms) || self.drain_timeout_ms > 300_000 {
-            return Err(Error::invalid(
-                "update readiness deadline must be 100..600000 ms and drain deadline 0..300000 ms",
-            ));
-        }
-
-        if !(1..=MAX_REPLICAS).contains(&self.max_parallel) || self.canary > MAX_REPLICAS {
-            return Err(Error::invalid(format!(
-                "update max_parallel must be 1..{MAX_REPLICAS} and canary 0..{MAX_REPLICAS}"
-            )));
-        }
+        range::check(
+            "update ready_timeout_ms",
+            self.ready_timeout_ms,
+            100..=600_000,
+        )?;
+        range::check(
+            "update drain_timeout_ms",
+            self.drain_timeout_ms,
+            0..=300_000,
+        )?;
+        range::check("update max_parallel", self.max_parallel, 1..=MAX_REPLICAS)?;
+        range::check("update canary", self.canary, 0..=MAX_REPLICAS)?;
 
         if let Some(percent) = self.canary_traffic
             && (self.canary == 0 || !SPLIT_PERCENT.contains(&percent))

@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_database::StoreError;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_model::{
@@ -364,7 +364,7 @@ fn load(authority: &Authority, writers: usize, each: usize) -> Result<(Duration,
         .collect();
     let mut slowest = Duration::ZERO;
     for thread in threads {
-        slowest = slowest.max(thread.join().map_err(|_| "writer panicked")??);
+        slowest = slowest.max(thread.join_named("writer")??);
     }
     Ok((started.elapsed(), slowest))
 }

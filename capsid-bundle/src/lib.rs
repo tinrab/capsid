@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{IgnoreNotFound, units::MIB};
+use capsid_core::{IgnoreNotFound, thread::JoinExt as _, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_file::Snapshot;
 use capsid_host::StateLayout;
@@ -156,13 +156,13 @@ pub fn deliver(channel: &Channel, attempt: AttemptId, root: &Path, mount: &Mount
             result
         });
         let reply = read_frame::<Response>(&mut guest);
-        (sending.join(), reply)
+        (sending.join_named("bundle sender"), reply)
     });
     let receipt = match reply? {
         Response::Complete { receipt } => receipt,
         reply => return Err(refused(mount, reply)),
     };
-    sent.map_err(|_| Error::internal("bundle sender stopped"))??;
+    sent??;
     if receipt.request_id != request.request_id || receipt.identity != mount.bundle {
         return Err(Error::internal(
             "guest receipt differs from the delivered bundle",

@@ -3,6 +3,7 @@ mod behaviour;
 mod config;
 mod diagnostics;
 mod error;
+mod frame;
 mod identity;
 mod local;
 mod memory;

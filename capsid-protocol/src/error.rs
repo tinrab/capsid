@@ -1,4 +1,4 @@
-use capsid_core::Category;
+use capsid_core::{Category, range::OutOfRange};
 
 use crate::digest::DigestError;
 
@@ -19,12 +19,6 @@ pub enum Error {
     #[error("guest rejected the forwarding handshake")]
     Rejected,
 
-    #[error("invalid frame length")]
-    FrameLength,
-
-    #[error("frame exceeds protocol limit")]
-    FrameSize,
-
     #[error("input exceeds {max} bytes")]
     InputSize { max: u64 },
 
@@ -33,6 +27,9 @@ pub enum Error {
 
     #[error("invalid TCP completion receipt")]
     Receipt,
+
+    #[error(transparent)]
+    OutOfRange(#[from] OutOfRange),
 }
 
 impl Error {

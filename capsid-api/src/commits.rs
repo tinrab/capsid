@@ -32,7 +32,7 @@ use crate::{
         images::Import,
     },
     images::stage,
-    scratch::Scratch,
+    scratch,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -56,7 +56,7 @@ pub(crate) async fn commit(
     let permit = state.session(&state.uploads, "commit")?;
     let caller = state.caller()?.clone();
     let base = state.call(Source { caller, target }).await?;
-    let scratch = Scratch::create(&state.root, "commit")?;
+    let scratch = scratch::create(&state.root, "commit")?;
     let layer_path = scratch.path().join(LAYER_FILE);
     let (digest, bytes) = capsid_host::with_deadline(
         copy::LAYER_DEADLINE,

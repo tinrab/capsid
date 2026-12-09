@@ -13,6 +13,7 @@ use std::{
     thread,
 };
 
+use capsid_core::thread::JoinExt as _;
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     boot::Platform,
@@ -123,9 +124,7 @@ fn splice<S: Local>(local: S, transport: &Transport, port: u32) -> Result<()> {
     let result = copy(&mut download_from, &mut download_to);
     let _ = Local::shutdown(&download_to, Shutdown::Both);
     let _ = download_from.shutdown(Shutdown::Both);
-    upload
-        .join()
-        .map_err(|_| Error::Internal("local socket upload panicked"))??;
+    upload.join_named("local socket upload")??;
     result?;
     Ok(())
 }

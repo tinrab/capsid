@@ -6,12 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::thread::JoinExt as _;
 use capsid_model::logs::RetainedLog;
 
-use crate::{
-    atomic_json,
-    error::{Error, Result},
-};
+use crate::{atomic_json, error::Result};
 
 const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -45,12 +43,8 @@ pub fn capture(
             }
         }
 
-        stdout
-            .join()
-            .map_err(|_| Error::internal("output capture stdout reader panicked"))??;
-        stderr
-            .join()
-            .map_err(|_| Error::internal("output capture stderr reader panicked"))??;
+        stdout.join_named("output capture stdout reader")??;
+        stderr.join_named("output capture stderr reader")??;
         Ok(atomic_json(&path, &log)?)
     })
 }

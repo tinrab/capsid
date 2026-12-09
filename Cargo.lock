@@ -1495,7 +1495,6 @@ name = "capsid-p2p"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-core",
- "capsid-protocol",
  "futures-util",
  "libp2p",
  "rustix 1.1.5",
@@ -1690,9 +1689,9 @@ dependencies = [
 name = "capsid-relay"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-protocol",
  "socket2",
- "thiserror 2.0.21",
 ]
 
 [[package]]

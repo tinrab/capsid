@@ -8,7 +8,7 @@ use std::{
     time::Instant,
 };
 
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_host::testing::free_address;
 use capsid_model::{RevisionId, publication::Split, versions};
 use capsid_relay::StopFlag;
@@ -117,9 +117,7 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     reader.read_exact(&mut bytes)?;
     assert_eq!(&bytes, b"closed");
     until(|| Ok(ports.snapshot().active.is_empty()))?;
-    backend
-        .join()
-        .map_err(|_| io::Error::other("backend thread failed"))??;
+    backend.join_named("backend thread")??;
     Ok(())
 }
 
@@ -179,9 +177,7 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> Result {
         response.to_lowercase().contains("x-result: verified\r\n"),
         "{response}"
     );
-    backend
-        .join()
-        .map_err(|_| io::Error::other("backend thread failed"))??;
+    backend.join_named("backend thread")??;
     Ok(())
 }
 
@@ -301,9 +297,7 @@ fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> R
     until(|| Ok(ports.snapshot().active.is_empty()))?;
     // Keep-alive remains connected after the response and no longer counts as load.
     assert_eq!(ports.snapshot().waiting, 0);
-    backend
-        .join()
-        .map_err(|_| io::Error::other("backend thread failed"))??;
+    backend.join_named("backend thread")??;
     Ok(())
 }
 
@@ -499,8 +493,6 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
             .any(|(failure, count)| failure.as_str().contains("deadline")
                 || *failure == Failure::ResponseTimeout && *count > 0)
     );
-    backend
-        .join()
-        .map_err(|_| io::Error::other("backend thread failed"))??;
+    backend.join_named("backend thread")??;
     Ok(())
 }

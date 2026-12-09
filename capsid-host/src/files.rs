@@ -7,7 +7,7 @@ use std::{
     str,
 };
 
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, Scratch};
 use capsid_protocol::read_bounded;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
@@ -167,22 +167,17 @@ pub fn atomic_write(
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
     let parent = parent(path)?;
-    let temporary = parent.join(format!(".{}.tmp", Uuid::new_v4()));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        write(&mut file)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        sync_directory(parent)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
+    let temporary = Scratch::new(parent.join(format!(".{}.tmp", Uuid::new_v4())));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(temporary.path())?;
+    write(&mut file)?;
+    file.sync_all()?;
+    drop(file);
+    temporary.persist(path)?;
+    sync_directory(parent)
 }
 
 // Whether a directory entry is a temporary file `atomic_write` left behind.

@@ -11,11 +11,10 @@ use std::{
 };
 
 use capsid_core::{ErrorReport, encoding};
-use capsid_protocol::{FRAME_HEADER_BYTES, frame_length};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite},
     net::{UnixListener, UnixStream, unix::SocketAddr},
     task::JoinSet,
     time::error::Elapsed,
@@ -25,7 +24,7 @@ pub use tunnel::Tunnel;
 
 use crate::{
     Error, Event, GossipMessage, Handle, IdentityStore, LOCAL_API_VERSION, PeerId, Result, Status,
-    VERSION, config::StreamClass,
+    VERSION, config::StreamClass, frame,
 };
 
 pub(crate) const MAX_LOCAL_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -382,31 +381,19 @@ async fn connect_socket(path: PathBuf, request: &LocalRequest) -> Result<UnixStr
     Ok(stream)
 }
 
-fn encoded_length(length: usize) -> Result<u32> {
-    if length == 0 || length > MAX_LOCAL_FRAME_BYTES {
-        return Err(Error::Protocol("local frame is empty or exceeds limit"));
-    }
-    Ok(length as u32)
-}
-
 async fn send<T: Serialize>(stream: &mut (impl AsyncWrite + Unpin), value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(&Envelope {
         version: LOCAL_API_VERSION,
         body: value,
     })?;
-    stream.write_u32(encoded_length(bytes.len())?).await?;
-    stream.write_all(&bytes).await?;
-    stream.flush().await?;
+    frame::write_prefixed(stream, &bytes, MAX_LOCAL_FRAME_BYTES).await?;
     Ok(())
 }
 
 pub async fn receive_local<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> Result<T> {
-    let mut header = [0; FRAME_HEADER_BYTES];
-    stream.read_exact(&mut header).await?;
-    let mut bytes = vec![0; frame_length(header, MAX_LOCAL_FRAME_BYTES)?];
-    stream.read_exact(&mut bytes).await?;
+    let bytes = frame::read_prefixed(stream, MAX_LOCAL_FRAME_BYTES).await?;
     let envelope: Envelope<T> = serde_json::from_slice(&bytes)?;
     if envelope.version != LOCAL_API_VERSION {
         return Err(Error::Protocol("unsupported local API version"));

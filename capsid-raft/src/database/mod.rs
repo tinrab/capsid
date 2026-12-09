@@ -1,14 +1,14 @@
 mod backup;
 
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
 pub use backup::{Restored, backup, backup_index, restore, seed};
-use capsid_core::sync::lock;
+use capsid_core::{Scratch, frame, sync::lock};
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftSnapshotBuilder, Snapshot, SnapshotMeta,
     StorageError, StoredMembership, storage::RaftStateMachine,
@@ -29,7 +29,7 @@ const APPLIED_TABLE: &str = "raft_applied";
 
 const PROGRESS: &str = "progress";
 
-const MAX_NAME_BYTES: u32 = 1024;
+const MAX_NAME_BYTES: usize = 1024;
 
 type Applied = (
     Option<LogId<MemberId>>,
@@ -186,46 +186,37 @@ impl Database {
             .map_or(0, |log_id| log_id.index))
     }
 
-    fn scratch(&self) -> PathBuf {
+    fn scratch(&self) -> Scratch {
         let mut name = self.path.as_os_str().to_owned();
         name.push(format!(".snapshot-{}", snapshot::unique()));
-        PathBuf::from(name)
+        Scratch::new(name)
     }
 
     fn copy_into(&self, out: &mut File) -> Result<()> {
         let scratch = self.scratch();
-        let result = (|| {
-            lock(&self.connection).backup(MAIN_DB, &scratch, None)?;
-            let mut copy = File::open(&scratch)?;
-            let size = copy.metadata()?.len();
-            out.write_all(&(self.name.len() as u32).to_be_bytes())?;
-            out.write_all(self.name.as_bytes())?;
-            out.write_all(&size.to_be_bytes())?;
-            if io::copy(&mut copy, out)? != size {
-                return Err(Error::InvalidSnapshot(
-                    "database copy changed while copying",
-                ));
-            }
-            Ok(())
-        })();
-        let _ = fs::remove_file(&scratch);
-        result
+        lock(&self.connection).backup(MAIN_DB, scratch.path(), None)?;
+        let mut copy = File::open(scratch.path())?;
+        let size = copy.metadata()?.len();
+        frame::write_prefixed(out, self.name.as_bytes(), MAX_NAME_BYTES)?;
+        out.write_all(&size.to_be_bytes())?;
+        if io::copy(&mut copy, out)? != size {
+            return Err(Error::InvalidSnapshot(
+                "database copy changed while copying",
+            ));
+        }
+        Ok(())
     }
 
     fn restore(&self, input: &mut dyn Read, size: u64) -> Result<()> {
         let scratch = self.scratch();
-        let result = (|| {
-            let mut file = File::create_new(&scratch)?;
-            if io::copy(&mut input.take(size), &mut file)? != size {
-                return Err(Error::InvalidSnapshot("database copy is truncated"));
-            }
+        let mut file = File::create_new(scratch.path())?;
+        if io::copy(&mut input.take(size), &mut file)? != size {
+            return Err(Error::InvalidSnapshot("database copy is truncated"));
+        }
 
-            drop(file);
-            lock(&self.connection).restore(MAIN_DB, &scratch, None::<fn(Progress)>)?;
-            Ok(())
-        })();
-        let _ = fs::remove_file(&scratch);
-        result
+        drop(file);
+        lock(&self.connection).restore(MAIN_DB, scratch.path(), None::<fn(Progress)>)?;
+        Ok(())
     }
 }
 
@@ -233,21 +224,7 @@ fn read_copies(
     input: &mut impl Read,
     mut visit: impl FnMut(&str, u64, &mut dyn Read) -> Result<()>,
 ) -> Result<()> {
-    loop {
-        let mut length = [0; 4];
-        match input.read_exact(&mut length) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(error) => return Err(error.into()),
-        }
-
-        let length = u32::from_be_bytes(length);
-        if length > MAX_NAME_BYTES {
-            return Err(Error::InvalidSnapshot("database name is too long"));
-        }
-
-        let mut name = vec![0; length as usize];
-        input.read_exact(&mut name)?;
+    while let Some(name) = frame::read_prefixed_or_end(input, MAX_NAME_BYTES)? {
         let name = String::from_utf8(name)
             .map_err(|_| Error::InvalidSnapshot("database name is not UTF-8"))?;
         let mut size = [0; 8];
@@ -260,6 +237,7 @@ fn read_copies(
             return Err(Error::InvalidSnapshot("database copy is truncated"));
         }
     }
+    Ok(())
 }
 
 #[derive(Clone)]

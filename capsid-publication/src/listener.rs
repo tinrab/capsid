@@ -3,6 +3,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
 use capsid_model::PublishedPort;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -94,9 +95,7 @@ impl ServerThread {
         }
 
         if let Some(thread) = self.thread.take() {
-            thread
-                .join()
-                .map_err(|_| Error::internal(format!("{} panicked", self.name)))??;
+            thread.join_named(self.name)??;
         }
         Err(Error::internal(format!("{} exited", self.name)))
     }

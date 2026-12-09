@@ -6,6 +6,7 @@ use std::{
 };
 
 use capsid_artifact::{ArtifactCache, Writer};
+use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::secret::Keyring;
@@ -116,13 +117,8 @@ impl Puller {
             )
         })?;
         work.worker
-            .join()
-            .map_err(|_| {
-                ImageFailure::new(
-                    FailureCategory::Interrupted,
-                    "registry acquisition worker panicked",
-                )
-            })?
+            .join_named("registry acquisition worker")
+            .map_err(|error| ImageFailure::new(FailureCategory::Interrupted, error))?
             .map_err(|error| error.failure(FailureCategory::Unclassified))
     }
 

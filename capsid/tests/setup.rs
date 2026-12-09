@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, thread::JoinExt as _};
 
 fn execute(command: &mut Command) -> std::io::Result<Output> {
     command
@@ -141,7 +141,7 @@ fn test_up_uses_the_selected_service_and_ignores_active_remote_context() -> Resu
     assert!(service.run(&["context", "use", "remote"])?.status.success());
     let server = service.health(HEALTH, 2)?;
     let output = execute(&mut service.up())?;
-    server.join().map_err(|_| "health server panicked")??;
+    server.join_named("health server")??;
     assert!(
         output.status.success(),
         "{}",
@@ -165,7 +165,7 @@ fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result {
     let service = Service::create()?;
     let server = service.health(HEALTH, 1)?;
     let output = execute(service.up().env("CAPSID_TEST_MAIN_PID", "1"))?;
-    server.join().map_err(|_| "health server panicked")??;
+    server.join_named("health server")??;
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("not selected service process"));
     let calls = fs::read_to_string(service.root.path().join("systemctl.log"))?;
@@ -178,7 +178,7 @@ fn test_up_rejects_an_unsupported_health_api_version() -> Result {
     let service = Service::create()?;
     let server = service.health(br#"{"api_version":99,"mode":"diagnostic_unjailed","keyring_sealed":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 1)?;
     let output = execute(&mut service.up())?;
-    server.join().map_err(|_| "health server panicked")??;
+    server.join_named("health server")??;
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported Capsid API version 99"));
     Ok(())

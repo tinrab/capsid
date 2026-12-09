@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_model::publication::MAX_ROUTED_ATTEMPTS;
 use capsid_protocol::{
     forwarding::{Request, Response},
@@ -177,9 +177,7 @@ impl Guest {
                                 wire.into_socket(),
                                 stop,
                             );
-                            let returned = app
-                                .join()
-                                .map_err(|_| io::Error::other("test application panicked"))?;
+                            let returned = app.join_named("test application")?;
                             result.and(returned)
                         })?;
                     }

@@ -12,6 +12,7 @@ use capsid_artifact::{ArtifactCache, Writer, WriterKind, image};
 use capsid_attempt::ProcessState;
 use capsid_core::{
     Category,
+    thread::JoinExt as _,
     units::{MIB, mib},
 };
 use capsid_disk::{self as disk, Ext4};
@@ -452,9 +453,7 @@ fn run_builder(
         code: status.code(),
     };
     if let Some(capture) = capture {
-        capture
-            .join()
-            .map_err(|_| Error::internal("builder serial collector failed"))??;
+        capture.join_named("builder serial collector")??;
     }
 
     if let Some(failure) = reported_failure(directory, config) {

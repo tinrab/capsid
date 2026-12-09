@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fmt, num::NonZeroU16, str::FromStr};
 
+use capsid_core::range;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -237,14 +238,13 @@ pub struct Timing {
 
 impl Timing {
     fn validate(self) -> Result<()> {
-        if !(100..=60_000).contains(&self.interval_ms)
-            || !(50..=30_000).contains(&self.timeout_ms)
-            || self.timeout_ms > self.interval_ms
-            || !(1..=10).contains(&self.success_threshold)
-            || !(1..=10).contains(&self.failure_threshold)
-        {
+        range::check("interval_ms", self.interval_ms, 100..=60_000)?;
+        range::check("timeout_ms", self.timeout_ms, 50..=30_000)?;
+        range::check("success_threshold", self.success_threshold, 1..=10)?;
+        range::check("failure_threshold", self.failure_threshold, 1..=10)?;
+        if self.timeout_ms > self.interval_ms {
             return Err(Error::Invalid(
-                "readiness and liveness checks require interval 100..60000 ms, timeout 50..30000 ms no greater than interval, and thresholds 1..10",
+                "a check's timeout_ms must not exceed its interval_ms",
             ));
         }
         Ok(())

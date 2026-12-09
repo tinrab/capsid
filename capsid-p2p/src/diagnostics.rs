@@ -67,12 +67,12 @@ impl FailureKind {
             | Error::StreamClosed
             | Error::StreamFailed => Self::Connection,
             Error::Invalid(_)
+            | Error::OutOfRange(_)
             | Error::Unsupported
             | Error::Protocol(_)
             | Error::Noise(_)
             | Error::Gossip(_)
-            | Error::Message(_)
-            | Error::FrameSize => Self::Protocol,
+            | Error::Message(_) => Self::Protocol,
             Error::Identity(_) | Error::Key(_) | Error::Signing(_) => Self::Validation,
             Error::Uncertain(_) => Self::Uncertain,
             Error::Task(_) | Error::Accounting(_) => Self::Task,

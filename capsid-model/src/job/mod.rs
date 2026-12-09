@@ -2,7 +2,7 @@ pub mod group;
 pub mod schedule;
 
 use capsid_core::{
-    Category,
+    Category, range,
     units::{DAY_MS, MINUTE_MS},
 };
 use capsid_protocol::{ExitOutcome, reason};
@@ -70,16 +70,14 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<()> {
-        if !(1..=MAX_ATTEMPTS).contains(&self.max_attempts)
-            || !(100..=60000).contains(&self.backoff_ms)
-            || self
-                .timeout_ms
-                .is_some_and(|timeout| !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&timeout))
-            || self.retry == RetryPolicy::Never && self.max_attempts != 1
-        {
-            return Err(Error::invalid(
-                "job max_attempts must be 1..16, backoff_ms 100..60000, timeout_ms 100..86400000; retry='never' requires one attempt",
-            ));
+        range::check("max_attempts", self.max_attempts, 1..=MAX_ATTEMPTS)?;
+        range::check("backoff_ms", self.backoff_ms, 100..=60_000)?;
+        if let Some(timeout_ms) = self.timeout_ms {
+            range::check("timeout_ms", timeout_ms, MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS)?;
+        }
+
+        if self.retry == RetryPolicy::Never && self.max_attempts != 1 {
+            return Err(Error::invalid("retry='never' requires max_attempts = 1"));
         }
 
         if self.schedule.is_none() && (self.timezone.is_some() || !self.concurrency.is_skip()) {

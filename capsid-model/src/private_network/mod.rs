@@ -8,6 +8,7 @@ use std::{
     str::FromStr,
 };
 
+use capsid_core::range;
 use capsid_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 
@@ -303,11 +304,7 @@ impl Validate for NetworkSpec {
                 ));
             }
 
-            if !(1..=MAX_ORDINALS).contains(count) {
-                return Err(Error::invalid(
-                    "a service has between 1 and 16 ordinal names",
-                ));
-            }
+            range::check("ordinal name count", *count, 1..=MAX_ORDINALS)?;
         }
         ServicePort::validate_distinct(&self.services)
     }
