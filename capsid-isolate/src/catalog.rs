@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, diagnostic, sync::lock};
+use capsid_core::{Category, ErrorReport, diagnostic, sync::lock};
 use capsid_model::{
     job::schedule::Schedule,
     script::{Claimed, CronClaim, HostScript, HostView, LoadedVersion, Validation},
@@ -19,7 +19,7 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::{
     error::{Error, Result},
-    executor::{Job, Pool},
+    executor::{Job, Pool, stopped},
     invocation::Event,
 };
 
@@ -90,10 +90,10 @@ impl Guest {
         let status = response.status();
         if !status.is_success() {
             let message = response.text().await.unwrap_or_default();
-            return Err(Error::Refused {
-                status: status.as_u16(),
-                message,
-            });
+            return Err(Error::failure(
+                Category::from_status(status.as_u16()),
+                format!("guest API answered {status}: {message}"),
+            ));
         }
         Ok(response)
     }
@@ -194,7 +194,7 @@ impl Catalog {
 
         let loaded: LoadedVersion = self.guest.get(&format!("/script-versions/{id}")).await?;
         if loaded.id != id {
-            return Err(Error::Invalid("the guest API returned another version"));
+            return Err(Error::invalid("the guest API returned another version"));
         }
 
         let loaded = Arc::new(loaded);
@@ -314,7 +314,7 @@ impl Catalog {
         let error = match answer.await {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(error.report().to_string()),
-            Err(_) => return Err(Error::Stopped),
+            Err(_) => return Err(stopped()),
         };
         self.guest
             .send(

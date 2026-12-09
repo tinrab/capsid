@@ -225,7 +225,7 @@ impl Task {
             Some(HOST_INIT) => Self::HostInit {
                 attempt: flags.take(ATTEMPT)?,
             },
-            _ => return Err(Error::UnknownName(name.to_owned())),
+            _ => return Err(Error::invalid(format!("unknown internal command {name:?}"))),
         })
     }
 }
@@ -264,12 +264,14 @@ impl Invocation {
 
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self> {
         let mut args = args.into_iter();
-        let name = args.next().ok_or(Error::MissingName)?;
+        let name = args
+            .next()
+            .ok_or(Error::invalid("missing internal command name"))?;
         let mut flags = Flags::parse(args)?;
         let state_dir = PathBuf::from(flags.take_raw(STATE_DIR)?);
         let task = Task::parse(&name, &mut flags)?;
         if let Some(flag) = flags.values.into_keys().next() {
-            return Err(Error::Unexpected(OsString::from(format!("--{flag}"))));
+            return Err(unexpected(&OsString::from(format!("--{flag}"))));
         }
         Ok(Self { state_dir, task })
     }
@@ -277,6 +279,10 @@ impl Invocation {
 
 pub fn executable() -> io::Result<PathBuf> {
     fs::read_link(SELF_EXECUTABLE)
+}
+
+fn unexpected(arg: &OsStr) -> Error {
+    Error::invalid(format!("unexpected internal command argument {arg:?}"))
 }
 
 struct Flags {
@@ -289,25 +295,31 @@ impl Flags {
         let mut args = args.peekable();
         while let Some(arg) = args.next() {
             let Some(flag) = arg.to_str().and_then(|arg| arg.strip_prefix("--")) else {
-                return Err(Error::Unexpected(arg));
+                return Err(unexpected(&arg));
             };
-            let value = args.next().ok_or_else(|| Error::Unexpected(arg.clone()))?;
+            let value = args.next().ok_or_else(|| unexpected(&arg))?;
             if values.insert(flag.to_owned(), value).is_some() {
-                return Err(Error::Unexpected(arg));
+                return Err(unexpected(&arg));
             }
         }
         Ok(Self { values })
     }
 
     fn take_raw(&mut self, flag: &'static str) -> Result<OsString> {
-        self.values.remove(flag).ok_or(Error::Missing(flag))
+        self.values
+            .remove(flag)
+            .ok_or_else(|| Error::invalid(format!("internal command flag --{flag} is missing")))
     }
 
     fn take<T: FromStr>(&mut self, flag: &'static str) -> Result<T> {
         self.take_raw(flag)?
             .to_str()
             .and_then(|value| value.parse().ok())
-            .ok_or(Error::Invalid(flag))
+            .ok_or_else(|| {
+                Error::invalid(format!(
+                    "internal command flag --{flag} has an invalid value"
+                ))
+            })
     }
 
     fn owner(&mut self) -> Result<ProcessIdentity> {
@@ -320,7 +332,7 @@ impl Flags {
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::testing::Result;
+    use capsid_core::{Category, testing::Result};
 
     use super::*;
 
@@ -369,20 +381,25 @@ mod tests {
 
     #[test]
     fn test_unknown_and_missing_flags_are_rejected() {
-        let parse = |args: &[&str]| Invocation::parse(args.iter().map(OsString::from));
-        assert!(matches!(
+        let parse = |args: &[&str]| {
+            Invocation::parse(args.iter().map(OsString::from))
+                .err()
+                .map(|error| (error.category(), error.to_string()))
+        };
+        let invalid = |message: &str| Some((Category::InvalidInput, message.to_owned()));
+        assert_eq!(
             parse(&["supervise", "--state-dir", "/state"]),
-            Err(Error::Missing(ATTEMPT))
-        ));
-        assert!(matches!(
+            invalid("internal command flag --attempt is missing")
+        );
+        assert_eq!(
             parse(&["supervise", "--state-dir", "/state", "--attempt", "x"]),
-            Err(Error::Invalid(ATTEMPT))
-        ));
-        assert!(matches!(
+            invalid("internal command flag --attempt has an invalid value")
+        );
+        assert_eq!(
             parse(&["mystery", "--state-dir", "/state"]),
-            Err(Error::UnknownName(_))
-        ));
-        assert!(matches!(
+            invalid("unknown internal command \"mystery\"")
+        );
+        assert_eq!(
             parse(&[
                 "supervise",
                 "--state-dir",
@@ -392,7 +409,7 @@ mod tests {
                 "--extra",
                 "1",
             ]),
-            Err(Error::Unexpected(_))
-        ));
+            invalid("unexpected internal command argument \"--extra\"")
+        );
     }
 }

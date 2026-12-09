@@ -25,13 +25,13 @@ pub(crate) fn boot() -> Result<BootConfig> {
     let config = match capsid_guest::boot::load() {
         Ok(config) if config.platform == Platform::Vm => config,
         Ok(_) => {
-            return Err(Error::Invalid("kernel boot configuration is not for a VM"));
+            return Err(Error::invalid("kernel boot configuration is not for a VM"));
         }
         Err(_) => {
             let path = Path::new(CONTAINER_CHANNEL).join(BOOT_FILE);
             let config = BootConfig::decode(&fs::read(path)?)?;
             if config.platform == Platform::Vm {
-                return Err(Error::Invalid(
+                return Err(Error::invalid(
                     "the boot configuration in the channel directory is for a VM",
                 ));
             }
@@ -40,7 +40,7 @@ pub(crate) fn boot() -> Result<BootConfig> {
     };
     PLATFORM
         .set(config.platform)
-        .map_err(|_| Error::Conflict("boot configuration was already loaded"))?;
+        .map_err(|_| Error::conflict("boot configuration was already loaded"))?;
     Ok(config)
 }
 

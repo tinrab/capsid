@@ -20,7 +20,7 @@ use crate::{identity::Identity, platform};
 pub(crate) fn child_pid(child: &Child) -> Result<Pid> {
     i32::try_from(child.id())
         .map(Pid::from_raw)
-        .map_err(|_| Error::Corrupt("child PID out of range"))
+        .map_err(|_| Error::corrupt("child PID out of range"))
 }
 
 const CAPTURE_BUFFER_BYTES: usize = 4096;
@@ -213,7 +213,7 @@ impl Confinement {
     pub(crate) fn create(context: &LaunchContext) -> Result<Self> {
         let host = platform::current() == Platform::Host;
         if host && (!context.identity.uid.is_root() || context.identity.gid.as_raw() != 0) {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "the host runtime maps only root into its namespace; run the process as user 0",
             ));
         }
@@ -223,7 +223,7 @@ impl Confinement {
             identity: context.identity.clone(),
             switch: !host,
             directory: CString::new(context.settings.working_directory.as_str())
-                .map_err(|_| Error::Invalid("working directory contains NUL"))?,
+                .map_err(|_| Error::invalid("working directory contains NUL"))?,
         })
     }
 
@@ -245,7 +245,7 @@ impl Confinement {
 
 pub(crate) fn validate_command(argv: &[String], env: &BTreeMap<String, String>) -> Result<()> {
     if argv.first().is_none_or(String::is_empty) {
-        return Err(Error::Invalid("command requires an executable"));
+        return Err(Error::invalid("command requires an executable"));
     }
 
     validate_process_input(argv, env)?;
@@ -278,7 +278,7 @@ pub(crate) fn spawn(
     let mut child = command.spawn()?;
     let pid = child_pid(&child)?;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        return Err(Error::Internal("missing child output pipes"));
+        return Err(Error::internal("missing child output pipes"));
     };
     let output = Arc::new(Mutex::new(Output::default()));
     capture(stdout, false, Arc::clone(&output), logs.clone());

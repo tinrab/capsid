@@ -364,7 +364,7 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Res
         {
             grant
         }
-        StorageResult::Error { message } => return Err(Error::internal(message)),
+        StorageResult::Error { category, message } => return Err(Error::new(category, message)),
         _ => {
             return Err(Error::denied(
                 "storage grant receipt changed immutable authority",

@@ -60,7 +60,7 @@ enum Mode {
 
 fn run() -> Result<()> {
     if std::process::id() != 1 {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "capsid-agent must run as PID 1 inside the guest",
         ));
     }

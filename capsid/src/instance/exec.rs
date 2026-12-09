@@ -186,7 +186,7 @@ async fn start(
         .await?;
     match result {
         GuestResult::ExecSession { version } if version == VERSION => Ok(()),
-        GuestResult::Error { message } => Err(Error::internal(message)),
+        GuestResult::Error { category, message } => Err(Error::new(category, message)),
         _ => Err(Error::unsupported(
             "unsupported streaming exec response; command was not rerun",
         )),
@@ -310,7 +310,7 @@ pub(crate) async fn finish(
                     "exec {request} outcome is unknown; it was not rerun"
                 )));
             }
-            GuestResult::Error { message } => return Err(Error::internal(message)),
+            GuestResult::Error { category, message } => return Err(Error::new(category, message)),
             _ => return Err(Error::internal("unexpected exec response")),
         }
     }

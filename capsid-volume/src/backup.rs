@@ -113,7 +113,7 @@ pub fn capture_blocking(root: &Path, volume: &Volume, backup: BackupId) -> Resul
 fn expect_state(result: GuestResult) -> Result<()> {
     match result {
         GuestResult::State { .. } => Ok(()),
-        GuestResult::Error { message } => Err(Error::internal(message)),
+        GuestResult::Error { category, message } => Err(Error::new(category, message)),
         _ => Err(Error::internal(
             "unexpected guest volume freeze acknowledgement",
         )),

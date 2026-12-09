@@ -24,7 +24,7 @@ impl Pause {
     // Stops every guest process but PID 1, the agent itself.
     pub(crate) fn stop_all(&mut self) -> Result<()> {
         poll_until(PAUSE_TIMEOUT, PAUSE_POLL, || self.stop_moving())?
-            .ok_or(Error::TimedOut("guest process quiescence"))
+            .ok_or(Error::timed_out("guest process quiescence timed out"))
     }
 
     // Stops every running guest process; Some once none was left running.
@@ -49,7 +49,7 @@ impl Pause {
 
             moving = true;
             if self.stopped.len() >= MAX_STOPPED {
-                return Err(Error::Conflict("too many guest processes to pause"));
+                return Err(Error::conflict("too many guest processes to pause"));
             }
             match kill(Pid::from_raw(pid as i32), Signal::SIGSTOP) {
                 Ok(()) => {

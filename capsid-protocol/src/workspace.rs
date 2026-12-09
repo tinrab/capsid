@@ -1,3 +1,4 @@
+use capsid_core::Category;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -213,6 +214,8 @@ pub enum StorageResult {
     },
 
     Error {
+        category: Category,
+
         message: String,
     },
 }

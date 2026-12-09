@@ -104,7 +104,7 @@ impl<'a> Entry<'a> {
 impl<W: Write> Layer<W> {
     fn directory(&mut self, directory: &Path, prefix: &[u8], depth: usize) -> Result<()> {
         if depth > MAX_DEPTH {
-            return Err(Error::Invalid("the sandbox's files are nested too deeply"));
+            return Err(Error::invalid("the sandbox's files are nested too deeply"));
         }
 
         let mut names = Vec::new();
@@ -240,7 +240,7 @@ impl<W: Write> Layer<W> {
 
         let ustar = header
             .as_ustar_mut()
-            .ok_or(Error::Internal("a ustar header has no ustar fields"))?;
+            .ok_or(Error::internal("a ustar header has no ustar fields"))?;
         truncate_into(&mut ustar.name, entry.path);
         if let Some(link) = entry.link {
             truncate_into(&mut ustar.linkname, link);
@@ -256,7 +256,7 @@ impl<W: Write> Layer<W> {
         if let Some(mut file) = data {
             let copied = io::copy(&mut (&mut file).take(entry.size), &mut Counted(self))?;
             if copied != entry.size {
-                return Err(Error::Conflict(
+                return Err(Error::conflict(
                     "a file changed size while it was committed",
                 ));
             }
@@ -281,7 +281,7 @@ impl<W: Write> Layer<W> {
         header.set_mode(0o644);
         let ustar = header
             .as_ustar_mut()
-            .ok_or(Error::Internal("a ustar header has no ustar fields"))?;
+            .ok_or(Error::internal("a ustar header has no ustar fields"))?;
         truncate_into(&mut ustar.name, path);
         header.set_cksum();
         self.emit(header.as_bytes())?;
@@ -294,7 +294,7 @@ impl<W: Write> Layer<W> {
             .written
             .checked_add(bytes.len() as u64)
             .filter(|written| *written <= self.limit)
-            .ok_or(Error::Invalid(
+            .ok_or(Error::invalid(
                 "the sandbox's changes exceed the largest layer",
             ))?;
         self.out.write_all(bytes)?;

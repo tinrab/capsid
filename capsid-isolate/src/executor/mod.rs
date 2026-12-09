@@ -106,8 +106,12 @@ impl Pool {
         let mut hasher = DefaultHasher::new();
         version.hash(&mut hasher);
         let slot = usize::try_from(hasher.finish()).unwrap_or_default() % self.senders.len();
-        self.senders[slot].send(job).map_err(|_| Error::Stopped)
+        self.senders[slot].send(job).map_err(|_| stopped())
     }
+}
+
+pub(crate) fn stopped() -> Error {
+    Error::internal("the script executor stopped")
 }
 
 // What every executor thread shares.

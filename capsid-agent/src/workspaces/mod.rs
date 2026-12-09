@@ -121,7 +121,7 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
         || capsid_guest::boot::load().is_err()
         || !(arguments.path.starts_with(ROOT_DESCRIPTORS) || session)
     {
-        return Err(Error::Invalid("invalid internal workspace cleanup"));
+        return Err(Error::invalid("invalid internal workspace cleanup"));
     }
 
     let path = Path::new(&arguments.path);
@@ -158,7 +158,7 @@ fn spawn_client(binding: &Mount, attempt: AttemptId, identity: &Identity) -> io:
 fn validate(binding: &Mount) -> Result<()> {
     workspace::validate_target(&binding.target)?;
     if binding.generation == 0 || binding.user.len() > MAX_USER_BYTES {
-        return Err(Error::Invalid("invalid workspace mount identity or user"));
+        return Err(Error::invalid("invalid workspace mount identity or user"));
     }
     Ok(())
 }
@@ -179,7 +179,7 @@ impl Mounts {
         user: &str,
     ) -> Result<Option<String>> {
         if required.len() > workspace::MAX_MOUNTS {
-            return Err(Error::Invalid("too many required workspace mounts"));
+            return Err(Error::invalid("too many required workspace mounts"));
         }
 
         for (index, value) in required.iter().enumerate() {
@@ -187,7 +187,7 @@ impl Mounts {
             if required[..index].iter().any(|other| {
                 other.attachment == value.attachment || path::overlap(&other.target, &value.target)
             }) {
-                return Err(Error::Invalid("invalid required workspace mount set"));
+                return Err(Error::invalid("invalid required workspace mount set"));
             }
         }
 
@@ -271,14 +271,14 @@ impl Mounts {
             return if old.status.binding == *binding {
                 Ok(Some(old.status.clone()))
             } else {
-                Err(Error::Conflict(
+                Err(Error::conflict(
                     "workspace grant replay changed its mount intent",
                 ))
             };
         }
 
         if self.entries.len() >= workspace::MAX_NEW_GRANTS {
-            return Err(Error::Conflict("guest workspace receipt capacity reached"));
+            return Err(Error::conflict("guest workspace receipt capacity reached"));
         }
 
         let active = self
@@ -289,26 +289,26 @@ impl Mounts {
         for entry in active {
             count += 1;
             if entry.status.binding.attachment == binding.attachment {
-                return Err(Error::Conflict(
+                return Err(Error::conflict(
                     "logical attachment still has an owned mount",
                 ));
             }
             if path::overlap(&entry.status.binding.target, &binding.target) {
-                return Err(Error::Conflict(
+                return Err(Error::conflict(
                     "workspace target overlaps a retained mount",
                 ));
             }
         }
 
         if count >= workspace::MAX_MOUNTS {
-            return Err(Error::Conflict("guest workspace mount capacity reached"));
+            return Err(Error::conflict("guest workspace mount capacity reached"));
         }
 
         if self.entries.values().any(|entry| {
             entry.status.binding.attachment == binding.attachment
                 && entry.status.binding.generation >= binding.generation
         }) {
-            return Err(Error::Conflict("workspace mount generation is stale"));
+            return Err(Error::conflict("workspace mount generation is stale"));
         }
         Ok(None)
     }
@@ -317,14 +317,14 @@ impl Mounts {
         self.entries
             .get(&grant)
             .map(|entry| entry.status.clone())
-            .ok_or(Error::NotFound("unknown workspace mount grant"))
+            .ok_or(Error::not_found("unknown workspace mount grant"))
     }
 
     pub(crate) fn unmount(&mut self, grant: WorkspaceGrantId, force: bool) -> Result<MountStatus> {
         let entry = self
             .entries
             .get_mut(&grant)
-            .ok_or(Error::NotFound("unknown workspace mount grant"))?;
+            .ok_or(Error::not_found("unknown workspace mount grant"))?;
         if entry.status.state == MountState::Detached {
             return Ok(entry.status.clone());
         }
@@ -364,7 +364,7 @@ impl Mounts {
                     match entry
                         .target
                         .as_ref()
-                        .ok_or(Error::NotFound("workspace target ownership missing"))?
+                        .ok_or(Error::not_found("workspace target ownership missing"))?
                         .install(&entry.staging)
                     {
                         Ok(()) => {
@@ -384,7 +384,7 @@ impl Mounts {
                         signal_client(pid)?;
                     }
 
-                    entry.fail(Error::TimedOut("workspace client startup"));
+                    entry.fail(Error::timed_out("workspace client startup timed out"));
                 }
             }
             if entry.status.state == MountState::Detaching {
@@ -416,7 +416,7 @@ impl Mounts {
                         entry.status.state = MountState::Busy;
                         entry.status.message = Some("workspace has open handles".to_owned());
                     }
-                    _ => entry.fail(Error::Internal(
+                    _ => entry.fail(Error::internal(
                         "workspace cleanup failed or exceeded its deadline",
                     )),
                 }
@@ -434,7 +434,7 @@ impl Mounts {
                     entry.status.state,
                     MountState::Detaching | MountState::Detached
                 ) {
-                    entry.fail(Error::Internal(
+                    entry.fail(Error::internal(
                         "workspace client ended; explicit cleanup required",
                     ));
                 }
@@ -468,7 +468,7 @@ impl Entry {
             let path = if self.installed {
                 self.target
                     .as_ref()
-                    .ok_or(Error::NotFound("workspace target ownership missing"))?
+                    .ok_or(Error::not_found("workspace target ownership missing"))?
                     .cleanup_path()
             } else {
                 self.staging.clone()

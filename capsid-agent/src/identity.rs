@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    fs::File,
-    io::{self, Write as _},
-    path::Path,
-};
+use std::{collections::BTreeSet, fs::File, io::Write as _, path::Path};
 
 use capsid_core::{IgnoreNotFound, files};
 use capsid_guest::{Error, Result};
@@ -89,13 +84,13 @@ pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
     if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile
         || stat.st_uid != 0
     {
-        return Err(Error::Corrupt("invalid retained application identity"));
+        return Err(Error::corrupt("invalid retained application identity"));
     }
 
     let saved: SavedOwner =
         serde_json::from_slice(&read_bounded(File::from(file), MAX_OWNER_BYTES)?)?;
     if saved.user != user {
-        return Err(Error::Conflict(
+        return Err(Error::conflict(
             "retained identity differs from the original application user",
         ));
     }
@@ -178,7 +173,7 @@ impl ApplicationRoot {
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
         )?);
         if !file.metadata()?.is_file() {
-            return Err(Error::Invalid("application lookup requires a regular file"));
+            return Err(Error::invalid("application lookup requires a regular file"));
         }
         Ok(file)
     }
@@ -188,17 +183,13 @@ impl ApplicationRoot {
     }
 
     fn account_file(&self, path: &str) -> Result<String> {
-        let file = match self.file(path) {
-            Ok(file) => file,
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(String::new());
-            }
-            Err(error) => return Err(error),
+        let Some(file) = self.file(path).ignore_not_found()? else {
+            return Ok(String::new());
         };
         String::from_utf8(read_bounded(file, MAX_ACCOUNT_BYTES)?)
             .ok()
             .filter(|text| !text.contains('\0'))
-            .ok_or(Error::Corrupt("image account file is invalid"))
+            .ok_or(Error::corrupt("image account file is invalid"))
     }
 
     pub(crate) fn resolve(&self, user: &str) -> Result<Identity> {
@@ -215,7 +206,7 @@ impl ApplicationRoot {
         for line in records(&passwd) {
             let fields = line.split(':').collect::<Vec<_>>();
             if fields.len() != 7 {
-                return Err(Error::Corrupt("invalid image passwd record"));
+                return Err(Error::corrupt("invalid image passwd record"));
             }
 
             let uid = account_id(fields[2])?;
@@ -227,7 +218,7 @@ impl ApplicationRoot {
 
         let uid = numeric
             .or_else(|| entry.as_ref().map(|(_, uid, _)| *uid))
-            .ok_or(Error::NotFound(
+            .ok_or(Error::not_found(
                 "image user was not found in application /etc/passwd",
             ))?;
         let need_groups = group.is_some_and(|g| !g.bytes().all(|b| b.is_ascii_digit()))
@@ -242,7 +233,7 @@ impl ApplicationRoot {
         for line in records(&group_file) {
             let fields = line.split(':').collect::<Vec<_>>();
             if fields.len() != 4 {
-                return Err(Error::Corrupt("invalid image group record"));
+                return Err(Error::corrupt("invalid image group record"));
             }
 
             let gid = account_id(fields[2])?;
@@ -259,7 +250,7 @@ impl ApplicationRoot {
         }
 
         let gid = match group {
-            Some(group) => numeric_id(group)?.or(named_gid).ok_or(Error::NotFound(
+            Some(group) => numeric_id(group)?.or(named_gid).ok_or(Error::not_found(
                 "image group was not found in application /etc/group",
             ))?,
             // An explicit numeric UID without a passwd entry uses GID 0, matching
@@ -268,7 +259,7 @@ impl ApplicationRoot {
         };
         supplementary.remove(&gid);
         if supplementary.len() > MAX_SUPPLEMENTARY_GROUPS {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "image user exceeds 128 supplementary groups",
             ));
         }
@@ -298,7 +289,7 @@ fn account_id(value: &str) -> Result<u32> {
         .parse::<u32>()
         .ok()
         .filter(|id| *id < u32::MAX)
-        .ok_or(Error::Invalid("invalid numeric image user or group ID"))
+        .ok_or(Error::invalid("invalid numeric image user or group ID"))
 }
 
 #[cfg(test)]

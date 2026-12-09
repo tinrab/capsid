@@ -79,7 +79,7 @@ impl Service {
             .custom_flags(OFlags::NOFOLLOW.bits() as i32)
             .open(metadata.join("service.lock"))?;
         lock.try_lock()
-            .map_err(|_| Error::Conflict("another storage service owns this root"))?;
+            .map_err(|_| Error::conflict("another storage service owns this root"))?;
         check_sftp(sftp)?;
         let boot = procfs::boot_id()?;
         let mut journal = Journal::load(&metadata, boot)?;
@@ -124,11 +124,11 @@ impl Service {
             .journal
             .workspaces
             .get(&id)
-            .ok_or(Error::NotFound("unknown workspace"))?;
+            .ok_or(Error::not_found("unknown workspace"))?;
         let usage = quota::quotactl_get(
             QuotaType::USRQUOTA,
             &self.device,
-            i32::try_from(item.uid).map_err(|_| Error::Invalid("invalid storage UID"))?,
+            i32::try_from(item.uid).map_err(|_| Error::invalid("invalid storage UID"))?,
         )?;
         Ok(StorageResult::Workspace {
             workspace: id,
@@ -137,10 +137,10 @@ impl Service {
             state: item.state,
             bytes: usage
                 .occupied_space()
-                .ok_or(Error::Internal("quota byte usage unavailable"))?,
+                .ok_or(Error::internal("quota byte usage unavailable"))?,
             inodes: usage
                 .allocated_inodes()
-                .ok_or(Error::Internal("quota inode usage unavailable"))?,
+                .ok_or(Error::internal("quota inode usage unavailable"))?,
         })
     }
 
@@ -149,7 +149,7 @@ impl Service {
             .journal
             .grants
             .get(&id)
-            .ok_or(Error::NotFound("unknown grant"))?;
+            .ok_or(Error::not_found("unknown grant"))?;
         Ok(StorageResult::Grant {
             grant: grant.clone(),
         })
@@ -157,7 +157,7 @@ impl Service {
 
     fn control(&mut self, request: StorageRequest) -> Result<StorageResult> {
         if request.version != VERSION || request.storage_attempt != self.attempt {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "unsupported storage command or stale storage execution",
             ));
         }
@@ -184,7 +184,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or(Error::NotFound("workspace disappeared"))?
+                        .ok_or(Error::not_found("workspace disappeared"))?
                         .state = StorageState::Ready;
                     self.persist()?;
                 }
@@ -208,7 +208,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or(Error::NotFound("workspace disappeared"))?
+                        .ok_or(Error::not_found("workspace disappeared"))?
                         .state = StorageState::Removed;
                     self.persist()?;
                 }
@@ -228,7 +228,7 @@ impl Service {
                 self.journal
                     .grants
                     .get_mut(&id)
-                    .ok_or(Error::NotFound("grant disappeared"))?
+                    .ok_or(Error::not_found("grant disappeared"))?
                     .state = StorageGrantState::Revoked;
                 self.persist()?;
                 self.grant_result(id)
@@ -242,6 +242,7 @@ impl Service {
             .map_err(Error::from)
             .and_then(|request| self.control(request))
             .unwrap_or_else(|error| StorageResult::Error {
+                category: error.category(),
                 message: reason::of(&error),
             });
         let response = StorageResponse {
@@ -264,7 +265,7 @@ impl Service {
 
     fn check_admission(&self) -> Result<()> {
         if self.poisoned {
-            return Err(Error::Internal(
+            return Err(Error::internal(
                 "storage persistence failed; admission closed",
             ));
         }
@@ -358,7 +359,7 @@ fn storage_capacity(root: &Path, device: &Path) -> Result<u64> {
         || !backing.file_type().is_block_device()
         || backing.rdev() != owned_root.dev()
     {
-        return Err(Error::Conflict(
+        return Err(Error::conflict(
             "storage root must exclusively own its mounted block filesystem",
         ));
     }
@@ -383,9 +384,9 @@ fn storage_capacity(root: &Path, device: &Path) -> Result<u64> {
         .parse::<u64>()
         .ok()
         .and_then(|sectors| sectors.checked_mul(SECTOR_BYTES))
-        .ok_or(Error::Invalid("invalid storage capacity"))?;
+        .ok_or(Error::invalid("invalid storage capacity"))?;
     if filesystem.files() < capacity / BYTES_PER_INODE || capacity < MIN_CAPACITY {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "storage requires the ext4_quota volume profile",
         ));
     }
@@ -399,7 +400,7 @@ fn check_sftp(sftp: &Path) -> Result<()> {
         || binary.mode() & 0o022 != 0
         || binary.len() > MAX_SFTP_BYTES
     {
-        return Err(Error::Invalid(
+        return Err(Error::invalid(
             "SFTP executable must be a bounded root-owned trusted file",
         ));
     }

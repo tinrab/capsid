@@ -1,21 +1,37 @@
 use std::io;
 
+use capsid_core::{Categorized, Category, Failure, io_category};
+
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     #[error(transparent)]
+    Failure(Failure),
+
+    #[error(transparent)]
     Io(#[from] io::Error),
 
     #[error("guest API request failed")]
     Guest(#[from] reqwest::Error),
+}
 
-    #[error("guest API answered {status}: {message}")]
-    Refused { status: u16, message: String },
+impl Error {
+    capsid_core::failure_constructors!(pub(crate));
 
-    #[error("{0}")]
-    Invalid(&'static str),
+    pub(crate) fn category(&self) -> Category {
+        match self {
+            Self::Failure(failure) => failure.category(),
+            Self::Io(error) => io_category(error),
+            Self::Guest(error) => error.status().map_or(Category::Internal, |status| {
+                Category::from_status(status.as_u16())
+            }),
+        }
+    }
+}
 
-    #[error("the script executor stopped")]
-    Stopped,
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
+    }
 }

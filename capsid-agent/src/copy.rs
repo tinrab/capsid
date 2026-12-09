@@ -75,7 +75,7 @@ impl Disk {
                     .iter()
                     .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
             {
-                return Err(Error::Corrupt("unrecognized private copy scratch entry"));
+                return Err(Error::corrupt("unrecognized private copy scratch entry"));
             }
 
             let directory = Root::open(&fd_path(&scratch).join(&*name.to_string_lossy()))?;
@@ -91,7 +91,7 @@ impl Disk {
                 if !name.to_bytes().iter().all(u8::is_ascii_digit)
                     || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
                 {
-                    return Err(Error::Corrupt(
+                    return Err(Error::corrupt(
                         "unrecognized copy scratch payload; collection refused",
                     ));
                 }
@@ -119,7 +119,7 @@ impl Disk {
 
             let stat = fs::statat(&self.journal, name, AtFlags::SYMLINK_NOFOLLOW)?;
             if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
-                return Err(Error::Corrupt(
+                return Err(Error::corrupt(
                     "invalid copy journal ownership or entry type",
                 ));
             }
@@ -130,12 +130,12 @@ impl Disk {
             }
 
             if !name.to_bytes().ends_with(b".json") {
-                return Err(Error::Invalid("invalid copy journal name"));
+                return Err(Error::invalid("invalid copy journal name"));
             }
 
             count += 1;
             if count > copy::MAX_HISTORY {
-                return Err(Error::Conflict("copy journal exceeds its history limit"));
+                return Err(Error::conflict("copy journal exceeds its history limit"));
             }
         }
         Ok(count)
@@ -154,13 +154,13 @@ impl Disk {
         };
         let stat = fs::fstat(&fd)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
-            return Err(Error::Corrupt("invalid copy journal record"));
+            return Err(Error::corrupt("invalid copy journal record"));
         }
 
         let bytes = read_bounded(File::from(fd), MAX_FRAME_BYTES as u64)?;
         let record: Record = serde_json::from_slice(&bytes)?;
         if record.version != capsid_protocol::VERSION {
-            return Err(Error::Corrupt("unsupported copy journal version"));
+            return Err(Error::corrupt("unsupported copy journal version"));
         }
         Ok(Some(record))
     }
@@ -168,7 +168,7 @@ impl Disk {
     fn save(&self, id: RequestId, record: &Record) -> Result<()> {
         let bytes = serde_json::to_vec(record)?;
         if bytes.len() > MAX_FRAME_BYTES {
-            return Err(Error::Corrupt("copy journal record exceeds its limit"));
+            return Err(Error::corrupt("copy journal record exceeds its limit"));
         }
 
         Ok(files::atomic_write_at(
@@ -271,7 +271,7 @@ fn complete(wire: &mut Wire, receipt: Receipt) -> Result<()> {
     write_frame(wire, &Response::Complete { receipt })?;
     let ack: Ack = read_frame(wire)?;
     if ack.request_id != id {
-        return Err(Error::Invalid("copy receipt acknowledgement mismatch"));
+        return Err(Error::invalid("copy receipt acknowledgement mismatch"));
     }
     Ok(())
 }
@@ -443,7 +443,7 @@ fn stream_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
     let entries = layer::write(upper, &mut sent, bytes)?;
     sent.flush()?;
     if sent.length() != bytes || sent.digest() != digest {
-        return Err(Error::Conflict(
+        return Err(Error::conflict(
             "the sandbox's files changed while they were committed",
         ));
     }

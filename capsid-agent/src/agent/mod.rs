@@ -376,6 +376,7 @@ impl Agent {
     pub(crate) fn handle(&mut self, request: GuestRequest) -> GuestResult {
         self.dispatch(request)
             .unwrap_or_else(|error| GuestResult::Error {
+                category: error.category(),
                 message: reason::of(&error),
             })
     }
@@ -383,13 +384,13 @@ impl Agent {
     // Control::respond has already rejected a request in another protocol version.
     fn dispatch(&mut self, request: GuestRequest) -> Result<GuestResult> {
         if request.request_id.is_empty() || request.request_id.len() > MAX_REQUEST_ID_BYTES {
-            return Err(Error::Invalid("request_id must contain 1 to 128 bytes"));
+            return Err(Error::invalid("request_id must contain 1 to 128 bytes"));
         }
 
         // A checkpoint names its own attempts and runs while the application is quiesced.
         if !matches!(request.action, GuestAction::Checkpoint { .. }) {
             if request.attempt_id != self.attempt {
-                return Err(Error::Conflict("run attempt does not match"));
+                return Err(Error::conflict("run attempt does not match"));
             }
 
             if self.checkpoint.is_some()
@@ -398,7 +399,7 @@ impl Agent {
                     GuestAction::Status | GuestAction::Hello | GuestAction::Capabilities
                 )
             {
-                return Err(Error::Conflict("application is quiesced for checkpoint"));
+                return Err(Error::conflict("application is quiesced for checkpoint"));
             }
         }
 
@@ -580,10 +581,10 @@ impl Agent {
 
     fn exec_context(&self, argv: &[String], overrides: &ExecOverrides) -> Result<LaunchContext> {
         let MainProcess::Started { context, .. } = &self.main else {
-            return Err(Error::Conflict("exec requires a running application"));
+            return Err(Error::conflict("exec requires a running application"));
         };
         if !self.forwarding_active() {
-            return Err(Error::Conflict("exec requires a running application"));
+            return Err(Error::conflict("exec requires a running application"));
         }
 
         derive(&self.root, context, argv, overrides)

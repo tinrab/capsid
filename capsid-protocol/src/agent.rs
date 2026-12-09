@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt};
 
-use capsid_core::encoding;
+use capsid_core::{Category, encoding};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -285,6 +285,8 @@ pub enum GuestResult {
     Accepted,
 
     Error {
+        category: Category,
+
         message: String,
     },
 }

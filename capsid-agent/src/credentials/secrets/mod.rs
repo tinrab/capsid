@@ -158,10 +158,12 @@ fn changes<'a>(
         let selector = binding.selector();
         match reply.values.get(&selector) {
             Some(value) if first => {
-                validate_environment_value(&value.value)
-                    .map_err(|error| Error::context(format!("secret {selector}"), error))?;
-                let text = str::from_utf8(&value.value)
-                    .map_err(|error| Error::context(format!("secret {selector}"), error))?;
+                validate_environment_value(&value.value).map_err(|error| {
+                    Error::invalid(format!("invalid secret {selector}")).with_source(error)
+                })?;
+                let text = str::from_utf8(&value.value).map_err(|error| {
+                    Error::invalid(format!("invalid secret {selector}")).with_source(error)
+                })?;
                 changes.environment.insert(name.clone(), text.to_owned());
             }
             // A running process keeps its environment.
@@ -191,7 +193,7 @@ fn changes<'a>(
 }
 
 fn missing(selector: &str) -> Error {
-    Error::Rejected(format!("the host did not deliver secret {selector}"))
+    Error::internal(format!("the host did not deliver secret {selector}"))
 }
 
 fn write(files: &[(&str, &[u8])], directory: &Path, owner: &Identity) -> Result<()> {

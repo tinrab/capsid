@@ -2,14 +2,13 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io::{self, Read},
-    num::ParseIntError,
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, units::MIB};
+use capsid_core::{Category, ErrorReport, Failure, io_category, units::MIB};
 use capsid_guest::transport::Transport;
 use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::{
@@ -58,7 +57,7 @@ const SLACK_DIVISOR: u64 = 4;
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[error(transparent)]
-    Image(#[from] capsid_image::Error),
+    Failure(Failure),
 
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -66,17 +65,34 @@ enum Error {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 
-    #[error("invalid builder output capacity")]
-    Capacity(#[source] ParseIntError),
-
-    #[error("{0}")]
-    Rejected(&'static str),
+    #[error(transparent)]
+    Image(#[from] capsid_image::Error),
 
     #[error(transparent)]
-    Guest(#[from] capsid_guest::Error),
+    Guest(capsid_guest::Error),
+}
 
-    #[error("{0}")]
-    Tool(String),
+impl Error {
+    capsid_core::failure_constructors!(pub(crate));
+
+    fn category(&self) -> Category {
+        match self {
+            Self::Failure(failure) => failure.category(),
+            Self::Io(error) => io_category(error),
+            Self::Json(_) => Category::InvalidInput,
+            Self::Image(error) => error.category().into(),
+            Self::Guest(error) => error.category(),
+        }
+    }
+}
+
+impl From<capsid_guest::Error> for Error {
+    fn from(error: capsid_guest::Error) -> Self {
+        match error {
+            capsid_guest::Error::Io(error) => Self::Io(error),
+            error => Self::Guest(error),
+        }
+    }
 }
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -92,16 +108,16 @@ struct Arguments {
 
 fn builder_attempt() -> Result<AttemptId> {
     capsid_guest::boot::kernel_argument(KERNEL_ARGUMENT)?
-        .ok_or(Error::Rejected(
+        .ok_or(Error::invalid(
             "capsid-builder can run only inside its managed builder guest",
         ))?
         .parse()
-        .map_err(|_| Error::Rejected("invalid builder attempt"))
+        .map_err(|error| Error::invalid("invalid builder attempt").with_source(error))
 }
 
 fn run(attempt: AttemptId, arguments: &Arguments) -> Result<()> {
     if !fs::metadata(OUTPUT_DEVICE)?.file_type().is_block_device() {
-        return Err(Error::Rejected(
+        return Err(Error::invalid(
             "builder output is not its assigned block device",
         ));
     }
@@ -123,7 +139,7 @@ fn run(attempt: AttemptId, arguments: &Arguments) -> Result<()> {
 
 fn unpack(arguments: &Arguments, limits: &ImageLimits) -> Result<VerifiedImage> {
     if fs::metadata(&arguments.archive)?.len() > limits.source_bytes {
-        return Err(Error::Rejected("OCI archive exceeds source byte limit"));
+        return Err(Error::invalid("OCI archive exceeds source byte limit"));
     }
 
     let layout = Path::new(OCI_LAYOUT);
@@ -145,9 +161,9 @@ fn materialize(image: &VerifiedImage, limits: &ImageLimits) -> Result<Outcome> {
     let capacity = fs::read_to_string(OUTPUT_SECTORS)?
         .trim()
         .parse::<u64>()
-        .map_err(Error::Capacity)?
+        .map_err(|error| Error::internal("invalid builder output capacity").with_source(error))?
         .checked_mul(SECTOR_BYTES)
-        .ok_or(Error::Rejected("builder output capacity overflow"))?;
+        .ok_or(Error::internal("builder output capacity overflow"))?;
     let output_bytes = filesystem_size(count, data_bytes, capacity)?;
     status(Command::new(MKE2FS).args([
         "-q",
@@ -190,7 +206,7 @@ fn decide(resolution: &Resolution) -> Result<Action> {
     let listener = Transport::Vsock.listen(ports::BUILDER)?;
     let mut stream = listener
         .accept_within(DECISION_TIMEOUT)?
-        .ok_or(Error::Rejected(
+        .ok_or(Error::timed_out(
             "host did not connect for a builder decision",
         ))?;
     stream.set_read_timeout(Some(DECISION_TIMEOUT))?;
@@ -198,7 +214,7 @@ fn decide(resolution: &Resolution) -> Result<Action> {
     write_frame(&mut stream, resolution)?;
     let decision: Decision = read_frame(&mut stream)?;
     if decision.version != VERSION || decision.attempt != resolution.attempt {
-        return Err(Error::Rejected(
+        return Err(Error::invalid(
             "builder decision has the wrong version or attempt",
         ));
     }
@@ -213,14 +229,14 @@ fn measure_tree(path: &Path, limit: u64) -> Result<(u64, u64)> {
     while let Some(path) = stack.pop() {
         count += 1;
         if count > limit {
-            return Err(Error::Rejected("materialized file count limit exceeded"));
+            return Err(Error::invalid("materialized file count limit exceeded"));
         }
 
         let metadata = fs::symlink_metadata(&path)?;
         if metadata.is_file() && inodes.insert((metadata.dev(), metadata.ino())) {
             bytes = bytes
                 .checked_add(metadata.len().div_ceil(BLOCK_SIZE) * BLOCK_SIZE)
-                .ok_or(Error::Rejected("materialized size overflow"))?;
+                .ok_or(Error::internal("materialized size overflow"))?;
         }
         if metadata.is_dir() {
             for entry in fs::read_dir(path)? {
@@ -240,9 +256,9 @@ fn filesystem_size(files: u64, data_bytes: u64, capacity: u64) -> Result<u64> {
         .and_then(|bytes| bytes.checked_add(JOURNAL_RESERVE))
         .and_then(|bytes| bytes.checked_add(MIB - 1))
         .map(|bytes| (bytes / MIB * MIB).max(MIN_OUTPUT_MIB * MIB))
-        .ok_or(Error::Rejected("materialized size overflow"))?;
+        .ok_or(Error::internal("materialized size overflow"))?;
     if bytes > capacity {
-        return Err(Error::Rejected(
+        return Err(Error::invalid(
             "materialized filesystem exceeds output disk limit",
         ));
     }
@@ -255,7 +271,7 @@ fn status(command: &mut Command) -> Result<()> {
     let mut stderr = child
         .stderr
         .take()
-        .ok_or(Error::Rejected("missing tool stderr"))?;
+        .ok_or(Error::internal("missing tool stderr"))?;
     let mut tail = Vec::with_capacity(2 * STDERR_LIMIT);
     let mut buffer = [0u8; STDERR_LIMIT];
     loop {
@@ -285,7 +301,7 @@ fn status(command: &mut Command) -> Result<()> {
     }
 
     if !status.success() {
-        return Err(Error::Tool(format!(
+        return Err(Error::internal(format!(
             "{} failed: {status}{}",
             command.get_program().to_string_lossy(),
             if detail.is_empty() {
@@ -313,9 +329,7 @@ fn main() -> ExitCode {
     };
     let failure = match &error {
         Error::Image(error) => ImageFailure::new(error.category(), error.report()),
-        Error::Io(error) | Error::Guest(capsid_guest::Error::Io(error)) => {
-            ImageFailure::from_io(error, FailureCategory::ConversionFailed)
-        }
+        Error::Io(error) => ImageFailure::from_io(error, FailureCategory::ConversionFailed),
         error => ImageFailure::new(FailureCategory::ConversionFailed, error.report()),
     };
     if let Ok(report) = serde_json::to_string(&FailureReport {

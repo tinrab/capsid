@@ -285,7 +285,7 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Res
         {
             state
         }
-        StorageResult::Error { message } => return Err(Error::internal(message)),
+        StorageResult::Error { category, message } => return Err(Error::new(category, message)),
         _ => {
             return Err(Error::invalid(
                 "workspace receipt differs from the accepted allocation",

@@ -25,10 +25,10 @@ impl Forwarding {
     pub(crate) fn start(transport: &Transport, ports: &[u16], attempt: AttemptId) -> Result<Self> {
         let ports: BTreeSet<NonZeroU16> = ports
             .iter()
-            .map(|&port| NonZeroU16::new(port).ok_or(Error::Invalid("invalid TCP port")))
+            .map(|&port| NonZeroU16::new(port).ok_or(Error::invalid("invalid TCP port")))
             .collect::<Result<_>>()?;
         if ports.len() > forwarding::MAX_PORTS {
-            return Err(Error::Invalid("too many declared TCP ports"));
+            return Err(Error::invalid("too many declared TCP ports"));
         }
 
         let enabled = Arc::new(AtomicBool::new(false));

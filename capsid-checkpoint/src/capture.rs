@@ -223,7 +223,7 @@ pub fn guest(config: &SupervisorConfig, vm: &Path, action: Action) -> Result<Sta
         {
             Ok(status)
         }
-        GuestResult::Error { message } => Err(Error::internal(message)),
+        GuestResult::Error { category, message } => Err(Error::new(category, message)),
         _ => Err(Error::invalid("unexpected checkpoint barrier response")),
     }
 }

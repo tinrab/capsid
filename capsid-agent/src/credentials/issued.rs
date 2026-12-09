@@ -125,7 +125,7 @@ fn apply(
     let mut environment = BTreeMap::new();
     for (name, binding) in bindings {
         let value = reply.values.get(name).ok_or_else(|| {
-            Error::Rejected(format!("the host did not deliver credential {name}"))
+            Error::internal(format!("the host did not deliver credential {name}"))
         })?;
         let path = directory.join(name);
         prepare(&path, owner)?;

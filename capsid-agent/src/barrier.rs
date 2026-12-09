@@ -43,7 +43,7 @@ impl Barrier {
             || attempt == self.status.source_attempt
             || (self.status.phase == Phase::Bound && attempt != self.status.attempt)
         {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "restored checkpoint or attempt does not match its barrier",
             ));
         }
@@ -55,7 +55,7 @@ impl Barrier {
 
     pub(crate) fn quiesce(&mut self, main: Option<u32>) -> Result<()> {
         if std::process::id() != 1 {
-            return Err(Error::Conflict("checkpoint barrier requires guest PID 1"));
+            return Err(Error::conflict("checkpoint barrier requires guest PID 1"));
         }
 
         self.pause.stop_all()?;
@@ -64,7 +64,7 @@ impl Barrier {
                 .ignore_not_found()?
                 .is_some_and(|task| !task.exited())
         {
-            return Err(Error::Conflict(
+            return Err(Error::conflict(
                 "application exited before checkpoint quiescence",
             ));
         }

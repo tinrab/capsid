@@ -64,7 +64,10 @@ impl Server {
 
         match self.worker.take().map(JoinHandle::join) {
             Some(Ok(Err(error))) => Err(error.into()),
-            _ => Err(Error::Stopped(self.name)),
+            _ => Err(Error::internal(format!(
+                "{} service stopped unexpectedly",
+                self.name
+            ))),
         }
     }
 }

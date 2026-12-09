@@ -64,7 +64,7 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
         for (binding, target) in bindings.iter().zip(&targets) {
             let device = format!("/dev/vd{}", char::from(b'd' + binding.device));
             if !fs::symlink_metadata(&device)?.file_type().is_block_device() {
-                return Err(Error::Invalid("attached volume is not a block device"));
+                return Err(Error::invalid("attached volume is not a block device"));
             }
 
             let mut flags = MsFlags::MS_NODEV | MsFlags::MS_NOSUID;
@@ -128,13 +128,13 @@ impl Mounted {
             .bindings
             .iter()
             .position(|binding| binding.device == device)
-            .ok_or(Error::NotFound("no volume is mounted from that device"))?;
+            .ok_or(Error::not_found("no volume is mounted from that device"))?;
         if self.bindings[index].read_only {
-            return Err(Error::Invalid("a read-only volume cannot be frozen"));
+            return Err(Error::invalid("a read-only volume cannot be frozen"));
         }
         self.roots
             .get(index)
-            .ok_or(Error::NotFound("the volume is no longer mounted"))
+            .ok_or(Error::not_found("the volume is no longer mounted"))
     }
 
     pub(crate) fn freeze(&mut self, device: u8, thaw_after: Duration) -> Result<()> {
@@ -170,7 +170,7 @@ impl Mounted {
         let root = self.writable_root(device)?;
         let mut frozen = capsid_core::sync::lock(&self.frozen);
         if frozen.remove(&device).is_none() {
-            return Err(Error::Conflict("the volume was not frozen"));
+            return Err(Error::conflict("the volume was not frozen"));
         }
 
         set_frozen(root, false)?;
@@ -205,5 +205,12 @@ impl Mounted {
 }
 
 fn unmount_failure(target: &Path, error: Errno) -> Error {
-    Error::context(format!("volume unmount at {}", target.display()), error)
+    let message = format!("volume unmount at {} failed", target.display());
+    // A volume still in use after the wait may unmount on a later try.
+    let failure = if error == Errno::EBUSY {
+        Error::busy(message)
+    } else {
+        Error::internal(message)
+    };
+    failure.with_source(error)
 }

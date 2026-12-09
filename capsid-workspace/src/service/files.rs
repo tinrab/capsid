@@ -27,7 +27,7 @@ pub(crate) fn directory(path: &Path, mode: u32) -> Result<()> {
 
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o777 != mode {
-        return Err(Error::Corrupt(
+        return Err(Error::corrupt(
             "storage metadata directory has unsafe ownership or permissions",
         ));
     }
@@ -40,7 +40,7 @@ impl Service {
             .journal
             .workspaces
             .get(&id)
-            .ok_or(Error::NotFound("unknown workspace"))?;
+            .ok_or(Error::not_found("unknown workspace"))?;
         let root = self.workspace_root(id);
         directory(&root, 0o755)?;
         for name in ["bin", "etc", "dev"] {
@@ -63,7 +63,7 @@ impl Service {
         let null = root.join("dev/null");
         match fs::symlink_metadata(&null).ignore_not_found()? {
             Some(metadata) if metadata.rdev() == makedev(1, 3) => {}
-            Some(_) => return Err(Error::Invalid("invalid workspace null device")),
+            Some(_) => return Err(Error::invalid("invalid workspace null device")),
             None => {
                 mknod(
                     &null,
@@ -81,7 +81,7 @@ impl Service {
         quota::quotactl_set(
             QuotaType::USRQUOTA,
             &self.device,
-            i32::try_from(item.uid).map_err(|_| Error::Invalid("invalid storage UID"))?,
+            i32::try_from(item.uid).map_err(|_| Error::invalid("invalid storage UID"))?,
             &limit,
             QuotaValidFlags::QIF_LIMITS,
         )?;
@@ -93,7 +93,7 @@ impl Service {
         }
 
         if !fs::symlink_metadata(&data)?.is_dir() {
-            return Err(Error::Invalid("workspace data target is not a directory"));
+            return Err(Error::invalid("workspace data target is not a directory"));
         }
 
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;

@@ -111,7 +111,7 @@ fn test_an_init_step_fails_when_it_outlives_its_timeout_or_cannot_start() {
     );
 
     let mut init = Init::new(vec![step("missing", None)]);
-    let progress = init.advance(start, |_| Err(Error::Invalid("no such file")));
+    let progress = init.advance(start, |_| Err(Error::invalid("no such file")));
     assert!(
         matches!(&progress, Progress::Failed { step, reason } if step == "missing" && reason.starts_with("could not start")),
         "{progress:?}"

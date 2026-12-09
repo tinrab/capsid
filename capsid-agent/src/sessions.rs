@@ -133,7 +133,7 @@ impl State {
                     self.signals.push_back(Signal::try_from(signal)?);
                 }
             }
-            _ => return Err(Error::Invalid("invalid input for this command")),
+            _ => return Err(Error::invalid("invalid input for this command")),
         }
         Ok(())
     }
@@ -163,7 +163,7 @@ impl State {
         self.next = self
             .next
             .checked_add(bytes.len() as u64)
-            .ok_or(Error::Conflict("session output offset exhausted"))?;
+            .ok_or(Error::conflict("session output offset exhausted"))?;
         self.output.push_back(Chunk {
             offset,
             stderr,
