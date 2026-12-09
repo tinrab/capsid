@@ -17,7 +17,7 @@ pub use uuid;
 
 pub use conversion::{len_u64, millis};
 pub use enums::UnknownName;
-pub use error::{Categorized, Category};
+pub use error::{Categorized, Category, Failure, category_of, io_category};
 pub use files::IgnoreNotFound;
 pub use poll::poll_until;
 pub use report::{ErrorReport, Report, truncate};
