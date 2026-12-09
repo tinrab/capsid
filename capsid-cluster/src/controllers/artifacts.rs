@@ -1,15 +1,10 @@
 use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom, Write},
+    fs,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
-use capsid_artifact::{
-    ArtifactCache, ManifestSpec, WriterKind,
-    image::{file_digest, import_manifest, transfer_objects},
-};
 use capsid_authority::Authority;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
@@ -19,7 +14,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::Identity;
 use capsid_model::{
-    BackupId, CheckpointId, TransferId,
+    BackupId, CheckpointId,
     checkpoint::{self, Export},
     volume::backup,
 };
@@ -29,7 +24,10 @@ use capsid_transfer::{Part, Retention};
 use capsid_volume::backup as volume_backup;
 use serde::{Deserialize, Serialize};
 
-use crate::controllers::{ControllerConnections, controller_address};
+use crate::{
+    artifacts::{self, read_object_chunk},
+    controllers::{ControllerConnections, controller_address},
+};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 
@@ -81,31 +79,10 @@ pub fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
             offset,
         } => return volume_backup::read(root, backup, &part, offset),
     };
-    let directory = root.image(&image);
-    let manifest = std::fs::read(directory.manifest())?;
-    let Some(object) = object else {
-        return Ok(manifest);
-    };
-    let objects = transfer_objects(&image, &manifest)?;
-    let spec = objects
-        .iter()
-        .find(|spec| spec.digest == object)
-        .ok_or_else(|| Error::denied("object is outside the requested image"))?;
-    if offset >= spec.bytes {
-        return Err(Error::invalid("artifact offset exceeds content"));
+    match object {
+        Some(object) => read_object_chunk(root, &image, &object, offset),
+        None => Ok(fs::read(root.image(&image).manifest())?),
     }
-
-    let mut file = File::open(directory.join(object.hex()))?;
-    if file.metadata()?.len() != spec.bytes {
-        return Err(Error::internal(
-            "cached artifact length differs from its manifest",
-        ));
-    }
-
-    file.seek(SeekFrom::Start(offset))?;
-    let mut bytes = Vec::with_capacity(CHUNK_BYTES);
-    file.take(CHUNK_BYTES as u64).read_to_end(&mut bytes)?;
-    Ok(bytes)
 }
 
 pub async fn run(root: PathBuf, authority: Authority, connections: Arc<ControllerConnections>) {
@@ -187,30 +164,16 @@ async fn replicate(
         return Ok(());
     }
 
-    let identity = Identity::load(root)?;
-    let mut failure = None;
-    for image in missing {
-        let mut fetched = false;
-        let mut reports = Vec::new();
-        for peer in &peers {
-            match fetch(root, connections, &identity, peer, &image).await {
-                Ok(()) => {
-                    fetched = true;
-                    break;
-                }
-                Err(error) => {
-                    reports.push(format!("{peer}: {}", error.report()));
-                    failure = Some(error);
-                }
-            }
-        }
-        if !fetched && let Some(error) = failure.take() {
+    let identity = &Identity::load(root)?;
+    for image in &missing {
+        let fetched = first_peer(&peers, |peer| {
+            fetch_image(root, connections, identity, peer, image)
+        })
+        .await;
+        if let Err(Unavailable { reports, error }) = fetched {
             return Err(Error::failure(
                 error.category(),
-                format!(
-                    "image {image} is unavailable from every peer ({})",
-                    reports.join("; ")
-                ),
+                format!("image {image} is unavailable from every peer ({reports})"),
             )
             .with_source(error));
         }
@@ -218,33 +181,30 @@ async fn replicate(
 
     // A bundle that no peer holds does not hold back the others.
     let mut unavailable = Vec::new();
-    for id in bundles {
-        let mut reports = Vec::new();
-        for peer in &peers {
-            match fetch_bundle(root, connections, &identity, peer, &id).await {
-                Ok(()) => {
-                    reports.clear();
-                    break;
-                }
-                Err(error) => reports.push(format!("{peer}: {}", error.report())),
-            }
-        }
-
-        if !reports.is_empty() {
-            unavailable.push(format!("bundle {id} ({})", reports.join("; ")));
+    for id in &bundles {
+        let fetched = first_peer(&peers, |peer| {
+            artifacts::fetch_bundle(root, id, move |offset| {
+                let fetch = Fetch::Bundle {
+                    bundle: id.clone(),
+                    offset,
+                };
+                async move { request(connections, identity, peer, &fetch).await }
+            })
+        })
+        .await;
+        if let Err(Unavailable { reports, .. }) = fetched {
+            unavailable.push(format!("bundle {id} ({reports})"));
         }
     }
 
-    let identity = &identity;
-    for manifest in exported {
-        let mut reports = Vec::new();
-        for peer in &peers {
-            let fetched = checkpoints::fetch(
+    for manifest in &exported {
+        let fetched = first_peer(&peers, |peer| {
+            checkpoints::fetch(
                 root,
                 manifest.id,
-                Some(&manifest),
+                Some(manifest),
                 Retention::Keep,
-                |part, offset| {
+                move |part, offset| {
                     let fetch = Fetch::Checkpoint {
                         checkpoint: manifest.id,
                         part,
@@ -253,29 +213,16 @@ async fn replicate(
                     async move { request(connections, identity, peer, &fetch).await }
                 },
             )
-            .await;
-            match fetched {
-                Ok(()) => {
-                    reports.clear();
-                    break;
-                }
-                Err(error) => reports.push(format!("{peer}: {}", error.report())),
-            }
-        }
-
-        if !reports.is_empty() {
-            unavailable.push(format!(
-                "checkpoint {} ({})",
-                manifest.id,
-                reports.join("; ")
-            ));
+        })
+        .await;
+        if let Err(Unavailable { reports, .. }) = fetched {
+            unavailable.push(format!("checkpoint {} ({reports})", manifest.id));
         }
     }
 
-    for record in backups {
-        let mut reports = Vec::new();
-        for peer in &peers {
-            let fetched = volume_backup::fetch(root, &record, |part, offset| {
+    for record in &backups {
+        let fetched = first_peer(&peers, |peer| {
+            volume_backup::fetch(root, record, move |part, offset| {
                 let fetch = Fetch::Backup {
                     backup: record.id,
                     part,
@@ -283,18 +230,10 @@ async fn replicate(
                 };
                 async move { request(connections, identity, peer, &fetch).await }
             })
-            .await;
-            match fetched {
-                Ok(()) => {
-                    reports.clear();
-                    break;
-                }
-                Err(error) => reports.push(format!("{peer}: {}", error.report())),
-            }
-        }
-
-        if !reports.is_empty() {
-            unavailable.push(format!("backup {} ({})", record.id, reports.join("; ")));
+        })
+        .await;
+        if let Err(Unavailable { reports, .. }) = fetched {
+            unavailable.push(format!("backup {} ({reports})", record.id));
         }
     }
 
@@ -307,39 +246,34 @@ async fn replicate(
     Ok(())
 }
 
-async fn fetch_bundle(
-    root: &Path,
-    connections: &ControllerConnections,
-    identity: &Identity,
-    peer: &str,
-    id: &ContentDigest,
-) -> Result<()> {
-    let mut stream = Vec::new();
-    loop {
-        let bytes = request(
-            connections,
-            identity,
-            peer,
-            &Fetch::Bundle {
-                bundle: id.clone(),
-                offset: stream.len() as u64,
-            },
-        )
-        .await?;
-        let last = bytes.len() < CHUNK_BYTES;
-        stream.extend_from_slice(&bytes);
-        if stream.len() as u64 > bundle::MAX_STREAM_BYTES {
-            return Err(Error::quota_exceeded("bundle stream exceeds its bound"));
-        }
+// What every peer answered when none had an artifact.
+struct Unavailable {
+    reports: String,
 
-        if last {
-            break;
+    error: Error,
+}
+
+// Tries each peer in turn until one succeeds.
+async fn first_peer<'a, F, R>(peers: &'a [String], mut attempt: F) -> Result<(), Unavailable>
+where
+    F: FnMut(&'a str) -> R,
+    R: Future<Output = Result<()>>,
+{
+    let mut reports = Vec::new();
+    let mut last = None;
+    for peer in peers {
+        match attempt(peer).await {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                reports.push(format!("{peer}: {}", error.report()));
+                last = Some(error);
+            }
         }
     }
-
-    // Storing checks the stream against its identity.
-    tokio::task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
-    Ok(())
+    Err(Unavailable {
+        reports: reports.join("; "),
+        error: last.unwrap_or_else(|| Error::not_found("no controller peer is known")),
+    })
 }
 
 async fn request(
@@ -354,7 +288,7 @@ async fn request(
         .await
 }
 
-async fn fetch(
+async fn fetch_image(
     root: &Path,
     connections: &ControllerConnections,
     identity: &Identity,
@@ -372,71 +306,15 @@ async fn fetch(
         },
     )
     .await?;
-    // Checks that the manifest is the one its identity names.
-    let objects = transfer_objects(image, &manifest)?;
-    let cache = ArtifactCache::open(root);
-    let transfer = TransferId::new();
-    let writer = tokio::task::block_in_place(|| {
-        cache.reserve(
-            transfer,
-            objects.clone(),
-            Some(ManifestSpec {
-                digest: image.clone(),
-                bytes: manifest.len() as u64,
-            }),
-            WriterKind::Transfer,
-        )
-    })?;
-    for object in &objects {
-        let existing = root.artifact(&object.digest);
-        let cached = tokio::task::block_in_place(|| -> Result<bool> {
-            Ok(existing.is_file()
-                && existing.metadata()?.len() == object.bytes
-                && file_digest(&existing)? == object.digest)
-        })?;
-        if cached {
-            continue;
-        }
-
-        let mut staging = tokio::task::block_in_place(|| -> Result<_> {
-            Ok(tempfile::NamedTempFile::new_in(writer.staging()?)?)
-        })?;
-        let mut offset = 0;
-        while offset < object.bytes {
-            let bytes = request(
-                connections,
-                identity,
-                peer,
-                &Fetch::Image {
-                    image: image.clone(),
-                    object: Some(object.digest.clone()),
-                    offset,
-                },
-            )
-            .await?;
-            let expected = (object.bytes - offset).min(CHUNK_BYTES as u64) as usize;
-            if bytes.len() != expected {
-                return Err(Error::invalid(
-                    "artifact chunk length differs from its manifest",
-                ));
-            }
-
-            tokio::task::block_in_place(|| staging.write_all(&bytes))?;
-            offset += bytes.len() as u64;
-        }
-
-        tokio::task::block_in_place(|| -> Result<()> {
-            staging.as_file().sync_all()?;
-            // Publication verifies the object's digest.
-            writer.publish(object, staging.path())
-        })?;
-    }
-    tokio::task::block_in_place(|| -> Result<()> {
-        import_manifest(root, image, &manifest, &writer)?;
-        writer.finish()?;
-        cache.lock()?.consume(transfer)?;
-        Ok(())
+    artifacts::fetch_image(root, image, &manifest, |object, offset| {
+        let fetch = Fetch::Image {
+            image: image.clone(),
+            object: Some(object.clone()),
+            offset,
+        };
+        async move { request(connections, identity, peer, &fetch).await }
     })
+    .await
 }
 
 #[cfg(test)]

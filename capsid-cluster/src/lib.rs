@@ -1,4 +1,5 @@
 pub mod agent;
+mod artifacts;
 pub mod attachments;
 mod bootstrap;
 pub mod controllers;
