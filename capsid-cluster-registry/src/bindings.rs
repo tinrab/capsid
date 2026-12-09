@@ -6,7 +6,7 @@ use capsid_identity::{MemberInfo, PeerDigest};
 use capsid_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis, versions};
 use capsid_p2p::PeerId;
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 
 use crate::{Registry, authorize, ensure_capacity};
 
@@ -241,7 +241,7 @@ impl Registry {
 }
 
 fn retained_receipt(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     request: &BindRequest,
     hash: &ContentDigest,
 ) -> Result<Option<Binding>> {
@@ -260,7 +260,7 @@ fn retained_receipt(
     Ok(Some(serde_json::from_str(&record)?))
 }
 
-fn reserve_receipt(tx: &Transaction<'_>, node: NodeId, current: UnixMillis) -> Result<()> {
+fn reserve_receipt(tx: &Connection, node: NodeId, current: UnixMillis) -> Result<()> {
     records::execute(tx, DELETE_EXPIRED_RECEIPTS, [current])?;
     ensure_capacity(
         tx,
@@ -271,7 +271,7 @@ fn reserve_receipt(tx: &Transaction<'_>, node: NodeId, current: UnixMillis) -> R
     )
 }
 
-fn previous_binding(tx: &Transaction<'_>, node: NodeId) -> Result<Option<Binding>> {
+fn previous_binding(tx: &Connection, node: NodeId) -> Result<Option<Binding>> {
     let previous: Option<String> = records::value(tx, PEER_BINDING_BY_NODE, [node])?;
     if let Some(record) = previous {
         return Ok(Some(serde_json::from_str(&record)?));
@@ -288,7 +288,7 @@ fn previous_binding(tx: &Transaction<'_>, node: NodeId) -> Result<Option<Binding
 }
 
 fn retire(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     previous: Option<&Binding>,
     expected: PeerId,
     request: &BindRequest,
@@ -316,7 +316,7 @@ fn retire(
     Ok(())
 }
 
-fn check_peer_key(tx: &Transaction<'_>, peer: PeerId, node: NodeId) -> Result<()> {
+fn check_peer_key(tx: &Connection, peer: PeerId, node: NodeId) -> Result<()> {
     let retired: bool = records::exists(tx, PEER_KEY_RETIRED, [peer.to_string()])?;
     if retired {
         return Err(Error::denied("peer key has been retired"));

@@ -16,7 +16,7 @@ use capsid_model::{
 };
 use capsid_placement::node::{Capability, Ingress, Report};
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -123,7 +123,7 @@ impl Registry {
     // Authorizes the caller and loads the session it reports under.
     fn authorize_session(
         identity: &Identity,
-        tx: &Transaction<'_>,
+        tx: &Connection,
         peer: &PeerDigest,
         session: WorkerSession,
         epoch: NonZeroU64,
@@ -334,7 +334,7 @@ impl Registry {
 
     fn check_report(
         identity: &Identity,
-        tx: &Transaction<'_>,
+        tx: &Connection,
         peer: &PeerDigest,
         member: &MemberInfo,
         stored: &Stored,

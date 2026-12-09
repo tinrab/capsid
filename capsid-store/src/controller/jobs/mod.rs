@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind, RequestId,
@@ -107,7 +106,7 @@ pub(crate) fn removed(connection: &Connection, workload: &Workload) -> Result<()
 }
 
 pub(crate) fn deleting(
-    connection: &Transaction<'_>,
+    connection: &Connection,
     workload: &Workload,
     boot: &BootTime,
 ) -> Result<()> {
@@ -116,7 +115,7 @@ pub(crate) fn deleting(
 
 // Removal admits only a stopped instance, so its run never becomes unknown
 // here and needs no boot time.
-pub(crate) fn instance_removing(connection: &Transaction<'_>, instance: &Instance) -> Result<()> {
+pub(crate) fn instance_removing(connection: &Connection, instance: &Instance) -> Result<()> {
     if let Some(workload) = workloads::owner(connection, instance.id)? {
         settle_removal(connection, &workload, None)?;
     }
@@ -126,7 +125,7 @@ pub(crate) fn instance_removing(connection: &Transaction<'_>, instance: &Instanc
 // Ends the run of a job that is being removed. A run whose instance went
 // unknown before it was watched records `boot` as the time it started.
 fn settle_removal(
-    connection: &Transaction<'_>,
+    connection: &Connection,
     workload: &Workload,
     boot: Option<&BootTime>,
 ) -> Result<()> {
@@ -186,7 +185,7 @@ fn settle_removal(
     update_run(connection, &run)
 }
 
-fn selected(tx: &Transaction<'_>, expected: &Run) -> Result<Option<Workload>> {
+fn selected(tx: &Connection, expected: &Run) -> Result<Option<Workload>> {
     let workload = workloads::find(tx, expected.workload)?;
     if workload.job != Some(expected.id)
         || matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)

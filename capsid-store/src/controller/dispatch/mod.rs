@@ -4,7 +4,6 @@ use std::{
     num::NonZeroU64,
 };
 
-use capsid_authority::Transaction;
 use capsid_core::is_default;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -592,11 +591,7 @@ pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result
         }))
 }
 
-fn next_command(
-    tx: &Transaction<'_>,
-    channel: &Channel,
-    instance: Instance,
-) -> Result<Option<Command>> {
+fn next_command(tx: &Connection, channel: &Channel, instance: Instance) -> Result<Option<Command>> {
     let old = assignment(tx, instance.id)?;
     let mut attempts: Vec<Attempt> = records::list(tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
     attempts.push(Attempt {

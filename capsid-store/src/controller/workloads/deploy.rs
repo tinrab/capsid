@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     JobRunId, ProjectId, RequestId, RevisionId, Valid, VolumeMount, WorkloadId,
@@ -166,7 +165,7 @@ fn replayed_rollback(
 }
 
 fn admit_deployment(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     home: Option<ProjectId>,
     project: ProjectId,
     spec: &Spec,
@@ -179,7 +178,7 @@ fn admit_deployment(
     private_network::validate_attachment(tx, project, spec.template.launch.private_network.as_ref())
 }
 
-fn redeclare(tx: &Transaction<'_>, mut workload: Workload, spec: &Spec) -> Result<Workload> {
+fn redeclare(tx: &Connection, mut workload: Workload, spec: &Spec) -> Result<Workload> {
     if job_groups::membership(tx, workload.id)?.is_some() {
         return Err(StoreError::conflict(
             "group members are immutable; replay their accepted submission or use workload retry",
@@ -229,7 +228,7 @@ fn redeclare(tx: &Transaction<'_>, mut workload: Workload, spec: &Spec) -> Resul
 }
 
 fn declare(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     by: &Requester,
     project: ProjectId,
     spec: &Spec,
@@ -269,7 +268,7 @@ fn declare(
 }
 
 pub(crate) fn deploy(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     by: &Requester,
     project: ProjectId,
     id: RequestId,
@@ -356,11 +355,7 @@ pub(crate) fn admit_replicas(
     )
 }
 
-fn rollback_template(
-    tx: &Transaction<'_>,
-    workload: &Workload,
-    prior: &Revision,
-) -> Result<Template> {
+fn rollback_template(tx: &Connection, workload: &Workload, prior: &Revision) -> Result<Template> {
     // A revision of another workload, perhaps another project's, reads as
     // missing.
     if prior.workload != workload.id {
@@ -395,7 +390,7 @@ fn rollback_template(
 // Moves a workload back to an earlier revision of its own; the caller starts
 // the rollout.
 pub(crate) fn roll_back(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     selected: RevisionId,
 ) -> Result<()> {

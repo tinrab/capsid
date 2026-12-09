@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, ObservedState, ReporterEpoch, RequestId, WorkloadId,
@@ -522,7 +521,7 @@ impl ControllerStore {
 }
 
 pub(crate) fn commit_retirement(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     control: &Control,
     decision: &Decision,

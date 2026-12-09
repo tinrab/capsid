@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, OperationKind,
@@ -408,7 +407,7 @@ pub(crate) fn observe_worker(
 
 // Records a checkpoint of a running instance and the stop that captures it.
 pub(crate) fn insert(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     request: &CreateRequest,
     instance: &Instance,
     created_by: Option<Principal>,

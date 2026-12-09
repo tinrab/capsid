@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use capsid_authority::Transaction;
 use capsid_core::units::MINUTE_MS;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
@@ -232,7 +231,7 @@ fn spare(connection: &Connection, project: ProjectId, inputs: &mut Inputs<'_>) -
 // Holds the worker for `request` and stops the victims: a service replica
 // retires and its workload starts another, and any other instance stops.
 pub(crate) fn preempt(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,

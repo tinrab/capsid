@@ -1,6 +1,5 @@
 use std::cmp::Reverse;
 
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
@@ -142,7 +141,7 @@ pub(crate) fn validate_template_change(
     Ok(())
 }
 
-pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
+pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Result<()> {
     // A system replica belongs to its worker; `reconcile_system` retires it
     // once the worker is lost, and nothing replaces it elsewhere.
     if workload.system {
@@ -218,11 +217,7 @@ pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) 
     Ok(())
 }
 
-pub(crate) fn retire(
-    tx: &Transaction<'_>,
-    replica: &mut Replica,
-    drain_timeout_ms: u64,
-) -> Result<()> {
+pub(crate) fn retire(tx: &Connection, replica: &mut Replica, drain_timeout_ms: u64) -> Result<()> {
     replica.state = State::Retiring {
         stop: RequestId::new(),
         remove: RequestId::new(),
@@ -261,7 +256,7 @@ pub(crate) fn active(replica: &Replica) -> bool {
 // Retires the replicas past the desired count: unhealthy and unsettled ones
 // first, or, for a stateful workload, the highest ordinals, so that the
 // ordinals left are 0 to N - 1 and keep their volumes.
-fn retire_excess(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
+fn retire_excess(tx: &Connection, workload: &mut Workload) -> Result<()> {
     let stateful = revision(tx, workload.revision)?.spec.stateful();
     let mut candidates = Vec::new();
     for (index, replica) in workload
@@ -315,7 +310,7 @@ fn free_ordinal(workload: &Workload) -> Result<u16> {
 
 // Adds a pending replica with `ordinal`, or with the lowest free one.
 pub(crate) fn add_replica(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     run_request: RequestId,
     ordinal: Option<u16>,
@@ -348,7 +343,7 @@ pub(crate) fn add_replica(
     Ok(())
 }
 
-pub(crate) fn reconcile_slots(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
+pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Result<()> {
     if workload.job.is_none() {
         workload
             .replicas
@@ -392,7 +387,7 @@ pub(crate) fn reconcile_slots(tx: &Transaction<'_>, workload: &mut Workload) -> 
 // and no more than the canaries until the update is promoted. A paused,
 // failed, or reverting update starts none.
 pub(crate) fn start_rollout(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     wall: UnixMillis,
 ) -> Result<()> {

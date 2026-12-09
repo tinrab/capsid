@@ -10,7 +10,6 @@ mod rollout;
 pub(crate) mod scaling;
 pub(crate) mod system;
 
-use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
@@ -259,7 +258,7 @@ pub(crate) fn manual_stop(connection: &Connection, instance: &Instance) -> Resul
 }
 
 fn cleanup_request(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     instance: InstanceId,
     request: RequestId,
     action: OperationKind,

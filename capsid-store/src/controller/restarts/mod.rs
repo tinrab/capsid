@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, OperationKind, RequestId,
@@ -6,6 +5,7 @@ use capsid_model::{
     time::BootTime,
 };
 use capsid_placement::Candidate;
+use rusqlite::Connection;
 
 use crate::controller::{
     ControllerStore, dispatch,
@@ -108,7 +108,7 @@ impl ControllerStore {
 // Starts a stopped instance again: on its own worker, or on another when that
 // worker was lost.
 pub(crate) fn start_again(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     instance: &Instance,
     candidates: &[Candidate],
     request: RequestId,

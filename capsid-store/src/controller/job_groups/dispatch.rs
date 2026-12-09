@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, JobRunId, ObservedState,
@@ -9,7 +8,7 @@ use capsid_model::{
     time::BootTime,
     workload::{Lifecycle, State as ReplicaState},
 };
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use crate::controller::{
     ControllerStore,
@@ -59,7 +58,7 @@ struct Eligible {
 }
 
 fn observe_member(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     observation: &Observation,
     boot: &BootTime,
 ) -> Result<Option<Eligible>> {
@@ -125,7 +124,7 @@ fn observe_member(
     )
 }
 
-fn release(tx: &Transaction<'_>, member: &mut Membership, run: &Run) -> Result<()> {
+fn release(tx: &Connection, member: &mut Membership, run: &Run) -> Result<()> {
     if matches!(run.state, JobState::Retrying { .. }) {
         let order = next_order(tx)?;
         records::execute(tx, REQUEUE, params![order, member.workload])?;
@@ -138,7 +137,7 @@ fn release(tx: &Transaction<'_>, member: &mut Membership, run: &Run) -> Result<(
     Ok(())
 }
 
-fn dispatch(tx: &Transaction<'_>, groups: &mut [Group], mut eligible: Vec<Eligible>) -> Result<()> {
+fn dispatch(tx: &Connection, groups: &mut [Group], mut eligible: Vec<Eligible>) -> Result<()> {
     eligible.sort_by_key(|candidate| candidate.member.queue_order);
     let mut last: u64 = groups
         .iter()
@@ -178,7 +177,7 @@ fn dispatch(tx: &Transaction<'_>, groups: &mut [Group], mut eligible: Vec<Eligib
     Ok(())
 }
 
-fn settle(tx: &Transaction<'_>, group: &mut Group) -> Result<()> {
+fn settle(tx: &Connection, group: &mut Group) -> Result<()> {
     let mut all_finished = true;
     let mut all_removed = true;
     for member in &members(tx, Some(group.id))? {

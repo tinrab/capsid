@@ -6,7 +6,7 @@ use capsid_error::{Error, Result};
 use capsid_identity::{CERT_TTL, Certificate, Identity};
 use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, params};
 
 use crate::{
     Registry,
@@ -66,7 +66,7 @@ struct Accepted {
     certificate: Option<String>,
 }
 
-fn token_record(tx: &Transaction<'_>, hash: &ContentDigest) -> Result<Option<TokenRecord>> {
+fn token_record(tx: &Connection, hash: &ContentDigest) -> Result<Option<TokenRecord>> {
     Ok(records::row(tx, TOKEN_BY_HASH, [hash], |r| {
         let accepted = match r.get::<_, Option<NodeId>>(2)? {
             Some(node) => Some(Accepted {
@@ -214,7 +214,7 @@ impl Registry {
 
     fn issue_enrollment(
         identity: &Identity,
-        tx: &Transaction<'_>,
+        tx: &Connection,
         request: &Enrollment,
         current: UnixMillis,
     ) -> Result<Certificate> {
@@ -240,7 +240,7 @@ impl Registry {
 }
 
 fn replay_enrollment(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     request: &Enrollment,
     csr: &ContentDigest,
     accepted: Accepted,

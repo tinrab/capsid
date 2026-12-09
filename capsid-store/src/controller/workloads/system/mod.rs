@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use capsid_authority::Transaction;
 use capsid_database::Result;
 use capsid_model::{
     NodeId, RequestId, WorkloadId,
@@ -8,6 +7,7 @@ use capsid_model::{
     workload::{Lifecycle, MAX_OWNED_REPLICAS, MAX_SYSTEM_REPLICAS, Placement, Template, Workload},
 };
 use capsid_placement::{Candidate, Demand, covers};
+use rusqlite::Connection;
 
 use crate::controller::{
     ControllerStore, drain, failure,
@@ -44,7 +44,7 @@ impl ControllerStore {
 }
 
 pub(crate) fn follow_workers(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     candidates: &[Candidate],
 ) -> Result<()> {
@@ -90,7 +90,7 @@ pub(crate) fn follow_workers(
 // that are not draining or unavailable, and that pass `covers`, up to
 // `MAX_SYSTEM_REPLICAS` in node order.
 fn covered(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &Workload,
     template: &Template,
     candidates: &[Candidate],

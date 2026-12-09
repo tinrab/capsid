@@ -3,7 +3,6 @@ use std::{
     str,
 };
 
-use capsid_authority::Transaction;
 use capsid_core::units::DAY_MS;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
@@ -173,7 +172,7 @@ fn credential(connection: &Connection, id: CredentialId) -> Result<Option<Creden
     records::get(connection, CREDENTIAL, [id])
 }
 
-fn put_credential(tx: &Transaction<'_>, credential: &Credential) -> Result<()> {
+fn put_credential(tx: &Connection, credential: &Credential) -> Result<()> {
     records::execute(
         tx,
         UPDATE_CREDENTIAL,
@@ -609,7 +608,7 @@ impl ControllerStore {
 // A new credential for the instance's attempt, with its password sealed
 // before anything reaches the database.
 fn create(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     root: &SealingKey,
     authority: Uuid,
     instance: &Instance,

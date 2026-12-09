@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     publication::SPLIT_PERCENT,
@@ -8,6 +7,7 @@ use capsid_model::{
         Workload,
     },
 };
+use rusqlite::Connection;
 
 use crate::controller::{
     instances,
@@ -35,7 +35,7 @@ struct Survey {
     complete: bool,
 }
 
-fn survey(tx: &Transaction<'_>, workload: &Workload) -> Result<Survey> {
+fn survey(tx: &Connection, workload: &Workload) -> Result<Survey> {
     let generation = workload.template_generation;
     let mut survey = Survey {
         updated: 0,
@@ -103,7 +103,7 @@ fn deadline(settings: &UpdateSettings, from: UnixMillis) -> Option<UnixMillis> {
 // replicas: an update succeeds once every replica serves the revision,
 // pauses after its canaries, and fails on a failed replica or a missed
 // progress deadline. A new template generation starts a new status.
-pub(crate) fn track(tx: &Transaction<'_>, workload: &mut Workload, wall: UnixMillis) -> Result<()> {
+pub(crate) fn track(tx: &Connection, workload: &mut Workload, wall: UnixMillis) -> Result<()> {
     if workload.job.is_some() || workload.state != Lifecycle::Active {
         return Ok(());
     }
@@ -208,7 +208,7 @@ pub(crate) fn set_traffic(workload: &mut Workload, percent: u8) -> Result<()> {
 // Halts the update and aborts the rollouts it started. With `auto_revert`,
 // the workload goes back to its last healthy revision once those rollouts
 // settle, unless this update is itself a revert.
-fn fail(tx: &Transaction<'_>, workload: &mut Workload, reason: String) -> Result<()> {
+fn fail(tx: &Connection, workload: &mut Workload, reason: String) -> Result<()> {
     let healthy = workload.healthy;
     let auto_revert = workload.update.auto_revert;
     let Some(status) = workload.update_status.as_mut() else {
@@ -238,11 +238,7 @@ fn fail(tx: &Transaction<'_>, workload: &mut Workload, reason: String) -> Result
 
 // Rolls a workload whose update is reverting back to its healthy revision,
 // once no replica is mid-rollout.
-pub(crate) fn revert(
-    tx: &Transaction<'_>,
-    workload: &mut Workload,
-    wall: UnixMillis,
-) -> Result<()> {
+pub(crate) fn revert(tx: &Connection, workload: &mut Workload, wall: UnixMillis) -> Result<()> {
     let Some(UpdateStatus {
         template_generation,
         revision: failed,

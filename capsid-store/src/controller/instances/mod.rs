@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
@@ -641,7 +640,7 @@ fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<O
 }
 
 pub(crate) fn request_in_transaction(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     home: Option<ProjectId>,
     id: InstanceId,
     request: RequestId,
@@ -960,7 +959,7 @@ fn begin_attempt(
 }
 
 fn apply_operation(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     instance: &mut Instance,
     operation: &Operation,
     origin: Origin<'_>,

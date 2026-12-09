@@ -1,4 +1,3 @@
-use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, RevisionId, WorkloadId,
@@ -49,7 +48,7 @@ pub(crate) fn insert_launch(
 
 // Puts a replica whose rollout aborts back on the instance it had, and
 // cancels the candidate.
-fn restore_previous(tx: &Transaction<'_>, replica: &mut Replica, rollout: &Rollout) -> Result<()> {
+fn restore_previous(tx: &Connection, replica: &mut Replica, rollout: &Rollout) -> Result<()> {
     if replica.run_request == rollout.selection.run_request {
         replica.generation = rollout.previous_generation;
         replica.revision = rollout.previous.revision;
@@ -76,11 +75,7 @@ fn restore_previous(tx: &Transaction<'_>, replica: &mut Replica, rollout: &Rollo
 
 // Aborts a replica's rollout that has not yet stopped the instance it
 // replaces; one already retiring finishes.
-pub(crate) fn abort_rollout(
-    tx: &Transaction<'_>,
-    replica: &mut Replica,
-    reason: &str,
-) -> Result<()> {
+pub(crate) fn abort_rollout(tx: &Connection, replica: &mut Replica, reason: &str) -> Result<()> {
     let Some(rollout) = replica.rollout.clone() else {
         return Ok(());
     };
@@ -106,7 +101,7 @@ pub(crate) fn abort_rollout(
 }
 
 pub(crate) fn begin_rollout(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     replica_id: ReplicaId,
     selected: Selection,
@@ -146,7 +141,7 @@ pub(crate) fn begin_rollout(
 // Replaces each workload's replicas one at a time, as a rollout of the same
 // template does, when its revision restarts on a new revision of `secret`.
 pub(crate) fn restart_for_secret(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workloads: &[WorkloadId],
     secret: &str,
     wall: UnixMillis,
@@ -174,7 +169,7 @@ pub(crate) fn restart_for_secret(
 // Moves a workload to a new revision of `current`'s spec that runs the same
 // image, for a rollout that replaces every replica.
 pub(crate) fn renew_revision(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     current: &Revision,
 ) -> Result<()> {
@@ -261,11 +256,7 @@ fn migration_target(
     Ok(None)
 }
 
-fn start_node_migration(
-    tx: &Transaction<'_>,
-    workload: &mut Workload,
-    wall: UnixMillis,
-) -> Result<()> {
+fn start_node_migration(tx: &Connection, workload: &mut Workload, wall: UnixMillis) -> Result<()> {
     if migration_blocked(tx, workload)? {
         return Ok(());
     }
@@ -297,7 +288,7 @@ fn start_node_migration(
 }
 
 pub(crate) fn retire_selected(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     target: &PublicationTarget,
 ) -> Result<()> {
@@ -322,7 +313,7 @@ pub(crate) fn retire_selected(
 }
 
 pub(crate) fn scale_in_transaction(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workload: &mut Workload,
     replicas: u16,
     wall: UnixMillis,

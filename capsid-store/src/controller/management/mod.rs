@@ -1,6 +1,5 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
-use capsid_authority::Transaction;
 use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -88,7 +87,7 @@ pub(crate) fn intents(connection: &Connection, instance: InstanceId) -> Result<V
 }
 
 pub(crate) fn publish(
-    connection: &Transaction<'_>,
+    connection: &Connection,
     instance: InstanceId,
     sequence: NonZeroU64,
 ) -> Result<()> {
@@ -101,7 +100,7 @@ pub(crate) fn publish(
     Ok(())
 }
 
-fn put_lease(connection: &Transaction<'_>, lease: &ManagementLease) -> Result<()> {
+fn put_lease(connection: &Connection, lease: &ManagementLease) -> Result<()> {
     records::execute(
         connection,
         PUT_LEASE,
@@ -167,7 +166,7 @@ pub(crate) fn observed_leases(
 }
 
 pub(crate) fn apply_observations(
-    connection: &Transaction<'_>,
+    connection: &Connection,
     planned: &[ManagementLease],
 ) -> Result<()> {
     for lease in planned {

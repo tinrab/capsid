@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, ObservedState, RelocationId, RequestId,
@@ -116,7 +115,7 @@ pub(crate) fn drain_pending(
 // volumes cannot be checkpointed; it stops, its volumes move, and it starts
 // again on the target. Any other sandbox pauses in a checkpoint.
 fn first_step(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     instance: &Instance,
     workload: Option<&Workload>,
     lost: bool,
