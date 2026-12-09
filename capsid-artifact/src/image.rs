@@ -406,14 +406,12 @@ pub fn file_digest(path: &Path) -> Result<ContentDigest, ImageError> {
 mod tests {
     use std::path::PathBuf;
 
+    use capsid_core::testing::Result;
     use capsid_model::TransferId;
     use capsid_runtime::ArtifactError;
 
     use super::*;
-    use crate::{
-        WriterKind,
-        testing::{self, Result},
-    };
+    use crate::{WriterKind, testing};
 
     fn fixture(root: &Path) -> Result<PathBuf> {
         let path = root.join("data");

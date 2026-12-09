@@ -1,13 +1,12 @@
 use std::path::Path;
 
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::ContentDigest;
 use capsid_runtime::Artifact;
 
 use crate::{ArtifactCache, WriterKind, image};
-
-pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 // A prepared VM image manifest whose kernel, runtime, and application are one
 // artifact at `path`, which need not exist.

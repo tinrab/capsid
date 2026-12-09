@@ -1,13 +1,13 @@
 use std::{fs, path::Path};
 
 use axum::http::Method;
+use capsid_core::testing::Result;
 use capsid_model::{
     access::{Action, ObjectKind, Verb},
     api::route,
 };
 
 use super::{Check, Param, Rule, rule};
-use crate::testing::Result;
 
 fn act(kind: ObjectKind, verb: Verb, object: Option<Param>) -> Option<Rule> {
     Some(Rule::Act(Check {

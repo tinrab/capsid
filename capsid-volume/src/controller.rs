@@ -311,7 +311,7 @@ mod tests {
     };
 
     use capsid_authority::Authority;
-    use capsid_core::Category;
+    use capsid_core::{Category, testing::Result};
     use capsid_disk::{Disk, DiskClaims};
     use capsid_host::StateLayout;
     use capsid_model::{
@@ -324,7 +324,6 @@ mod tests {
         STAGING, WORKER, check_backend,
         controller::{Catalog, reservations, reserves_resources},
         provision::{self, WorkerStatus},
-        testing::Result,
     };
 
     #[test]

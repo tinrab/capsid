@@ -161,9 +161,9 @@ pub(crate) fn protection(table: &str, protected: &BTreeSet<Ipv4Addr>) -> String 
 #[cfg(test)]
 mod tests {
     use capsid_attempt::network::blocked_networks;
+    use capsid_core::testing::Result;
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_embedded_limits_parse() {

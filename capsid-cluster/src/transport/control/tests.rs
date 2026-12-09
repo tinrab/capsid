@@ -6,7 +6,7 @@ use std::{
 use capsid_authority::Authority;
 use capsid_cluster_protocol::BindRequest;
 use capsid_cluster_registry::Registry;
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
@@ -19,7 +19,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{Peer, bridge, serve};
 use crate::{
-    testing::{Result, authority, enrollment},
+    testing::{authority, enrollment},
     transport::{Connection, Operations},
 };
 

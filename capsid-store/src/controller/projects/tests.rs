@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_database::{StoreError, records};
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
@@ -14,7 +15,7 @@ use crate::{
     controller::projects::quota,
     receipts::{self, RequestKind},
     scope::Scope,
-    testing::{self, Result},
+    testing,
 };
 
 fn request(name: &str) -> CreateRequest {

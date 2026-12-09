@@ -1,5 +1,6 @@
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
+use capsid_core::units::MINUTE_MS;
 use capsid_error::{Error, Result};
 use capsid_model::{ProjectId, TokenId, access::Principal};
 
@@ -8,8 +9,6 @@ use crate::tokens::Caller;
 // One request, in thousandths of a request, so that a bucket refills
 // between whole requests.
 const REQUEST: u64 = 1000;
-
-const MINUTE_MS: u64 = 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {

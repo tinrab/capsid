@@ -1,7 +1,10 @@
 pub mod group;
 pub mod schedule;
 
-use capsid_core::Category;
+use capsid_core::{
+    Category,
+    units::{DAY_MS, MINUTE_MS},
+};
 use capsid_protocol::{ExitOutcome, reason};
 use serde::{Deserialize, Serialize};
 
@@ -13,13 +16,13 @@ use crate::{
     time::{Backoff, BootTime},
 };
 
-const MAX_RETRY_DELAY_MS: u64 = 60_000;
+const MAX_RETRY_DELAY_MS: u64 = MINUTE_MS;
 
 pub const MAX_ATTEMPTS: u16 = 16;
 
 pub const MIN_TIMEOUT_MS: u64 = 100;
 
-pub const MAX_TIMEOUT_MS: u64 = 86_400_000;
+pub const MAX_TIMEOUT_MS: u64 = DAY_MS;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

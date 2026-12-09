@@ -1,7 +1,8 @@
 use std::{fs, os::unix::fs::symlink};
 
+use capsid_core::testing::Result;
+
 use super::{directory_in, file_in};
-use crate::testing::Result;
 
 #[test]
 fn test_mount_points_replace_links_and_files_left_in_the_root() -> Result {

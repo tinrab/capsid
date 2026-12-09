@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_core::units::MINUTE_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::Keyring;
 use capsid_model::{
@@ -70,7 +71,7 @@ const PRUNE_REPORTED: &str = "DELETE FROM script_meter_reports WHERE reported_at
 
 // How far in the future a cron claim may be, for a script host's clock that
 // runs ahead of the controller's.
-const CLAIM_SKEW_MS: u64 = 60_000;
+const CLAIM_SKEW_MS: u64 = MINUTE_MS;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

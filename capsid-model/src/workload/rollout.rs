@@ -1,4 +1,4 @@
-use capsid_core::one;
+use capsid_core::{one, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
 
 const MAX_MIN_HEALTHY_MS: u64 = 600_000;
 
-const MAX_PROGRESS_DEADLINE_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_PROGRESS_DEADLINE_MS: u64 = DAY_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Migration {

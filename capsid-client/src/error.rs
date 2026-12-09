@@ -186,8 +186,9 @@ impl From<tokio::task::JoinError> for Error {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_response_body_keeps_its_category() -> Result {

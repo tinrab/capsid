@@ -116,7 +116,7 @@ pub fn reserved_memory_mib(spec: &InstanceSpec) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use capsid_store::testing::Result;
+    use capsid_core::testing::Result;
 
     use super::*;
 

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use capsid_core::{named_enum, one};
+use capsid_core::{named_enum, one, units::DAY_MS};
 use capsid_protocol::{ContentDigest, Probe};
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,7 @@ pub const MAX_WAITERS: u32 = 64;
 
 pub const MAX_WAIT_MS: u64 = 20_000;
 
-pub const MAX_LEASE_MS: u64 = 86_400_000;
+pub const MAX_LEASE_MS: u64 = DAY_MS;
 
 // Consecutive member failures after which replenishment waits for a resume.
 pub const MAX_REPLENISH_FAILURES: u32 = 5;
@@ -356,8 +356,9 @@ pub struct Inspection {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     fn spec() -> Result<Spec> {
         Ok(Spec {

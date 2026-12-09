@@ -91,8 +91,9 @@ impl Schedule {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     const MINUTE: u64 = 60_000;
 

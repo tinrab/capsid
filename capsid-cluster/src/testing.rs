@@ -6,6 +6,7 @@ use capsid_cluster_protocol::{
     sessions::{Connect, Heartbeat},
 };
 use capsid_cluster_registry::Registry;
+use capsid_core::testing::Result;
 use capsid_error::Error;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, PeerDigest, SigningRequest};
@@ -19,8 +20,6 @@ use capsid_placement::node::Report;
 use capsid_store::ControllerStore;
 
 use crate::bootstrap::initialize;
-
-pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity, Error> {
     Ok(capsid_identity::bootstrap(

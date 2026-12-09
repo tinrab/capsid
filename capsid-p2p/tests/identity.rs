@@ -5,8 +5,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use capsid_p2p::{Identity, IdentityStore, PeerId};
 
 #[test]
-fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions() -> testing::Result
-{
+fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions()
+-> capsid_core::testing::Result {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("active");
     let old = Identity::create(&directory)?;
@@ -41,7 +41,8 @@ fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions()
 }
 
 #[test]
-fn test_identity_store_uses_the_same_exclusive_lock_as_the_private_api() -> testing::Result {
+fn test_identity_store_uses_the_same_exclusive_lock_as_the_private_api()
+-> capsid_core::testing::Result {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("identity");
     Identity::create(&directory)?;

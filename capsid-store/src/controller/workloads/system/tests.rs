@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_core::testing::Result;
 use capsid_model::{
     NodeId, RequestId, Valid,
     cluster::Labels,
@@ -12,10 +13,7 @@ use capsid_placement::{
     node::{Capability, Scheduling},
 };
 
-use crate::{
-    ControllerStore,
-    testing::{self, Result},
-};
+use crate::{ControllerStore, testing};
 
 fn labels(pairs: &[(&str, &str)]) -> Result<Labels> {
     Ok(Labels::try_from(

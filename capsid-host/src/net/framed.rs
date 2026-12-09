@@ -67,10 +67,10 @@ mod tests {
     use capsid_core::Category;
 
     use super::*;
-    use crate::testing;
 
     #[tokio::test]
-    async fn test_half_close_preserves_return_data_and_completion_receipts() -> testing::Result {
+    async fn test_half_close_preserves_return_data_and_completion_receipts()
+    -> capsid_core::testing::Result {
         let (mut application, mut raw) = tokio::io::duplex(65536);
         let (mut framed, mut guest) = tokio::io::duplex(65536);
         let operation = async {
@@ -110,7 +110,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_oversized_guest_frame_is_rejected() -> testing::Result {
+    async fn test_oversized_guest_frame_is_rejected() -> capsid_core::testing::Result {
         let (_application, mut raw) = tokio::io::duplex(65536);
         let (mut framed, mut guest) = tokio::io::duplex(65536);
         guest.write_u32(u32::MAX).await?;

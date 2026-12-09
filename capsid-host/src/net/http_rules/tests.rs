@@ -1,10 +1,10 @@
 use std::time::Duration;
 
+use capsid_core::testing::Result;
 use http_body_util::{BodyExt as _, Empty};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 
 use super::*;
-use crate::testing::Result;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 

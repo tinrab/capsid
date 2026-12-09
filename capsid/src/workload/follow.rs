@@ -312,12 +312,12 @@ fn converged(inspection: &Inspection) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use capsid_model::{
         AttemptId, ReplicaId, RequestId, RevisionId, placement::Blocked, workload::Replica,
     };
 
     use super::*;
-    use crate::testing::Result;
 
     // A deployed job whose only replica is waiting for placement.
     fn pending() -> (Workload, Run) {

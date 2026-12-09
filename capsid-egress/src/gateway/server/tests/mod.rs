@@ -4,7 +4,7 @@ use capsid_model::EgressGrantId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
-use crate::{error::io_category, gateway::authority_error, testing};
+use crate::{error::io_category, gateway::authority_error};
 
 #[test]
 fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops() {
@@ -40,7 +40,7 @@ fn test_missing_authority_socket_is_unavailable_while_a_missing_grant_keeps_its_
 
 #[tokio::test]
 async fn test_a_failed_connection_is_reported_while_a_panicked_handler_ends_the_gateway()
--> testing::Result {
+-> capsid_core::testing::Result {
     let errors = ErrorLog::new("egress connection failed");
     let mut tasks = JoinSet::new();
     tasks.spawn(async { Err(Error::internal("guest HTTP connection ended")) });
@@ -58,7 +58,7 @@ async fn test_a_failed_connection_is_reported_while_a_panicked_handler_ends_the_
 
 #[tokio::test]
 async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailable()
--> testing::Result {
+-> capsid_core::testing::Result {
     use crate::{
         gateway::Authorized,
         grants::{Reservation, Response},

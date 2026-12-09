@@ -10,7 +10,7 @@ use std::{
 
 use capsid_attachment::{Broker, MAX_STREAMS_PER_NODE, Operation, Target, direct::*};
 use capsid_cluster_protocol::{Binding, relay::Plan};
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_host::net::{read_frame, write_frame};
 use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
 use capsid_membership::testing::origin;
@@ -26,7 +26,7 @@ use capsid_store::testing::reporting;
 use uuid::Uuid;
 use {capsid_error as error, capsid_error::Error};
 
-use crate::testing::{Cluster, Result};
+use crate::testing::Cluster;
 
 #[tokio::test]
 async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {

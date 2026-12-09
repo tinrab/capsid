@@ -318,10 +318,10 @@ pub(crate) struct TargetArgs {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use clap::CommandFactory;
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_command_tree_is_consistent() {

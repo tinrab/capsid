@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::testing::Result;
 use capsid_database::{StoreError, schema};
 use capsid_host::StateLayout;
 use capsid_model::versions;
@@ -14,7 +15,6 @@ use rusqlite::{Connection as Sqlite, backup::Backup};
 
 use crate::{
     Authority, ReplicatedConnection, check_recovery_projection, group::SNAPSHOT_ENTRIES, log_path,
-    testing::Result,
 };
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {

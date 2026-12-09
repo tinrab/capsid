@@ -481,8 +481,9 @@ fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_concurrent_context_writers_preserve_each_others_updates() -> Result {

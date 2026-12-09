@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, str::FromStr};
 
+use capsid_core::units::MINUTE_MS;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -74,7 +75,7 @@ pub const MAX_READ_BYTES: usize = 1024 * 1024;
 
 pub const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
 
-pub const MAX_LEASE_MS: u64 = 10 * 60 * 1000;
+pub const MAX_LEASE_MS: u64 = 10 * MINUTE_MS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -341,10 +342,11 @@ pub enum LedgerReply {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{Result, valid_name};
+    use crate::testing::valid_name;
 
     #[test]
     fn test_limits_and_names_are_bounded() {

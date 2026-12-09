@@ -53,6 +53,7 @@ impl Request for List {
 #[cfg(test)]
 mod tests {
     use capsid_controller::{Core, execute};
+    use capsid_core::testing::Result;
     use capsid_model::{
         ProjectId, RequestId,
         access::{ADMIN, MEMBER, Principal},
@@ -64,7 +65,7 @@ mod tests {
 
     use super::List;
     use crate::{
-        testing::{self, Result, caller},
+        testing::{self, caller},
         tokens::Caller,
     };
 

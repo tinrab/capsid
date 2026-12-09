@@ -7,7 +7,7 @@ use std::{
     process, thread,
 };
 
-use capsid_core::{Category, IgnoreNotFound};
+use capsid_core::{Category, IgnoreNotFound, units::MINUTE_MS};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, IMAGE_MANIFEST, StateLayout};
 use capsid_model::{
@@ -26,7 +26,7 @@ const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 
 const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 
-const TRANSFER_RETENTION_MS: u64 = 60_000;
+const TRANSFER_RETENTION_MS: u64 = MINUTE_MS;
 
 const UPLOAD_DEADLINE_MS: u64 = 120_000;
 

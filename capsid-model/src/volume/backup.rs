@@ -122,8 +122,9 @@ pub struct RestoreRequest {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_backup_policy_needs_a_cron_schedule_and_a_bounded_count() -> Result {

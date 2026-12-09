@@ -1,10 +1,9 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use capsid_core::{Category, millis};
+use capsid_core::{Category, millis, testing::Result};
 use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
 use super::*;
-use crate::testing::Result;
 
 const WAIT: Duration = Duration::from_secs(5);
 

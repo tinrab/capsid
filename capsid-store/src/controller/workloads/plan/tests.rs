@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_model::{
     NodeId,
@@ -11,10 +12,7 @@ use capsid_placement::node::{Capability, Scheduling};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{
-    NewInstance,
-    testing::{self, Result},
-};
+use crate::{NewInstance, testing};
 
 fn worker(memory_mib: u64) -> Candidate {
     let mut report = testing::reporting(&[Capability::Execution]);

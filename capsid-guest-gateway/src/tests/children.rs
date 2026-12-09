@@ -1,11 +1,10 @@
 use capsid_authority::Authority;
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{AttemptId, RequestId, Valid, time::UnixMillis};
 use capsid_store::{
     ChildDefinition, ControllerStore,
     testing::{
-        Result,
         children::{bind, budget, child, parent},
         valid_name,
     },

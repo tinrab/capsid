@@ -3,11 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::testing::Result;
 use capsid_model::ARCHITECTURE;
 use capsid_protocol::{ContentDigest, builder};
 use capsid_runtime::firecracker;
-
-pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 // A guest asset bundle whose files are placeholders, enough for imports to
 // pass the asset checks without booting a builder.

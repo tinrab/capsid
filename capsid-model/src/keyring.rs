@@ -59,7 +59,7 @@ pub struct Status {
     pub sealed: bool,
 
     // Shamir shares this controller holds toward unsealing.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub shares_held: u8,
 
     pub seals: Vec<Seal>,
@@ -68,10 +68,6 @@ pub struct Status {
 
     // Secret revisions still sealed under an older project key.
     pub values_to_rewrap: u64,
-}
-
-fn is_zero(value: &u8) -> bool {
-    *value == 0
 }
 
 // A seal to add: this controller's seal file, or a new split of the root key.

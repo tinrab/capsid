@@ -141,7 +141,7 @@ mod tests {
         middleware::{self, Next},
         routing::post,
     };
-    use capsid_core::Category;
+    use capsid_core::{Category, testing::Result};
     use capsid_model::{activity::Entry, api::route};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -149,7 +149,7 @@ mod tests {
     };
 
     use super::{Answered, entry, note_request, observe, recorded};
-    use crate::testing::{self, Result};
+    use crate::testing;
 
     #[tokio::test]
     async fn test_an_entry_keeps_no_part_of_the_request_body_or_query() -> Result {

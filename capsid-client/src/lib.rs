@@ -7,8 +7,6 @@ mod framed;
 mod https;
 mod peer_data;
 pub mod ssh;
-#[cfg(test)]
-mod testing;
 
 use std::{future::Future, num::NonZeroU16, pin::Pin};
 

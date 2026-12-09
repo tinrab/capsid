@@ -1,4 +1,5 @@
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{Valid, time::UnixMillis, workload::Kind};
 
@@ -6,7 +7,7 @@ use crate::{
     NewInstance,
     controller::job_groups::*,
     scope::Scope,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn spec(name: &str) -> Result<group::Spec> {

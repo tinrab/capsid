@@ -534,7 +534,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use capsid_core::units::MIB;
+    use capsid_core::{testing::Result, units::MIB};
     use capsid_host::StateLayout;
     use capsid_model::{
         AttemptId,
@@ -544,10 +544,7 @@ mod tests {
     use capsid_protocol::{CheckpointId, ContentDigest};
     use capsid_transfer::MANIFEST;
 
-    use crate::{
-        snapshot::{IDLE, Manifest, STAGING_GRACE, make_room, sweep},
-        testing::Result,
-    };
+    use crate::snapshot::{IDLE, Manifest, STAGING_GRACE, make_room, sweep};
 
     fn manifest(bytes: u64) -> Result<Manifest> {
         Ok(Manifest {

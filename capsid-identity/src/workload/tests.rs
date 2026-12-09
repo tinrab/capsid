@@ -11,7 +11,6 @@ use super::*;
 use crate::{
     inspection::{SubjectName, inspect},
     pem::certificates,
-    testing,
 };
 
 const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
@@ -38,14 +37,14 @@ fn claims() -> Claims {
     }
 }
 
-fn published(kid: &str, key: &NewKey) -> testing::Result<Jwks> {
+fn published(kid: &str, key: &NewKey) -> capsid_core::testing::Result<Jwks> {
     Ok(Jwks {
         keys: vec![jwk(kid, &key.public)?],
     })
 }
 
 #[test]
-fn test_token_verifies_under_its_key() -> testing::Result {
+fn test_token_verifies_under_its_key() -> capsid_core::testing::Result {
     let key = generate_token_key()?;
     let claims = claims();
     assert_eq!(
@@ -75,7 +74,7 @@ fn test_token_verifies_under_its_key() -> testing::Result {
 }
 
 #[test]
-fn test_token_fails_with_any_byte_changed() -> testing::Result {
+fn test_token_fails_with_any_byte_changed() -> capsid_core::testing::Result {
     let key = generate_token_key()?;
     let token = sign_token(&key.private, "k1", &claims())?;
     let keys = published("k1", &key)?;
@@ -94,7 +93,7 @@ fn test_token_fails_with_any_byte_changed() -> testing::Result {
 }
 
 #[test]
-fn test_jwk_carries_the_public_point() -> testing::Result {
+fn test_jwk_carries_the_public_point() -> capsid_core::testing::Result {
     let key = generate_token_key()?;
     let jwk = jwk("k1", &key.public)?;
     assert_eq!((jwk.kty.as_str(), jwk.crv.as_str()), ("EC", "P-256"));
@@ -106,7 +105,7 @@ fn test_jwk_carries_the_public_point() -> testing::Result {
 }
 
 #[test]
-fn test_workload_certificate_chains_to_its_authority() -> testing::Result {
+fn test_workload_certificate_chains_to_its_authority() -> capsid_core::testing::Result {
     let authority = generate_authority(NOW)?;
     let authority_pem = String::from_utf8(authority.public.clone())?;
     let now = UnixMillis::now();

@@ -6,6 +6,7 @@ use std::{
     },
 };
 
+use capsid_core::testing::Result;
 use capsid_identity::Identity;
 use capsid_model::{
     NodeId,
@@ -20,7 +21,7 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 
 use super::{Credentials, Https, Server};
-use crate::{Client, testing::Result};
+use crate::Client;
 
 async fn controller() -> Result<(NodeId, SocketAddr, String)> {
     let node = NodeId::new();

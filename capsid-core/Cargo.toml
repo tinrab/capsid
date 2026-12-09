@@ -14,7 +14,6 @@ include.workspace = true
 
 [features]
 sql = ["dep:rusqlite"]
-testing = []
 
 [dependencies]
 base64.workspace = true

@@ -260,8 +260,9 @@ pub struct Capacity {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_tcp_destination_needs_a_unicast_address_and_port() -> Result {

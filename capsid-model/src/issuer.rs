@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, fmt};
 
+use capsid_core::units::{DAY_MS, HOUR_MS, MINUTE_MS};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -16,11 +17,11 @@ const MAX_ROLES: usize = 8;
 
 const MAX_ROLE_BYTES: usize = 63;
 
-pub const DEFAULT_LEASE_MS: u64 = 60 * 60 * 1000;
+pub const DEFAULT_LEASE_MS: u64 = HOUR_MS;
 
-const MIN_LEASE_MS: u64 = 5 * 60 * 1000;
+const MIN_LEASE_MS: u64 = 5 * MINUTE_MS;
 
-const MAX_LEASE_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_LEASE_MS: u64 = DAY_MS;
 
 pub const DEFAULT_MAX_LIVE: u16 = 100;
 

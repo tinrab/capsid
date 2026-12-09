@@ -1,5 +1,6 @@
 use std::num::NonZeroU16;
 
+use capsid_core::testing::Result;
 use capsid_model::{
     Resources, Valid,
     job::group::Spec,
@@ -11,7 +12,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::workspaces::tests::{RequestId, StoreError},
-    testing::{self, Result, spec, valid_name, workspace::Fixture},
+    testing::{self, spec, valid_name, workspace::Fixture},
 };
 
 fn requested(access: Access) -> capsid_model::WorkspaceMountRequest {

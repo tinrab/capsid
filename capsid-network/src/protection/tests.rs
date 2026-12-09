@@ -1,9 +1,10 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 
+use capsid_core::testing::Result;
 use capsid_model::AttemptId;
 
 use super::*;
-use crate::{Uplink, testing::Result};
+use crate::Uplink;
 
 #[test]
 fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> Result {

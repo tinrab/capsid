@@ -178,11 +178,10 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
-    use crate::testing;
 
     #[tokio::test]
     async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data()
-    -> testing::Result {
+    -> capsid_core::testing::Result {
         let (left, right) = tokio::io::duplex(37);
         let (reader, writer) = tokio::io::split(left);
         let mut left = Framed::new(reader, writer);
@@ -214,7 +213,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_physical_disconnect_and_oversized_frames_are_errors() -> testing::Result {
+    async fn test_physical_disconnect_and_oversized_frames_are_errors()
+    -> capsid_core::testing::Result {
         for bytes in [vec![], vec![0, 0, 0, 5, 1], vec![0xff; 4]] {
             let (mut source, stream) = tokio::io::duplex(32);
             source.write_all(&bytes).await?;

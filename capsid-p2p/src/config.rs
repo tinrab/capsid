@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::units::{HOUR_MS, MINUTE_MS};
 use libp2p::{Multiaddr, PeerId, StreamProtocol, multiaddr::Protocol};
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +18,7 @@ const RESERVATION_LIFETIME_MS: u64 = 600_000;
 
 const CIRCUIT_LIFETIME_MS: u64 = 600_000;
 
-const IDLE_TIMEOUT_MS: u64 = 60_000;
+const IDLE_TIMEOUT_MS: u64 = MINUTE_MS;
 
 const MAX_PEERS: usize = 128;
 
@@ -43,7 +44,7 @@ const MAX_STREAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 const MAX_BYTES_PER_SECOND: u64 = 1024 * 1024 * 1024;
 
-const MAX_DURATION_MS: u64 = 3_600_000;
+const MAX_DURATION_MS: u64 = HOUR_MS;
 
 const MIN_RELAY_DURATION_MS: u64 = 10_000;
 

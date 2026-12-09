@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use crate::testing::Result;
+use capsid_core::testing::Result;
 
 fn execute(command: &mut Command) -> std::io::Result<Output> {
     command

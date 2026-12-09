@@ -1,6 +1,7 @@
 use std::{fs, num::NonZeroU64};
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_disk::{Disk, DiskClaims};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -11,7 +12,7 @@ use capsid_model::{
 };
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{Result, small_spec, valid_name},
+    testing::{small_spec, valid_name},
 };
 
 use super::*;

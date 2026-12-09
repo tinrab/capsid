@@ -95,8 +95,9 @@ impl RetainedLog {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_retained_log_bounds_memory_and_reports_lost_history() -> Result {

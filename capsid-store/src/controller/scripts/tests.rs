@@ -1,3 +1,4 @@
+use capsid_core::{testing::Result, units::HOUR_MS};
 use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, RequestId, Valid,
@@ -7,13 +8,13 @@ use capsid_model::{
         Version, VersionState,
     },
     time::UnixMillis,
-    usage::{HOUR_MS, Meter, Query},
+    usage::{Meter, Query},
 };
 
 use crate::{
     ControllerStore,
     scope::Scope,
-    testing::{self, Result, store},
+    testing::{self, store},
 };
 
 fn spec() -> Result<Valid<Spec>> {

@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     DesiredState, InstanceSpec, NodeId, OperationKind, VolumeMount,
     checkpoint::{self, Checkpoint},
@@ -11,7 +12,7 @@ use crate::{
     NewInstance, Placement,
     controller::relocations::*,
     scope::Scope,
-    testing::{self, Result, spec},
+    testing::{self, spec},
 };
 
 fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<Instance> {

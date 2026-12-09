@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_cluster_registry::{Moment, Registry, Worker};
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_error as error;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{Identity, PeerDigest, private_read};
@@ -17,7 +17,7 @@ use capsid_proxy::routes::*;
 use capsid_publication::save_route;
 use capsid_store::{ControllerStore, testing::boot};
 
-use crate::testing::{Cluster, Result};
+use crate::testing::Cluster;
 
 struct Fixture {
     cluster: Cluster,

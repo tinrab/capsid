@@ -1,5 +1,6 @@
 use std::{fs, mem, num::NonZeroU64};
 
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
@@ -10,7 +11,7 @@ use capsid_model::{
 };
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{Result, enrolled_journal, image_id, spec},
+    testing::{enrolled_journal, image_id, spec},
 };
 use capsid_worker_journal::WorkerJournal;
 

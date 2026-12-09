@@ -83,12 +83,9 @@ pub fn verify_artifact(expected: &Artifact, path: &Path) -> Result<()> {
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 
-    use capsid_core::Category;
+    use capsid_core::{Category, testing::Result};
 
-    use crate::{
-        files::{inspect_artifact, verify_artifact},
-        testing::Result,
-    };
+    use crate::files::{inspect_artifact, verify_artifact};
 
     #[test]
     fn test_an_artifact_rejects_mutation_and_symlink() -> Result {

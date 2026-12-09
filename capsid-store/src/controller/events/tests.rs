@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     RequestId, Valid,
     event::{Change, Detail, Kind},
@@ -8,10 +9,7 @@ use capsid_model::{
 use serde_json::json;
 
 use super::*;
-use crate::{
-    controller::workloads::update_workload,
-    testing::{self, Result},
-};
+use crate::{controller::workloads::update_workload, testing};
 
 fn every(kinds: &[Kind]) -> EventFilter {
     EventFilter {

@@ -1,12 +1,10 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     RequestId, WorkspaceGrantId,
     workspace::{Access, AttachRequest},
 };
 use capsid_runtime::Channel;
-use capsid_store::{
-    NewInstance,
-    testing::{Result, valid_name},
-};
+use capsid_store::{NewInstance, testing::valid_name};
 
 use super::*;
 use crate::controller::tests::fixture as workspace_fixture;

@@ -1,5 +1,6 @@
 use std::{path::Path, slice};
 
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, ReporterId,
@@ -14,7 +15,7 @@ use capsid_model::{
     time::{BootTime, UnixMillis},
     workload::{Spec, State},
 };
-use capsid_store::{ControllerStore, NewInstance, testing::Result};
+use capsid_store::{ControllerStore, NewInstance};
 
 use crate::{autoscale::Controller, controller::queue_lifecycle};
 

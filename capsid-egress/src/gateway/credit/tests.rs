@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_model::EgressGrantId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -15,7 +15,6 @@ use crate::{
     access::{Destination, Operation},
     error::io_category,
     grants::{Response, Target},
-    testing::Result,
 };
 
 struct Fixture {

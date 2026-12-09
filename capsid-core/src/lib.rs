@@ -8,7 +8,6 @@ mod ids;
 mod poll;
 mod report;
 pub mod sync;
-#[cfg(feature = "testing")]
 pub mod testing;
 pub mod units;
 

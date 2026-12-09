@@ -1,6 +1,6 @@
 use std::{fmt, str::FromStr};
 
-use capsid_core::{is_default, named_enum};
+use capsid_core::{is_default, named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,9 +11,9 @@ use crate::{
 
 const TOKEN_PREFIX: &str = "capsid_";
 
-pub const DEFAULT_TOKEN_TTL_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+pub const DEFAULT_TOKEN_TTL_MS: u64 = 90 * DAY_MS;
 
-const MAX_TOKEN_TTL_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+const MAX_TOKEN_TTL_MS: u64 = 365 * DAY_MS;
 
 pub const MAX_TOKENS: u64 = 4096;
 

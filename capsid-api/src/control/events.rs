@@ -53,6 +53,7 @@ fn object_kind(kind: Kind) -> ObjectKind {
 #[cfg(test)]
 mod tests {
     use capsid_controller::execute;
+    use capsid_core::testing::Result;
     use capsid_model::{
         RequestId, Valid,
         access::{OPERATOR, VIEWER},
@@ -64,7 +65,7 @@ mod tests {
     use serde_json::json;
 
     use super::List;
-    use crate::testing::{Result, caller};
+    use crate::testing::caller;
 
     #[test]
     fn test_a_reader_sees_only_the_kinds_its_role_may_read() -> Result {

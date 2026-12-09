@@ -240,8 +240,9 @@ impl From<Labels> for BTreeMap<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     fn label(key: &str, value: &str) -> crate::Result<Labels> {
         Labels::try_from(BTreeMap::from([(key.to_owned(), value.to_owned())]))

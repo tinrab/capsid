@@ -81,9 +81,10 @@ impl PullJournal {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use capsid_model::{ProjectId, RequestId};
 
-    use crate::{PullJournal, testing::Result};
+    use crate::PullJournal;
 
     #[test]
     fn test_a_registry_name_belongs_to_the_project_that_pulled_it() -> Result {

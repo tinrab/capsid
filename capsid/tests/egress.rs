@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::testing::Result;
+use capsid_core::testing::Result;
 
 struct Daemon(Child);
 

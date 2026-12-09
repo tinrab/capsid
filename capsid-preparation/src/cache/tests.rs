@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
 
 use capsid_artifact::testing::{configure, publish_image};
+use capsid_core::testing::Result;
 use capsid_protocol::image::ImageDefaults;
 
 use super::*;
-use crate::testing::Result;
 
 #[test]
 fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() -> Result {

@@ -8,8 +8,6 @@ mod inspection;
 mod membership;
 mod names;
 mod pem;
-#[cfg(test)]
-mod testing;
 mod tls;
 pub mod workload;
 

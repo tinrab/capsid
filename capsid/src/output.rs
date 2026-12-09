@@ -221,8 +221,9 @@ fn closed_io(error: &io::Error) -> bool {
 mod tests {
     use std::os::unix::net::UnixStream;
 
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_transport_failure_is_not_a_successful_stdout_close() -> Result {

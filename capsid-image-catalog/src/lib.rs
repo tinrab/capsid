@@ -1,7 +1,5 @@
 mod prunes;
 mod pulls;
-#[cfg(test)]
-mod testing;
 
 use std::path::Path;
 

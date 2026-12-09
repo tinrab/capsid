@@ -5,9 +5,6 @@ use std::{
     sync::atomic::{AtomicU16, Ordering},
 };
 
-#[cfg(test)]
-pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
 const FIRST_PORT: u16 = 20_000;
 
 const LAST_PORT: u16 = 32_000;

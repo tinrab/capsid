@@ -238,8 +238,9 @@ pub fn require_upgrade(headers: &hyper::http::HeaderMap) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use capsid_model::{AttemptId, NodeId, ObservedState, RequestId, WorkspaceGrantId};
-    use capsid_store::testing::{Result, workspace::Fixture};
+    use capsid_store::testing::workspace::Fixture;
 
     use super::{self as data, Phase, Source};
 

@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, units::MIB};
 use capsid_guest::transport::Transport;
 use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::{
@@ -43,8 +43,6 @@ const UMOCI: &str = "/sbin/umoci";
 const MKE2FS: &str = "/sbin/mke2fs";
 
 const SECTOR_BYTES: u64 = 512;
-
-const MIB: u64 = 1024 * 1024;
 
 // Inodes beyond the measured file count, for what mke2fs itself creates, such
 // as lost+found.

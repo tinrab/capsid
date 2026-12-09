@@ -115,7 +115,7 @@ fn test_broker_denies_encoded_paths_unknown_routes_methods_and_authority_overrid
     Ok(())
 }
 
-use crate::testing::Result;
+use capsid_core::testing::Result;
 
 #[test]
 fn test_proxy_target_uses_a_canonical_origin_authority_and_strips_proxy_and_forwarding_headers()

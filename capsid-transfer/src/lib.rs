@@ -2,8 +2,6 @@ mod extent;
 mod files;
 mod staging;
 mod sweep;
-#[cfg(test)]
-mod testing;
 mod upload;
 
 pub use extent::{EXTENT_BYTES, Part, advance, read_extent};

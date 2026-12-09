@@ -1,7 +1,7 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_cluster_protocol::Claim;
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_error as error;
 use capsid_model::{
     management::{Observation, State},
@@ -14,7 +14,6 @@ use capsid_store::{
 use tokio::io::AsyncReadExt as _;
 
 use super::*;
-use crate::testing::Result;
 
 fn target() -> Target {
     Target {

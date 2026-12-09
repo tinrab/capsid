@@ -20,6 +20,7 @@ where
 mod tests {
     use std::fs;
 
+    use capsid_core::testing::Result;
     use capsid_model::{
         durable::ClassSpec,
         pool,
@@ -27,7 +28,6 @@ mod tests {
     };
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_pool_definition_reads_from_toml_with_defaults() -> Result {

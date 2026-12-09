@@ -315,7 +315,7 @@ mod tests {
         }
     }
 
-    fn rule(path: &str) -> crate::testing::Result<HttpRule> {
+    fn rule(path: &str) -> capsid_core::testing::Result<HttpRule> {
         Ok(HttpRule {
             service: "api:8080".parse()?,
             path: path.into(),
@@ -340,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rules_match_paths_methods_callers_and_headers() -> crate::testing::Result {
+    fn test_rules_match_paths_methods_callers_and_headers() -> capsid_core::testing::Result {
         let web = Identity {
             instance: "web-0".parse()?,
             workload: Some("web".into()),
@@ -384,8 +384,8 @@ mod tests {
     }
 
     #[test]
-    fn test_rules_validate_paths_methods_and_headers_and_parse_the_flag() -> crate::testing::Result
-    {
+    fn test_rules_validate_paths_methods_and_headers_and_parse_the_flag()
+    -> capsid_core::testing::Result {
         for path in ["v1", "/v1//x", "/v1/../x", "/v1/*/x", "/v1*"] {
             assert!(rule(path)?.validate().is_err(), "{path}");
         }

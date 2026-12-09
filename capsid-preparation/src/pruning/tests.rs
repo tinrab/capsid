@@ -8,7 +8,7 @@ use capsid_artifact::{
     testing::{configure, publish_image},
 };
 use capsid_authority::Authority;
-use capsid_core::{Category, units::MIB};
+use capsid_core::{Category, testing::Result, units::MIB};
 use capsid_model::{
     InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId,
     image::{ConversionKey, ObjectSpec},
@@ -18,7 +18,7 @@ use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
 use capsid_store::{NewInstance, testing::valid_name};
 
 use super::*;
-use crate::{BuilderConcurrency, testing::Result};
+use crate::BuilderConcurrency;
 
 fn setup() -> Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;

@@ -8,6 +8,7 @@ use std::{
     time::Instant,
 };
 
+use capsid_core::testing::Result;
 use capsid_host::testing::free_address;
 use capsid_model::{RevisionId, publication::Split, versions};
 use capsid_relay::StopFlag;
@@ -16,7 +17,7 @@ use capsid_runtime::Channel;
 use super::*;
 use crate::{
     routing::{Backends, Upstream},
-    testing::{self, Result},
+    testing,
 };
 
 struct TestGuest {

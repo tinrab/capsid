@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use capsid_cluster_protocol::sessions::{Availability, Node};
+use capsid_core::testing::Result;
 use capsid_model::{
     InstanceSpec, NodeId, ObservedState, RequestId, Valid, cluster::Role,
     private_network::NetworkSpec, versions,
@@ -8,7 +9,7 @@ use capsid_model::{
 use capsid_placement::node::{Capability, Capacity, Ingress, Report};
 use capsid_store::NewInstance;
 
-use crate::{private_services::RouteTable, testing::Result};
+use crate::private_services::RouteTable;
 
 fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
     Node {

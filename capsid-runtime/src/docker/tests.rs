@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use bollard::models::MountType;
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Isolation, Resources, Runtime, RuntimeMode,
 };
@@ -10,7 +10,7 @@ use capsid_protocol::boot::Network;
 use super::{Docker, HOLDER_LABEL, INSTANCE_LABEL, ROOT_LABEL, driver_version, holder_spec, spec};
 use crate::{
     DiskSource, LaunchSpec, Purpose, RuntimeConfig,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn instance_spec() -> InstanceSpec {

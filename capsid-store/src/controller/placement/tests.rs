@@ -4,6 +4,7 @@ use std::{
 };
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_database::Resource;
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -28,7 +29,7 @@ use capsid_placement::{
 use crate::{
     ControllerStore, NewInstance,
     controller::placement::*,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 #[test]

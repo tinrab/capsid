@@ -12,7 +12,6 @@ use crate::{
     access::{Destination, Operation},
     gateway::Authorized,
     grants::{Reservation, Response, Scope, Usage},
-    testing,
 };
 
 // An authority whose grant was revoked: checks and renewals fail, while the
@@ -106,7 +105,7 @@ fn fixture() -> Result<Fixture> {
 }
 
 #[tokio::test]
-async fn test_revoked_authority_still_collects_pending_cleanup() -> testing::Result {
+async fn test_revoked_authority_still_collects_pending_cleanup() -> capsid_core::testing::Result {
     let Fixture {
         authority,
         grant,
@@ -142,7 +141,8 @@ async fn test_revoked_authority_still_collects_pending_cleanup() -> testing::Res
 }
 
 #[tokio::test]
-async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> testing::Result {
+async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams()
+-> capsid_core::testing::Result {
     struct SlowCleanup {
         authority: Arc<Revoked>,
         started: AtomicBool,

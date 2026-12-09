@@ -1,14 +1,13 @@
 use std::collections::BTreeMap;
 
-use capsid_core::units::MIB;
+use capsid_core::units::{HOUR_MS, MIB, MINUTE_MS};
 use capsid_database::{Result, records};
 use capsid_model::{
     Instance, ObservedState, ProjectId,
     checkpoint::{self, Checkpoint},
     time::UnixMillis,
     usage::{
-        Bucket, Export, Grouping, HOUR_MS, MAX_EXPORT_HOURS, Meter, Query, RETENTION_MS, Total,
-        hour_of,
+        Bucket, Export, Grouping, MAX_EXPORT_HOURS, Meter, Query, RETENTION_MS, Total, hour_of,
     },
     volume::{self, Volume, backup::Backup},
 };
@@ -20,11 +19,11 @@ use crate::{
 };
 
 // How often the leader adds to the buckets.
-const SAMPLE_MS: u64 = 60 * 1000;
+const SAMPLE_MS: u64 = MINUTE_MS;
 
 // A controller that was down longer than this bills the gap only up to it:
 // what ran while no controller watched is not known.
-const MAX_GAP_MS: u64 = 10 * 60 * 1000;
+const MAX_GAP_MS: u64 = 10 * MINUTE_MS;
 
 // The latest time SQLite stores.
 const LATEST: UnixMillis = UnixMillis::from_ms(i64::MAX.unsigned_abs());

@@ -1,4 +1,5 @@
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use capsid_core::testing::Result;
 use capsid_host::{StateLayout, private_directory};
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, Runtime, RuntimeMode, time::UnixMillis,
@@ -6,7 +7,7 @@ use capsid_model::{
 use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
 use capsid_store::testing::{image_id, valid_name};
 
-use crate::{run, testing::Result};
+use crate::run;
 
 #[test]
 fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {

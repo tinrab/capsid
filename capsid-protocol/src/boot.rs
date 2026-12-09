@@ -106,8 +106,9 @@ pub fn host_socket(channel: &Path, port: u32) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     fn config() -> BootConfig {
         BootConfig {

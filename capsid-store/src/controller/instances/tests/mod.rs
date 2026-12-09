@@ -1,6 +1,7 @@
 mod creation;
 mod lifecycle;
 
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -13,7 +14,7 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     controller::*,
-    testing::{self, Result, spec, valid_name},
+    testing::{self, spec, valid_name},
 };
 
 fn named(name: &str) -> Result<NamedCreation> {

@@ -77,7 +77,6 @@ impl Allowance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing;
 
     #[test]
     fn test_required_follows_the_desired_count_only_for_max_unavailable() {
@@ -105,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn test_manifest_names_exactly_one_count() -> testing::Result {
+    fn test_manifest_names_exactly_one_count() -> capsid_core::testing::Result {
         let budget: Budget = serde_json::from_str(r#"{"min_ready": 2}"#)?;
         assert_eq!(budget, Budget::MinReady(2));
         assert!(

@@ -596,12 +596,11 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
 #[cfg(test)]
 mod tests {
     use capsid_attachment::Target;
-    use capsid_core::Category;
+    use capsid_core::{Category, testing::Result as TestResult};
     use capsid_model::{NodeId, execution::Delivery, logs::LogStream};
     use capsid_store::{NewInstance, testing};
 
     use super::*;
-    use crate::testing::Result as TestResult;
 
     // The worker trusts a ticket only for an attempt its own journal accepted
     // for that instance, on its own node.

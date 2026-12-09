@@ -7,8 +7,6 @@ mod policy;
 mod preflight;
 pub mod protection;
 mod slots;
-#[cfg(test)]
-mod testing;
 mod uplink;
 
 use std::path::Path;

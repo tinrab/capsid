@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     ProjectId, TokenId,
     access::Principal,
@@ -5,11 +6,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use crate::{
-    controller::activity::Filter,
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{controller::activity::Filter, scope::Scope, testing};
 
 fn entry(at: u64, principal: Principal, project: Option<ProjectId>) -> Entry {
     Entry {

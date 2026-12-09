@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_model::{
     IdempotentRequest, InstanceSpec, RequestId, Runtime,
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 use crate::{
     NewInstance,
     controller::ledgers::*,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn spec(name: &str) -> Spec {

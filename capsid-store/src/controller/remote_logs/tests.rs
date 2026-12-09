@@ -1,6 +1,7 @@
 use std::{fs, num::NonZeroU64};
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     NodeId, ObservedState, OperationKind, RequestId,
@@ -12,7 +13,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::remote_logs::*,
-    testing::{self, Result, small_spec},
+    testing::{self, small_spec},
 };
 
 fn completion(text: &str) -> Result<Completion> {

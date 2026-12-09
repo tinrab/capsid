@@ -253,8 +253,9 @@ mod tests {
         os::unix::fs::MetadataExt,
     };
 
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_cloned_file_matches_its_source_keeps_holes_and_stays_independent() -> Result {

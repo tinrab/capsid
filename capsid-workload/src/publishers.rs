@@ -251,10 +251,10 @@ pub fn withdrawn(
 mod tests {
     use std::{collections::BTreeMap, fs::OpenOptions, io};
 
+    use capsid_core::testing::Result;
     use capsid_host::StateLayout;
     use capsid_model::{AttemptId, RevisionId, publication::Route, versions};
     use capsid_publication::{Snapshot, load_route};
-    use capsid_store::testing::Result;
 
     use super::*;
 

@@ -323,8 +323,9 @@ where
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[tokio::test]
     async fn test_binary_half_close_keeps_upload_open_and_observes_completion() -> Result {

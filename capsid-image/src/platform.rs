@@ -34,10 +34,10 @@ fn supported(
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use serde_json::json;
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_profiles_and_oci_platform_field_names() -> Result {

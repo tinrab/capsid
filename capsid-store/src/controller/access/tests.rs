@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     Valid,
     access::{ADMIN, CLUSTER_ADMIN, MEMBER, OPERATOR, Principal, Token, VIEWER},
@@ -6,10 +7,7 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::{
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{scope::Scope, testing};
 
 const NOW: UnixMillis = UnixMillis::from_ms(10);
 

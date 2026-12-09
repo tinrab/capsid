@@ -3,6 +3,7 @@ use std::{
     str::FromStr,
 };
 
+use capsid_core::units::DAY_MS;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
 
 // Events older than a day, or past the newest 100,000, are dropped; a reader
 // that falls that far behind re-reads the records it follows.
-pub const RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
+pub const RETENTION_MS: u64 = DAY_MS;
 
 pub const MAX_EVENTS: u64 = 100_000;
 

@@ -1,11 +1,12 @@
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
 
 use crate::{
     NewInstance,
     controller::{instances::request_in_transaction, retention::*},
-    testing::{self, Result},
+    testing,
 };
 
 #[test]

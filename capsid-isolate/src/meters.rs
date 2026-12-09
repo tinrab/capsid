@@ -95,8 +95,9 @@ impl Meters {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_report_is_sent_again_until_taken() -> Result {

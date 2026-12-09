@@ -5,6 +5,7 @@ use std::{
 };
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, InstanceId, PreparationId,
@@ -12,10 +13,7 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::{
-    ControllerStore, NewInstance,
-    testing::{Result, management::Fixture},
-};
+use capsid_store::{ControllerStore, NewInstance, testing::management::Fixture};
 use rusqlite::Connection;
 
 use super::*;

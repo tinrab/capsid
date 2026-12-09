@@ -5,6 +5,7 @@ use std::{
 };
 
 use capsid_authority::{Authority, ReplicatedConnection, log_path};
+use capsid_core::testing::Result;
 use capsid_database::{AuthorityEpoch, StoreError};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -24,7 +25,7 @@ use crate::{
     authority, check_controller_binding,
     execution::remapped,
     node::check_worker_cluster,
-    testing::{Fixture, Result, enrolled_journal},
+    testing::{Fixture, enrolled_journal},
 };
 
 fn next(sequence: NonZeroU64) -> Result<NonZeroU64> {

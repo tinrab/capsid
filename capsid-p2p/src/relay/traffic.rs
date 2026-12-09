@@ -157,8 +157,9 @@ impl Drop for Ticket {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[tokio::test]
     async fn test_tiny_allowance_rotates_between_waiting_directions_and_releases_leases() -> Result

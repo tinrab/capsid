@@ -265,7 +265,7 @@ mod tests {
     use std::fs;
 
     use capsid_controller::testing;
-    use capsid_core::Category;
+    use capsid_core::{Category, testing::Result};
     use capsid_host::StateLayout;
     use capsid_model::{
         RequestId, Valid,
@@ -273,7 +273,7 @@ mod tests {
         workload::{AcquisitionState, Kind, Spec},
     };
     use capsid_placement::reservation::Reservations;
-    use capsid_store::testing::{Result, image_id, spec};
+    use capsid_store::testing::{image_id, spec};
 
     use super::launch;
 

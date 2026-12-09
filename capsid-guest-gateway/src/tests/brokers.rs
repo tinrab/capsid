@@ -1,4 +1,5 @@
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_egress::{
     access::{BrokerRoute, Definition, Destination, Limits},
     grants::{Handle, Issue, Scope, Target},
@@ -8,7 +9,6 @@ use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMilli
 use capsid_store::{
     NewInstance,
     testing::{
-        Result,
         egress::{Fixture, fixture},
         keyring, spec,
     },

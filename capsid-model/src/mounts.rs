@@ -210,8 +210,9 @@ impl FromStr for VolumeMountRequest {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_mount_boundary_rejects_host_paths_sharing_duplicates_and_escaping_targets() -> Result {

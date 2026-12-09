@@ -320,8 +320,9 @@ impl Flags {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_every_task_round_trips_through_its_arguments() -> Result {

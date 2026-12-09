@@ -136,10 +136,10 @@ pub struct Inspection {
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::Category;
+    use capsid_core::{Category, testing::Result};
 
     use super::*;
-    use crate::testing::{Result, valid_name};
+    use crate::testing::valid_name;
 
     #[test]
     fn test_concurrency_limit_is_reported_as_invalid_input() -> Result {

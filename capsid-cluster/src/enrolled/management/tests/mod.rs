@@ -2,6 +2,7 @@ mod native;
 
 use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
@@ -15,7 +16,7 @@ use capsid_store::NewInstance;
 use capsid_worker::{Host, WorkerConfig};
 
 use super::*;
-use crate::{enrolled::Enrolled, testing::Result};
+use crate::enrolled::Enrolled;
 
 fn drivers() -> Drivers {
     capsid_runtime::testing::drivers()

@@ -238,12 +238,13 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     use capsid_client::{Credentials, Server};
+    use capsid_core::testing::Result;
     use capsid_model::{
         NodeId,
         access::{ApiEndpoint, Principal, Whoami},
     };
 
-    use crate::{testing::Result, token::refresh_servers};
+    use crate::token::refresh_servers;
 
     #[test]
     fn test_whoami_rewrites_kept_credentials_when_the_controllers_change() -> Result {

@@ -1,11 +1,12 @@
 use std::fs;
 
+use capsid_core::testing::Result;
 use capsid_model::{RequestId, image::PreparedRecord, project::queue_share};
 use capsid_protocol::image::ImageDefaults;
 use tempfile::TempDir;
 
 use super::*;
-use crate::testing::{Result, guest_assets};
+use crate::testing::guest_assets;
 
 // A catalog root with its artifact directory, and the guest asset bundle.
 fn catalog_root(temporary: &TempDir) -> Result<(PathBuf, PathBuf)> {

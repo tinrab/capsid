@@ -439,10 +439,10 @@ async fn fetch(
 mod tests {
     use std::{fs, os::unix::ffi::OsStrExt};
 
+    use capsid_core::testing::Result;
     use capsid_file::{Root, Snapshot};
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_controller_serves_a_stored_bundle_stream_in_chunks() -> Result {

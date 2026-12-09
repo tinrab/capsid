@@ -667,8 +667,9 @@ impl Routes {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_rejects_ambiguous_names_ports_and_duplicates() -> Result {

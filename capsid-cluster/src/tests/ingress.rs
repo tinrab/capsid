@@ -1,6 +1,7 @@
 use std::{fs, net::TcpListener, slice, time::Duration};
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_identity::{ControlTransport, Identity, ScopedGrant, SigningRequest, private_read};
 use capsid_model::{
@@ -13,7 +14,7 @@ use capsid_model::{
 use capsid_placement::node::Ingress;
 use capsid_proxy::ingress::{credentials::IngressGrant, *};
 
-use crate::{bootstrap::initialize, testing::Result};
+use crate::bootstrap::initialize;
 
 #[test]
 fn test_withdrawn_targets_release_private_credentials_while_current_routes_remain_usable() -> Result

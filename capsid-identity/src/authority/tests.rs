@@ -8,18 +8,17 @@ use crate::{
     inspection::{SubjectName, inspect, member_node, serves_worker_name},
     names::{grant_uri, proxy_name, worker_name},
     pem::certificates,
-    testing,
 };
 
 const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
 
-fn identity() -> testing::Result<Identity> {
+fn identity() -> capsid_core::testing::Result<Identity> {
     let endpoint = Endpoint::try_from("10.0.0.10:7000".parse::<SocketAddr>()?)?;
     Ok(bootstrap(NodeId::new(), endpoint, NOW)?)
 }
 
 #[test]
-fn test_a_signed_worker_certificate_serves_only_its_own_name() -> testing::Result {
+fn test_a_signed_worker_certificate_serves_only_its_own_name() -> capsid_core::testing::Result {
     let identity = identity()?;
     let node = NodeId::new();
     let request = SigningRequest::generate()?;
@@ -51,7 +50,7 @@ fn test_a_signed_worker_certificate_serves_only_its_own_name() -> testing::Resul
 }
 
 #[test]
-fn test_a_malformed_signing_request_is_rejected() -> testing::Result {
+fn test_a_malformed_signing_request_is_rejected() -> capsid_core::testing::Result {
     let identity = identity()?;
     let error = sign(&identity, NodeId::new(), Role::Worker, b"not a csr", NOW);
     assert!(matches!(error, Err(Error::Request)));
@@ -59,7 +58,7 @@ fn test_a_malformed_signing_request_is_rejected() -> testing::Result {
 }
 
 #[test]
-fn test_a_grant_round_trips_its_scope_and_fields() -> testing::Result {
+fn test_a_grant_round_trips_its_scope_and_fields() -> capsid_core::testing::Result {
     let identity = identity()?;
     let node = NodeId::new();
     let uri = grant_uri(identity.info.id, "enroll", &[&node, &"worker"]);
@@ -78,7 +77,7 @@ fn test_a_grant_round_trips_its_scope_and_fields() -> testing::Result {
 
 #[test]
 fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_verification()
--> testing::Result {
+-> capsid_core::testing::Result {
     let identity = bootstrap(NodeId::new(), identity()?.endpoint, UnixMillis::now())?;
     let node = NodeId::new();
     let key = KeyPair::generate()?;

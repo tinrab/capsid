@@ -4,8 +4,6 @@ mod executor;
 mod invocation;
 mod meters;
 mod server;
-#[cfg(test)]
-mod testing;
 
 use std::{net::Ipv4Addr, num::NonZeroUsize, process::ExitCode, sync::Arc, thread};
 

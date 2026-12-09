@@ -728,8 +728,9 @@ pub struct Claimed {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     fn spec() -> Result<Spec> {
         Ok(serde_json::from_value(serde_json::json!({

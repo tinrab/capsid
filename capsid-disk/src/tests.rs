@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot};
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, InstanceId, ObservedState, ProcessIdentity, StartupStage, VolumeId, versions,
@@ -14,7 +14,6 @@ use capsid_model::{
 use crate::{
     DiskClaims, DiskLease, collect_attempt, preparation_terminated,
     record::{Disk, GroupPhase, GroupRecord, Owner, Record, State, group_path, record_path},
-    testing::Result,
 };
 
 fn departed_owner() -> io::Result<Owner> {

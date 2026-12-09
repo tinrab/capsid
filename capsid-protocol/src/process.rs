@@ -468,8 +468,9 @@ fn validate_user(user: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_checks_accept_only_bounded_loopback_http_paths_commands_and_timing() -> Result {

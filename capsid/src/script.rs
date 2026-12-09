@@ -497,10 +497,10 @@ async fn logs(client: &Client, name: &str, follow: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use capsid_model::script::canonical_modules;
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_directory_deploys_its_definition_and_module_files() -> Result {

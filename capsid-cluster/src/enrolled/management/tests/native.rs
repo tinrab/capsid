@@ -10,6 +10,7 @@ use std::{
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_error::{self as error, Error};
 use capsid_host::{StateLayout, find_executable};
@@ -32,7 +33,7 @@ use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
     image, management, protocol,
 };
-use crate::{enrolled::Enrolled, testing::Result};
+use crate::enrolled::Enrolled;
 
 struct Owned {
     root: PathBuf,

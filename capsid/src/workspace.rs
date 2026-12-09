@@ -1,6 +1,7 @@
 use std::process::ExitCode;
 
 use capsid_client::Client;
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, IdempotentRequest, WorkspaceAttachmentId,
@@ -17,8 +18,6 @@ use crate::{
     cli::{RequestArgs, TargetArgs},
     output,
 };
-
-const MIB: u64 = 1024 * 1024;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {

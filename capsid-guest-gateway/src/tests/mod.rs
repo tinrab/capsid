@@ -14,10 +14,10 @@ use std::{
 };
 
 use capsid_authority::Commits;
+use capsid_core::testing::Result;
 use capsid_model::ledger::{Page, Query};
 
 use super::*;
-use crate::testing::Result;
 
 fn page(entries: usize) -> GuestReply {
     let entry = serde_json::json!({

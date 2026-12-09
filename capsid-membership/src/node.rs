@@ -153,7 +153,9 @@ pub async fn probe(root: &Path, role: Role) -> Result<MemberInfo> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{lock, testing::Result};
+    use capsid_core::testing::Result;
+
+    use crate::lock;
 
     #[test]
     fn test_releasing_enrollment_lock_releases_inherited_descriptor_ownership() -> Result {

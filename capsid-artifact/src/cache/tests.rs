@@ -1,5 +1,7 @@
+use capsid_core::testing::Result;
+
 use super::*;
-use crate::testing::{Result, configure};
+use crate::testing::configure;
 
 #[test]
 fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> Result {

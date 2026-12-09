@@ -138,12 +138,13 @@ impl Worker {
 mod tests {
     use std::process::Command;
 
+    use capsid_core::testing::Result;
     use capsid_model::{
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
         execution::HISTORY_CAPACITY,
     };
     use capsid_runtime::{Drivers, Firecracker};
-    use capsid_store::{NewInstance, testing::Result};
+    use capsid_store::NewInstance;
 
     use super::*;
     use crate::{Host, WorkerConfig, tests::open_store};

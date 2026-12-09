@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 
+use capsid_core::testing::Result;
 use capsid_model::{
     ChildBudget, Isolation, OperationKind, Runtime, ledger::Binding, time::UnixMillis,
 };
@@ -8,7 +9,7 @@ use crate::{
     controller::children::*,
     scope::Scope,
     testing::{
-        self, Result,
+        self,
         children::{bind, budget, child, parent, parent_on},
         valid_name,
     },

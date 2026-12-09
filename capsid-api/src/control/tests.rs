@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fs, num::NonZeroU16};
 use axum::http::Method;
 use capsid_attachment::selection::Purpose;
 use capsid_controller::{Core, Request, execute};
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_egress::access::{
     Definition, Destination, Limits, Operation, Permission as EgressPermission, Policy,
     RemoveRequest,
@@ -62,7 +62,7 @@ use crate::{
         instances, issuers, ledgers, networks, pools, profiles, projects, registry_logins,
         relocations, scripts, secrets, tokens, usage, volumes, workloads, workspaces,
     },
-    testing::{self, Result},
+    testing,
 };
 
 // Routes that the cross-project test does not call, with where their scoping

@@ -78,10 +78,10 @@ pub fn strip(headers: &mut HeaderMap) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use hyper::header::HeaderValue;
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_strip_removes_nominated_fields_and_rejects_framing_nominations() -> Result {

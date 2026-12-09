@@ -38,8 +38,6 @@ mod service;
 mod session;
 mod snapshot;
 mod ssh;
-#[cfg(test)]
-mod testing;
 mod token;
 mod usage;
 mod version;

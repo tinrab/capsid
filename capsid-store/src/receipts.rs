@@ -1,3 +1,4 @@
+use capsid_core::units::DAY_MS;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{ProjectId, RequestId, time::UnixMillis};
 use rusqlite::{
@@ -11,7 +12,7 @@ use crate::scope::Scope;
 // A receipt lets a client retry a request and read what it made. After this
 // window the request ID is new again, and the receipt no longer counts toward
 // its project's request history.
-pub(crate) const RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
+pub(crate) const RETENTION_MS: u64 = DAY_MS;
 
 // Expired receipts that one insert removes, so that no request pays for a
 // long backlog.

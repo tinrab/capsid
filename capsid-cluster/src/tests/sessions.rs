@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use capsid_cluster_protocol::{BindRequest, sessions::*};
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_identity::PeerDigest;
@@ -13,7 +13,7 @@ use capsid_model::{
 };
 use capsid_placement::node::{Capability, Ingress, Report};
 
-use crate::testing::{Cluster, Result};
+use crate::testing::Cluster;
 
 #[test]
 fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {

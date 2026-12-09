@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ObserverId, ReporterId,
@@ -7,11 +8,7 @@ use capsid_model::{
     workload::{Spec, State as ReplicaState},
 };
 
-use crate::{
-    NewInstance,
-    controller::autoscale_queue::*,
-    testing::{self, Result},
-};
+use crate::{NewInstance, controller::autoscale_queue::*, testing};
 
 fn time(millis: u64) -> BootTime {
     BootTime {

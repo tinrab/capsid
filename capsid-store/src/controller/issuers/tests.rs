@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_model::{
     Instance, ObservedState, RequestId,
     issuer::{CredentialState, IssuerSpec, PostgresIssuer},
@@ -13,7 +13,7 @@ use capsid_protocol::{
 
 use crate::{
     ControllerStore, CredentialStep, NewInstance,
-    testing::{self, Result, keyring},
+    testing::{self, keyring},
 };
 
 const ADMIN: &[u8] = b"postgres://admin:hunter2@db.example:5432/orders";

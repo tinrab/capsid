@@ -1,8 +1,6 @@
 pub mod logs;
 pub mod network;
 pub mod private_network;
-#[cfg(test)]
-mod testing;
 
 use capsid_egress::gateway;
 use capsid_model::{

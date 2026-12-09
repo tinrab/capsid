@@ -90,15 +90,12 @@ pub(crate) fn used(root: &Path) -> Result<u64> {
 mod tests {
     use std::fs::File;
 
-    use capsid_core::Category;
+    use capsid_core::{Category, testing::Result};
     use capsid_host::StateLayout;
     use capsid_model::CheckpointId;
     use capsid_runtime::firecracker::SNAPSHOT_MEMORY;
 
-    use crate::{
-        quota::{STORAGE_BUDGET, reserve, used},
-        testing::Result,
-    };
+    use crate::quota::{STORAGE_BUDGET, reserve, used};
 
     #[test]
     fn test_sparse_checkpoint_is_charged_by_logical_size_before_admission() -> Result {

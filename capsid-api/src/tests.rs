@@ -1,7 +1,7 @@
 use std::fs;
 
 use capsid_controller::{Core, Request, execute};
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_egress::{
     access::{Definition, Destination, Operation},
     grants::{
@@ -20,12 +20,9 @@ use capsid_worker_journal::WorkerJournal;
 use serde_json::json;
 
 use super::*;
-use crate::{
-    control::{
-        egress::{InspectGrant, Local, Operations, Status},
-        instances::{Create, Run},
-    },
-    testing::Result,
+use crate::control::{
+    egress::{InspectGrant, Local, Operations, Status},
+    instances::{Create, Run},
 };
 
 fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {

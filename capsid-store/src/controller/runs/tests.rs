@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -8,7 +9,7 @@ use capsid_model::{
 
 use crate::{
     controller::*,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn input(name: &str) -> RunSpec {

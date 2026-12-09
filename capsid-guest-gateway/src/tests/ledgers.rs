@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use capsid_core::{Categorized, Category};
+use capsid_core::{Categorized, Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_error::Error;
 use capsid_model::{
@@ -13,7 +13,7 @@ use capsid_model::{
 };
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{Result, store, valid_name},
+    testing::{store, valid_name},
 };
 use serde_json::{Value, json};
 

@@ -1,4 +1,4 @@
-use capsid_core::named_enum;
+use capsid_core::{named_enum, units::MINUTE_MS};
 use capsid_protocol::ExitOutcome;
 use serde::{Deserialize, Serialize};
 
@@ -112,9 +112,9 @@ impl Control {
 
 pub const INITIAL_DELAY_MS: u64 = 1_000;
 
-pub const MAX_DELAY_MS: u64 = 60_000;
+pub const MAX_DELAY_MS: u64 = MINUTE_MS;
 
-pub const RESET_AFTER_MS: u64 = 60_000;
+pub const RESET_AFTER_MS: u64 = MINUTE_MS;
 
 pub fn delay_ms(consecutive: u32) -> u64 {
     Backoff {

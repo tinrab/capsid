@@ -4,7 +4,7 @@ use std::{path::Path, process::Command};
 
 use serde_json::Value;
 
-use crate::testing::Result;
+use capsid_core::testing::Result;
 
 #[test]
 fn test_missing_storage_fails_without_creating_the_directory() -> Result {

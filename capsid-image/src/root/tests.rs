@@ -4,10 +4,11 @@ use std::{
     os::unix::fs::PermissionsExt,
 };
 
+use capsid_core::testing::Result;
 use tar::{Builder, EntryType, Header};
 
 use super::{LayerFile, apply_layer, remove_root};
-use crate::{selection::LayerEncoding, testing::Result};
+use crate::selection::LayerEncoding;
 
 enum Item<'a> {
     Directory(&'a str, u32),

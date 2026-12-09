@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fs, future, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, Route, Traffic};
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_error::{self as error, Error};
 use capsid_host::{StateLayout, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo};
@@ -11,7 +11,7 @@ use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis, versions}
 use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 use capsid_placement::node::{Ingress, NodeAddress};
 
-use crate::{Service, ingress_server, testing::Result};
+use crate::{Service, ingress_server};
 
 fn address() -> Result<Multiaddr> {
     Ok(format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port()).parse()?)

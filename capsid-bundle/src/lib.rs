@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod testing;
-
 use std::{
     collections::BTreeSet,
     fs::{self, File},

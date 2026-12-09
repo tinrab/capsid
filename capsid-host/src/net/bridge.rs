@@ -72,10 +72,10 @@ where
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use tokio::io::AsyncReadExt as _;
 
     use super::*;
-    use crate::testing::Result;
 
     #[tokio::test]
     async fn test_response_drain_releases_a_peer_that_never_reads() -> Result {

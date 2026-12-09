@@ -1,4 +1,5 @@
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
@@ -8,11 +9,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use crate::{
-    ControllerStore, NewInstance,
-    controller::pools::*,
-    testing::{Result, image_id},
-};
+use crate::{ControllerStore, NewInstance, controller::pools::*, testing::image_id};
 
 struct Fixture {
     _directory: tempfile::TempDir,

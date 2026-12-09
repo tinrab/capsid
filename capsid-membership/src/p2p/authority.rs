@@ -101,11 +101,10 @@ impl Origin {
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::Category;
+    use capsid_core::{Category, testing::Result as TestResult};
     use capsid_model::{ClusterId, time::UnixMillis, versions};
 
     use super::*;
-    use crate::testing::Result as TestResult;
 
     fn member(role: Role) -> Origin {
         Origin(Some(Binding {

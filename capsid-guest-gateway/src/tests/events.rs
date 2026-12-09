@@ -8,6 +8,7 @@ use std::{
 };
 
 use capsid_authority::Commits;
+use capsid_core::testing::Result;
 use capsid_model::{
     InstanceSpec, RequestId, Valid,
     event::{Kind, Query},
@@ -17,7 +18,7 @@ use capsid_model::{
 };
 use capsid_store::{
     NewInstance, Scope,
-    testing::{Result, keyring, spec, store},
+    testing::{keyring, spec, store},
 };
 use serde_json::json;
 

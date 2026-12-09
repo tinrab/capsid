@@ -783,6 +783,7 @@ dependencies = [
 name = "capsid-attempt"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-egress",
  "capsid-error",
  "capsid-host",
@@ -1320,6 +1321,7 @@ dependencies = [
 name = "capsid-image"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-oci-spec",
  "capsid-protocol",
  "flate2",
@@ -1335,6 +1337,7 @@ dependencies = [
 name = "capsid-image-catalog"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-database",
  "capsid-host",
  "capsid-model",
@@ -1795,6 +1798,7 @@ dependencies = [
 name = "capsid-task"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "capsid-core",
  "capsid-model",
  "thiserror 2.0.21",
 ]
@@ -1885,6 +1889,7 @@ name = "capsid-worker-journal"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-authority",
+ "capsid-core",
  "capsid-database",
  "capsid-host",
  "capsid-model",

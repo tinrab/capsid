@@ -191,10 +191,10 @@ where
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
     use tokio::io::AsyncReadExt as _;
 
     use super::*;
-    use crate::testing::Result;
 
     #[tokio::test(start_paused = true)]
     async fn test_traffic_in_either_direction_resets_activity_and_abandoned_channels_become_idle()

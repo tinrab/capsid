@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fs::OpenOptions, path::Path, process};
 
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, InstanceId, RevisionId, WorkloadId,
@@ -8,9 +9,7 @@ use capsid_model::{
     versions,
 };
 
-use crate::{
-    ConnectionMetrics, PublisherState, Snapshot, connection_sample, load_route, testing::Result,
-};
+use crate::{ConnectionMetrics, PublisherState, Snapshot, connection_sample, load_route};
 
 fn target() -> PublicationTarget {
     PublicationTarget {

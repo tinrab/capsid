@@ -524,10 +524,10 @@ mod tests {
         time::Duration,
     };
 
+    use capsid_core::testing::Result;
     use capsid_protocol::ContentDigest;
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> Result {

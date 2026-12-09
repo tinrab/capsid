@@ -1,5 +1,6 @@
+use capsid_core::testing::Result;
+
 use super::*;
-use crate::testing::Result;
 
 fn layer(records: &[(&str, &[u8])], kind: u8, declared: u64) -> io::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());

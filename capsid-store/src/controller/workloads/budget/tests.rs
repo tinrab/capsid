@@ -1,14 +1,11 @@
+use capsid_core::testing::Result;
 use capsid_model::{
     Name, NamedCreation, ObservedState, RequestId, Valid,
     time::UnixMillis,
     workload::{Budget, Spec},
 };
 
-use crate::{
-    ControllerStore, NewInstance,
-    controller::workloads::budget::*,
-    testing::{self, Result},
-};
+use crate::{ControllerStore, NewInstance, controller::workloads::budget::*, testing};
 
 fn spec(count: u16, disruption: serde_json::Value) -> Result<Spec> {
     Ok(serde_json::from_value(serde_json::json!({

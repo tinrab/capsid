@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use capsid_authority::Transaction;
+use capsid_core::units::MINUTE_MS;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState, OperationKind,
@@ -33,7 +34,7 @@ use crate::{
 
 // How long a worker stays held for an instance that preempted others there;
 // long enough for its victims to drain and stop.
-const HOLD_MS: u64 = 5 * 60 * 1000;
+const HOLD_MS: u64 = 5 * MINUTE_MS;
 
 const HOLDS: &str = "SELECT record FROM placement_holds WHERE expires_at > ?1";
 

@@ -3,6 +3,7 @@ mod inspection;
 use std::fs;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_egress::{
     access::{BrokerRoute, Destination, Operation},
     grants::{Issue, OperationState, Outcome},
@@ -14,7 +15,7 @@ use crate::{
     NewInstance,
     controller::egress::grants::*,
     testing::{
-        self, Result,
+        self,
         egress::{Fixture, fixture},
     },
 };

@@ -1,4 +1,5 @@
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Name, NamedCreation, ObservedState, OperationKind, Valid,
@@ -6,11 +7,7 @@ use capsid_model::{
     workload::{Spec, UpdatePhase},
 };
 
-use crate::{
-    ControllerStore, NewInstance,
-    controller::workloads::scaling::*,
-    testing::{self, Result},
-};
+use crate::{ControllerStore, NewInstance, controller::workloads::scaling::*, testing};
 
 fn spec(count: u16) -> Result<Spec> {
     Ok(serde_json::from_value(serde_json::json!({

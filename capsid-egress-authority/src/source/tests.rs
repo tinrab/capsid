@@ -1,11 +1,10 @@
 use std::io;
 
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_error::{self as error, retained_category};
 use capsid_model::{AgentId, AgentTag, NodeId, ObservedState, PendingReason, worker::CleanupState};
 
 use super::*;
-use crate::testing::Result;
 
 const PENDING_DEADLINE: Duration = Duration::from_secs(3);
 

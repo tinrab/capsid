@@ -3,12 +3,13 @@ use std::time::Duration;
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{BindRequest, Renewal};
 use capsid_cluster_registry::Registry;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_identity::SigningRequest;
 use capsid_model::{RequestId, cluster::Role, time::UnixMillis};
 use capsid_p2p::Identity as PeerIdentity;
 
-use crate::testing::{Result, authority, enroll};
+use crate::testing::{authority, enroll};
 
 #[test]
 fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> Result {

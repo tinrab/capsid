@@ -1,11 +1,9 @@
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_model::bundle::Bundle;
 use capsid_protocol::ContentDigest;
 
-use crate::{
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{scope::Scope, testing};
 
 #[test]
 fn test_pushed_bundles_are_recorded_once_and_removed_by_id() -> Result {

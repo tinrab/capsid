@@ -4,7 +4,7 @@ use std::{
     str::FromStr,
 };
 
-use capsid_core::is_default;
+use capsid_core::{is_default, units::DAY_MS};
 use capsid_protocol::{
     ContentDigest, ExecOverrides, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
     identity::Delivery,
@@ -365,7 +365,7 @@ impl Validate for Launch {
 }
 
 // An attempt runs at most this long; the supervisor stops it then.
-const MAX_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
 
 fn validate_lifetime(lifetime_ms: Option<u64>) -> Result<()> {
     if lifetime_ms.is_some_and(|lifetime| lifetime == 0 || lifetime > MAX_LIFETIME_MS) {
@@ -631,8 +631,9 @@ pub struct NamedCreation {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_run_specs_reject_unknown_fields_and_need_an_image() -> Result {

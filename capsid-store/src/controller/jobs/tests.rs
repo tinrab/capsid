@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_model::{Instance, OperationKind, Valid, time::UnixMillis, workload::Spec};
 use capsid_placement::node::Capability;
 
@@ -5,7 +6,7 @@ use crate::{
     NewInstance, Placement,
     controller::jobs::*,
     scope::Scope,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 fn capacity(node: capsid_model::NodeId, cpu: usize, memory: u64) -> Result<Vec<Candidate>> {

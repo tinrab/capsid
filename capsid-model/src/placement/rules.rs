@@ -208,8 +208,9 @@ impl Tolerations {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_rules_rank_by_preference_and_validate_their_parts() -> Result {

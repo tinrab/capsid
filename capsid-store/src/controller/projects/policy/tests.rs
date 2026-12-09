@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU16,
 };
 
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::{
     EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
@@ -19,11 +19,7 @@ use capsid_placement::{
     node::{Capability, Capacity, Report, Scheduling},
 };
 
-use crate::{
-    ControllerStore, NewInstance,
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{ControllerStore, NewInstance, scope::Scope, testing};
 
 fn project(store: &mut ControllerStore) -> Result {
     store.put_profile(None, "plan", &ProfileUpdate::default())?;

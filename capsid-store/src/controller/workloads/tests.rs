@@ -1,4 +1,5 @@
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
@@ -15,7 +16,7 @@ use serde_json::Value;
 use crate::{
     ClaimVolumes, NewInstance,
     controller::workloads::{rollout::insert_launch, scaling::desired, *},
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 #[test]

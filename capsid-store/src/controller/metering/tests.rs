@@ -1,3 +1,4 @@
+use capsid_core::{testing::Result, units::HOUR_MS};
 use capsid_model::{
     RequestId, Valid,
     profile::LimitsUpdate,
@@ -7,11 +8,7 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::{
-    NewInstance,
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{NewInstance, scope::Scope, testing};
 
 const START: u64 = 100 * HOUR_MS;
 

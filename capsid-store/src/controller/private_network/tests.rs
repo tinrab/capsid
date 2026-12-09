@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
@@ -11,7 +12,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::private_network::*,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 #[test]

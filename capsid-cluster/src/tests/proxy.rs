@@ -3,7 +3,7 @@ use std::fs;
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{Enrollment, Renewal, Route};
 use capsid_cluster_registry::Registry;
-use capsid_core::{Category, encoding};
+use capsid_core::{Category, encoding, testing::Result};
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{
     Certificate, ControlTransport, Credentials, Identity, MemberInfo, SigningRequest, SubjectName,
@@ -18,7 +18,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 
-use crate::{Service, testing::Result};
+use crate::Service;
 
 fn endpoint() -> Result<Endpoint> {
     Ok(Endpoint::try_from(free_address()?)?)

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     Instance, InstanceSpec, ObservedState, RequestId, Runtime,
@@ -10,7 +11,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::restarts::*,
-    testing::{self, Result, image_id, spec},
+    testing::{self, image_id, spec},
 };
 
 fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {

@@ -21,8 +21,6 @@ mod process;
 pub mod reason;
 pub mod secrets;
 pub mod session;
-#[cfg(test)]
-mod testing;
 pub mod volume;
 pub mod workspace;
 

@@ -137,8 +137,9 @@ pub fn limit_resources(limits: &[(Resource, u64)]) -> io::Result<()> {
 mod tests {
     use std::fs::File;
 
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() -> Result {

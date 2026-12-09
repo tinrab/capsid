@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     Instance, InstanceSpec, RequestId, Runtime, Valid, VolumeMount,
@@ -8,10 +9,7 @@ use capsid_model::{
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
 use capsid_runtime::Channel;
-use capsid_store::{
-    NewInstance,
-    testing::{Result, valid_name},
-};
+use capsid_store::{NewInstance, testing::valid_name};
 
 use super::*;
 

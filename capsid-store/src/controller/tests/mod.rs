@@ -1,6 +1,7 @@
 mod authority;
 mod volumes;
 
+use capsid_core::testing::Result;
 use capsid_database::{Resource, StoreError};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -12,7 +13,7 @@ use capsid_model::{
 
 use crate::{
     controller::{volumes::validate_placed_mounts, *},
-    testing::{self, Result, spec, valid_name},
+    testing::{self, spec, valid_name},
 };
 
 fn named(name: &str) -> Result<NamedCreation> {

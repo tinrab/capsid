@@ -1,12 +1,12 @@
 use std::io;
 
 use axum::http::StatusCode;
-use capsid_core::{Category, ErrorReport as _};
+use capsid_core::{Category, ErrorReport as _, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::PendingReason;
 use capsid_protocol::image::FailureCategory;
 
-use crate::{Error, io_category, leader, testing::Result};
+use crate::{Error, io_category, leader};
 
 #[test]
 fn test_a_wrapped_store_rejection_keeps_its_category() {

@@ -1,8 +1,8 @@
+use capsid_core::units::MIB;
 use serde::{Deserialize, Serialize};
 
 use crate::{Config, MEMORY_RESERVATION_VERSION, Result, local::MAX_LOCAL_FRAME_BYTES};
 
-pub(crate) const MIB: u64 = 1024 * 1024;
 pub(crate) const INTERNAL_STREAMS: usize = 16;
 pub(crate) const STREAM_WINDOW_BYTES: usize = 256 * 1024;
 pub(crate) const GOSSIP_CONTROL_BYTES: usize = 16 * 1024;

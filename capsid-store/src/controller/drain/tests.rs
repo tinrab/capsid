@@ -1,6 +1,7 @@
 use std::fs;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::{StateLayout, boot_time};
 use capsid_model::{
     DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
@@ -14,7 +15,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::drain::*,
-    testing::{self, Result, small_spec, valid_name},
+    testing::{self, small_spec, valid_name},
 };
 
 #[test]

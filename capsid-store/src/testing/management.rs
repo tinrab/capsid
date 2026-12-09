@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     InstanceSpec, ObservedState, OperationKind, RequestId, Runtime,
@@ -14,7 +15,7 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     ControllerStore, ManagementLease, NewInstance,
-    testing::{Result, enrolled_journal, image_id, small_spec},
+    testing::{enrolled_journal, image_id, small_spec},
 };
 
 pub struct Fixture {

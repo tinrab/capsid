@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::testing::Result;
+use capsid_core::testing::Result;
 
 #[test]
 fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {

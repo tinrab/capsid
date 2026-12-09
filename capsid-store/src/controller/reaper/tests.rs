@@ -1,5 +1,6 @@
 use std::net::Ipv4Addr;
 
+use capsid_core::testing::Result;
 use capsid_database::{StoreError, records};
 use capsid_model::{
     Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid,
@@ -10,7 +11,7 @@ use capsid_model::{
 use super::*;
 use crate::{
     NewInstance,
-    testing::{self, Result, valid_name},
+    testing::{self, valid_name},
 };
 
 const START: u64 = 1_000_000;

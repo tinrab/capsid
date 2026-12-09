@@ -6,15 +6,13 @@ use std::{
 };
 
 use capsid_authority::{Authority, log_path};
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
 use rusqlite::{Connection as Sqlite, backup::Backup};
 
-use crate::{
-    ControllerStore, NewInstance,
-    testing::{Result, spec},
-};
+use crate::{ControllerStore, NewInstance, testing::spec};
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {
     let mut destination = Sqlite::open(path)?;

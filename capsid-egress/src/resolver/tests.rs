@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
     rr::{RData, Record, rdata::A},
@@ -12,7 +12,6 @@ use hickory_resolver::proto::{
 use tokio::net::UdpSocket;
 
 use super::*;
-use crate::testing::Result;
 
 fn destination() -> crate::error::Result<Destination> {
     Destination::authority("api.example.com:443", None)

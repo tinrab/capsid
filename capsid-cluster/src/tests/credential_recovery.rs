@@ -7,6 +7,7 @@ use std::{
 use capsid_authority::Authority;
 use capsid_cluster_protocol::Enrollment;
 use capsid_cluster_registry::Registry;
+use capsid_core::testing::Result;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{
     CERT_TTL, ControlTransport, Identity, Membership, SigningRequest, SubjectName, private_read,
@@ -19,7 +20,7 @@ use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role, time::UnixMillis
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 
-use crate::{Service, testing::Result};
+use crate::Service;
 
 async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf)> {
     fixture_as(age, Role::Worker).await

@@ -384,10 +384,10 @@ async fn proxy_peer(
 #[cfg(test)]
 mod tests {
     use capsid_authority::registry_path;
+    use capsid_core::testing::Result;
     use capsid_host::testing::free_address;
 
     use super::*;
-    use crate::testing::Result;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_shutdown_drains_a_cancelled_request_before_releasing_metadata_ownership() -> Result

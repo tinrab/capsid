@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
-use capsid_core::named_enum;
+use capsid_core::{
+    named_enum,
+    units::{DAY_MS, SECOND_MS},
+};
 use capsid_protocol::{ContentDigest, Probe};
 use serde::{Deserialize, Serialize};
 
@@ -26,9 +29,9 @@ const MAX_CLASS_NAME_LEN: usize = 50;
 // Hex digits of the key's hash in the instance name.
 const KEY_HASH_LEN: usize = 12;
 
-const MIN_IDLE_MS: u64 = 1000;
+const MIN_IDLE_MS: u64 = SECOND_MS;
 
-const MAX_IDLE_MS: u64 = 86_400_000;
+const MAX_IDLE_MS: u64 = DAY_MS;
 
 const MIN_READY_TIMEOUT_MS: u64 = 100;
 
@@ -316,8 +319,9 @@ impl Inspection {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_key_maps_to_one_valid_instance_name() -> Result {

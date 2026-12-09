@@ -4,6 +4,7 @@ use std::{
 };
 
 use capsid_authority::Transaction;
+use capsid_core::units::DAY_MS;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_model::{
@@ -34,7 +35,7 @@ const BACKOFF: Backoff = Backoff {
 };
 
 // How long a revoked credential's record stays for `capsid inspect`.
-const REVOKED_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
+const REVOKED_RETENTION_MS: u64 = DAY_MS;
 
 const BY_NAME: &str = "SELECT record FROM issuers WHERE project = ?1 AND name = ?2";
 

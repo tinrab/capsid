@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use capsid_core::testing::Result;
 use capsid_model::{
     script::{Limits, LoadedVersion, Module, ModuleKind},
     time::UnixMillis,
@@ -14,7 +15,6 @@ use tokio::{
 use crate::{
     executor::{Breach, Heap, Job, LoadError, Pool},
     invocation::{Answer, Event, HttpRequest, HttpResponse},
-    testing::Result,
 };
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);

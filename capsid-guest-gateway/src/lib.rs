@@ -487,7 +487,4 @@ fn certificate(
 }
 
 #[cfg(test)]
-mod testing;
-
-#[cfg(test)]
 mod tests;

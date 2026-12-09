@@ -1,8 +1,9 @@
+use capsid_core::testing::Result;
+
 use super::*;
 use crate::{
     ProjectId,
     project::{Policy, Usage, validate_issuer_destinations},
-    testing::Result,
 };
 
 fn level(path: Option<&str>, profile: Option<Profile>, restriction: Restriction) -> Level {

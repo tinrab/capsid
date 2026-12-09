@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     ClusterId, RequestId, Valid,
@@ -17,7 +18,7 @@ use capsid_worker_journal::WorkerJournal;
 use crate::{
     ControllerStore,
     controller::{reaper::REMOVED_RETENTION_MS, volumes::*},
-    testing::{Result, enrolled_journal, valid_name},
+    testing::{enrolled_journal, valid_name},
 };
 
 struct Fixture {

@@ -1,8 +1,9 @@
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{ClusterId, NodeId, time::UnixMillis};
 
 use super::*;
-use crate::{ReplicatedConnection, testing::Result};
+use crate::ReplicatedConnection;
 
 const IDENTITY: &[u8] = br#"{"cluster":"fixture"}"#;
 

@@ -70,8 +70,9 @@ fn parse_response(response: &[u8]) -> Result<(u16, &[u8])> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_a_response_splits_into_status_and_body() -> Result {

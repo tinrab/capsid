@@ -1,17 +1,16 @@
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
 use capsid_model::ProjectId;
-
 use rusqlite::ToSql;
 
 use crate::{
     NewInstance,
     controller::secrets::*,
     scope::Scope,
-    testing::{self, Result, keyring},
+    testing::{self, keyring},
 };
 
 fn wrong() -> Result<Keyring> {

@@ -8,13 +8,13 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_file::{Root, Snapshot};
 use capsid_host::StateLayout;
 use capsid_model::bundle::Mount;
 use capsid_protocol::ContentDigest;
 
-use crate::{SWEEP_GRACE, check, remove, store, sweep, testing::Result};
+use crate::{SWEEP_GRACE, check, remove, store, sweep};
 
 fn stream(source: &Path, scratch: &Path) -> Result<(ContentDigest, Vec<u8>)> {
     let selected = source.join(".");

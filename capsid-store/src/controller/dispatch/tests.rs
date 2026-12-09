@@ -1,6 +1,7 @@
 use std::fs;
 
 use capsid_authority::{Authority, CONTROLLER_SCHEMA};
+use capsid_core::testing::Result;
 use capsid_database::schema;
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -13,7 +14,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::dispatch::*,
-    testing::{self, Result, small_spec, valid_name},
+    testing::{self, small_spec, valid_name},
 };
 
 #[test]

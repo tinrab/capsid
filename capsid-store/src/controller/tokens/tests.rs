@@ -1,10 +1,8 @@
+use capsid_core::testing::Result;
 use capsid_model::{access::Principal, project::CreateRequest};
 
 use super::*;
-use crate::{
-    scope::Scope,
-    testing::{self, Result},
-};
+use crate::{scope::Scope, testing};
 
 fn team(store: &mut ControllerStore) -> Result<ProjectId> {
     let request = CreateRequest {

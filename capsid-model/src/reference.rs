@@ -133,10 +133,10 @@ impl From<RegistryReference> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing;
 
     #[test]
-    fn test_normalized_reference_limit_preserves_persisted_round_trips() -> testing::Result {
+    fn test_normalized_reference_limit_preserves_persisted_round_trips()
+    -> capsid_core::testing::Result {
         let labels: [String; 4] = std::array::from_fn(|_| "a".repeat(63));
         let registry = labels.join(".");
         let maximum = format!("{registry}/{}", "b".repeat(249)).parse::<RegistryReference>()?;
@@ -155,7 +155,8 @@ mod tests {
     }
 
     #[test]
-    fn test_normalization_preserves_explicit_registry_and_digest_selection() -> testing::Result {
+    fn test_normalization_preserves_explicit_registry_and_digest_selection()
+    -> capsid_core::testing::Result {
         assert_eq!(
             "alpine".parse::<RegistryReference>()?.to_string(),
             "docker.io/library/alpine:latest"

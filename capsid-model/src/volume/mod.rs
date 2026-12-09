@@ -339,8 +339,9 @@ pub fn parse_size(value: &str) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> Result {

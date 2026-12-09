@@ -113,8 +113,10 @@ impl FrameDecoder {
 mod tests {
     use std::os::unix::net::UnixStream;
 
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::{GuestRequest, session::Input, testing::Result};
+    use crate::{GuestRequest, session::Input};
 
     #[test]
     fn test_rejects_an_oversized_length_before_reading_the_body() {

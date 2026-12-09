@@ -48,11 +48,11 @@ pub(crate) fn control_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
 mod tests {
     use std::fs;
 
+    use capsid_core::testing::Result;
     use capsid_host::atomic_json;
     use serde_json::json;
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials() -> Result {

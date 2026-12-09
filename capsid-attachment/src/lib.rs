@@ -1,6 +1,4 @@
 pub mod direct;
-#[cfg(test)]
-mod testing;
 
 mod broker;
 mod channel;

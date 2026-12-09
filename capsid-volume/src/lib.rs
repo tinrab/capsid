@@ -1,8 +1,6 @@
 pub mod backup;
 mod controller;
 mod provision;
-#[cfg(test)]
-mod testing;
 pub mod transfer;
 
 use std::path::{Path, PathBuf};

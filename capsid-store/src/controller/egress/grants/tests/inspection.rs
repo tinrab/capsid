@@ -1,4 +1,5 @@
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_egress::{
     access::{BrokerRoute, Destination},
     grants::{Allowance, Authorization, Issue, OperationFilter, OperationState, Outcome},
@@ -16,7 +17,7 @@ use crate::{
         },
     },
     testing::{
-        self, Result,
+        self,
         egress::{Fixture, fixture, fixture_with_requests},
     },
 };

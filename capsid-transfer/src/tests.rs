@@ -4,6 +4,7 @@ use std::{
     path::Path,
 };
 
+use capsid_core::testing::Result;
 use capsid_model::checkpoint::Artifact;
 use capsid_protocol::ContentDigest;
 
@@ -11,7 +12,6 @@ use crate::{
     EXTENT_BYTES, Staging,
     extent::{DATA, HOLE},
     read_extent,
-    testing::Result,
 };
 
 fn sparse(path: &Path, size: u64, writes: &[(u64, &[u8])]) -> Result<Artifact> {

@@ -1,12 +1,13 @@
 use std::path::Path;
 
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_image_catalog::ImageCatalog;
 use capsid_model::{InstanceSpec, PreparationId, ProjectId, Runtime};
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::ContentDigest;
-use capsid_store::testing::{Result, valid_name};
+use capsid_store::testing::valid_name;
 use capsid_worker::reserved_memory_mib;
 
 use super::*;

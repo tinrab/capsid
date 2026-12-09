@@ -1,6 +1,7 @@
 use std::fs;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_egress::access::{BrokerRoute, Destination, Limits, Operation, Permission, Policy};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -11,11 +12,7 @@ use capsid_model::{
     workload::{AcquisitionState, Spec},
 };
 
-use crate::{
-    NewInstance,
-    controller::egress::*,
-    testing::{self, Result},
-};
+use crate::{NewInstance, controller::egress::*, testing};
 
 fn policy(host: &str) -> Result<Definition> {
     Ok(Definition::Policy(Policy {

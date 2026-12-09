@@ -6,6 +6,7 @@ use std::{
 };
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_model::{
@@ -17,7 +18,7 @@ use capsid_store::{ControllerStore, NewInstance, testing::valid_name};
 use serde_json::json;
 
 use super::*;
-use crate::{Service, testing::Result};
+use crate::Service;
 
 fn address() -> Result<SocketAddr> {
     Ok(free_address()?)

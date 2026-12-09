@@ -7,6 +7,7 @@ use capsid_cluster_protocol::{
     sessions::Heartbeat,
 };
 use capsid_cluster_registry::{Moment, Registry, relay::*};
+use capsid_core::testing::Result;
 use capsid_error::Error;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{ControlTransport, Credentials, Identity, PeerDigest, SigningRequest};
@@ -19,7 +20,7 @@ use capsid_model::{
 use capsid_placement::node::{Capability, Capacity, Ingress, NodeAddress};
 use capsid_store::testing::reporting;
 
-use crate::testing::{Cluster, Result};
+use crate::testing::Cluster;
 
 struct Fixture {
     cluster: Cluster,

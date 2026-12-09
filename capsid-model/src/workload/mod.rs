@@ -694,10 +694,9 @@ pub const MAX_OWNED_REPLICAS: usize = 128;
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::Category;
+    use capsid_core::{Category, testing::Result};
 
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_system_workloads_need_cluster_placement_and_no_count() -> Result {

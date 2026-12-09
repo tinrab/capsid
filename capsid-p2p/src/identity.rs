@@ -217,8 +217,9 @@ fn check_directory(directory: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_identity_survives_restart_without_recreation() -> Result {

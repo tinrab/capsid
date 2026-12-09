@@ -764,8 +764,9 @@ fn wanted(
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_cached_image_verification_allows_heartbeats_on_a_single_executor_worker() -> Result

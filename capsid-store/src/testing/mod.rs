@@ -6,6 +6,7 @@ pub mod workspace;
 use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::secret::{Keyring, SealingKey};
 use capsid_model::{
     ClusterId, InstanceSpec, Name, NodeId, RequestId, Resources, Runtime,
@@ -19,8 +20,6 @@ use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{ControllerStore, NewSeal};
-
-pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 pub fn valid_name(value: impl Into<String>) -> Name {
     let value = value.into();

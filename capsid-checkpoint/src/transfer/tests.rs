@@ -6,6 +6,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, Runtime, RuntimeMode,
@@ -16,10 +17,7 @@ use capsid_protocol::ContentDigest;
 use capsid_store::testing::valid_name;
 use capsid_transfer::{EXTENT_BYTES, FETCHED, MANIFEST, Retention, Step};
 
-use crate::{
-    testing::Result,
-    transfer::{FILES, discard, fetch, present, read, receive, sweep, upload},
-};
+use crate::transfer::{FILES, discard, fetch, present, read, receive, sweep, upload};
 
 fn spec() -> InstanceSpec {
     InstanceSpec {

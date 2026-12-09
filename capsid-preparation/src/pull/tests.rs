@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{api::RegistryLogin, time::UnixMillis};
 use capsid_protocol::ContentDigest;
@@ -13,7 +14,6 @@ use tokio::{
 };
 
 use super::*;
-use crate::testing::Result;
 
 const USERNAME: &str = "puller";
 

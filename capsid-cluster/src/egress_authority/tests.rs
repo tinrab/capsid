@@ -1,6 +1,6 @@
 use capsid_cluster_protocol::sessions;
 use capsid_cluster_registry::{Moment, Worker};
-use capsid_core::Category;
+use capsid_core::{Category, testing::Result};
 use capsid_egress::access;
 use capsid_error as error;
 use capsid_identity::PeerDigest;
@@ -15,7 +15,7 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::testing::{Cluster, Result};
+use crate::testing::Cluster;
 
 struct Fixture {
     cluster: Cluster,

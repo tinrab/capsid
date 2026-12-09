@@ -1089,11 +1089,10 @@ pub struct Remaining {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::{
-        profile::{Level, Profile},
-        testing::Result,
-    };
+    use crate::profile::{Level, Profile};
 
     #[test]
     fn test_project_names_are_dns_labels() {

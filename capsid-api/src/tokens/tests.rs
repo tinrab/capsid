@@ -1,3 +1,4 @@
+use capsid_core::testing::Result;
 use capsid_error::Error;
 use capsid_model::{
     ProjectId, RequestId, TokenId,
@@ -13,7 +14,7 @@ use capsid_store::{ControllerStore, Scope};
 use super::{authenticate, creates, secret_digest};
 use crate::{
     access::{Check, Param},
-    testing::{self, Result},
+    testing,
 };
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);

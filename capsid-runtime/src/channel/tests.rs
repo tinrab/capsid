@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::testing::Result;
 use capsid_model::AttemptId;
 use capsid_protocol::{
     GuestAction, VERSION, boot::guest_socket, ports, read_frame_body, write_frame,
@@ -13,7 +14,6 @@ use capsid_protocol::{
 use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::{Channel, DeadlineStream};
-use crate::testing::Result;
 
 #[test]
 fn test_partial_progress_does_not_extend_a_guest_operation_deadline() -> Result {

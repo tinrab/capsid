@@ -1,9 +1,7 @@
-use capsid_core::named_enum;
+use capsid_core::{named_enum, units::HOUR_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{ProjectId, time::UnixMillis};
-
-pub const HOUR_MS: u64 = 60 * 60 * 1000;
 
 // Buckets older than this are deleted.
 pub const RETENTION_MS: u64 = 35 * 24 * HOUR_MS;

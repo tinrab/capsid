@@ -1,11 +1,12 @@
 mod zero;
 
 use capsid_authority::Authority;
+use capsid_core::testing::Result;
 use capsid_host::StateLayout;
 use capsid_model::{
     Name, ObservedState, ProcessIdentity, Valid, WorkloadId, autoscale::Policy, time::UnixMillis,
 };
-use capsid_store::{NewInstance, testing::Result};
+use capsid_store::NewInstance;
 
 use super::*;
 

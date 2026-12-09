@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::testing::Result;
 use capsid_model::publication::MAX_ROUTED_ATTEMPTS;
 use capsid_protocol::{
     forwarding::{Request, Response},
@@ -20,7 +21,7 @@ use capsid_relay::StopFlag;
 use capsid_runtime::Channel;
 
 use super::*;
-use crate::testing::{self, Result};
+use crate::testing;
 
 fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
     Endpoint {

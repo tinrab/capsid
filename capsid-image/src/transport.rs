@@ -218,8 +218,9 @@ fn normalized(path: &Path) -> Result<PathBuf> {
 mod tests {
     use std::{io::Seek, os::unix::fs::symlink};
 
+    use capsid_core::testing::Result;
+
     use super::*;
-    use crate::testing::Result;
 
     #[test]
     fn test_layout_packaging_is_stable_bounded_and_rejects_source_links() -> Result {

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use capsid_core::units::DAY_MS;
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, ExecOverrides, Probe, Result, validate_process_input};
@@ -12,7 +13,7 @@ const MAX_INIT_STEPS: usize = 8;
 
 const MAX_SIDECARS: usize = 8;
 
-const MAX_STEP_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_STEP_TIMEOUT_MS: u64 = DAY_MS;
 
 const MAX_NAME_BYTES: usize = 63;
 
@@ -122,12 +123,8 @@ pub struct SidecarStatus {
 
     pub ready: bool,
 
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub restarts: u32,
-}
-
-fn is_zero(value: &u32) -> bool {
-    *value == 0
 }
 
 pub(crate) fn validate(
