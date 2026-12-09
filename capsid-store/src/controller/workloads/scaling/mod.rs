@@ -13,13 +13,16 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use crate::controller::{
-    failure,
-    instances::{self, get_intent, update_instance, update_intent},
-    workloads::{
-        budget, cleanup_request, created, manual_stop, progress, revision,
-        rollout::{begin_rollout, insert_launch},
+use crate::{
+    controller::{
+        failure,
+        instances::{self, get_intent, update_instance, update_intent},
+        workloads::{
+            budget, cleanup_request, created, manual_stop, progress, revision,
+            rollout::{begin_rollout, insert_launch},
+        },
     },
+    conversion::to_u16,
 };
 
 pub(crate) fn desired(workload: &Workload) -> DesiredSelection {
@@ -290,7 +293,7 @@ fn retire_excess(tx: &Connection, workload: &mut Workload) -> Result<()> {
 }
 
 fn free_ordinal(workload: &Workload) -> Result<u16> {
-    (0..=MAX_OWNED_REPLICAS as u16)
+    (0..=to_u16(MAX_OWNED_REPLICAS, "replica ordinals")?)
         .find(|ordinal| {
             // A replacement takes over the ordinal of a retiring replica,
             // so the application sees a stable identity such as `db-0`.

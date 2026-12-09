@@ -1,3 +1,4 @@
+use capsid_core::len_u64;
 use capsid_database::{Result, records};
 use capsid_model::time::UnixMillis;
 use rusqlite::{Connection, params};
@@ -302,7 +303,7 @@ fn reap(connection: &Connection, kind: &Kind, horizon: UnixMillis) -> Result<u64
 
         records::execute(connection, kind.parent, [id])?;
     }
-    Ok(ids.len() as u64)
+    Ok(len_u64(ids.len()))
 }
 
 #[cfg(test)]

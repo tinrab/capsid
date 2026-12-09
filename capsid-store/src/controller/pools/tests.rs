@@ -403,7 +403,7 @@ fn test_a_pool_keeps_a_bounded_history_of_ended_claims() -> Result {
     }
 
     let kept = fixture.store.list_pool_claims(fixture.pool.id)?;
-    assert_eq!(kept.len(), claims::MAX_ENDED_CLAIMS as usize);
+    assert_eq!(kept.len(), usize::try_from(claims::MAX_ENDED_CLAIMS)?);
     let first = first.ok_or("no claim was made")?;
     assert!(fixture.store.find_pool_claim(first).is_err());
     Ok(())

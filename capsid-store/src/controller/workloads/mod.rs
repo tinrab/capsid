@@ -10,6 +10,7 @@ mod rollout;
 pub(crate) mod scaling;
 pub(crate) mod system;
 
+use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
@@ -302,7 +303,9 @@ impl ControllerStore {
             .iter()
             .map(|revision| revision.spec.http.as_ref().map_or(0, Http::memory_mib))
             .sum();
-        Ok(revisions.len() as u64 * PUBLISHER_MEMORY_MIB + additional)
+        Ok(len_u64(revisions.len())
+            .saturating_mul(PUBLISHER_MEMORY_MIB)
+            .saturating_add(additional))
     }
 
     pub fn get_workload_selection(&self, id: RequestId) -> Result<Option<DesiredSelection>> {

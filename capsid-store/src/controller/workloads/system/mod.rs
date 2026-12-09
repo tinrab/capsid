@@ -9,14 +9,17 @@ use capsid_model::{
 use capsid_placement::{Candidate, Demand, covers};
 use rusqlite::Connection;
 
-use crate::controller::{
-    ControllerStore, drain, failure,
-    projects::policy,
-    workloads::{
-        find, revision,
-        scaling::{active, add_replica, retire},
-        update_workload,
+use crate::{
+    controller::{
+        ControllerStore, drain, failure,
+        projects::policy,
+        workloads::{
+            find, revision,
+            scaling::{active, add_replica, retire},
+            update_workload,
+        },
     },
+    conversion::to_u16,
 };
 
 impl ControllerStore {
@@ -82,7 +85,7 @@ pub(crate) fn follow_workers(
         }
     }
 
-    workload.desired_replicas = covered.len().try_into().unwrap_or(MAX_SYSTEM_REPLICAS);
+    workload.desired_replicas = to_u16(covered.len(), "system replicas")?;
     Ok(())
 }
 

@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     controller::{ControllerStore, projects::quota},
+    conversion::to_u16,
     named::{self, Named},
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
@@ -477,6 +478,7 @@ impl ControllerStore {
         let canary = canary(&backends);
         let backends = publication::ordered(
             backends,
+            // Only a random rotation; dropping the high bits is intended.
             Uuid::new_v4().as_u128() as usize,
             canary.as_ref().map(|canary| canary.percent),
             |backend| {
@@ -554,7 +556,7 @@ impl ControllerStore {
             name: service.name.clone(),
             address: service.address,
             ports: bindings.iter().map(|binding| binding.port).collect(),
-            ready: u16::try_from(ready.len()).unwrap_or(u16::MAX),
+            ready: to_u16(ready.len(), "ready service instances")?,
             ordinals,
             version,
         })
@@ -791,7 +793,9 @@ fn allocate_address(connection: &Connection, service: ServiceId) -> Result<Ipv4A
     }
 
     records::execute(connection, ALLOCATE_ADDRESS, params![number, service])?;
-    Ok(Ipv4Addr::new(198, 19, (number >> 8) as u8, number as u8))
+    // ADDRESSES keeps the number within the low two bytes.
+    let [_, _, high, low] = number.to_be_bytes();
+    Ok(Ipv4Addr::new(198, 19, high, low))
 }
 
 // Gives each declared service its ports, an address, and one for each of its

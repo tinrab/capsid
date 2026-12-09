@@ -15,6 +15,7 @@ use crate::{
         pools::{Receipt, budget, claims, find, members, previous, update_pool},
         projects::{policy, quota},
     },
+    conversion::to_u32,
     named,
     receipts::{self, RequestKind},
     scope::in_scope,
@@ -206,13 +207,11 @@ impl ControllerStore {
             }));
         }
 
-        counts.waiters = u32::try_from(
-            claims
-                .iter()
-                .filter(|claim| matches!(claim.state, ClaimState::Waiting { .. }))
-                .count(),
-        )
-        .map_err(|_| StoreError::conflict("pool waiter count exceeds supported bounds"))?;
+        let waiters = claims
+            .iter()
+            .filter(|claim| matches!(claim.state, ClaimState::Waiting { .. }))
+            .count();
+        counts.waiters = to_u32(waiters, "pool waiters")?;
         Ok(Inspection {
             over_limit: counts.total > u32::from(record.spec.max_total),
             counts,
