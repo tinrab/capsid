@@ -1,8 +1,12 @@
-use std::{error::Error as StdError, sync::mpsc, time::{Duration, Instant}};
+use std::{
+    error::Error as StdError,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 use capsid_bundle as bundle;
 use capsid_controller::{Context, Core, Job};
-use capsid_core::{throttle::Every, ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::children;
 use capsid_job::{self as job, runs};

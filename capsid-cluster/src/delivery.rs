@@ -1,4 +1,9 @@
-use std::{io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use capsid_artifact::{ArtifactCache, ManifestSpec, WriterKind, image};
 use capsid_bundle as bundle;
@@ -9,7 +14,14 @@ use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::Membership;
 use capsid_membership::load_membership;
-use capsid_model::{AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState, TransferId, cluster::{Role, WorkerSession}, management::Desired, private_network::Network, time::UnixMillis, volume::Volume};
+use capsid_model::{
+    AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState, TransferId,
+    cluster::{Role, WorkerSession},
+    management::Desired,
+    private_network::Network,
+    time::UnixMillis,
+    volume::Volume,
+};
 use capsid_protocol::{ContentDigest, reason};
 use capsid_supervisor::snapshot;
 use capsid_transfer::{Retention, Step};
@@ -17,7 +29,14 @@ use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
 use tokio::task::JoinSet;
 
-use crate::{dispatch::{Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, Upload, VolumeChunk, WorkerPoll}, polling::{SessionPoller, SessionWork}, private_services::RouteTable};
+use crate::{
+    dispatch::{
+        Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, Upload, VolumeChunk,
+        WorkerPoll,
+    },
+    polling::{SessionPoller, SessionWork},
+    private_services::RouteTable,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 

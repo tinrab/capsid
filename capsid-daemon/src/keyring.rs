@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use capsid_core::{diagnostic, diagnostic::Repeated, throttle::Every, ErrorReport};
+use capsid_core::{ErrorReport, diagnostic, diagnostic::Repeated, throttle::Every};
 use capsid_error::Result;
 use capsid_host::secret::{Keyring, SealingKey};
 use capsid_model::time::UnixMillis;

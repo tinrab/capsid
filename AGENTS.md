@@ -50,9 +50,9 @@ Run Python through `uv`; the justfile does this for every script.
 The host is split into crates by layer; a crate depends only on crates in its own layer or the layers before it.
 The layers, from the bottom:
 
-1. Shared definitions: `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
+1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
 2. Guest programs: `capsid-guest`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
-3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-runtime`, `capsid-task`, `capsid-client`, and `capsid-egress`.
+3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-disk`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, and `capsid-proxy`.
@@ -66,8 +66,10 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Shared definitions
 
-- `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the typed IDs, vsock ports, frame codec, base64 byte encoding, and SHA-256 content digests they share.
-- `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and error categories that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
+- `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, and `failure_constructors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
+  It depends only on std, serde, uuid, base64, and rustix, with rusqlite behind its `sql` feature.
+- `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the IDs they carry, vsock ports, the frame codec, and SHA-256 content digests.
+- `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls, and the OCI data models.
   `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its models from the pinned sources in `capsid-oci-spec/tests/spec/`.
 - `capsid-file`: file snapshots and publication for `capsid cp`.
@@ -97,6 +99,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid_attachment::direct::delegated::Delegator` implements.
 - `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
   The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.
+- `capsid-issuer`: database credentials that a controller creates for one attempt and revokes when it ends, with the PostgreSQL issuer.
 
 ### Storage and errors
 
