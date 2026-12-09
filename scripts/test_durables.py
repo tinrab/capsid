@@ -46,6 +46,17 @@ def main():
             args.assets.resolve(),
         )
         report.defer(session.stop_daemon)
+
+        # Supervisors outlive the daemon, so stop what the suite left running.
+        @report.defer
+        def stop_instances():
+            if session.daemon is None or session.daemon.poll() is not None:
+                return
+            for instance in session.json("--all-projects", "ps", expected=None) or []:
+                session.execute(
+                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
+                )
+
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         report.defer(pool.shutdown, wait=False, cancel_futures=True)
 
@@ -245,6 +256,15 @@ def main():
             and "checkpoint_error" not in resumed["durable"],
         )
         stopped("room-1", class_name="resume")
+
+        # A fetch during the idle capture is refused, so wait until it is done.
+        def recaptured():
+            identifier = inspect("room-1", class_name="resume")["durable"].get(
+                "checkpoint"
+            )
+            return identifier is not None and checkpoint_state(identifier) == "ready"
+
+        session.wait(recaptured, timeout=120, description="the idle checkpoint")
         report.check(
             "a resumed sandbox is checkpointed again when idle",
             fetch("room-1", "/hits", class_name="resume") == "3",
