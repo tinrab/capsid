@@ -1,4 +1,4 @@
-use capsid_core::{one, range, units::DAY_MS};
+use capsid_core::{named_enum, one, range, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -205,14 +205,25 @@ pub enum UpdateState {
     },
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum UpdateStateKind {
+        Progressing = "progressing",
+        Paused = "paused",
+        Succeeded = "succeeded",
+        Failed = "failed",
+        Reverting = "reverting",
+    }
+}
+
 impl UpdateState {
-    pub fn as_str(&self) -> &'static str {
+    pub fn kind(&self) -> UpdateStateKind {
         match self {
-            Self::Progressing => "progressing",
-            Self::Paused => "paused",
-            Self::Succeeded => "succeeded",
-            Self::Failed { .. } => "failed",
-            Self::Reverting { .. } => "reverting",
+            Self::Progressing => UpdateStateKind::Progressing,
+            Self::Paused => UpdateStateKind::Paused,
+            Self::Succeeded => UpdateStateKind::Succeeded,
+            Self::Failed { .. } => UpdateStateKind::Failed,
+            Self::Reverting { .. } => UpdateStateKind::Reverting,
         }
     }
 

@@ -124,15 +124,36 @@ pub enum State {
     Lost,
 }
 
-impl fmt::Display for State {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Creating = "creating",
+        Ready = "ready",
+        Failed = "failed",
+        Deleting = "deleting",
+        Removed = "removed",
+        Lost = "lost",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
         match self {
-            Self::Creating => f.write_str("creating"),
-            Self::Ready => f.write_str("ready"),
-            Self::Failed { reason } => write!(f, "failed: {reason}"),
-            Self::Deleting => f.write_str("deleting"),
-            Self::Removed => f.write_str("removed"),
-            Self::Lost => f.write_str("lost"),
+            Self::Creating => StateKind::Creating,
+            Self::Ready => StateKind::Ready,
+            Self::Failed { .. } => StateKind::Failed,
+            Self::Deleting => StateKind::Deleting,
+            Self::Removed => StateKind::Removed,
+            Self::Lost => StateKind::Lost,
+        }
+    }
+}
+
+impl fmt::Display for State {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Failed { reason } => write!(formatter, "failed: {reason}"),
+            state => formatter.write_str(state.kind().as_str()),
         }
     }
 }

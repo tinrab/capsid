@@ -109,10 +109,10 @@ fn test_a_reader_sees_only_its_projects_and_kinds_and_moves_past_the_rest() -> R
     store.set_scope(Scope::Project(other));
     store.deploy_workload(RequestId::new(), service()?, UnixMillis::now())?;
 
-    let all = store.list_events(&every(&Kind::ALL))?;
+    let all = store.list_events(&every(Kind::ALL))?;
     let own = store.list_events(&EventFilter {
         scope: Scope::Project(other),
-        ..every(&Kind::ALL)
+        ..every(Kind::ALL)
     })?;
     assert!(own.events.iter().all(|event| event.project == other));
     assert!(own.events.len() < all.events.len());
@@ -124,19 +124,19 @@ fn test_a_reader_sees_only_its_projects_and_kinds_and_moves_past_the_rest() -> R
     assert_eq!(volumes.next, all.next);
     let later = store.list_events(&EventFilter {
         after: Some(all.next),
-        ..every(&Kind::ALL)
+        ..every(Kind::ALL)
     })?;
     assert!(later.events.is_empty() && !later.truncated);
 
     let named = store.list_events(&EventFilter {
         name: Some("nothing".into()),
-        ..every(&Kind::ALL)
+        ..every(Kind::ALL)
     })?;
     assert!(named.events.is_empty());
 
     let first = store.list_events(&EventFilter {
         limit: 1,
-        ..every(&Kind::ALL)
+        ..every(Kind::ALL)
     })?;
     assert_eq!(first.events.len(), 1);
     assert_eq!(first.next, first.events[0].sequence);
@@ -154,7 +154,7 @@ fn test_old_events_are_dropped_and_a_reader_behind_them_is_told() -> Result {
     store.deploy_workload(RequestId::new(), service()?, UnixMillis::now())?;
     let page = store.list_events(&EventFilter {
         after: Some(1),
-        ..every(&Kind::ALL)
+        ..every(Kind::ALL)
     })?;
     assert!(page.truncated);
     assert!(page.events.iter().all(|event| event.sequence > 5));

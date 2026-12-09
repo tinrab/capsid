@@ -1,6 +1,9 @@
 use std::{collections::BTreeSet, fmt};
 
-use capsid_core::units::{DAY_MS, HOUR_MS, MINUTE_MS};
+use capsid_core::{
+    named_enum,
+    units::{DAY_MS, HOUR_MS, MINUTE_MS},
+};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -224,34 +227,15 @@ impl Credential {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CredentialState {
-    // Created in the store; the user may not exist yet.
-    Issuing,
-
-    Issued,
-
-    // The attempt ended; the user is being dropped.
-    Revoking,
-
-    Revoked,
-}
-
-impl CredentialState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Issuing => "issuing",
-            Self::Issued => "issued",
-            Self::Revoking => "revoking",
-            Self::Revoked => "revoked",
-        }
-    }
-}
-
-impl fmt::Display for CredentialState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum CredentialState {
+        // Created in the store; the user may not exist yet.
+        Issuing = "issuing",
+        Issued = "issued",
+        // The attempt ended; the user is being dropped.
+        Revoking = "revoking",
+        Revoked = "revoked",
     }
 }
 
@@ -318,8 +302,9 @@ impl PostgresUrl {
 
 // The URL holds a password, so its `Debug` names only the server.
 impl fmt::Debug for PostgresUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PostgresUrl")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PostgresUrl")
             .field("host", &self.host())
             .field("port", &self.port())
             .finish_non_exhaustive()

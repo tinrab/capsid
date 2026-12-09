@@ -1,4 +1,4 @@
-use std::fmt::{self, Display, Formatter};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -38,11 +38,11 @@ impl Budget {
     }
 }
 
-impl Display for Budget {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+impl fmt::Display for Budget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MinReady(count) => write!(f, "min_ready={count}"),
-            Self::MaxUnavailable(count) => write!(f, "max_unavailable={count}"),
+            Self::MinReady(count) => write!(formatter, "min_ready={count}"),
+            Self::MaxUnavailable(count) => write!(formatter, "max_unavailable={count}"),
         }
     }
 }

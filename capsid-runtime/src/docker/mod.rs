@@ -830,8 +830,9 @@ impl Container {
 }
 
 impl fmt::Debug for Container {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Container")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Container")
             .field("name", &self.name)
             .field("holder", &self.holder)
             .field("pid", &self.pid)

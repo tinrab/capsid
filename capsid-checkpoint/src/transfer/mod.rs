@@ -10,8 +10,8 @@ use capsid_model::{
 };
 use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
 use capsid_transfer::{
-    FETCHED, MANIFEST, Part, Purpose, Retention, Staging, Step, pull, read_extent, read_manifest,
-    receive_upload, send_upload, staging_path, sweep_fetched,
+    FETCHED, MANIFEST, Part, Retention, Staging, StagingPurpose, Step, pull, read_extent,
+    read_manifest, receive_upload, send_upload, staging_path, sweep_fetched,
 };
 
 // The manifest carries the instance spec, whose environment and arguments
@@ -80,7 +80,7 @@ where
     let manifest = accept(id, &bytes, expected)?;
     let staged = tokio::task::block_in_place(|| {
         Staging::create(
-            staging_path(&root.checkpoints(), id, Purpose::Fetch),
+            staging_path(&root.checkpoints(), id, StagingPurpose::Fetch),
             files(&manifest),
         )
     })?;
@@ -111,7 +111,7 @@ pub fn receive(root: &Path, manifest: &Manifest, step: Step) -> Result<bool> {
     }
 
     let published = receive_upload(
-        staging_path(&root.checkpoints(), manifest.id, Purpose::Receive),
+        staging_path(&root.checkpoints(), manifest.id, StagingPurpose::Receive),
         &root.checkpoint(manifest.id),
         step,
         |bytes| Ok(files(&accept(manifest.id, bytes, Some(manifest))?)),
@@ -124,8 +124,8 @@ pub fn discard(root: &Path, id: CheckpointId) -> Result<()> {
     let checkpoints = root.checkpoints();
     for path in [
         root.checkpoint(id),
-        staging_path(&checkpoints, id, Purpose::Receive),
-        staging_path(&checkpoints, id, Purpose::Fetch),
+        staging_path(&checkpoints, id, StagingPurpose::Receive),
+        staging_path(&checkpoints, id, StagingPurpose::Fetch),
     ] {
         fs::remove_dir_all(path).ignore_not_found()?;
     }

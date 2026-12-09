@@ -9,7 +9,7 @@ use std::{
 use capsid_core::IgnoreNotFound;
 use capsid_error::Result;
 
-use crate::staging::Purpose;
+use crate::staging::StagingPurpose;
 
 // A copy a worker fetched is removed this long after nothing names it.
 pub const SWEEP_GRACE: Duration = Duration::from_secs(10 * 60);
@@ -42,9 +42,13 @@ pub fn sweep_staging(directory: &Path) -> Result<()> {
             .strip_prefix('.')
             .is_some_and(|name| {
                 name.rsplit_once('.').is_some_and(|(_, purpose)| {
-                    [Purpose::Fetch, Purpose::Receive, Purpose::Import]
-                        .iter()
-                        .any(|kind| kind.as_str() == purpose)
+                    [
+                        StagingPurpose::Fetch,
+                        StagingPurpose::Receive,
+                        StagingPurpose::Import,
+                    ]
+                    .iter()
+                    .any(|kind| kind.as_str() == purpose)
                 })
             });
         if !staged {

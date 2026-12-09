@@ -1,10 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU16,
-    str::FromStr,
 };
 
-use capsid_core::{is_default, units::DAY_MS};
+use capsid_core::{is_default, named_enum, units::DAY_MS};
 use capsid_protocol::{
     ContentDigest, ExecOverrides, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
     identity::Delivery,
@@ -64,24 +63,12 @@ impl ChildBudget {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PullPolicy {
-    #[default]
-    Missing,
-
-    Never,
-}
-
-impl FromStr for PullPolicy {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "missing" => Ok(Self::Missing),
-            "never" => Ok(Self::Never),
-            _ => Err(Error::invalid("pull policy must be missing or never")),
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum PullPolicy {
+        #[default]
+        Missing = "missing",
+        Never = "never",
     }
 }
 

@@ -112,7 +112,7 @@ fn describe_update(
     write!(
         out,
         "update\t{}\trevision={}\tupdated={}",
-        status.state.as_str(),
+        status.state.kind().as_str(),
         status.revision,
         status.updated
     )?;
@@ -326,7 +326,7 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
             out,
             "replica\t{}\t{}",
             entry.replica.id,
-            state_name(&entry.replica.state)
+            entry.replica.state.kind()
         )?;
         match entry.replica.node {
             Some(node) => writeln!(out, "\tworker={node}")?,
@@ -457,16 +457,5 @@ fn workload_state_name(workload: &Workload) -> &'static str {
         "bound"
     } else {
         "active"
-    }
-}
-
-fn state_name(state: &State) -> &'static str {
-    match state {
-        State::Pending => "pending",
-        State::Bound { .. } => "bound",
-        State::Failed { .. } => "failed",
-        State::Retiring { .. } => "retiring",
-        State::Deleting { .. } => "deleting",
-        State::Removed => "removed",
     }
 }

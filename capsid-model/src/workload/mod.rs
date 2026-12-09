@@ -6,7 +6,7 @@ mod rollout;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use capsid_core::{is_default, one};
+use capsid_core::{is_default, named_enum, one};
 use serde::{Deserialize, Serialize};
 
 pub use self::{
@@ -512,6 +512,31 @@ pub enum State {
     Removed,
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Pending = "pending",
+        Bound = "bound",
+        Failed = "failed",
+        Retiring = "retiring",
+        Deleting = "deleting",
+        Removed = "removed",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Pending => StateKind::Pending,
+            Self::Bound { .. } => StateKind::Bound,
+            Self::Failed { .. } => StateKind::Failed,
+            Self::Retiring { .. } => StateKind::Retiring,
+            Self::Deleting { .. } => StateKind::Deleting,
+            Self::Removed => StateKind::Removed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RetirementPhase {
@@ -577,14 +602,14 @@ pub struct Workload {
     pub remove_volumes: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Lifecycle {
-    Active,
-
-    Deleting,
-
-    Removed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "kind")]
+    pub enum Lifecycle {
+        Active = "active",
+        Deleting = "deleting",
+        Removed = "removed",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

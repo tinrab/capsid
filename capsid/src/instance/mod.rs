@@ -634,6 +634,7 @@ fn ports(instance: &Instance) -> String {
         .join(",")
 }
 
+// A listing tells a starting instance and a ready one from the rest.
 fn state_name(state: &ObservedState) -> &'static str {
     match state {
         ObservedState::Pending { .. } => "starting",
@@ -641,11 +642,6 @@ fn state_name(state: &ObservedState) -> &'static str {
             application_ready: true,
             ..
         } => "ready",
-        ObservedState::Running { .. } => "running",
-        ObservedState::Stopped { .. } => "stopped",
-        ObservedState::Failed { .. } => "failed",
-        ObservedState::Unknown { .. } => "unknown",
-        ObservedState::Deleting => "deleting",
-        ObservedState::Removed => "removed",
+        state => state.kind().as_str(),
     }
 }

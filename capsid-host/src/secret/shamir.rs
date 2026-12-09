@@ -20,8 +20,8 @@ pub struct Share {
 }
 
 impl fmt::Debug for Share {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Share({}, [redacted])", self.index)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Share({}, [redacted])", self.index)
     }
 }
 

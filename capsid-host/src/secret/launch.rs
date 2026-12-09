@@ -120,8 +120,8 @@ impl LaunchEnvironment {
 }
 
 impl fmt::Debug for LaunchEnvironment {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("LaunchEnvironment([redacted])")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("LaunchEnvironment([redacted])")
     }
 }
 

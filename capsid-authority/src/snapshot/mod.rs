@@ -283,8 +283,8 @@ pub fn restore_snapshot(
 
     let registry = registry_path(controller);
     let databases = [
-        (Database::Controller.name(), controller),
-        (Database::Registry.name(), registry.as_path()),
+        (Database::Controller.as_str(), controller),
+        (Database::Registry.as_str(), registry.as_path()),
     ];
     let restored = capsid_raft::restore(&databases, &mut payload)?;
     let member = header.member;

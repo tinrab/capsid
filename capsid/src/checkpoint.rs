@@ -318,15 +318,11 @@ fn show(record: &Checkpoint, json: bool) -> Result<()> {
     Ok(())
 }
 
+// A captured checkpoint still waits for its source to be cleaned up.
 fn state_name(state: &State) -> &'static str {
     match state {
-        State::Creating => "creating",
         State::Captured => "cleanup",
-        State::Ready => "ready",
-        State::Restoring { .. } => "restoring",
-        State::Failed { .. } => "failed",
-        State::Deleting => "deleting",
-        State::Deleted => "deleted",
+        state => state.kind().as_str(),
     }
 }
 

@@ -67,7 +67,7 @@ pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<(
     }
 
     // A single controller's logged entries are all committed when it starts.
-    if !caught_up(&path, Database::Controller.name(), source)? {
+    if !caught_up(&path, Database::Controller.as_str(), source)? {
         return Err(StoreError::authority(
             "controller database has not applied the accepted history; start the controller before offline recovery inspection",
         ));

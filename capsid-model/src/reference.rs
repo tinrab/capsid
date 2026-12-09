@@ -47,12 +47,17 @@ impl RegistryReference {
 }
 
 impl fmt::Display for RegistryReference {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(digest) = self.digest() {
-            write!(output, "{}/{}@{digest}", self.registry(), self.repository())
+            write!(
+                formatter,
+                "{}/{}@{digest}",
+                self.registry(),
+                self.repository()
+            )
         } else {
             write!(
-                output,
+                formatter,
                 "{}/{}:{}",
                 self.registry(),
                 self.repository(),

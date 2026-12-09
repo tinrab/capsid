@@ -82,8 +82,8 @@ impl FromStr for ServicePort {
 }
 
 impl fmt::Display for ServicePort {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.service, self.port)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.service, self.port)
     }
 }
 
@@ -136,10 +136,10 @@ impl FromStr for Caller {
 }
 
 impl fmt::Display for Caller {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Workload(name) => write!(f, "workload/{name}"),
-            Self::Instance(name) => write!(f, "instance/{name}"),
+            Self::Workload(name) => write!(formatter, "workload/{name}"),
+            Self::Instance(name) => write!(formatter, "instance/{name}"),
         }
     }
 }

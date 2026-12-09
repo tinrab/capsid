@@ -209,8 +209,8 @@ fn identity(id: Uuid) -> Result<()> {
 pub struct SealingKey(Zeroizing<[u8; KEY_BYTES]>);
 
 impl fmt::Debug for SealingKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SealingKey([redacted])")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SealingKey([redacted])")
     }
 }
 

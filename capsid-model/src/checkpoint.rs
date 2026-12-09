@@ -1,4 +1,4 @@
-use capsid_core::is_default;
+use capsid_core::{is_default, named_enum};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +92,33 @@ pub enum State {
     Deleting,
 
     Deleted,
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Creating = "creating",
+        Captured = "captured",
+        Ready = "ready",
+        Restoring = "restoring",
+        Failed = "failed",
+        Deleting = "deleting",
+        Deleted = "deleted",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Creating => StateKind::Creating,
+            Self::Captured => StateKind::Captured,
+            Self::Ready => StateKind::Ready,
+            Self::Restoring { .. } => StateKind::Restoring,
+            Self::Failed { .. } => StateKind::Failed,
+            Self::Deleting => StateKind::Deleting,
+            Self::Deleted => StateKind::Deleted,
+        }
+    }
 }
 
 impl State {

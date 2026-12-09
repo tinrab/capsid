@@ -359,7 +359,7 @@ async fn run_backup(command: BackupCommand, client: &Client, json: bool) -> Resu
                         backup.id,
                         backup.name.as_deref().unwrap_or("-"),
                         backup.volume_name,
-                        state_name(&backup.state),
+                        backup.state.kind(),
                         backup
                             .taken_at
                             .map_or_else(|| "-".to_owned(), |at| at.to_string())
@@ -404,14 +404,6 @@ async fn run_backup(command: BackupCommand, client: &Client, json: bool) -> Resu
         }
     }
     Ok(())
-}
-
-fn state_name(state: &backup::State) -> &'static str {
-    match state {
-        backup::State::Creating => "creating",
-        backup::State::Ready => "ready",
-        backup::State::Failed { .. } => "failed",
-    }
 }
 
 async fn wait_for_backup(client: &Client, backup: &Backup) -> Result<Backup> {

@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_oci_spec::{Digest as OciDigest, DigestAlgorithm};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 const PREFIX: &str = "sha256:";
@@ -21,7 +21,8 @@ pub enum DigestError {
     Encoding,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ContentDigest(String);
 
 impl ContentDigest {
@@ -78,17 +79,17 @@ impl TryFrom<&OciDigest> for ContentDigest {
     }
 }
 
-impl Serialize for ContentDigest {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+impl TryFrom<String> for ContentDigest {
+    type Error = DigestError;
+
+    fn try_from(value: String) -> Result<Self, DigestError> {
+        value.parse()
     }
 }
 
-impl<'de> Deserialize<'de> for ContentDigest {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?
-            .parse()
-            .map_err(serde::de::Error::custom)
+impl From<ContentDigest> for String {
+    fn from(digest: ContentDigest) -> Self {
+        digest.to_string()
     }
 }
 

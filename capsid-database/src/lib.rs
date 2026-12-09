@@ -6,8 +6,9 @@ pub mod target;
 
 use std::{borrow::Cow, fmt, io};
 
-use capsid_core::{Categorized, Category, Failure, io_category};
+use capsid_core::{Categorized, Category, Failure, io_category, named_enum};
 use capsid_model::{api::NOT_LEADER, placement::Refusal};
+use serde::{Deserialize, Serialize};
 
 pub use epoch::AuthorityEpoch;
 
@@ -174,109 +175,41 @@ impl Categorized for StoreError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Resource {
-    Instance,
-
-    Attempt,
-
-    Bundle,
-
-    Volume,
-
-    Backup,
-
-    Checkpoint,
-
-    Relocation,
-
-    Workspace,
-
-    Run,
-
-    Workload,
-
-    Action,
-
-    Ledger,
-
-    Operation,
-
-    Revision,
-
-    JobRun,
-
-    JobGroup,
-
-    Pool,
-
-    Durable,
-
-    Script,
-
-    PrivateNetwork,
-
-    PrivateService,
-
-    Hook,
-
-    EgressGrant,
-
-    EgressRevision,
-
-    ManagementIntent,
-
-    Project,
-
-    Token,
-
-    Secret,
-
-    Issuer,
-
-    Role,
-
-    Profile,
-
-    Relationship,
-}
-
-impl fmt::Display for Resource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Instance => "instance",
-            Self::Attempt => "attempt",
-            Self::Bundle => "bundle",
-            Self::Volume => "volume",
-            Self::Backup => "volume backup",
-            Self::Checkpoint => "checkpoint",
-            Self::Relocation => "relocation",
-            Self::Workspace => "workspace",
-            Self::Run => "run request",
-            Self::Workload => "workload",
-            Self::Action => "workload action",
-            Self::Ledger => "ledger",
-            Self::Operation => "operation",
-            Self::Revision => "workload revision",
-            Self::JobRun => "job run",
-            Self::JobGroup => "job group",
-            Self::Pool => "pool or claim",
-            Self::Durable => "durable class or sandbox",
-            Self::Script => "script",
-            Self::PrivateNetwork => "private network",
-            Self::PrivateService => "private service",
-            Self::Hook => "hook",
-            Self::EgressGrant => "network grant",
-            Self::EgressRevision => "network policy revision",
-            Self::ManagementIntent => "management intent",
-            Self::Project => "project",
-            Self::Token => "token",
-            Self::Secret => "secret",
-            Self::Issuer => "issuer",
-            Self::Role => "role",
-            Self::Profile => "profile",
-            Self::Relationship => "relationship",
-        })
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Resource {
+        Instance = "instance",
+        Attempt = "attempt",
+        Bundle = "bundle",
+        Volume = "volume",
+        Backup = "volume backup",
+        Checkpoint = "checkpoint",
+        Relocation = "relocation",
+        Workspace = "workspace",
+        Run = "run request",
+        Workload = "workload",
+        Action = "workload action",
+        Ledger = "ledger",
+        Operation = "operation",
+        Revision = "workload revision",
+        JobRun = "job run",
+        JobGroup = "job group",
+        Pool = "pool or claim",
+        Durable = "durable class or sandbox",
+        Script = "script",
+        PrivateNetwork = "private network",
+        PrivateService = "private service",
+        Hook = "hook",
+        EgressGrant = "network grant",
+        EgressRevision = "network policy revision",
+        ManagementIntent = "management intent",
+        Project = "project",
+        Token = "token",
+        Secret = "secret",
+        Issuer = "issuer",
+        Role = "role",
+        Profile = "profile",
+        Relationship = "relationship",
     }
 }
 

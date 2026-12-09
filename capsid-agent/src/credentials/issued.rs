@@ -130,13 +130,8 @@ fn apply(
         let path = directory.join(name);
         prepare(&path, owner)?;
         let handle = open_directory(&path)?;
-        for part in Part::ALL {
-            replace(
-                &handle,
-                part.file_name(),
-                value.part(part).as_bytes(),
-                owner,
-            )?;
+        for &part in Part::ALL {
+            replace(&handle, part.as_str(), value.part(part).as_bytes(), owner)?;
         }
 
         for (variable, part) in &binding.environment {

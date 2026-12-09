@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     convert::Infallible,
-    fmt::{Debug, Formatter},
+    fmt,
     future::{Ready, ready},
     task::{Context, Poll},
     time::Duration,
@@ -47,8 +47,8 @@ pub(crate) struct Open {
     reply: oneshot::Sender<Result<Negotiated>>,
 }
 
-impl Debug for Open {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Open {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Open")
             .field("protocol", &self.protocol)
@@ -56,8 +56,8 @@ impl Debug for Open {
     }
 }
 
-impl Debug for Incoming {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Incoming {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Incoming")
             .field("peer", &self.peer)
@@ -71,8 +71,8 @@ pub(crate) struct Accepted {
     stream: Stream,
 }
 
-impl Debug for Accepted {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Accepted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Accepted")
             .field("protocol", &self.protocol)

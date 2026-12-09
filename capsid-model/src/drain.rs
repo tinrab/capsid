@@ -1,5 +1,4 @@
-use std::fmt::{Display, Formatter, Result};
-
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{InstanceId, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis};
@@ -100,29 +99,14 @@ impl Blocker {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Enabled,
-
-    Draining,
-
-    Blocked,
-
-    DeadlineExceeded,
-
-    Drained,
-}
-
-impl Display for Phase {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str(match self {
-            Self::Enabled => "enabled",
-            Self::Draining => "draining",
-            Self::Blocked => "blocked",
-            Self::DeadlineExceeded => "deadline_exceeded",
-            Self::Drained => "drained",
-        })
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Phase {
+        Enabled = "enabled",
+        Draining = "draining",
+        Blocked = "blocked",
+        DeadlineExceeded = "deadline_exceeded",
+        Drained = "drained",
     }
 }
 

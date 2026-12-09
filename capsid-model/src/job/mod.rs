@@ -2,7 +2,7 @@ pub mod group;
 pub mod schedule;
 
 use capsid_core::{
-    Category, range,
+    Category, named_enum, range,
     units::{DAY_MS, MINUTE_MS},
 };
 use capsid_protocol::{ExitOutcome, reason};
@@ -211,6 +211,33 @@ pub enum State {
     Finished {
         result: Outcome,
     },
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Pending = "pending",
+        Preparing = "preparing",
+        Watching = "watching",
+        Unknown = "unknown",
+        Stopping = "stopping",
+        Retrying = "retrying",
+        Finished = "finished",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Pending => StateKind::Pending,
+            Self::Preparing { .. } => StateKind::Preparing,
+            Self::Watching { .. } => StateKind::Watching,
+            Self::Unknown { .. } => StateKind::Unknown,
+            Self::Stopping { .. } => StateKind::Stopping,
+            Self::Retrying { .. } => StateKind::Retrying,
+            Self::Finished { .. } => StateKind::Finished,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

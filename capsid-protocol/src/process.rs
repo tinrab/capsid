@@ -92,8 +92,8 @@ impl From<Signal> for u8 {
 }
 
 impl fmt::Display for Signal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SIG{}", SIGNALS[usize::from(self.0) - 1])
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "SIG{}", SIGNALS[usize::from(self.0) - 1])
     }
 }
 

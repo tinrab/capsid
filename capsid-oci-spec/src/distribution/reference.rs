@@ -1,12 +1,13 @@
 use std::{fmt, str::FromStr};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::{Digest, Validate, ValidationError};
 
 macro_rules! checked_string {
     ($name:ident, $validate:ident) => {
-        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
         impl $name {
             pub fn as_str(&self) -> &str {
@@ -20,26 +21,26 @@ macro_rules! checked_string {
                 Ok(Self(value.to_owned()))
             }
         }
+        impl TryFrom<String> for $name {
+            type Error = ValidationError;
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                $validate(&value)?;
+                Ok(Self(value))
+            }
+        }
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
         impl fmt::Display for $name {
-            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-                out.write_str(self.as_str())
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(self.as_str())
             }
         }
         impl AsRef<str> for $name {
             fn as_ref(&self) -> &str {
                 self.as_str()
-            }
-        }
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(self.as_str())
-            }
-        }
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-                String::deserialize(decoder)?
-                    .parse()
-                    .map_err(serde::de::Error::custom)
             }
         }
         impl Validate for $name {
@@ -192,7 +193,8 @@ pub enum Selector {
     TagAndDigest { tag: Tag, digest: Digest },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Reference {
     registry: Option<Registry>,
     repository: RepositoryName,
@@ -272,34 +274,34 @@ impl FromStr for Reference {
 }
 
 impl fmt::Display for Reference {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(registry) = &self.registry {
-            write!(out, "{registry}/")?;
+            write!(formatter, "{registry}/")?;
         }
 
-        self.repository.fmt(out)?;
+        self.repository.fmt(formatter)?;
         if let Some(tag) = self.tag() {
-            write!(out, ":{tag}")?;
+            write!(formatter, ":{tag}")?;
         }
 
         if let Some(digest) = self.digest() {
-            write!(out, "@{digest}")?;
+            write!(formatter, "@{digest}")?;
         }
         Ok(())
     }
 }
 
-impl Serialize for Reference {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+impl TryFrom<String> for Reference {
+    type Error = ValidationError;
+
+    fn try_from(value: String) -> Result<Self, ValidationError> {
+        value.parse()
     }
 }
 
-impl<'de> Deserialize<'de> for Reference {
-    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        String::deserialize(decoder)?
-            .parse()
-            .map_err(serde::de::Error::custom)
+impl From<Reference> for String {
+    fn from(reference: Reference) -> Self {
+        reference.to_string()
     }
 }
 

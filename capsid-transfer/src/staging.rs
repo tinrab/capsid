@@ -7,46 +7,35 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, files, named_enum};
 use capsid_error::{Error, Result};
 use capsid_model::checkpoint::Artifact;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     extent::{Part, advance},
     files::verify_artifact,
 };
 
-// Why a staging directory exists; a sweep removes the ones a failed transfer
-// left behind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    // A controller receives an upload.
-    Receive,
-
-    // A host fetches a copy from another.
-    Fetch,
-
-    // A host copies its own data before uploading it.
-    Capture,
-
-    // A host copies a volume it is given into a new one.
-    Import,
-}
-
-impl Purpose {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Receive => "receive",
-            Self::Fetch => "fetch",
-            Self::Capture => "capture",
-            Self::Import => "import",
-        }
+named_enum! {
+    // Why a staging directory exists; a sweep removes the ones a failed
+    // transfer left behind.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StagingPurpose {
+        // A controller receives an upload.
+        Receive = "receive",
+        // A host fetches a copy from another.
+        Fetch = "fetch",
+        // A host copies its own data before uploading it.
+        Capture = "capture",
+        // A host copies a volume it is given into a new one.
+        Import = "import",
     }
 }
 
 // The hidden staging directory beside the published copy of id in parent.
-pub fn staging_path(parent: &Path, id: impl Display, purpose: Purpose) -> PathBuf {
-    parent.join(format!(".{id}.{}", purpose.as_str()))
+pub fn staging_path(parent: &Path, id: impl Display, purpose: StagingPurpose) -> PathBuf {
+    parent.join(format!(".{id}.{purpose}"))
 }
 
 // Files received into a staging directory, published under their final name

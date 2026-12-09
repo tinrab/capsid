@@ -710,10 +710,7 @@ fn stage_name(stage: RunStage) -> &'static str {
     match stage {
         RunStage::Capacity => "waiting for local capacity",
         RunStage::Quota => "waiting for room in the project's quota",
-        RunStage::Queued => "queued",
-        RunStage::Resolving => "resolving",
-        RunStage::Transferring => "transferring",
-        RunStage::Preparing => "preparing",
+        stage => stage.as_str(),
     }
 }
 

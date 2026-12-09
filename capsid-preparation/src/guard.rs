@@ -71,21 +71,15 @@ pub enum Blocker {
     TerminationUnconfirmed,
 }
 
-impl Blocker {
-    pub fn as_str(self) -> &'static str {
-        match self {
+impl fmt::Display for Blocker {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
             Self::NoReceipt => "preparation has no lifetime receipt",
             Self::GuardAlive => "preparation guard is alive",
             Self::TerminationUnconfirmed => {
                 "preparation guard did not confirm descendant termination"
             }
-        }
-    }
-}
-
-impl fmt::Display for Blocker {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
+        })
     }
 }
 

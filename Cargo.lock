@@ -1800,6 +1800,7 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-core",
  "capsid-model",
+ "serde",
  "thiserror 2.0.21",
 ]
 

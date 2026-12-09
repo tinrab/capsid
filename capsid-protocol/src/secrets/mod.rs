@@ -44,11 +44,11 @@ pub enum OnChange {
 }
 
 impl fmt::Display for OnChange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Nothing => f.write_str("none"),
-            Self::Restart => f.write_str("restart"),
-            Self::Signal(signal) => signal.fmt(f),
+            Self::Nothing => formatter.write_str("none"),
+            Self::Restart => formatter.write_str("restart"),
+            Self::Signal(signal) => signal.fmt(formatter),
         }
     }
 }
@@ -96,10 +96,10 @@ impl SecretBinding {
 }
 
 impl fmt::Display for SecretBinding {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.selector())?;
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.selector())?;
         if self.on_change != OnChange::Nothing {
-            write!(f, ":{}", self.on_change)?;
+            write!(formatter, ":{}", self.on_change)?;
         }
         Ok(())
     }
@@ -256,8 +256,9 @@ pub struct SecretValue {
 
 // A secret, so its `Debug` leaves the value out.
 impl fmt::Debug for SecretValue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SecretValue")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SecretValue")
             .field("revision", &self.revision)
             .finish_non_exhaustive()
     }

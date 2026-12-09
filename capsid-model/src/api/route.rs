@@ -355,12 +355,7 @@ pub fn secret_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-pub fn issuer_name(name: &str) -> Result<&str> {
-    NAME.validate(name)?;
-    Ok(name)
-}
-
-pub fn hook_name(name: &str) -> Result<&str> {
+pub fn name(name: &str) -> Result<&str> {
     NAME.validate(name)?;
     Ok(name)
 }

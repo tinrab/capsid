@@ -12,7 +12,7 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_core::{Category, category_of, sync::lock};
+use capsid_core::{Category, category_of, named_enum, sync::lock};
 use capsid_host::{
     net::{self, Activity, ErrorLog, Tracked},
     secret::Value,
@@ -30,6 +30,7 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 pub use public::serve_public;
+use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
@@ -89,15 +90,17 @@ struct Pending {
     complete: bool,
 }
 
-// What the guest sees when the gateway refuses or loses a request.
-#[derive(Clone, Copy)]
-enum Rejection {
-    InvalidRequest,
-    PolicyDenied,
-    QuotaExceeded,
-    AuthorityUnavailable,
-    OperationTimeout,
-    UpstreamOrAuthorityFailure,
+named_enum! {
+    // What the guest sees when the gateway refuses or loses a request.
+    #[derive(Clone, Copy, Serialize, Deserialize)]
+    enum Rejection {
+        InvalidRequest = "invalid_request",
+        PolicyDenied = "policy_denied",
+        QuotaExceeded = "quota_exceeded",
+        AuthorityUnavailable = "authority_unavailable",
+        OperationTimeout = "operation_timeout",
+        UpstreamOrAuthorityFailure = "upstream_or_authority_failure",
+    }
 }
 
 impl Rejection {
@@ -120,17 +123,6 @@ impl Rejection {
             Self::AuthorityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::OperationTimeout => StatusCode::GATEWAY_TIMEOUT,
             Self::UpstreamOrAuthorityFailure => StatusCode::BAD_GATEWAY,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidRequest => "invalid_request",
-            Self::PolicyDenied => "policy_denied",
-            Self::QuotaExceeded => "quota_exceeded",
-            Self::AuthorityUnavailable => "authority_unavailable",
-            Self::OperationTimeout => "operation_timeout",
-            Self::UpstreamOrAuthorityFailure => "upstream_or_authority_failure",
         }
     }
 }

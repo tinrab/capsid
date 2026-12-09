@@ -1,6 +1,6 @@
-use std::{fs, path::Path, str::FromStr, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, named_enum};
 use capsid_host::StateLayout;
 use capsid_model::{
     ClusterId, NodeId,
@@ -18,24 +18,12 @@ use crate::{
 
 pub const CERT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlTransport {
-    #[default]
-    Tcp,
-
-    Libp2p,
-}
-
-impl FromStr for ControlTransport {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "tcp" => Ok(Self::Tcp),
-            "libp2p" => Ok(Self::Libp2p),
-            _ => Err(Error::invalid("control transport must be tcp or libp2p")),
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ControlTransport {
+        #[default]
+        Tcp = "tcp",
+        Libp2p = "libp2p",
     }
 }
 

@@ -144,11 +144,11 @@ pub enum ExitOutcome {
 }
 
 impl fmt::Display for ExitOutcome {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Code(code) => write!(f, "exit status {code}"),
-            Self::Signal(signal) => write!(f, "signal {signal}"),
-            Self::Unhealthy => f.write_str("a failed liveness check"),
+            Self::Code(code) => write!(formatter, "exit status {code}"),
+            Self::Signal(signal) => write!(formatter, "signal {signal}"),
+            Self::Unhealthy => formatter.write_str("a failed liveness check"),
         }
     }
 }

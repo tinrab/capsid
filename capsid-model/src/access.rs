@@ -133,7 +133,8 @@ impl FromStr for Action {
 }
 
 // Actions a role grants: `kind.verb`, `kind.*`, `*.verb`, or `*`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ActionPattern {
     pub kind: Option<ObjectKind>,
 
@@ -209,21 +210,17 @@ impl FromStr for ActionPattern {
     }
 }
 
-impl Serialize for ActionPattern {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+impl TryFrom<String> for ActionPattern {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
     }
 }
 
-impl<'de> Deserialize<'de> for ActionPattern {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        value.parse().map_err(serde::de::Error::custom)
+impl From<ActionPattern> for String {
+    fn from(pattern: ActionPattern) -> Self {
+        pattern.to_string()
     }
 }
 

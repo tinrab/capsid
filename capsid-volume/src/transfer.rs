@@ -11,8 +11,8 @@ use capsid_model::{
 };
 use capsid_protocol::reason;
 use capsid_transfer::{
-    MANIFEST, Part, Purpose, Staging, Step, inspect_artifact, pull, read_extent, read_manifest,
-    receive_upload, send_upload, staging_path, sweep_staging,
+    MANIFEST, Part, Staging, StagingPurpose, Step, inspect_artifact, pull, read_extent,
+    read_manifest, receive_upload, send_upload, staging_path, sweep_staging,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +106,7 @@ pub fn receive(root: &Path, volume: &Volume, step: Step) -> Result<bool> {
     }
 
     let published = receive_upload(
-        staging_path(&root.volume_exports(), volume.id, Purpose::Receive),
+        staging_path(&root.volume_exports(), volume.id, StagingPurpose::Receive),
         &directory,
         step,
         |bytes| {
@@ -131,7 +131,7 @@ pub fn read(root: &Path, id: VolumeId, part: &Part, offset: u64) -> Result<Vec<u
 pub fn discard(root: &Path, id: VolumeId) -> Result<()> {
     for path in [
         root.volume_exports().join(id.to_string()),
-        staging_path(&root.volume_exports(), id, Purpose::Receive),
+        staging_path(&root.volume_exports(), id, StagingPurpose::Receive),
     ] {
         fs::remove_dir_all(path).ignore_not_found()?;
     }
@@ -155,7 +155,7 @@ where
     if !tokio::task::block_in_place(|| data.try_exists())? {
         let bytes = request(Part::Manifest, 0).await?;
         let manifest = accept(source, volume.spec.size_mib, &bytes)?;
-        let stage = staging_path(&root.volumes(), volume.id, Purpose::Import);
+        let stage = staging_path(&root.volumes(), volume.id, StagingPurpose::Import);
         let staged = tokio::task::block_in_place(|| -> Result<Staging> {
             sweep_staging(&root.volumes())?;
             Staging::create(stage, files(manifest))

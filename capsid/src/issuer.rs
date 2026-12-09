@@ -76,10 +76,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             });
             spec.validate()?;
             let issuer: Issuer = client
-                .post(
-                    &route::issuer(route::issuer_name(&name)?),
-                    &PutIssuer { spec },
-                )
+                .post(&route::issuer(route::name(&name)?), &PutIssuer { spec })
                 .await?;
             output::describe(json, &issuer)?;
         }
@@ -108,15 +105,14 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             })?;
         }
         Command::Inspect { name } => {
-            let inspection: IssuerInspection = client
-                .get(&route::issuer(route::issuer_name(&name)?))
-                .await?;
+            let inspection: IssuerInspection =
+                client.get(&route::issuer(route::name(&name)?)).await?;
             output::describe(json, &inspection)?;
         }
         Command::Rm { name } => {
             let issuer: Issuer = client
                 .post(
-                    &route::issuer_remove(route::issuer_name(&name)?),
+                    &route::issuer_remove(route::name(&name)?),
                     &serde_json::json!({}),
                 )
                 .await?;

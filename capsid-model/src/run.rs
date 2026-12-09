@@ -1,5 +1,4 @@
-use std::fmt;
-
+use capsid_core::named_enum;
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -33,33 +32,16 @@ pub enum RunSource {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunStage {
-    Capacity,
-
-    // The project's quota has no room; the launch waits for some.
-    Quota,
-
-    Queued,
-
-    Resolving,
-
-    Transferring,
-
-    Preparing,
-}
-
-impl fmt::Display for RunStage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Capacity => "capacity",
-            Self::Quota => "quota",
-            Self::Queued => "queued",
-            Self::Resolving => "resolving",
-            Self::Transferring => "transferring",
-            Self::Preparing => "preparing",
-        })
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum RunStage {
+        Capacity = "capacity",
+        // The project's quota has no room; the launch waits for some.
+        Quota = "quota",
+        Queued = "queued",
+        Resolving = "resolving",
+        Transferring = "transferring",
+        Preparing = "preparing",
     }
 }
 
@@ -83,6 +65,27 @@ pub enum State {
     },
 
     Cancelled,
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Pending = "pending",
+        Created = "created",
+        Failed = "failed",
+        Cancelled = "cancelled",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Pending { .. } => StateKind::Pending,
+            Self::Created { .. } => StateKind::Created,
+            Self::Failed { .. } => StateKind::Failed,
+            Self::Cancelled => StateKind::Cancelled,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

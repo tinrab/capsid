@@ -15,6 +15,7 @@ include.workspace = true
 [dependencies]
 capsid-core.workspace = true
 capsid-model.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [lints]

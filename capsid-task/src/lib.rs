@@ -3,5 +3,5 @@ mod task;
 
 pub use crate::{
     error::{Error, Result},
-    task::{Invocation, SUBCOMMAND, Task, executable},
+    task::{Invocation, SUBCOMMAND, Task, TaskKind, executable},
 };

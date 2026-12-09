@@ -1,3 +1,4 @@
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -23,6 +24,25 @@ pub enum State {
     Creating,
     Ready,
     Failed { reason: String },
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Creating = "creating",
+        Ready = "ready",
+        Failed = "failed",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Creating => StateKind::Creating,
+            Self::Ready => StateKind::Ready,
+            Self::Failed { .. } => StateKind::Failed,
+        }
+    }
 }
 
 // A copy of a volume's data on the controllers, from which any worker can

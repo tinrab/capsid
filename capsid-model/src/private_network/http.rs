@@ -70,10 +70,10 @@ impl Identity {
 }
 
 impl fmt::Display for Identity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.workload {
-            Some(workload) => write!(f, "workload/{workload}"),
-            None => write!(f, "instance/{}", self.instance),
+            Some(workload) => write!(formatter, "workload/{workload}"),
+            None => write!(formatter, "instance/{}", self.instance),
         }
     }
 }

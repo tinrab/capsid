@@ -1,6 +1,6 @@
 use std::{fmt, str::FromStr};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::{Validate, ValidationError};
 
@@ -15,7 +15,8 @@ pub enum DigestAlgorithm<'a> {
     Other(&'a str),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Digest {
     value: Box<str>,
     separator: usize,
@@ -81,8 +82,8 @@ impl FromStr for Digest {
 }
 
 impl fmt::Display for Digest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.value)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.value)
     }
 }
 
@@ -92,17 +93,17 @@ impl AsRef<str> for Digest {
     }
 }
 
-impl Serialize for Digest {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
+impl TryFrom<String> for Digest {
+    type Error = ValidationError;
+
+    fn try_from(value: String) -> Result<Self, ValidationError> {
+        value.parse()
     }
 }
 
-impl<'de> Deserialize<'de> for Digest {
-    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        String::deserialize(decoder)?
-            .parse()
-            .map_err(serde::de::Error::custom)
+impl From<Digest> for String {
+    fn from(digest: Digest) -> Self {
+        digest.value.into()
     }
 }
 
@@ -112,8 +113,8 @@ impl Validate for Digest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
 pub struct DescriptorSize(u64);
 
 impl DescriptorSize {
@@ -138,12 +139,6 @@ impl TryFrom<u64> for DescriptorSize {
 impl From<DescriptorSize> for u64 {
     fn from(value: DescriptorSize) -> Self {
         value.get()
-    }
-}
-
-impl<'de> Deserialize<'de> for DescriptorSize {
-    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        Self::try_from(u64::deserialize(decoder)?).map_err(serde::de::Error::custom)
     }
 }
 

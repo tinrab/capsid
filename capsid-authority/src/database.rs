@@ -1,22 +1,19 @@
 use std::path::{Path, PathBuf};
 
-// The replicated databases a controller keeps, named in the log and in each
-// proposed change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Database {
-    Controller,
+use capsid_core::named_enum;
+use serde::{Deserialize, Serialize};
 
-    Registry,
+named_enum! {
+    // The replicated databases a controller keeps, named in the log and in
+    // each proposed change.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub(crate) enum Database {
+        Controller = "controller",
+        Registry = "registry",
+    }
 }
 
 impl Database {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Controller => "controller",
-            Self::Registry => "registry",
-        }
-    }
-
     pub(crate) fn schema(self) -> &'static str {
         match self {
             Self::Controller => CONTROLLER,

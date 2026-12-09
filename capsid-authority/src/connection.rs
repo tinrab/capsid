@@ -350,7 +350,7 @@ impl Transaction<'_> {
         // The group's state machine applies the accepted changeset through its
         // own connection, so the local transaction must not hold the write lock.
         transaction.rollback()?;
-        let outcome = match replica.group.propose(database.name(), payload) {
+        let outcome = match replica.group.propose(database.as_str(), payload) {
             Ok(Proposal::Applied) => Ok(()),
             // Only the leader accepts changes; nothing changed, so the
             // caller may retry against the leader.

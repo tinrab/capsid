@@ -14,8 +14,6 @@ use capsid_model::{
     workload::{Replica, State, UpdatePhase, UpdateState, UpdateStatus, Workload},
 };
 use rusqlite::{Connection, params};
-use serde::Serialize;
-use serde_json::Value;
 
 use crate::{controller::ControllerStore, scope::Scope};
 
@@ -109,15 +107,13 @@ pub(crate) fn instance(
 
     append(
         connection,
-        before
-            .map(|before| state_name(&before.observed))
-            .transpose()?,
+        before.map(|before| before.observed.kind().to_string()),
         Draft {
             project: after.project,
             kind: Kind::Instance,
             object: after.id.to_string(),
             name: Some(after.spec.name.to_string()),
-            state: state_name(&after.observed)?,
+            state: after.observed.kind().to_string(),
             details,
         },
         at,
@@ -131,7 +127,7 @@ pub(crate) fn preempted(
     reason: String,
     at: UnixMillis,
 ) -> Result<()> {
-    let state = state_name(&instance.observed)?;
+    let state = instance.observed.kind().to_string();
     append(
         connection,
         Some(state.clone()),
@@ -155,7 +151,7 @@ pub(crate) fn credential(
     at: UnixMillis,
 ) -> Result<()> {
     let state = match instance {
-        Some(instance) => state_name(&instance.observed)?,
+        Some(instance) => instance.observed.kind().to_string(),
         None => REMOVED.to_owned(),
     };
     append(
@@ -190,13 +186,13 @@ pub(crate) fn workload(
     };
     append(
         connection,
-        before.map(|before| state_name(&before.state)).transpose()?,
+        before.map(|before| before.state.to_string()),
         Draft {
             project: after.project,
             kind: Kind::Workload,
             object: after.id.to_string(),
             name: Some(after.name.clone()),
-            state: state_name(&after.state)?,
+            state: after.state.to_string(),
             details,
         },
         at,
@@ -211,7 +207,7 @@ pub(crate) fn action(
     detail: Detail,
     at: UnixMillis,
 ) -> Result<()> {
-    let state = state_name(&workload.state)?;
+    let state = workload.state.to_string();
     append(
         connection,
         Some(state.clone()),
@@ -284,13 +280,13 @@ pub(crate) fn job_run(
 
     append(
         connection,
-        before.map(|before| state_name(&before.state)).transpose()?,
+        before.map(|before| before.state.kind().to_string()),
         Draft {
             project,
             kind: Kind::JobRun,
             object: after.id.to_string(),
             name,
-            state: state_name(&after.state)?,
+            state: after.state.kind().to_string(),
             details,
         },
         at,
@@ -303,8 +299,8 @@ pub(crate) fn run(
     after: &RunIntent,
     at: UnixMillis,
 ) -> Result<()> {
-    let previous = before.map(|before| state_name(&before.state)).transpose()?;
-    let state = state_name(&after.state)?;
+    let previous = before.map(|before| before.state.kind().to_string());
+    let state = after.state.kind().to_string();
     let mut details = Vec::new();
     match &after.state {
         run::State::Pending { stage, blocked } => {
@@ -368,13 +364,13 @@ pub(crate) fn volume(
 
     append(
         connection,
-        before.map(|before| state_name(&before.state)).transpose()?,
+        before.map(|before| before.state.kind().to_string()),
         Draft {
             project: after.project,
             kind: Kind::Volume,
             object: after.id.to_string(),
             name: Some(after.spec.name.to_string()),
-            state: state_name(&after.state)?,
+            state: after.state.kind().to_string(),
             details,
         },
         at,
@@ -396,13 +392,13 @@ pub(crate) fn durable(
 
     append(
         connection,
-        before.map(|before| state_name(&before.state)).transpose()?,
+        before.map(|before| before.state.to_string()),
         Draft {
             project: after.project,
             kind: Kind::Durable,
             object: after.id.to_string(),
             name: Some(after.key.clone()),
-            state: state_name(&after.state)?,
+            state: after.state.to_string(),
             details,
         },
         at,
@@ -417,13 +413,13 @@ pub(crate) fn job_group(
 ) -> Result<()> {
     append(
         connection,
-        before.map(|before| state_name(&before.state)).transpose()?,
+        before.map(|before| before.state.to_string()),
         Draft {
             project: after.project,
             kind: Kind::JobGroup,
             object: after.id.to_string(),
             name: Some(after.spec.name.to_string()),
-            state: state_name(&after.state)?,
+            state: after.state.to_string(),
             details: Vec::new(),
         },
         at,
@@ -482,20 +478,6 @@ fn moved(before: Option<Option<NodeId>>, after: Option<NodeId>) -> bool {
     }
 }
 
-// The name of a record's state: a plain string, or the `kind` of a tagged
-// one.
-fn state_name<T: Serialize>(state: &T) -> Result<String> {
-    Ok(match serde_json::to_value(state)? {
-        Value::String(name) => name,
-        Value::Object(fields) => fields
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        _ => String::new(),
-    })
-}
-
 fn workload_details(before: &Workload, after: &Workload) -> Vec<Detail> {
     let mut details = Vec::new();
     if before.revision != after.revision {
@@ -537,7 +519,7 @@ fn workload_details(before: &Workload, after: &Workload) -> Vec<Detail> {
             };
             details.push(Detail::Update {
                 revision: status.revision,
-                state: status.state.as_str().to_owned(),
+                state: status.state.kind().as_str().to_owned(),
                 reason,
             });
         }

@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    fmt::{self, Display, Formatter},
-    num::NonZeroU16,
-    str::FromStr,
-};
+use std::{collections::BTreeSet, fmt, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -138,8 +133,8 @@ impl From<Priority> for u8 {
     }
 }
 
-impl Display for Priority {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+impl fmt::Display for Priority {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }

@@ -18,7 +18,9 @@ use capsid_model::{
 };
 use capsid_protocol::{GuestAction, GuestResult};
 use capsid_runtime::{Channel, RuntimeConfig, label};
-use capsid_transfer::{MANIFEST, Part, Purpose, Staging, Step, pull, receive_upload, staging_path};
+use capsid_transfer::{
+    MANIFEST, Part, Staging, StagingPurpose, Step, pull, receive_upload, staging_path,
+};
 
 use crate::{
     DATA, provision,
@@ -29,7 +31,7 @@ fn directory(root: &Path, id: BackupId) -> PathBuf {
     root.volume_backups().join(id.to_string())
 }
 
-fn staging(root: &Path, id: BackupId, purpose: Purpose) -> PathBuf {
+fn staging(root: &Path, id: BackupId, purpose: StagingPurpose) -> PathBuf {
     staging_path(&root.volume_backups(), id, purpose)
 }
 
@@ -123,7 +125,7 @@ fn expect_state(result: GuestResult) -> Result<()> {
 // Copies the volume's data into the capture directory. The caller makes sure
 // nothing writes the volume meanwhile.
 fn copy_data(root: &Path, volume: &Volume, backup: BackupId) -> Result<()> {
-    let folder = staging(root, backup, Purpose::Capture);
+    let folder = staging(root, backup, StagingPurpose::Capture);
     fs::remove_dir_all(&folder).ignore_not_found()?;
     files::private_directory(&root.volume_backups())?;
     files::private_directory(&folder)?;
@@ -135,7 +137,9 @@ fn copy_data(root: &Path, volume: &Volume, backup: BackupId) -> Result<()> {
 }
 
 pub fn captured(root: &Path, backup: BackupId) -> bool {
-    staging(root, backup, Purpose::Capture).join(DATA).is_file()
+    staging(root, backup, StagingPurpose::Capture)
+        .join(DATA)
+        .is_file()
 }
 
 // Sends a captured backup to the controllers.
@@ -144,7 +148,7 @@ where
     F: FnMut(Step) -> Fut,
     Fut: Future<Output = Result<bool>>,
 {
-    let folder = staging(root, backup, Purpose::Capture);
+    let folder = staging(root, backup, StagingPurpose::Capture);
     send(&folder, volume, upload).await?;
     tokio::task::block_in_place(|| fs::remove_dir_all(&folder).ignore_not_found())?;
     Ok(())
@@ -152,7 +156,7 @@ where
 
 // Publishes a backup captured on the controller's own host.
 pub fn publish_capture(root: &Path, volume: &Volume, backup: BackupId) -> Result<()> {
-    let folder = staging(root, backup, Purpose::Capture);
+    let folder = staging(root, backup, StagingPurpose::Capture);
     capsid_host::atomic_json(&folder.join(MANIFEST), &Manifest::inspect(volume, &folder)?)?;
     let target = directory(root, backup);
     fs::remove_dir_all(&target).ignore_not_found()?;
@@ -168,7 +172,7 @@ pub fn receive(root: &Path, backup: &Backup, step: Step) -> Result<bool> {
     }
 
     let published = receive_upload(
-        staging(root, backup.id, Purpose::Receive),
+        staging(root, backup.id, StagingPurpose::Receive),
         &directory(root, backup.id),
         step,
         |bytes| {
@@ -193,9 +197,9 @@ pub fn present(root: &Path, id: BackupId) -> bool {
 pub fn discard(root: &Path, id: BackupId) -> Result<()> {
     for path in [
         directory(root, id),
-        staging(root, id, Purpose::Receive),
-        staging(root, id, Purpose::Fetch),
-        staging(root, id, Purpose::Capture),
+        staging(root, id, StagingPurpose::Receive),
+        staging(root, id, StagingPurpose::Fetch),
+        staging(root, id, StagingPurpose::Capture),
     ] {
         fs::remove_dir_all(path).ignore_not_found()?;
     }
@@ -244,7 +248,10 @@ where
     let bytes = request(Part::Manifest, 0).await?;
     let manifest = accept(Some(backup.volume), backup.spec.size_mib, &bytes)?;
     let staged = tokio::task::block_in_place(|| {
-        Staging::create(staging(root, backup.id, Purpose::Fetch), files(manifest))
+        Staging::create(
+            staging(root, backup.id, StagingPurpose::Fetch),
+            files(manifest),
+        )
     })?;
     pull(&staged, &mut request).await?;
     tokio::task::block_in_place(|| {

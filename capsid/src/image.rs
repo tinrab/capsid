@@ -270,7 +270,7 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
                         ProjectNames::cell(projects, entry.project),
                         entry.name,
                         entry.preparation.request.runtime,
-                        preparation_name(&entry.preparation.state),
+                        entry.preparation.state.kind(),
                         entry.preparation.id,
                         if entry.shared { "shared" } else { "project" }
                     )?;
@@ -353,16 +353,6 @@ async fn wait_prune(
     .await
 }
 
-fn preparation_name(state: &PreparationState) -> &'static str {
-    match state {
-        PreparationState::Queued => "queued",
-        PreparationState::Preparing { .. } => "preparing",
-        PreparationState::Ready { .. } => "ready",
-        PreparationState::Failed { .. } => "failed",
-        PreparationState::Unknown { .. } => "unknown",
-    }
-}
-
 pub(crate) struct Import {
     pub(crate) request_id: RequestId,
     pub(crate) archive: PathBuf,
@@ -410,7 +400,7 @@ async fn wait_preparation(
             let preparation = observed.next().await?;
             let progress = match &preparation.state {
                 PreparationState::Preparing { stage } => stage.as_str(),
-                state => preparation_name(state),
+                state => state.kind().as_str(),
             };
             if progress != previous {
                 if !json {

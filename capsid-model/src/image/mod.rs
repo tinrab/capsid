@@ -132,6 +132,29 @@ pub enum State {
     },
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Queued = "queued",
+        Preparing = "preparing",
+        Ready = "ready",
+        Failed = "failed",
+        Unknown = "unknown",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Queued => StateKind::Queued,
+            Self::Preparing { .. } => StateKind::Preparing,
+            Self::Ready { .. } => StateKind::Ready,
+            Self::Failed { .. } => StateKind::Failed,
+            Self::Unknown { .. } => StateKind::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedSource {
     pub manifest: ContentDigest,

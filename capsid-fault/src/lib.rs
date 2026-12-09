@@ -2,7 +2,7 @@ use std::{
     fmt::Display,
     fs::File,
     path::{Path, PathBuf},
-    process, thread,
+    process, str, thread,
     time::Duration,
 };
 
@@ -251,13 +251,11 @@ pub async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> Result<()>
         };
         let selection =
             capsid_protocol::read_bounded(File::open(&fault.flag)?, MAX_SELECTION_BYTES)?;
-        let code = match selection.as_slice() {
-            b"permission_denied\n" => Category::PermissionDenied,
-            b"quota_exceeded\n" => Category::QuotaExceeded,
-            _ => {
-                return Err(Error::invalid("invalid rejection fault selection"));
-            }
-        };
+        let code = str::from_utf8(&selection)
+            .ok()
+            .and_then(|selection| selection.strip_suffix('\n'))
+            .and_then(|name| name.parse::<Category>().ok())
+            .ok_or_else(|| Error::invalid("invalid rejection fault selection"))?;
         fault.reach(attempt.record())?;
         Err(Error::failure(
             code,

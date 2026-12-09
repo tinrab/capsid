@@ -7,24 +7,12 @@ use capsid_model::{
     api::route,
     time::UnixMillis,
 };
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 
 use crate::{
     output,
     project::{self, ProjectNames},
 };
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum ModeArg {
-    Validate,
-    Mutate,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum FailureArg {
-    Deny,
-    Allow,
-}
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -51,16 +39,16 @@ pub(crate) enum Command {
         )]
         operations: Vec<Operation>,
 
-        #[arg(long, value_enum, default_value = "validate")]
-        mode: ModeArg,
+        #[arg(long, default_value_t = Mode::Validate)]
+        mode: Mode,
 
         #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
         timeout_ms: u32,
 
         // What a request meets when the hook cannot answer: deny refuses it,
         // and allow lets it through and records the failure.
-        #[arg(long, value_enum, default_value = "deny")]
-        failure: FailureArg,
+        #[arg(long, default_value_t = Failure::Deny)]
+        failure: Failure,
     },
 
     Ls,
@@ -89,19 +77,13 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             let spec = HookSpec {
                 target,
                 operations: operations.into_iter().collect::<BTreeSet<_>>(),
-                mode: match mode {
-                    ModeArg::Validate => Mode::Validate,
-                    ModeArg::Mutate => Mode::Mutate,
-                },
+                mode,
                 timeout_ms,
-                failure: match failure {
-                    FailureArg::Deny => Failure::Deny,
-                    FailureArg::Allow => Failure::Allow,
-                },
+                failure,
             };
             spec.validate()?;
             let hook: Hook = client
-                .post(&route::hook(route::hook_name(&name)?), &PutHook { spec })
+                .post(&route::hook(route::name(&name)?), &PutHook { spec })
                 .await?;
             output::describe(json, &hook)?;
         }
@@ -135,15 +117,9 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                         ProjectNames::cell(projects, hook.project),
                         hook.name,
                         on.join(","),
-                        match hook.spec.mode {
-                            Mode::Validate => "validate",
-                            Mode::Mutate => "mutate",
-                        },
+                        hook.spec.mode,
                         hook.spec.timeout_ms,
-                        match hook.spec.failure {
-                            Failure::Deny => "deny",
-                            Failure::Allow => "allow",
-                        },
+                        hook.spec.failure,
                     )?;
                 }
                 Ok(())
@@ -152,7 +128,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         Command::Rm { name } => {
             let hook: Hook = client
                 .post(
-                    &route::hook_remove(route::hook_name(&name)?),
+                    &route::hook_remove(route::name(&name)?),
                     &serde_json::json!({}),
                 )
                 .await?;

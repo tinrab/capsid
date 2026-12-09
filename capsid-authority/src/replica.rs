@@ -195,8 +195,9 @@ fn start(
         (false, true) => Mode::Joining,
         (false, false) => Mode::Existing,
     };
-    let paths: BTreeMap<_, _> = [Database::Controller, Database::Registry]
-        .into_iter()
+    let paths: BTreeMap<_, _> = Database::ALL
+        .iter()
+        .copied()
         .map(|database| (database, database.path(path)))
         .collect();
     let projection = prepare(&paths[&Database::Controller], fresh, Database::Controller)?;
@@ -221,7 +222,7 @@ fn start(
     drop(projection);
     let databases: Vec<_> = paths
         .iter()
-        .map(|(database, path)| (database.name(), path.clone()))
+        .map(|(database, path)| (database.as_str(), path.clone()))
         .collect();
     let group = Group::start(&databases, &log, mode, member, transport)?;
     if mode == Mode::Joining {
