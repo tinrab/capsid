@@ -395,56 +395,20 @@ impl ControllerStore {
             None => CreationLookup::Resolved(&spec),
         };
         if let Some(creation) = get_creation(&tx, scope, request, lookup)? {
-            let target = placement.target();
-            if (placement.candidates().is_none() || target.is_some())
-                && creation.instance.worker != target
-            {
-                return Err(StoreError::conflict(
-                    "request ID was already used for another worker",
-                ));
-            }
-            return Ok(creation);
+            return replayed(creation, placement);
         }
 
-        if input
-            .as_ref()
-            .is_some_and(|input| input.run.launch.egress != spec.egress)
-        {
-            return Err(StoreError::conflict(
-                "resolved egress differs from its creation input",
-            ));
-        }
-
-        egress::validate_selection(&tx, project, spec.egress)?;
+        let admission = Admission {
+            home: self.home,
+            project,
+            request,
+            replaces,
+        };
+        admission.admit(&tx, &spec, input.as_ref())?;
         let publisher = workloads::publisher(&tx, request)?;
-        // A replacement moves an instance the project already pays for and
-        // allowed; only its new worker is checked, in placement.
-        if replaces.is_none() {
-            policy::check(&tx, self.home, project, &spec)?;
-            bundles::check(&tx, project, &spec.bundles)?;
-        }
-
-        if replaces.is_none() && !quota::is_child(&tx, request)? {
-            quota::admit_launch(
-                &tx,
-                self.home,
-                project,
-                Some(request),
-                &quota::instance(&spec),
-            )?;
-        }
-
         let id = InstanceId::new();
         if let Some(source) = replaces {
-            let mut source = instances::find(&tx, source)?;
-            if source.spec.name != spec.name || source.replaced_by.is_some() {
-                return Err(StoreError::conflict(
-                    "a replacement takes the name of an instance nothing replaced yet",
-                ));
-            }
-
-            source.replaced_by = Some(id);
-            update_instance(&tx, &source)?;
+            take_name(&tx, source, id, &spec)?;
         }
 
         let worker = match place(&tx, project, request, &spec, placement, several)? {
@@ -489,36 +453,118 @@ impl ControllerStore {
             },
             operation: OperationId::new(),
         };
-        let operation = Operation {
-            source: OperationSource::Operator,
-            id: instance.operation,
-            request,
-            instance: instance.id,
-            attempt: Some(instance.attempt),
-            action: OperationKind::Create,
-            state: OperationState::Pending,
-        };
-        insert_instance(&tx, request, &instance)?;
-        insert_operation(&tx, &operation)?;
-        workspaces::declarations::create(&tx, &mut instance)?;
-        update_instance(&tx, &instance)?;
-        if let Some(checkpoint) = fork {
-            checkpoints::admit_fork(&tx, checkpoint, &instance)?;
-        }
-
-        if let Some(mut intent) = intent {
-            intent.state = capsid_model::run::State::Created {
-                instance: instance.id,
-            };
-            update_intent(&tx, &intent)?;
-        }
-
+        let operation = record_creation(&tx, request, &mut instance, fork, intent)?;
         tx.commit()?;
         Ok(Creation {
             instance,
             operation,
         })
     }
+}
+
+// A repeated creation returns the first one, unless it now names another worker.
+fn replayed(creation: Creation, placement: Placement<'_>) -> Result<Creation> {
+    let target = placement.target();
+    if (placement.candidates().is_none() || target.is_some()) && creation.instance.worker != target
+    {
+        return Err(StoreError::conflict(
+            "request ID was already used for another worker",
+        ));
+    }
+    Ok(creation)
+}
+
+struct Admission {
+    home: Option<ProjectId>,
+    project: ProjectId,
+    request: RequestId,
+    replaces: Option<InstanceId>,
+}
+
+impl Admission {
+    fn admit(
+        &self,
+        tx: &Connection,
+        spec: &InstanceSpec,
+        input: Option<&NamedCreation>,
+    ) -> Result<()> {
+        if input.is_some_and(|input| input.run.launch.egress != spec.egress) {
+            return Err(StoreError::conflict(
+                "resolved egress differs from its creation input",
+            ));
+        }
+
+        egress::validate_selection(tx, self.project, spec.egress)?;
+        // A replacement moves an instance the project already pays for and
+        // allowed; only its new worker is checked, in placement.
+        if self.replaces.is_some() {
+            return Ok(());
+        }
+
+        policy::check(tx, self.home, self.project, spec)?;
+        bundles::check(tx, self.project, &spec.bundles)?;
+        if !quota::is_child(tx, self.request)? {
+            quota::admit_launch(
+                tx,
+                self.home,
+                self.project,
+                Some(self.request),
+                &quota::instance(spec),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+// A replacement takes the name of an instance that nothing replaced yet.
+fn take_name(
+    tx: &Connection,
+    source: InstanceId,
+    id: InstanceId,
+    spec: &InstanceSpec,
+) -> Result<()> {
+    let mut source = instances::find(tx, source)?;
+    if source.spec.name != spec.name || source.replaced_by.is_some() {
+        return Err(StoreError::conflict(
+            "a replacement takes the name of an instance nothing replaced yet",
+        ));
+    }
+
+    source.replaced_by = Some(id);
+    update_instance(tx, &source)
+}
+
+fn record_creation(
+    tx: &Connection,
+    request: RequestId,
+    instance: &mut Instance,
+    fork: Option<CheckpointId>,
+    intent: Option<RunIntent>,
+) -> Result<Operation> {
+    let operation = Operation {
+        source: OperationSource::Operator,
+        id: instance.operation,
+        request,
+        instance: instance.id,
+        attempt: Some(instance.attempt),
+        action: OperationKind::Create,
+        state: OperationState::Pending,
+    };
+    insert_instance(tx, request, instance)?;
+    insert_operation(tx, &operation)?;
+    workspaces::declarations::create(tx, instance)?;
+    update_instance(tx, instance)?;
+    if let Some(checkpoint) = fork {
+        checkpoints::admit_fork(tx, checkpoint, instance)?;
+    }
+
+    if let Some(mut intent) = intent {
+        intent.state = capsid_model::run::State::Created {
+            instance: instance.id,
+        };
+        update_intent(tx, &intent)?;
+    }
+    Ok(operation)
 }
 
 fn place(
